@@ -1039,7 +1039,7 @@ graph LR
         EightSleepAlarm[sensor.*_eight_sleep_side_bed_state_type]
         EightSleepStage[sensor.*_eight_sleep_side_sleep_stage]
         LivingCans[light.living_cans]
-        BackHallLight[light.back_hall]
+        BackHallLight[light.back_hall_bottom]
     end
 
     NickHome --> StateTracking
