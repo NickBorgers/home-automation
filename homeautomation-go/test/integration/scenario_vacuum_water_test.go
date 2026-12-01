@@ -174,7 +174,7 @@ func TestScenario_Vacuum_StableFreshwaterComponentRestoresFullRuns(t *testing.T)
 	v.robot.SetStatus("docked", "none")
 	v.advance(15 * time.Minute)
 	v.tick()
-	assert.Equal(t, "on", v.server.GetState(waterHelper).State,
+	require.Equal(t, "on", v.server.GetState(waterHelper).State,
 		"a generic error clear must not prove that water is available")
 
 	t.Log("WHEN: the freshwater component becomes OK while the robot is docked")

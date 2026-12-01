@@ -63,9 +63,11 @@ func (s *Scheduler) startWater() {
 		s.setWater(true, "the robot reports: "+st.State)
 		s.tickMu.Unlock()
 	}
-	if st, ok := s.getState(s.cfg.FreshwaterComponentEntity); ok &&
-		strings.EqualFold(strings.TrimSpace(st.State), strings.TrimSpace(s.cfg.FreshwaterComponentOK)) {
-		s.freshwaterOKSince = s.timeProvider.Now()
+	if s.cfg.FreshwaterComponentEntity != "" {
+		if st, ok := s.getState(s.cfg.FreshwaterComponentEntity); ok &&
+			strings.EqualFold(strings.TrimSpace(st.State), strings.TrimSpace(s.cfg.FreshwaterComponentOK)) {
+			s.freshwaterOKSince = s.timeProvider.Now()
+		}
 	}
 }
 
@@ -150,6 +152,9 @@ func (s *Scheduler) setWater(on bool, why string) {
 // checkFreshwaterRecovery clears the latch only after the dock component has stayed OK for the configured
 // interval and the robot is docked. Generic robot errors neither confirm nor cancel this signal.
 func (s *Scheduler) checkFreshwaterRecovery(now time.Time, st *valetudo.State) {
+	if s.cfg.FreshwaterComponentEntity == "" {
+		return
+	}
 	if !st.Docked() {
 		s.freshwaterDockedSince = time.Time{}
 		return
