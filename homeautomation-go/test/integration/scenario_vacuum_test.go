@@ -52,8 +52,7 @@ import (
 //   - Rule 2: a sleeper's room and its door neighbours are not cleaned, but
 //     may be driven through.
 //   - Rule 3: a run starts at 70 % or more and is packed to end at 30 % or more.
-//   - A room is marked clean when the robot leaves it for the next room and
-//     stays there for next_room_dwell (1 minute).
+//   - Leaving a room and dwelling in the next target infers progress; only a completed segment run confirms it.
 //   - When someone walks into the next room, the robot goes home and the
 //     unfinished rooms stay dirty.
 // ============================================================================
@@ -356,7 +355,9 @@ func TestScenario_Vacuum_SleeperNeighbourSkippedButDrivenThrough(t *testing.T) {
 	v.step("porch", 92)
 	v.step("porch", 91) // a minute in the porch confirms it
 	assert.False(t, v.out().Run.Aborted, "the hall may be driven through")
-	waitForServerState(t, v.server, "input_boolean.vacuum_dirty_kitchen", "off")
+	assert.Equal(t, []string{"kitchen"}, v.out().Run.Inferred)
+	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_kitchen").State,
+		"inferred progress waits for run completion")
 	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_hall").State, "the hall stays dirty")
 	for _, c := range v.robot.Commands() {
 		assert.NotEqual(t, "/api/v2/robot/capabilities/BasicControlCapability", c.Path, "no pause, no return")
@@ -395,9 +396,8 @@ func TestScenario_Vacuum_BatteryPacking(t *testing.T) {
 
 // GIVEN a run of the study and the kitchen
 // WHEN the robot leaves the study for the kitchen
-// THEN the study is marked clean once the robot has been in the kitchen for a minute; the kitchen stays dirty
-// until the robot leaves it
-func TestScenario_Vacuum_RoomMarkedCleanAsRobotLeaves(t *testing.T) {
+// THEN the study is inferred after a minute, but both rooms stay dirty until the segment run completes
+func TestScenario_Vacuum_RoomCleaningInferredUntilRunCompletes(t *testing.T) {
 	v := setupVacuumScenario(t, nil, nil)
 	v.markDirty("study", "kitchen")
 	v.startRun()
@@ -415,19 +415,19 @@ func TestScenario_Vacuum_RoomMarkedCleanAsRobotLeaves(t *testing.T) {
 		"30 seconds in the kitchen do not yet confirm it")
 	v.step("kitchen", 85)
 
-	t.Log("THEN: the study is clean, the kitchen is not yet")
-	waitForServerState(t, v.server, "input_boolean.vacuum_dirty_study", "off")
+	t.Log("THEN: study cleaning is inferred, but neither room is confirmed yet")
+	assert.Equal(t, []string{"study"}, v.out().Run.Inferred)
+	assert.Empty(t, v.out().Run.Done)
+	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_study").State)
 	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_kitchen").State)
-	ts, ok := v.server.GetState("input_datetime.vacuum_cleaned_study").Attributes["timestamp"].(float64)
-	require.True(t, ok)
-	assert.Equal(t, v.clk.Now().Unix(), int64(ts))
 
-	t.Log("AND: the kitchen is clean once the robot is back on the dock for good")
+	t.Log("AND: both inferred rooms are confirmed once the robot is back on the dock for good")
 	v.robot.SetStatus("returning", "none")
 	v.step("kitchen", 84)
 	v.robot.SetStatus("docked", "none")
 	v.step("lounge", 83)
 	v.step("lounge", 83)
+	waitForServerState(t, v.server, "input_boolean.vacuum_dirty_study", "off")
 	waitForServerState(t, v.server, "input_boolean.vacuum_dirty_kitchen", "off")
 	assert.Equal(t, "completed", v.out().LastRun.Outcome)
 	assert.Equal(t, []string{"study", "kitchen"}, v.out().LastRun.Done)
@@ -463,6 +463,42 @@ func TestScenario_Vacuum_AbortWhenSomeoneWalksIntoNextRoom(t *testing.T) {
 	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_hall").State, "unfinished rooms stay dirty")
 	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_study").State,
 		"the study was not finished either")
+}
+
+// GIVEN a run has spent long enough in one target for the position heuristic to advance to the next target
+// WHEN the later target becomes blocked and the run aborts
+// THEN neither target is reported clean: visitation and dwell are not completion evidence
+func TestScenario_Vacuum_AbortPreservesRoomsAdvancedByPositionHeuristic(t *testing.T) {
+	v := setupVacuumScenario(t, nil, nil)
+	v.markDirty("study", "hall")
+	v.startRun()
+	require.Equal(t, []string{"study", "hall"}, v.out().Run.Targets)
+
+	t.Log("GIVEN: the robot dwells in study, then the position heuristic advances to hall")
+	v.step("study", 97)
+	v.step("study", 93)
+	v.step("hall", 92)
+	v.step("hall", 91)
+	v.step("hall", 90)
+	require.Equal(t, "hall", v.out().Run.Current)
+
+	t.Log("WHEN: hall becomes occupied and the run aborts")
+	areas := map[string]occupancy.Status{}
+	for _, room := range vacuumRooms {
+		areas[room] = occupancy.Status{}
+	}
+	areas["hall"] = occupancy.Status{Occupied: true}
+	v.hub.Publish(areas)
+	v.tick()
+	v.robot.SetStatus("docked", "none")
+	v.step("lounge", 89)
+	v.step("lounge", 89)
+
+	t.Log("THEN: every room stays dirty because the robot never reported the segment run complete")
+	require.Equal(t, "aborted", v.out().LastRun.Outcome)
+	assert.Empty(t, v.out().LastRun.Done)
+	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_study").State)
+	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_hall").State)
 }
 
 // GIVEN a run of the study and then the kitchen
