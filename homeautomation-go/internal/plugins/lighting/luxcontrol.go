@@ -45,27 +45,16 @@ const (
 	// the cans again before it holds the room. A light group's report can arrive late or out of
 	// order while overlapping fades settle. A person's change stays off the fade path.
 	luxHoldConfirmDelay = 5 * time.Second
-	// luxHoldConfirmReads is the most re-reads made after the fade has ended while the cans are
-	// still moving. When the last one is still off the fade path, the room is held.
-	luxHoldConfirmReads = 4
-	// luxFadeSettleMargin is how long after the latest commanded transition ends the cans may still
-	// be settling. Until then an off-path report that lies within the range the running fades span
-	// is not held: a group's brightness or color can lag a fade, most of all when fades overlap.
-	// The confirmation waits and then compares the light with the final commanded values.
+	// luxFadeSettleMargin is how long after the latest commanded transition ends a follower strip
+	// may still be settling. Until then a strip report within the range the running fades span is
+	// not held (handleFollowerChange).
 	luxFadeSettleMargin = 5 * time.Second
-	// luxFreshReportWait is how long after the latest commanded transition ends a hold check waits
-	// for a fresh report: one that arrived after the fade ended. A bridge can report a light group
-	// minutes late, so a reading that arrived during the fade may still show a level from early in
-	// it. Such a stale reading never holds the room. When no fresh report arrives in this time,
-	// the check gives up without holding and the loop resumes.
-	luxFreshReportWait = 3 * time.Minute
-	// luxFreshTurnOnWindow is how recently the cans may have turned on, before a command is sent,
-	// for that command to answer the turn-on. A light turned on outside the plugin (for example
-	// from a control paired to the Hue bridge) reaches Home Assistant at once, but the bridge can
-	// keep applying that turn-on's own brightness or color for a moment. A command sent this soon
-	// can be overtaken by it, so a later mismatch is a race between two writes, not a person's
-	// change. Such a command is sent once more instead of holding the room (confirmLuxHold).
-	luxFreshTurnOnWindow = 3 * time.Second
+	// luxLateReportWindow is how long after a fade ends a report may still describe that fade. A
+	// bridge can deliver a light's reports minutes late and out of order, during a fade and after
+	// it. A late report can show any level the fade passed through, and its arrival time does not
+	// tell how old its level is. So until this window ends, a reading within the fade's range is
+	// not evidence of a person (luxFadeExplains).
+	luxLateReportWindow = 3 * time.Minute
 )
 
 // luxCommand is the last command sent (or, in log_only/READ_ONLY mode, that would be sent) to a room's cans.
@@ -87,9 +76,10 @@ type luxCommand struct {
 	cctFloorPct     float64
 	cctCeilingPct   float64
 	estimatedKelvin int
-	// answersTurnOn is set on a command sent within luxFreshTurnOnWindow of the cans turning on.
-	// A confirmed mismatch then re-sends the command once (without this flag) instead of holding.
-	answersTurnOn bool
+	// resent is set on a command that re-sends the previous command's targets, because a reading
+	// the previous fade could explain stayed off its path (resendLuxCommand). It is sent once: a
+	// mismatch after it holds the room.
+	resent bool
 }
 
 // levelAt returns the brightness percent and color temperature the light shows at t, on a
@@ -129,9 +119,9 @@ type luxRoomState struct {
 	// cans (confirmLuxHold). The loop sends nothing meanwhile, so a person's change is kept.
 	checking *luxHoldCheck
 	// lastReportAt is when the latest report from the cans arrived, on the plugin's clock. A hold
-	// check uses it to tell a fresh reading (arrived after the fade ended) from a stale one. For a
-	// light group that lists its members, the check uses each member's own report time instead
-	// (luxMembersTally): a fresh group report can still average stale members.
+	// check uses it to tell whether the reading arrived within the late-report window
+	// (luxFadeExplains). For a light group that lists its members, the check uses each member's
+	// own report time instead.
 	lastReportAt time.Time
 }
 
@@ -140,11 +130,6 @@ type luxHoldCheck struct {
 	timer  clock.Timer
 	reason string    // why the first report looked manual
 	last   *ha.State // the most recent report or read
-	reads  int       // fresh reads made after the fade ended
-	// stale is the latest reading that arrived before the fade ended, or nil. A later fresh
-	// reading that is no farther from the commanded values may be a light group whose members
-	// have not all reported yet, so the check keeps waiting for them.
-	stale *ha.State
 	// skipped is set when an evaluation (a tick, a presence or condition change) was skipped
 	// during the check. A check that clears runs it then, not at the next tick.
 	skipped bool
@@ -541,11 +526,10 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	m.luxMu.Lock()
 	prev := st.cmd
 	m.luxMu.Unlock()
-	freshTurnOn := false
 	if prev == nil {
 		// After a restart or reset the last command is gone. Lights that are already on are the
 		// starting point, so the room fades from where it is instead of popping to the target.
-		if prev, freshTurnOn = m.adoptLuxState(room, now, kelvin); prev != nil {
+		if prev = m.adoptLuxState(room, now, kelvin); prev != nil {
 			m.luxMu.Lock()
 			st.cmd = prev
 			m.luxMu.Unlock()
@@ -553,8 +537,7 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	}
 
 	wantOn := shouldBeOn(lc.Calibration, rec.NeededLux, prev != nil && prev.on)
-	cmd := &luxCommand{at: now, transition: luxTransition, on: wantOn, kelvin: kelvin,
-		answersTurnOn: freshTurnOn && wantOn}
+	cmd := &luxCommand{at: now, transition: luxTransition, on: wantOn, kelvin: kelvin}
 	if prev != nil && prev.on {
 		cmd.fromOn = true
 		cmd.fromPct, cmd.fromKelvin = prev.levelAt(now)
@@ -640,21 +623,15 @@ func clampStep(from, goal, step float64) float64 {
 // brightness, and the room is then treated as dark. A missing color temperature takes the
 // target's, so it is not slewed. The command is stamped now with no transition, so manual-change
 // detection compares later reports with what the lights were already showing.
-// It also reports whether the cans turned on within luxFreshTurnOnWindow of now. Home Assistant
-// moves last_changed only when the state itself changes, so for a light that is on it is the
-// turn-on time. The window applies on both sides of now, since Home Assistant's clock and the
-// plugin's may differ a little.
-func (m *Manager) adoptLuxState(room *RoomConfig, now time.Time, targetKelvin int) (*luxCommand, bool) {
+func (m *Manager) adoptLuxState(room *RoomConfig, now time.Time, targetKelvin int) *luxCommand {
 	s, err := m.haClient.GetState(room.LuxControl.Cans)
 	if err != nil || s == nil || s.State != "on" {
-		return nil, false
+		return nil
 	}
 	b, ok := numberAttr(s.Attributes, "brightness")
 	if !ok || b <= 0 {
-		return nil, false
+		return nil
 	}
-	age := now.Sub(s.LastChanged)
-	freshTurnOn := !s.LastChanged.IsZero() && age > -luxFreshTurnOnWindow && age < luxFreshTurnOnWindow
 	cmd := &luxCommand{at: now, on: true, pct: math.Max(1, math.Min(100, b/255*100)), kelvin: targetKelvin}
 	if room.LuxControl.HasColorTemp() {
 		if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok && k > 0 {
@@ -663,7 +640,7 @@ func (m *Manager) adoptLuxState(room *RoomConfig, now time.Time, targetKelvin in
 	} else {
 		cmd.kelvin = 0
 	}
-	return cmd, freshTurnOn
+	return cmd
 }
 
 func abs(v int) int {
@@ -722,7 +699,7 @@ func (m *Manager) sendLuxCommand(room *RoomConfig, cmd *luxCommand) error {
 // room only record their arrival time (the check reads the light itself); only the first off-path
 // report triggers the loop. During a fade, a report
 // counts as manual when it is not on the fade's path (manualChangeReason). A brightness or color
-// report off the path is confirmed by a fresh read before the room is held (confirmLuxHold),
+// report off the path is confirmed by a second read before the room is held (confirmLuxHold),
 // because a light group's report can arrive late or out of order while fades settle. The loop
 // sends nothing while it waits. A turn-on or turn-off against the command holds at once. A
 // turn-on after a commanded off is stabilized so the stale off transition cannot win.
@@ -770,9 +747,6 @@ func (m *Manager) handleCansChange(room *RoomConfig, newState *ha.State) {
 		// Automation reports are gated above (ParentID check); only user-attributed and
 		// unknown-origin reports reach this scheduling path.
 		check := &luxHoldCheck{reason: reason, last: newState}
-		if !luxReportFresh(cmd, now) {
-			check.stale = newState
-		}
 		m.scheduleLuxHoldCheck(room, st, check)
 		m.luxMu.Unlock()
 		m.logger.Info("Possible manual change; reading the cans again before holding",
@@ -859,24 +833,26 @@ func (m *Manager) scheduleLuxHoldCheck(room *RoomConfig, st *luxRoomState, check
 	check.timer = m.clock.AfterFunc(luxHoldConfirmDelay, func() { m.confirmLuxHold(room, check) })
 }
 
-// confirmLuxHold reads the cans again after an off-path brightness or color report. Back on the
-// fade path, the report was a late one from the plugin's own fade, and nothing is held. Still off
-// the path and steady, it is a person's change, and the room is held. Still off the path but
-// moving, the light may be lagging the fade or settling, so it reads again: as often as needed
-// while the fade runs, then up to luxHoldConfirmReads times. While the latest transition (plus
-// luxFadeSettleMargin) is still running, a read within the range the fades span is not held; the
-// check waits and then compares the light with the final commanded values. A jump outside that
-// range is decided at once. After the fade, a reading within that range holds only when it
-// arrived after the fade ended (luxReportFresh): a bridge can report a light group minutes late.
-// The check waits up to luxFreshReportWait for such a report and gives up without holding when
-// none comes. When the read fails, the first report decides, so a person's change is not lost.
-// When the cans are a light group that lists its members, the decision after the fade is made per
-// member instead (luxMembersTally): a group report that arrived after the fade can still average
-// members whose own last report is from before the fade ended. When a member cannot be read, the
-// group's own report decides as above.
-// When the command answered a fresh turn-on (answersTurnOn) and the cans read on, the mismatch is
-// the turn-on's own level landing after the command, so the command is sent once more instead of
-// holding (resendLuxCommand).
+// confirmLuxHold reads the cans again after an off-path brightness or color report, and decides
+// with one rule: a reading that the plugin's own fade could explain is never evidence of a person.
+//
+//   - Back on the fade path: the report was a late one from the plugin's own fade. No hold.
+//   - Off the path in a way the fade cannot explain (luxFadeExplains: off, outside the range the
+//     fades pass through, or reported after the late-report window ended): a person. The room is
+//     held.
+//   - Off the path but explained by the fade: a bridge can deliver a fade's reports minutes late
+//     and out of order, and the arrival time does not tell how old a report's level is. So the
+//     check reads again every luxHoldConfirmDelay until luxLateReportWindow after the fade ends.
+//     If the reading is still off the path then, the plugin cannot tell a late report from a
+//     person, so it sends its command once more (resendLuxCommand). The bridge then reports the
+//     lights again. A re-sent command is sent once: an off-path reading after it holds the room.
+//
+// When the cans are a light group that lists its members, each member is judged with its own
+// report time: the group's level is the average of the members' last reports, so it can mix
+// levels from different moments. A member on the fade path, or at the commanded values within
+// the normal tolerances, agrees however old its report is. When a member cannot be read, the
+// group's own report decides. When the read fails, the first report decides, so a person's change
+// is not lost.
 func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 	s, err := m.haClient.GetState(room.LuxControl.Cans)
 	var members []*ha.State
@@ -898,123 +874,40 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 		return
 	}
 	reason := check.reason
-	freshOff, staleOff := 0, 0 // group members off the fade path, by whether they reported after the fade
+	offPath, unexplained := 0, 0
 	if err == nil && s != nil {
-		settled := luxFadeSettled(st.cmd, now)
-		fresh := luxReportFresh(st.cmd, st.lastReportAt)
-		if !fresh {
-			check.stale = s
-		}
 		if reason = cansChangeReason(room, st, s, now); reason == "" {
-			skipped := check.skipped
-			m.luxMu.Unlock()
-			m.logger.Info("Possible manual change not confirmed; the cans are on the fade path",
-				zap.String("room", room.HueGroup), zap.String("first_reason", check.reason))
-			if skipped {
-				m.luxEvaluate(room, "hold check cleared")
-			}
+			m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; the cans are on the fade path") // unlocks luxMu
 			return
 		}
-		within := s.State == "on" && withinRunningFades(st.cmd, st.previous, s, room.LuxControl.HasColorTemp())
-		if within && !settled {
-			// The fade is still running and the light is somewhere the fades pass through. Wait
-			// for the fade to end before deciding. A jump outside that range is decided below.
-			check.last = s
-			m.scheduleLuxHoldCheck(room, st, check)
-			m.luxMu.Unlock()
-			return
+		if members != nil {
+			offPath, unexplained = luxMembersTally(room, st, members, now)
+			if offPath == 0 {
+				// The group's report averaged members that have reported since.
+				m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; every group member is on the fade path") // unlocks luxMu
+				return
+			}
+		} else {
+			offPath = 1
+			if !luxFadeExplains(room, st, s, st.lastReportAt) {
+				unexplained = 1
+			}
 		}
-		waiting := now.Before(luxFadeEnd(st.cmd).Add(luxFreshReportWait))
-		if members != nil && settled {
-			// The group's level is the average of its members' last reports, so judge each member.
-			freshOff, staleOff = luxMembersTally(room, st, members, now)
-			if staleOff > 0 {
-				// A member off the path last reported before the fade ended. It may not have
-				// reported its final level yet, so it is never enough to hold. Wait for it, and give
-				// up without holding when it does not report in time.
-				if waiting {
-					check.last = s
-					m.scheduleLuxHoldCheck(room, st, check)
-					m.luxMu.Unlock()
-					m.logger.Debug("Hold check waiting for group members that last reported during the fade",
-						zap.String("room", room.HueGroup), zap.Int("members", len(members)),
-						zap.Int("stale_members", staleOff), zap.Int("fresh_off_members", freshOff))
-					return
-				}
-				skipped := check.skipped
-				m.luxMu.Unlock()
-				m.logger.Info("Possible manual change not confirmed; no fresh report from the cans after the fade",
-					zap.String("room", room.HueGroup), zap.String("first_reason", check.reason),
-					zap.Duration("waited", luxFreshReportWait), zap.Int("members", len(members)),
-					zap.Int("stale_members", staleOff), zap.Int("fresh_off_members", freshOff))
-				if skipped {
-					m.luxEvaluate(room, "hold check gave up")
-				}
-				return
-			}
-			if freshOff == 0 {
-				// Every member is on the path: the group's report averaged members that have
-				// reported since.
-				skipped := check.skipped
-				m.luxMu.Unlock()
-				m.logger.Info("Possible manual change not confirmed; every group member is on the fade path",
-					zap.String("room", room.HueGroup), zap.String("first_reason", check.reason),
-					zap.Int("members", len(members)))
-				if skipped {
-					m.luxEvaluate(room, "hold check cleared")
-				}
-				return
-			}
-			// A member off the path reported after the fade ended, and no member off the path is
-			// stale: fresh evidence of a person's change. The group-level freshness tests below do
-			// not apply; a group still moving is read again before it holds.
-		} else if within && !fresh { // members == nil: single light or unreadable group; use group-level report
-			// The reading arrived before the fade ended, so it may show a level from early in the
-			// fade. It is never enough to hold. Wait for a fresh report, and give up without
-			// holding when none comes.
-			if waiting {
+		if unexplained == 0 {
+			if now.Before(luxLateReportEnd(st.cmd)) {
 				check.last = s
 				m.scheduleLuxHoldCheck(room, st, check)
 				m.luxMu.Unlock()
+				m.logger.Debug("Hold check waiting for late reports from the fade",
+					zap.String("room", room.HueGroup), zap.Int("members", len(members)),
+					zap.Int("off_path_members", offPath), zap.Time("window_end", luxLateReportEnd(st.cmd)))
 				return
 			}
-			skipped := check.skipped
-			m.luxMu.Unlock()
-			m.logger.Info("Possible manual change not confirmed; no fresh report from the cans after the fade",
-				zap.String("room", room.HueGroup), zap.String("first_reason", check.reason),
-				zap.Duration("waited", luxFreshReportWait))
-			if skipped {
-				m.luxEvaluate(room, "hold check gave up")
+			if s.State == "on" && !st.cmd.resent && luxActive(room) && !m.readOnly {
+				m.resendLuxCommand(room, st, s, reason, now) // unlocks luxMu
+				return
 			}
-			return
 		}
-		if members == nil && within && waiting && check.stale != nil && luxReportConverging(st.cmd, check.stale, s) {
-			// A light group's state is built from its members' reports. When a bridge reports the
-			// members one at a time, minutes apart, a fresh group report may update only some of
-			// them, so it can sit between the stale level and the commanded one. Such a fresh
-			// report is not enough to hold while it is closer to the commanded values than the
-			// stale reading: the check keeps waiting until the group reaches the fade path (no
-			// hold) or luxFreshReportWait ends. By then every member has had time to report, so a
-			// fresh reading still off the path is decided below. A fresh report that did not move
-			// toward the commanded values confirms the stale level, so it is decided below at once.
-			check.last = s
-			m.scheduleLuxHoldCheck(room, st, check)
-			m.luxMu.Unlock()
-			return
-		}
-		if settled {
-			check.reads++ // a group may lag a running fade by several seconds, so only reads after it count
-		}
-		if s.State == "on" && check.reads < luxHoldConfirmReads && luxReportMoved(check.last, s) {
-			check.last = s
-			m.scheduleLuxHoldCheck(room, st, check)
-			m.luxMu.Unlock()
-			return
-		}
-	}
-	if err == nil && s != nil && s.State == "on" && st.cmd.answersTurnOn && luxActive(room) && !m.readOnly {
-		m.resendLuxCommand(room, st, s, reason, now) // unlocks luxMu
-		return
 	}
 	st.held, st.heldSince, st.heldReason = true, now, reason
 	cmd := st.cmd
@@ -1035,11 +928,23 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 		zap.Time("command_at", cmd.at),
 		zap.Time("transition_end", luxFadeEnd(cmd)),
 		zap.String("command_service", luxCommandService(cmd)),
+		zap.Bool("command_resent", cmd.resent),
 		zap.String("correlation_decision", "accepted: report origin is not a known automation"),
 		zap.Int("members", len(members)),
-		zap.Int("stale_members", staleOff),
-		zap.Int("fresh_off_members", freshOff))
+		zap.Int("off_path_members", offPath),
+		zap.Int("unexplained_members", unexplained))
 	m.setLuxHoldHelper(room, true)
+}
+
+// clearLuxHoldCheck ends a hold check without holding. If an evaluation was skipped while the
+// check ran, it runs now instead of at the next tick. Caller must hold luxMu; it is released here.
+func (m *Manager) clearLuxHoldCheck(room *RoomConfig, check *luxHoldCheck, msg string) {
+	skipped := check.skipped
+	m.luxMu.Unlock()
+	m.logger.Info(msg, zap.String("room", room.HueGroup), zap.String("first_reason", check.reason))
+	if skipped {
+		m.luxEvaluate(room, "hold check cleared")
+	}
 }
 
 // readCansMembers reads the member lights of a light group from Home Assistant. A Hue room or
@@ -1074,36 +979,54 @@ func (m *Manager) readCansMembers(room *RoomConfig, group *ha.State) []*ha.State
 	return members
 }
 
-// luxMembersTally counts the members of a light group that are off the fade path, split by whether
-// each one's own last report arrived after the fade ended (fresh) or before (stale). A member on
-// the path, or at the commanded values within the normal tolerances, agrees however old its
-// report is: a bulb that reached its target sends no new report. A stale member off the path may
-// show a level from during the fade, or from an earlier command, so it proves nothing about the
-// final level. A member's report time is Home Assistant's last_updated for it.
+// luxMembersTally counts the members of a light group that are off the fade path, and how many of
+// those the fade cannot explain (luxFadeExplains). A member on the path, or at the commanded
+// values within the normal tolerances, agrees however old its report is: a bulb that reached its
+// target sends no new report. A member's report time is Home Assistant's last_updated for it.
 // Caller must hold luxMu.
-func luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, now time.Time) (freshOff, staleOff int) {
+func luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, now time.Time) (offPath, unexplained int) {
 	for _, s := range members {
 		if cansChangeReason(room, st, s, now) == "" {
 			continue
 		}
-		if luxReportFresh(st.cmd, s.LastUpdated) {
-			freshOff++
-		} else {
-			staleOff++
+		offPath++
+		if !luxFadeExplains(room, st, s, s.LastUpdated) {
+			unexplained++
 		}
 	}
-	return freshOff, staleOff
+	return offPath, unexplained
+}
+
+// luxFadeExplains reports whether an off-path reading of the cans, whose report arrived at the
+// given time, could be a late report of the plugin's own fade. It could when the light is on, lies
+// within the range the running fades pass through (withinRunningFades), and the report arrived
+// before the late-report window ended. A report from before the latest command cannot describe
+// that command's result, so it is explained too. Arrival time is used only to close the window:
+// within it, a late report can show any level the fade passed through, so a recent arrival does
+// not make a reading fresh. A light that reads off is never explained: a check is only started
+// for a light that reads on, and a person may turn it off while the check waits.
+// Caller must hold luxMu.
+func luxFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time) bool {
+	if s.State != "on" {
+		return false
+	}
+	if arrived.Before(st.cmd.at) {
+		return true
+	}
+	return arrived.Before(luxLateReportEnd(st.cmd)) &&
+		withinRunningFades(st.cmd, st.previous, s, room.LuxControl.HasColorTemp())
 }
 
 // resendLuxCommand sends the current command's targets once more, stamped now with a short
-// transition that starts from the light's reported level s. It is used instead of a hold when the
-// command answered a fresh turn-on: the bridge applied that turn-on's own level after the command.
-// The new command does not answer a turn-on, so the same mismatch after it holds the room.
+// transition that starts from the light's reported level s. It is used instead of a hold when a
+// reading the fade could explain is still off the path at the end of the late-report window. The
+// bridge then reports the lights again. The new command is marked as resent, so the same mismatch
+// after it holds the room.
 // Caller must hold luxMu; it is released here. If the send fails, the room is held as before.
 func (m *Manager) resendLuxCommand(room *RoomConfig, st *luxRoomState, s *ha.State, reason string, now time.Time) {
 	cmd := st.cmd
 	resend := &luxCommand{at: now, transition: maxReturnHomeTransition * time.Second, on: true,
-		pct: cmd.pct, kelvin: cmd.kelvin, fromOn: true, fromPct: cmd.pct}
+		pct: cmd.pct, kelvin: cmd.kelvin, fromOn: true, fromPct: cmd.pct, resent: true}
 	if b, ok := numberAttr(s.Attributes, "brightness"); ok {
 		resend.fromPct = b / 255 * 100
 	}
@@ -1114,7 +1037,7 @@ func (m *Manager) resendLuxCommand(room *RoomConfig, st *luxRoomState, s *ha.Sta
 	// compared with it.
 	st.previous, st.cmd = cmd, resend
 	m.luxMu.Unlock()
-	m.logger.Info("Cans turned on just before this command; sending it again instead of holding",
+	m.logger.Info("Cans still off the fade path after the late-report window; sending the command again instead of holding",
 		zap.String("room", room.HueGroup),
 		zap.String("reason", reason),
 		zap.String("command", describeLuxCommand(resend)))
@@ -1148,36 +1071,9 @@ func (m *Manager) resendLuxCommand(room *RoomConfig, st *luxRoomState, s *ha.Sta
 // luxFadeEnd is when the command's transition ends.
 func luxFadeEnd(cmd *luxCommand) time.Time { return cmd.at.Add(cmd.transition) }
 
-// luxReportFresh reports whether a report that arrived at the given time is fresh: it arrived
-// after the command's fade ended, give or take the report lag. A report from during the fade can
-// show a level from early in it, so only a fresh one may be compared with the final commanded
-// values. The fade end is a better test than the command time: a stale level from early in the
-// fade arrives after the command, too.
-func luxReportFresh(cmd *luxCommand, arrived time.Time) bool {
-	return !arrived.Before(luxFadeEnd(cmd).Add(fadeReportLag))
-}
-
-// luxReportConverging reports whether report b is closer than report a to the command's final
-// brightness or color temperature, and farther from neither, by more than the jitter a report
-// may have. A light group whose members report one at a time moves toward the commanded values.
-func luxReportConverging(cmd *luxCommand, a, b *ha.State) bool {
-	closer, farther := false, false
-	compare := func(key string, target, scale, tolerance float64) {
-		va, okA := numberAttr(a.Attributes, key)
-		vb, okB := numberAttr(b.Attributes, key)
-		if !okA || !okB {
-			return
-		}
-		d := math.Abs(vb*scale-target) - math.Abs(va*scale-target)
-		closer = closer || d < -tolerance
-		farther = farther || d > tolerance
-	}
-	compare("brightness", cmd.pct, 100.0/255, manualReverseBrightnessTolerance)
-	if cmd.kelvin != 0 {
-		compare("color_temp_kelvin", float64(cmd.kelvin), 1, manualReverseKelvinTolerance)
-	}
-	return closer && !farther
-}
+// luxLateReportEnd is when the late-report window of the command's fade ends: after it, a report
+// cannot be a late one from that fade.
+func luxLateReportEnd(cmd *luxCommand) time.Time { return luxFadeEnd(cmd).Add(luxLateReportWindow) }
 
 // luxFadeSettled reports whether the latest command's transition, plus luxFadeSettleMargin, has ended.
 func luxFadeSettled(cmd *luxCommand, now time.Time) bool {
@@ -1188,7 +1084,9 @@ func luxFadeSettled(cmd *luxCommand, now time.Time) bool {
 // temperature, that the running fades pass through, with the normal tolerance. The range runs
 // from each fade's start to its target. It covers the latest command, and the previous one when
 // the latest was sent before the previous fade ended, since overlapping fades blend on the light.
-// A report outside it is far off any fade, so it is not a light lagging the fade.
+// When a fade's starting color temperature is unknown (the light was off), the color it passed
+// through is unknown too, so color does not narrow the range. A report outside it is far off any
+// fade, so it is not a light lagging the fade or a late report of it.
 // Caller must hold luxMu.
 func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) bool {
 	cmds := []*luxCommand{cmd}
@@ -1217,6 +1115,9 @@ func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) 
 	if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok {
 		var ends []float64
 		for _, c := range cmds {
+			if c.kelvin != 0 && c.fromKelvin == 0 {
+				return true // a fade from an unknown color temperature
+			}
 			for _, v := range []int{c.fromKelvin, c.kelvin} {
 				if v != 0 { // 0 is an unknown color temperature
 					ends = append(ends, float64(v))
@@ -1237,19 +1138,6 @@ func withinRange(v float64, ends []float64, tolerance float64) bool {
 		lo, hi = math.Min(lo, e), math.Max(hi, e)
 	}
 	return v >= lo-tolerance && v <= hi+tolerance
-}
-
-// luxReportMoved reports whether brightness or color temperature changed between two reports by
-// more than the reverse tolerance, the jitter a report may have.
-func luxReportMoved(a, b *ha.State) bool {
-	ba, okA := numberAttr(a.Attributes, "brightness")
-	bb, okB := numberAttr(b.Attributes, "brightness")
-	if okA != okB || math.Abs(ba-bb)/255*100 > manualReverseBrightnessTolerance {
-		return true
-	}
-	ka, okA := numberAttr(a.Attributes, "color_temp_kelvin")
-	kb, okB := numberAttr(b.Attributes, "color_temp_kelvin")
-	return okA != okB || math.Abs(ka-kb) > manualReverseKelvinTolerance
 }
 
 // handleFollowerChange is handleCansChange for a follower light: a report that is not on the

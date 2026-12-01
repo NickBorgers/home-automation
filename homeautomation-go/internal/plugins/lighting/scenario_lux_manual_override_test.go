@@ -12,7 +12,11 @@ import (
 // must stop the moment I touch the control, whenever that is."
 //
 // Invariant: no period exists in which a person's change to the cans is ignored. A report during
-// a fade counts as manual when it is not on the path from the fade's start to its target.
+// a fade counts as manual when it is not on the path from the fade's start to its target. The
+// plugin sends nothing while it checks the change. A change outside the range the fade passes
+// through holds at once. A change within that range looks the same as a late report of the fade,
+// so the plugin waits out the late-report window and then sends its command once more; the
+// person's repeated change holds (luxFadeExplains).
 //
 // Regression for 2026-11-08 19:26–19:29: the plugin ignored reports for 70 s after each command
 // (60 s fade + 10 s grace). It sent a new command every 60 s, so a dial turn made during the
@@ -40,16 +44,17 @@ func TestScenario_UserStory_DialTurnDuringDimmingStopsTheDimming(t *testing.T) {
 		after      time.Duration
 		brightness float64 // 0-255
 		kelvin     float64
+		// inFadeRange is true when the change lies within the range the fade passes through
+		// (100% to 75%, give or take the tolerance), where a late report of the fade could show it.
+		inFadeRange bool
 	}{
-		// A turn to 100% within the first second is indistinguishable from a late report of the
-		// starting level (100%). A person reacts to visible dimming, so 5 s is the earliest case.
-		{"turned back to full a few seconds into the fade", 5 * time.Second, 255, 5000},
-		{"turned all the way up mid-fade", 20 * time.Second, 255, 5000},
-		{"turned up a little mid-fade", 30 * time.Second, 235, 5000}, // fade is at ~87%; dial sets 92%
-		{"turned up as the fade ends", 59 * time.Second, 230, 5000},  // fade is at ~75%; dial sets 90%
-		{"turned up in the old grace window", 65 * time.Second, 230, 5000},
-		{"turned far down mid-fade", 20 * time.Second, 50, 5000},
-		{"color changed mid-fade", 20 * time.Second, 235, 2700},
+		{"turned back to full a few seconds into the fade", 5 * time.Second, 255, 5000, true},
+		{"turned all the way up mid-fade", 20 * time.Second, 255, 5000, true},
+		{"turned up a little mid-fade", 30 * time.Second, 235, 5000, true}, // fade is at ~87%; dial sets 92%
+		{"turned up as the fade ends", 59 * time.Second, 230, 5000, true},  // fade is at ~75%; dial sets 90%
+		{"turned up in the old grace window", 65 * time.Second, 230, 5000, true},
+		{"turned far down mid-fade", 20 * time.Second, 50, 5000, false},
+		{"color changed mid-fade", 20 * time.Second, 235, 2700, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -61,17 +66,24 @@ func TestScenario_UserStory_DialTurnDuringDimmingStopsTheDimming(t *testing.T) {
 			// WHEN: a person turns the dial while the plugin's command is still in effect
 			t.Logf("WHEN: a person turns the dial %s after the command", tt.after)
 			f.clock.Advance(tt.after)
-			f.changeByHand(canReport("on", tt.brightness, tt.kelvin))
+			s := canReport("on", tt.brightness, tt.kelvin)
+			f.env.MockHA.SetState(luxTestCans, s.State, s.Attributes)
+			f.manager.handleCansChange(f.room, s)
+			require.True(t, f.checking(), "the dial turn is noticed at once")
+			f.clock.Advance(luxHoldConfirmDelay)
+			if tt.inFadeRange {
+				t.Log("AND: the plugin sends its command once more after the late-report window, and the person turns the dial back")
+				f.expectResendThenHold(t, s)
+			}
 
-			// THEN: the room is held once a fresh read a few seconds later confirms the change (no
-			// command is sent in between), and later ticks leave the lights alone
+			// THEN: the room is held, and later ticks leave the lights alone
 			t.Log("THEN: the room is held and the plugin sends nothing more")
-			assert.True(t, f.manager.luxHeld(f.room), "the dial turn must be noticed")
+			assert.True(t, f.manager.luxHeld(f.room), "the dial turn must hold the room")
 			for i := 0; i < 3; i++ {
 				f.clock.Advance(time.Minute)
 				f.manager.luxTick()
 			}
-			assert.Empty(t, f.lightCalls(), "no command may override the person's setting")
+			assert.Empty(t, f.lightCalls(), "no command may override the person's setting once held")
 			assert.Contains(t, f.decision(), "held")
 		})
 	}
@@ -231,15 +243,18 @@ func TestScenario_UserStory_ManualChangeConfirmedByFreshReadHolds(t *testing.T) 
 	tests := []struct {
 		name    string
 		reports []cansReport
+		// inFadeRange is true when the last report lies within the range the fades passed through
+		// (96% down to 63%), so it could be a late report of them.
+		inFadeRange bool
 	}{
 		{"turned down and left there", []cansReport{
 			{181 * time.Second, 102}, // 40%
-		}},
+		}, false},
 		{"turned up while the dial is still moving", []cansReport{
 			{181 * time.Second, 204}, // 80%
 			{184 * time.Second, 217}, // 85%
 			{188 * time.Second, 230}, // 90%
-		}},
+		}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -256,8 +271,10 @@ func TestScenario_UserStory_ManualChangeConfirmedByFreshReadHolds(t *testing.T) 
 			assert.Empty(t, f.lightCalls(), "no command while the change is being confirmed")
 			assert.Contains(t, f.decision(), "checking")
 			replayReports(f, t0, tt.reports[1:])
-			for i := 0; i < luxHoldConfirmReads; i++ {
-				f.clock.Advance(luxHoldConfirmDelay) // the mock clock fires one re-read per Advance
+			f.clock.Advance(luxHoldConfirmDelay) // the confirming read
+			if tt.inFadeRange {
+				last := tt.reports[len(tt.reports)-1]
+				f.expectResendThenHold(t, canReport("on", last.brightness, 5000))
 			}
 
 			// THEN: the room is held and later ticks leave the cans alone
@@ -315,7 +332,7 @@ func TestLux_HoldCheckCancelledWhenEveryoneLeaves(t *testing.T) {
 
 	// WHEN: everyone leaves before the read
 	f.manager.handlePresenceChange("isAnyoneHome", true, false)
-	f.clock.Advance(luxHoldConfirmReads * luxHoldConfirmDelay)
+	f.clock.Advance(4 * luxHoldConfirmDelay)
 
 	// THEN: the stale check does not hold the room
 	assert.False(t, f.manager.luxHeld(f.room))
@@ -394,7 +411,7 @@ func TestScenario_UserStory_ColorBehindOverlappingFadesDoesNotHold(t *testing.T)
 	f.clock.Advance(t0.Add(83 * time.Second).Sub(f.clock.Now())) // the first confirming read: still 3365 K
 	assert.False(t, f.manager.luxHeld(f.room), "the fade is still running")
 	replayColorReports(f, t0, []colorReport{{86 * time.Second, 3200}})
-	for i := 0; i < luxHoldConfirmReads; i++ {
+	for i := 0; i < 4; i++ {
 		f.clock.Advance(luxHoldConfirmDelay)
 	}
 
@@ -414,21 +431,18 @@ func TestScenario_UserStory_ManualColorChangeDuringOrAfterOverlappingFadesHolds(
 		at   time.Duration
 		// kelvin is the color a person sets and leaves.
 		kelvin float64
-		// holdBy is the latest offset from the first command at which the room must be held.
-		holdBy time.Duration
-		// reportAgainAt, when set, is when the bridge reports the same color again, after the
-		// fade. A report from during the fade is not fresh enough to hold on its own.
-		reportAgainAt time.Duration
+		// inFadeRange is true when the color lies within the range the fades pass through (4000 K
+		// to 3200 K, give or take the tolerance), where a late report of the fades could show it.
+		inFadeRange bool
 	}{
 		// Far outside any color the fades pass through: held on the first confirming read, while
 		// the fade still runs.
-		{"warm color set mid-fade", 50 * time.Second, 2200, 55 * time.Second, 0},
-		{"cool color set mid-fade", 50 * time.Second, 5000, 55 * time.Second, 0},
-		// Within the fades' range while the fade runs: held once a report from after the fade
-		// still differs from the final commanded 3200 K.
-		{"color a little off set mid-fade", 65 * time.Second, 3800, 110 * time.Second, 100 * time.Second},
-		// After the fade: the same value as the regression's report is a person's change.
-		{"color changed after the fade", 120 * time.Second, 3365, 125 * time.Second, 0},
+		{"warm color set mid-fade", 50 * time.Second, 2200, false},
+		{"cool color set mid-fade", 50 * time.Second, 5000, false},
+		// Within the fades' range: the plugin waits out the late-report window and sends its
+		// command once more. The person's color, set again, holds.
+		{"color a little off set mid-fade", 65 * time.Second, 3800, true},
+		{"color changed after the fade", 120 * time.Second, 3365, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -443,10 +457,10 @@ func TestScenario_UserStory_ManualColorChangeDuringOrAfterOverlappingFadesHolds(
 			f.env.MockHA.ClearServiceCalls()
 			f.manager.luxTick()
 			assert.Empty(t, f.lightCalls(), "no command while the change is being confirmed")
-			if tt.reportAgainAt != 0 {
-				replayColorReports(f, t0, []colorReport{{tt.reportAgainAt, tt.kelvin}})
+			f.clock.Advance(luxHoldConfirmDelay) // the confirming read
+			if tt.inFadeRange {
+				f.expectResendThenHold(t, canReport("on", 252, tt.kelvin))
 			}
-			f.clock.Advance(t0.Add(tt.holdBy).Sub(f.clock.Now()))
 
 			// THEN: the room is held in time, and later ticks leave the cans alone
 			t.Log("THEN: the room is held")

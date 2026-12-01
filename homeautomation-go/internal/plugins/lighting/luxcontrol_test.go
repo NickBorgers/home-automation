@@ -99,37 +99,61 @@ func canReport(state string, brightness255 float64, kelvin float64) *ha.State {
 }
 
 // changeByHand is a person's change to the cans: Home Assistant holds the new state, its report
-// arrives, and the plugin's confirmation reads run until the check is decided. During a fade the
-// check may wait for the fade to end and for a fresh report.
+// arrives, and the plugin's confirmation reads run until the check is decided.
 func (f *luxFixture) changeByHand(s *ha.State) {
 	changeCansByHand(f.manager, f.env, f.clock, f.room, s)
 }
 
-// changeCansByHand is changeByHand for any lux room. A report that arrives during a fade is not
-// fresh, so the check waits for one from after the fade. A bridge that reports a light group late
-// reports its members again after the fade, and that report shows the person's level: the helper
-// delivers the same state once more after the fade ends.
+// changeCansByHand is changeByHand for any lux room. A change within the range of a fade whose
+// late reports may still arrive is not held at once: the check waits out the late-report window
+// and then re-sends the command (luxFadeExplains). The person's level stays: the helper sets it
+// again after a re-send, as a person who turns the dial back does, and the room then holds.
 func changeCansByHand(m *Manager, env *testutil.Env, clk *clock.MockClock, room *RoomConfig, s *ha.State) {
 	env.MockHA.SetState(room.LuxControl.Cans, s.State, s.Attributes)
 	m.handleCansChange(room, s)
-	reported := false
-	// Up to about 5 min: the longest fade, the wait for a fresh report and the re-reads.
-	for i := 0; i < 60; i++ {
+	// Up to about 10 min: the longest fade and late-report window, twice.
+	for i := 0; i < 120; i++ {
 		clk.Advance(luxHoldConfirmDelay)
 		m.luxMu.Lock()
 		st := m.luxRoom(room.HueGroup)
 		pending := st.checking != nil
-		stale := st.cmd != nil && !luxReportFresh(st.cmd, st.lastReportAt)
-		fresh := st.cmd != nil && luxReportFresh(st.cmd, clk.Now())
+		resent := !st.held && st.cmd != nil && st.cmd.resent
 		m.luxMu.Unlock()
+		if resent && !pending {
+			env.MockHA.SetState(room.LuxControl.Cans, s.State, s.Attributes)
+			m.handleCansChange(room, s)
+			continue
+		}
 		if !pending {
 			return
 		}
-		if !reported && stale && fresh {
-			reported = true
-			m.handleCansChange(room, s)
-		}
 	}
+}
+
+// waitOutLateReports advances the clock one read at a time while a hold check runs, with a lux
+// tick at each read, as the plugin waits out the late-report window of a fade (luxFadeExplains).
+// It fails the test if the plugin sends a command before the check is decided, other than the
+// one re-send that may decide it.
+func (f *luxFixture) waitOutLateReports(t *testing.T) {
+	t.Helper()
+	for i := 0; f.checking(); i++ {
+		require.Less(t, i, 100, "the check is decided within the late-report window")
+		require.Empty(t, f.lightCalls(), "no command while the check waits")
+		f.manager.luxTick()
+		f.clock.Advance(luxHoldConfirmDelay)
+	}
+}
+
+// expectResendThenHold plays the rest of a person's change within a fade's range, after its report
+// has started a hold check: the check waits out the late-report window, and the plugin sends its
+// command once more instead of holding. The person sets the same state s again, and the room holds.
+func (f *luxFixture) expectResendThenHold(t *testing.T, s *ha.State) {
+	t.Helper()
+	f.waitOutLateReports(t)
+	assert.False(t, f.manager.luxHeld(f.room), "a change the fade could explain is not held at once")
+	require.Len(t, f.lightCalls(), 1, "the plugin sends its command once more at the end of the window")
+	f.env.MockHA.ClearServiceCalls()
+	f.changeByHand(s)
 }
 
 func TestStartLux_ConfiguresOutdoorSmoothingWindow(t *testing.T) {
