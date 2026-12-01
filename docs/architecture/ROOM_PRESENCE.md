@@ -201,6 +201,8 @@ Other evidence also moves tokens:
   door went out. See below.
 - **An arrival**: an approach sensor, then an exit sensor, then an entry sensor. Someone walked up to the
   door and came in, so the area gets a token. See "Coming in".
+- **An outside door** listed in the area's `outside_doors` moves while the area holds no token: someone came
+  in, so the area gets a token. See "Outside doors".
 
 #### Nobody home
 
@@ -220,6 +222,8 @@ limit for ever. So, while `isAnyoneHome` stays false:
   goes at the next tick.
 - Bed, presence and door sensors can still make a token in an empty house. It goes the same way.
 - When `isAnyoneHome` turns true before a token is `nobody_home_delay` old, the token stays, as before.
+- A token that an outside door made while nobody was home is a visitor who came in. Neither sweep removes it.
+  With `outside_doors_complete`, a camera cannot make a token in an empty house at all. See "Outside doors".
 
 #### Secondary signals
 
@@ -289,6 +293,50 @@ exit is missed until the idle limit. `approach_sensors` and `entry_sensors` go t
 
 The number of people home never removes a token. Guests are not counted, and when the count is wrong the
 token removed can be the wrong person's. A token left by a missed exit expires under its area's idle limit.
+
+#### Outside doors
+
+A contact sensor on a door to the outside shows that someone went through it, but not which way. The tokens
+in the door's area tell. List the sensors (`on` = open) in the area's `outside_doors`. The area must have
+`leads_outside`. Only a change between `on` and `off` is the door moving. A sensor that comes back from
+`unavailable`, and the door's state at startup, do not count.
+
+- **Someone comes in.** The door moves and the area holds no token: someone came in from outside, so the
+  area gets a token, and the area counts as entered. The camera inside then moves that token in under rule 1
+  or rule 3. One exception: the door closes within `exit_window` after a token left the area. That is the
+  person who left, closing the door behind them. A door that opens just after someone left is someone coming
+  back.
+- **Someone at the door from inside.** The door moves and the area holds a token: that is the person at the
+  door. Nothing changes until an exit sensor turns on.
+- **The leaver's token arrives late.** Frigate ends a track a few seconds after the person leaves view, so a
+  person on the way out often opens the door before their token reaches the area. The door then makes a
+  token, as for someone coming in. When another token arrives in the area within `exit_window`, and the
+  door's token has not moved and no track holds it, the door was the arriving person's: the door's token goes.
+- **Going out.** In an area with `outside_doors`, an exit sensor removes a token only if one of the doors is
+  open, or moved at most `exit_window` before or `handoff_window` after the exit sensor turned on. An outdoor
+  camera that sees someone while the door stays shut is a passer-by or a false detection. The token may have
+  arrived long before, if the person waited and then opened the door: the time they reached the door is the
+  last door move after the token arrived and before the exit sensor turned on. A door that moves only after
+  the exit sensor turned on does not count, so a person who opens the door to a courier already outside
+  keeps their token. While a door sensor is `unavailable`, or has not reported, the exit sensor counts alone.
+- **An approach, then an exit sensor, then the door** is one person. The door's token finishes that arrival,
+  and a later entry sensor does not add a second token.
+
+`outside_doors_complete: true` says that every door to the outside is listed under some area's
+`outside_doors`. Then nobody can come in without a door moving, so an empty house stays empty. While
+`isAnyoneHome` is false, `isHaveGuests` is off, the house holds no token, every outside door reports `off`,
+and none moved within `arrival_window`, a camera track cannot make a token. The track runs on, with outcome
+"dropped: nobody home and no outside door moved". If a door moves while it runs, the usual rules can confirm
+it. Bed, presence and door sensors still make tokens. A visitor who came in keeps the house open: their token
+is spared by the nobody-home sweeps, and the cameras follow them as usual.
+
+Limits:
+
+- A person who reaches the door's area unseen and opens the door looks like someone coming in.
+- A door that stays open while people pass moves once. Later people are counted by the cameras only.
+- While nobody is home, a visitor whose token is lost (for example by an idle limit) gets one again only
+  after a door moves. A visitor's token in an area with no idle limit stays until someone comes home and
+  leaves again, as any token there does while someone is home.
 
 ### False people
 
@@ -493,6 +541,8 @@ room_presence:
   and the seen area outside an unseen area's doorway. Hand-offs and rule 4 use it.
 - `presence_sensors` and `door_sensors` are other signals that someone is in an area. See "Secondary signals".
 - `exit_sensors` are binary sensors outside an unseen area's outside door. See "Leaving the house".
+- `outside_doors` are contact sensors on an area's doors to the outside, and `outside_doors_complete` says
+  every such door is listed. See "Outside doors".
 - `approach_sensors` see the way up to that door, farther out, and `entry_sensors` are on the door. See
   "Coming in".
 - `track_silence_timeout` (default 60s) is how long a track may send nothing before the plugin ends it. It
@@ -546,7 +596,7 @@ One line per change. A token whose `lastSeen` only moves logs nothing.
   workspace-root `configs/` directory, and `TestDeploymentConfig` and `TestDeploymentReplays` check them. A log
   has one `{"t": <unix seconds>, "topic": ..., "payload": ...}` object per line. Expectations list
   checkpoints (`after` seconds, `occupied`, `empty`) and optionally `unknown_zones`. A log can also hold
-  Home Assistant state changes of bed, presence, door, exit, approach and entry sensors, with topic `ha/state` and payload
+  Home Assistant state changes of bed, presence, door, exit, approach, entry and outside door sensors, with topic `ha/state` and payload
   `{"entity_id": ..., "from": ..., "to": ...}`.
 - **Rule tests.** Table-driven tests for each start, end and expiry rule.
 - **User stories**, in `test/integration/scenario_roompresence_test.go`, in the GIVEN/WHEN/THEN form. For

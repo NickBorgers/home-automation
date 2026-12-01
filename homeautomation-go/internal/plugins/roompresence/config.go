@@ -111,6 +111,12 @@ type Config struct {
 	// restart, even a killed process, leaves a fresh copy. A long outage leaves an old one, and the plugin
 	// then starts with no tokens, as it would without a store.
 	TokenStoreMaxAge time.Duration `yaml:"token_store_max_age"`
+
+	// OutsideDoorsComplete says that every door to the outside is listed under some area's outside_doors, so
+	// nobody can come in without one of them moving. Then, while nobody is home and no guests are flagged, a
+	// camera cannot make a token in an empty house unless an outside door is open or moved within
+	// arrival_window.
+	OutsideDoorsComplete bool `yaml:"outside_doors_complete"`
 }
 
 // AreaConfig is one area.
@@ -158,6 +164,12 @@ type AreaConfig struct {
 	// contact sensor. One must turn on to finish an arrival, so a visitor who walks to the door and stays
 	// outside does not get a token. Needed with approach_sensors.
 	EntrySensors []string `yaml:"entry_sensors"`
+
+	// OutsideDoors are contact sensors (on = open) on the area's doors to the outside. A door that moves
+	// while the area holds no token lets a person in: the area gets a token. A door that moves while the area
+	// holds a token is that person at the door. Exit sensors then match only when one of these doors moved
+	// around the same time. Needs leads_outside.
+	OutsideDoors []string `yaml:"outside_doors"`
 }
 
 // LoadConfig reads the config file. A missing file returns (nil, nil): the plugin is unconfigured.
@@ -260,6 +272,10 @@ func (c *Config) validate() error {
 				}
 			}
 		}
+		errs = append(errs, c.validateOutsideDoors(name, a)...)
+	}
+	if c.OutsideDoorsComplete && len(c.outsideDoorEntities()) == 0 {
+		errs = append(errs, "outside_doors_complete needs at least one area with outside_doors")
 	}
 	if c.TrackSilenceTimeout <= c.HandoffWindow {
 		// A track that went quiet within the hand-off window may still be followed by the doorway twin
@@ -426,21 +442,25 @@ func (c *Config) sensorAreas(entity string) sensorRoles {
 		if has(a.EntrySensors) {
 			r.entries = append(r.entries, name)
 		}
+		if has(a.OutsideDoors) {
+			r.outsideDoors = append(r.outsideDoors, name)
+		}
 	}
 	return r
 }
 
 // sensorRoles lists, for one entity, the areas where it is each kind of sensor.
 type sensorRoles struct {
-	beds, presence, doors, exits, approaches, entries []string
+	beds, presence, doors, exits, approaches, entries, outsideDoors []string
 }
 
-// sensorEntities lists every bed, presence, door, exit, approach and entry sensor, once each.
+// sensorEntities lists every bed, presence, door, exit, approach, entry and outside door sensor, once each.
 func (c *Config) sensorEntities() []string {
 	set := map[string]bool{}
 	for _, a := range c.Areas {
 		for _, list := range [][]string{
 			a.BedSensors, a.PresenceSensors, a.DoorSensors, a.ExitSensors, a.ApproachSensors, a.EntrySensors,
+			a.OutsideDoors,
 		} {
 			for _, e := range list {
 				set[e] = true

@@ -178,6 +178,15 @@ func (m *Manager) Start() error {
 			}
 		}
 	}
+	// An outside door's state at startup is not the door moving, but whether it is shut matters to the
+	// outside door rules. One that cannot be read counts as not reported.
+	for _, entity := range m.cfg.outsideDoorEntities() {
+		entity := entity
+		if s, err := m.haClient.GetState(entity); err == nil && s != nil {
+			state := s.State
+			m.apply(func(t *Tracker, _ time.Time) { t.OutsideDoorState(entity, state) })
+		}
+	}
 	m.updatePeople()
 
 	ctx, cancel := context.WithCancel(m.ctx)
