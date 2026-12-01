@@ -82,9 +82,24 @@ func (m *Manager) applyCachedColor(reason string) {
 	}
 
 	data := map[string]interface{}{"entity_id": m.config.ColorTracking.TargetEntity}
+	appliedColor := copyLightColor(color)
 	switch color.Mode {
 	case "color_temp":
-		data["color_temp_kelvin"] = color.ColorTempKelvin
+		kelvin := color.ColorTempKelvin + m.config.ColorTracking.KelvinAdjustment
+		if kelvin <= 0 {
+			m.logger.Warn("Adjusted tracked color temperature is invalid", zap.Int("kelvin", kelvin))
+			return
+		}
+		if target, err := m.haClient.GetState(m.config.ColorTracking.TargetEntity); err == nil {
+			if minimum, ok := positiveInt(target.Attributes["min_color_temp_kelvin"]); ok && kelvin < minimum {
+				kelvin = minimum
+			}
+			if maximum, ok := positiveInt(target.Attributes["max_color_temp_kelvin"]); ok && kelvin > maximum {
+				kelvin = maximum
+			}
+		}
+		data["color_temp_kelvin"] = kelvin
+		appliedColor.ColorTempKelvin = kelvin
 	case "xy":
 		data["xy_color"] = color.XYColor
 	case "hs":
@@ -101,7 +116,7 @@ func (m *Manager) applyCachedColor(reason string) {
 		m.logger.Error("Failed to apply tracked light color", zap.String("reason", reason), zap.Error(err))
 		return
 	}
-	m.updateColorTrackingShadow(color)
+	m.updateColorTrackingShadow(appliedColor)
 	m.shadowTracker.SnapshotInputsForAction()
 	m.logger.Info("Applied tracked light color",
 		zap.String("target", m.config.ColorTracking.TargetEntity),

@@ -350,22 +350,24 @@ No room in `hue_config.yaml` lists a companion now. The Kitchen did, but its und
 
 ## Living-to-Back-Hall Color Tracking
 
-The optional top-level `color_tracking` block in `hue_config.yaml` names one source light group and
-one target light group. Production uses `light.living_cans` (the lux-controlled Living Room cans) as
-the source and `light.back_hall` (the aggregate containing `light.back_hall_top` and
-`light.back_hall_bottom`) as the target.
+The optional top-level `color_tracking` block in `hue_config.yaml` names one source light, one target
+light, and an optional `kelvin_adjustment`. The checked-in configuration tracks the Living cans to
+only the Back Hall bottom with a -1000 K adjustment. The Back Hall top is never targeted, so accent
+scenes remain independently controlled.
 
 While the source is on, the lighting plugin caches its active color. Home Assistant's `color_mode`
 selects `color_temp_kelvin`, `xy_color`, or `hs_color`; when `color_mode` is absent, the precedence is
 color temperature, then XY, then HS. Only that one color field is sent in a `light.turn_on` call, so
 brightness is preserved. Null color attributes reported after the source turns off do not replace the
-cache.
+cache. For color-temperature updates, the adjustment is clamped to the target light's reported
+`min_color_temp_kelvin` and `max_color_temp_kelvin` attributes. If either capability attribute is
+unavailable, no assumed device limit is substituted; the positive adjusted value is sent and Home
+Assistant remains the capability authority. XY and HS colors are copied without a Kelvin adjustment.
 
-The cached color is applied when Back Hall changes from off to on and whenever the Living cans' color
-changes while Back Hall is already on. Living cans power changes never control Back Hall power. A
-manual Back Hall color adjustment is therefore left alone until the next Living cans color change or
-the next Back Hall off-to-on transition. If no valid source color has been observed, activation is a
-no-op.
+The cached color is applied when the target changes from off to on and whenever the source color
+changes while the target is already on. Source power changes never control target power. A manual
+target color adjustment is therefore left alone until the next source color change or target
+off-to-on transition. If no valid source color has been observed, activation is a no-op.
 
 The lighting shadow output `colorTracking` reports the configured entities, `cachedColor`, and
 `lastApplied` color for diagnosis.

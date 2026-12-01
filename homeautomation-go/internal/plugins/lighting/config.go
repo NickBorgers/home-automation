@@ -375,8 +375,9 @@ type HueConfig struct {
 
 // ColorTrackingConfig copies color, but not brightness or power state, between light groups.
 type ColorTrackingConfig struct {
-	SourceEntity string `yaml:"source_entity"`
-	TargetEntity string `yaml:"target_entity"`
+	SourceEntity     string `yaml:"source_entity"`
+	TargetEntity     string `yaml:"target_entity"`
+	KelvinAdjustment int    `yaml:"kelvin_adjustment"`
 }
 
 // LoadConfig loads the Hue configuration from a YAML file
