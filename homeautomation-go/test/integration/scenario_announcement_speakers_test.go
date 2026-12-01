@@ -104,6 +104,7 @@ func TestScenario_AnnouncementSpeakers_VacuumErrorUsesSharedList(t *testing.T) {
 	require.NoError(t, err)
 	cfg.Vacuum.ErrorSensorID = vacuumErrorEntity
 	server.SetState(vacuumErrorEntity, "No error", nil)
+	server.SetState("input_boolean.vacuum_water_empty", "off", nil)
 	require.NoError(t, manager.SetBool("isMasterAsleep", false))
 	require.NoError(t, manager.SetBool("isAnyoneHome", true))
 
@@ -116,6 +117,7 @@ func TestScenario_AnnouncementSpeakers_VacuumErrorUsesSharedList(t *testing.T) {
 	tp := plugin.FixedTimeProvider{FixedTime: time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)}
 	mgr := vacuum.NewManager(context.Background(), client, manager, alerter, notifier, cfg, logger, false, tp, nil)
 	mgr.SetRepeatCheckIntervalForTest(time.Hour)
+	mgr.SetClearConfirmationForTest(0, nil)
 	require.NoError(t, mgr.Start())
 	defer mgr.Stop()
 	snapshot := server.ServiceCallCount()

@@ -1240,6 +1240,10 @@ type VacuumOutputs struct {
 	// sensor, or "" when the sensor is in its no-error state.
 	CurrentError string `json:"currentError"`
 
+	// RecoveryPending means the error sensor is nominal, but stable recovery
+	// and all configured resolution conditions have not yet been verified.
+	RecoveryPending bool `json:"recoveryPending"`
+
 	// LastAnnouncementMessage is the most recent TTS message that was sent
 	// (or would have been sent in read-only mode).
 	LastAnnouncementMessage string `json:"lastAnnouncementMessage,omitempty"`

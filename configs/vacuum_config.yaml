@@ -24,7 +24,14 @@ vacuum:
     # notification_config.yaml, the one speaker list for all announcements.
 
   clear_announcement:
-    # Feel-good recovery confirmation after a real error returns to no_error_value.
+    # A nominal sensor value must remain stable for this long, and every
+    # resolution condition must match, before the recovery is confirmed.
+    confirmation_delay: "30s"
+    resolution_conditions:
+      - entity_id: "input_boolean.vacuum_water_empty"
+        resolved_value: "off"
+
+    # Feel-good recovery confirmation after verified recovery.
     # Uses UrgencyDeferable, so it is skipped while master is asleep.
     # Plays on notification.default_speakers, like every other announcement.
     message: "You have satisfied Casper"

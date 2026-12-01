@@ -11,6 +11,24 @@ The vacuum plugin (`homeautomation-go/internal/plugins/vacuum/`) does two things
 
 This page covers the scheduler. It is off unless `vacuum_config.yaml` sets `scheduler.mode`.
 
+## Verified error recovery
+
+The error sensor's no-error value is a recovery candidate, not proof that the actionable condition is gone.
+After an error, the announcer keeps that error in shadow state and sets `recoveryPending` while it verifies
+the candidate. It sends a recovery announcement only when the sensor remains nominal for
+`clear_announcement.confirmation_delay` and every configured `resolution_conditions` entity has its resolved
+value.
+
+A renewed or different error cancels the candidate. Unknown, unavailable, missing, or mismatched condition
+states never count as recovery. When a condition later resolves while the sensor is nominal, the stability
+window starts again. Repeated nominal updates produce at most one recovery announcement. On restart, an
+active error is announced as active; a nominal initial state does not invent a recovery for an error the
+process did not observe.
+
+Resolution conditions express durable scheduler or integration state without claiming that an override
+caused the sensor transition. A deployment can, for example, require its vacuum-only safeguard to be off
+before an empty-water alert is considered resolved. Future conditions use the same entity/value contract.
+
 ## Rules
 
 Every rule must hold.
