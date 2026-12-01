@@ -211,3 +211,46 @@ func TestLux_StepConstantsStayAboveTheMinimumStep(t *testing.T) {
 	assert.GreaterOrEqual(t, maxBrightnessStep, minBrightnessDelta)
 	assert.GreaterOrEqual(t, maxKelvinStep, minKelvinDelta)
 }
+
+// Story: "When I walk into a dim room that brightens for presence, it reaches the brighter level in one
+// fade, not over several minutes." The slew limit keeps curve changes invisible. A person walking in
+// expects the room to respond, so a presence boost going up is not limited. Going down still is.
+func TestScenario_UserStory_PresenceBoostRisesInOneFade(t *testing.T) {
+	t.Parallel()
+	t.Log("GIVEN: a dim, lit room that boosts 4x while occupied, and nobody in it")
+	f := darkOutsideFixture(t)
+	f.room.LuxControl.LuxScale = 0.1
+	f.room.LuxControl.PresenceOverride = &LuxPresenceOverride{
+		Variable: "isKitchenOccupied", Phases: []string{"day"}, BrightnessMultiplierPct: 400,
+	}
+	require.NoError(t, f.env.StateMgr.SetString("dayPhase", "day"))
+	require.NoError(t, f.env.StateMgr.SetBool("isKitchenOccupied", false))
+	f.manager.luxTick()
+	emptyPct := f.manager.GetShadowState().Outputs.LuxControl["Living Room"].BrightnessPct
+	f.clock.Advance(2 * time.Minute)
+	f.env.MockHA.ClearServiceCalls()
+
+	t.Log("WHEN: someone walks in")
+	require.NoError(t, f.env.StateMgr.SetBool("isKitchenOccupied", true))
+	f.manager.handleLuxPresenceChange(f.room, "isKitchenOccupied", false, true)
+
+	t.Log("THEN: one command goes straight to the boosted goal with the quick fade up")
+	st := f.manager.GetShadowState().Outputs.LuxControl["Living Room"]
+	require.Equal(t, "presence_override", st.TargetSource)
+	require.Greater(t, st.GoalBrightnessPct-emptyPct, maxBrightnessStep, "the boost is bigger than one slew step")
+	calls := f.lightCalls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, int(st.GoalBrightnessPct), calls[0].Data["brightness_pct"])
+	assert.Equal(t, float64(luxTransitionUp/time.Second), calls[0].Data["transition"])
+	boostedPct := st.GoalBrightnessPct
+
+	t.Log("AND: when the room empties, the cans still dim by at most one slew step per command")
+	f.clock.Advance(2 * time.Minute)
+	f.env.MockHA.ClearServiceCalls()
+	require.NoError(t, f.env.StateMgr.SetBool("isKitchenOccupied", false))
+	f.manager.handleLuxPresenceChange(f.room, "isKitchenOccupied", true, false)
+	calls = f.lightCalls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, int(boostedPct-maxBrightnessStep), calls[0].Data["brightness_pct"])
+	t.Logf("empty %.0f%%, boosted %.0f%%", emptyPct, boostedPct)
+}
