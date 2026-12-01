@@ -122,7 +122,7 @@ func TestSchedulerLiveCheckAbortsWhenNextRoomIsOpenToAPerson(t *testing.T) {
 }
 
 // While the robot cleans normally and nothing changes, the scheduler sends nothing.
-func TestSchedulerQuietWhileSafe(t *testing.T) {
+func TestSchedulerQuietWhileRouteRemainsAvailable(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.start()
 	e.startRun("kitchen", "lounge")

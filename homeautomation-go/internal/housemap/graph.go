@@ -11,7 +11,8 @@ import (
 // rooms are left out.
 //
 // Path lengths run from door midpoint to door midpoint, so only placed doors carry a path. Neighbors also
-// counts doors that are not placed yet, so a check that keeps a robot away from a room errs on the safe side.
+// counts doors that are not placed yet, so a check that keeps a robot away from a room treats its access as
+// unavailable.
 type Graph struct {
 	m         *Map
 	rooms     map[string]bool

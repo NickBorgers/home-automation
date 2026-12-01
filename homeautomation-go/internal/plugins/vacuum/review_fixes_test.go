@@ -164,7 +164,7 @@ func TestSchedulerMidJobRechargeWithoutPositionMarksNothing(t *testing.T) {
 
 // When the robot's state cannot be read during our run, the occupancy-routing rules still work from the last state and
 // the last room seen.
-func TestSchedulerSafetyKeepsWorkingWhenRobotStateFails(t *testing.T) {
+func TestSchedulerOccupancyRoutingKeepsWorkingWhenRobotStateFails(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.start()
 	e.startRun("kitchen", "lounge")
