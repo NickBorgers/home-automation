@@ -1035,6 +1035,7 @@ graph LR
         WaterFlowSensor[sensor.droplet_flow_rate]
         EVChargerSensors[binary_sensor.leaf_charger_*<br/>sensor.leaf_charger_*<br/>switch.leaf_charger]
         VacuumErrorSensor[sensor.valetudo_*_error]
+        VacuumResolutionConditions["input_boolean.* (resolution_conditions in vacuum_config.yaml)"]
         SepticAlarmSensor[event.septic_alarm_going_off]
         EightSleepAlarm[sensor.*_eight_sleep_side_bed_state_type]
         EightSleepStage[sensor.*_eight_sleep_side_sleep_stage]
@@ -1183,6 +1184,7 @@ graph LR
     EVChargerPlugin -.->|Notifications| Ntfy
 
     VacuumErrorSensor --> VacuumPlugin
+    VacuumResolutionConditions --> VacuumPlugin
     MasterAsleep --> VacuumPlugin
     GuestAsleep --> VacuumPlugin
     HaveGuests --> VacuumPlugin

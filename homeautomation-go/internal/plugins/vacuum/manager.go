@@ -63,6 +63,10 @@ type Manager struct {
 	mu              sync.Mutex
 	currentError    string
 	lastAnnouncedAt time.Time
+	clearClock      clock.Clock
+	clearTimer      clock.Timer
+	clearGen        uint64
+	recoveryPending bool
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -111,6 +115,7 @@ func NewManager(
 		repeatCheckInterval:      defaultRepeatCheckInterval,
 		unavailableDebounceDelay: defaultUnavailableDebounceDelay,
 		unavailableDebounceClock: clock.NewRealClock(),
+		clearClock:               clock.NewRealClock(),
 		stopCh:                   make(chan struct{}),
 	}
 }
@@ -142,6 +147,19 @@ func (m *Manager) Start() error {
 	if err := m.subHelper.SubscribeToState("isAnyoneHome", func(_ string, _, _ interface{}) {}); err != nil {
 		return fmt.Errorf("subscribe to isAnyoneHome: %w", err)
 	}
+	for _, condition := range m.cfg.Vacuum.ClearAnnouncement.ResolutionConditions {
+		condition := condition
+		if err := m.subHelper.SubscribeToEntity(condition.EntityID, func(_ string, _, newState *ha.State) {
+			if newState != nil && strings.TrimSpace(newState.State) == condition.ResolvedValue {
+				sensor, getErr := m.haClient.GetState(m.cfg.Vacuum.ErrorSensorID)
+				if getErr == nil && sensor != nil && strings.TrimSpace(sensor.State) == m.cfg.Vacuum.NoErrorValue {
+					m.scheduleClearVerification()
+				}
+			}
+		}); err != nil {
+			return fmt.Errorf("subscribe to vacuum recovery condition %s: %w", condition.EntityID, err)
+		}
+	}
 	m.subHelper.CaptureInitialInputs()
 
 	// Treat the sensor's current state as if we just received it. If the vacuum
@@ -170,6 +188,9 @@ func (m *Manager) Stop() {
 	if m.errDebouncer != nil {
 		m.errDebouncer.Stop()
 	}
+	m.mu.Lock()
+	m.cancelRecoveryLocked()
+	m.mu.Unlock()
 	m.subHelper.UnsubscribeAll()
 	m.wg.Wait()
 	m.logger.Info("Vacuum Manager stopped")
@@ -180,6 +201,7 @@ func (m *Manager) Reset() error {
 	m.mu.Lock()
 	m.currentError = ""
 	m.lastAnnouncedAt = time.Time{}
+	m.cancelRecoveryLocked()
 	m.mu.Unlock()
 	m.shadowTracker.SetCurrentError("")
 	return nil
@@ -207,22 +229,17 @@ func (m *Manager) handleErrorChange(entityID string, oldState, newState *ha.Stat
 	if value == m.cfg.Vacuum.NoErrorValue {
 		m.mu.Lock()
 		hadError := m.currentError != ""
-		m.currentError = ""
-		m.lastAnnouncedAt = time.Time{}
 		m.mu.Unlock()
 
 		if hadError {
-			m.logger.Info("Vacuum error cleared", zap.String("entity", entityID))
-			// Clear confirmation gates on isAnyoneHome (feel-good, skippable).
-			// Error announcements do not gate on presence — they use the alerter's
-			// repeat cadence and suppress via UrgencyDeferable when asleep.
-			m.maybeAnnounceClear()
+			m.logger.Info("Vacuum error nominal; verifying recovery", zap.String("entity", entityID))
+			m.scheduleClearVerification()
 		}
-		m.shadowTracker.SetCurrentError("")
 		return
 	}
 
 	m.mu.Lock()
+	m.cancelRecoveryLocked()
 	if value == m.currentError {
 		m.mu.Unlock()
 		return
@@ -236,6 +253,81 @@ func (m *Manager) handleErrorChange(entityID string, oldState, newState *ha.Stat
 		zap.String("error", value))
 
 	m.maybeAnnounce(value)
+}
+
+func (m *Manager) cancelRecoveryLocked() {
+	if m.clearTimer != nil {
+		m.clearTimer.Stop()
+		m.clearTimer = nil
+	}
+	m.recoveryPending = false
+	m.shadowTracker.SetRecoveryPending(false)
+}
+
+func (m *Manager) scheduleClearVerification() {
+	m.mu.Lock()
+	if m.currentError == "" {
+		m.mu.Unlock()
+		return
+	}
+	if m.clearTimer != nil {
+		m.clearTimer.Stop()
+	}
+	m.recoveryPending = true
+	m.shadowTracker.SetRecoveryPending(true)
+	m.clearGen++
+	gen := m.clearGen
+	delay := m.cfg.Vacuum.ClearAnnouncement.ConfirmationDelay
+	if delay > 0 {
+		m.clearTimer = m.clearClock.AfterFunc(delay, func() { m.verifyClear(gen) })
+	}
+	m.mu.Unlock()
+	if delay <= 0 {
+		m.verifyClear(gen)
+	}
+}
+
+func (m *Manager) verifyClear(gen uint64) {
+	sensor, err := m.haClient.GetState(m.cfg.Vacuum.ErrorSensorID)
+	if err != nil || sensor == nil || strings.TrimSpace(sensor.State) != m.cfg.Vacuum.NoErrorValue {
+		return
+	}
+	for _, condition := range m.cfg.Vacuum.ClearAnnouncement.ResolutionConditions {
+		state, err := m.haClient.GetState(condition.EntityID)
+		if err != nil || state == nil || strings.TrimSpace(state.State) != condition.ResolvedValue {
+			m.logger.Info("Vacuum recovery remains unresolved", zap.String("condition", condition.EntityID))
+			// Clear recoveryPending so that when the condition later resolves, the
+			// subscription callback can re-arm the timer and the test/production code
+			// can synchronize on the transition false→true.
+			m.mu.Lock()
+			cleared := m.clearGen == gen
+			if cleared {
+				m.recoveryPending = false
+				m.clearTimer = nil
+			}
+			m.mu.Unlock()
+			if cleared {
+				m.shadowTracker.SetRecoveryPending(false)
+			}
+			return
+		}
+	}
+	m.mu.Lock()
+	// Guard against a stale timer: if the generation counter advanced (a new error
+	// arrived and rescheduled verification) or recovery was already cancelled, bail out.
+	if !m.recoveryPending || m.currentError == "" || m.clearGen != gen {
+		m.mu.Unlock()
+		return
+	}
+	m.currentError = ""
+	m.lastAnnouncedAt = time.Time{}
+	m.clearTimer = nil
+	m.recoveryPending = false
+	m.mu.Unlock()
+	m.shadowTracker.SetCurrentError("")
+	m.shadowTracker.SetRecoveryPending(false)
+	m.logger.Info("Vacuum recovery verified")
+	m.maybeAnnounceClear()
 }
 
 func (m *Manager) maybeAnnounceClear() {
@@ -384,6 +476,14 @@ func (m *Manager) SetUnavailableDebounceForTest(d time.Duration, clk clock.Clock
 	m.unavailableDebounceDelay = d
 	m.unavailableDebounceClock = clk
 	m.errDebouncer = debounce.NewUnavailableDebouncer(d, clk, m.handleErrorChange)
+}
+
+// SetClearConfirmationForTest supplies the delay and clock used to verify recovery.
+func (m *Manager) SetClearConfirmationForTest(delay time.Duration, clk clock.Clock) {
+	m.cfg.Vacuum.ClearAnnouncement.ConfirmationDelay = delay
+	if clk != nil {
+		m.clearClock = clk
+	}
 }
 
 // TickRepeatForTest invokes the periodic check synchronously. Tests only.

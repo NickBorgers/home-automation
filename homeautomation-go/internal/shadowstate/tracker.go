@@ -2383,6 +2383,15 @@ func (vt *VacuumTracker) SetCurrentError(errorDesc string) {
 	vt.State().Metadata.LastUpdated = time.Now()
 }
 
+// SetRecoveryPending records whether a nominal sensor state is awaiting
+// verification before it can clear CurrentError.
+func (vt *VacuumTracker) SetRecoveryPending(pending bool) {
+	vt.Lock()
+	defer vt.Unlock()
+	vt.State().Outputs.RecoveryPending = pending
+	vt.State().Metadata.LastUpdated = time.Now()
+}
+
 // RecordAnnouncement records that a TTS announcement was emitted (or would
 // have been, in read-only mode). The timestamp is captured by the tracker.
 func (vt *VacuumTracker) RecordAnnouncement(message string, at time.Time) {
@@ -2433,6 +2442,7 @@ func (vt *VacuumTracker) GetState() *VacuumShadowState {
 		},
 		Outputs: VacuumOutputs{
 			CurrentError:                 s.Outputs.CurrentError,
+			RecoveryPending:              s.Outputs.RecoveryPending,
 			LastAnnouncementMessage:      s.Outputs.LastAnnouncementMessage,
 			AnnouncementsSinceErrorBegan: s.Outputs.AnnouncementsSinceErrorBegan,
 			SuppressedForSleepCount:      s.Outputs.SuppressedForSleepCount,

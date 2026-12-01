@@ -47,7 +47,17 @@ type AnnouncementConfig struct {
 // ClearAnnouncementConfig governs the TTS confirmation sent when an error clears.
 // It plays on the notifier's default_speakers, like every other announcement.
 type ClearAnnouncementConfig struct {
-	Message string `yaml:"message"`
+	Message              string                `yaml:"message"`
+	ConfirmationDelayRaw string                `yaml:"confirmation_delay"`
+	ResolutionConditions []ResolutionCondition `yaml:"resolution_conditions"`
+	ConfirmationDelay    time.Duration         `yaml:"-"`
+}
+
+// ResolutionCondition is an HA entity whose state must match ResolvedValue
+// before an error-sensor clear can be announced as a recovery.
+type ResolutionCondition struct {
+	EntityID      string `yaml:"entity_id"`
+	ResolvedValue string `yaml:"resolved_value"`
 }
 
 // Default values applied when fields are missing from the YAML file.
@@ -57,6 +67,7 @@ const (
 	defaultRepeatInterval = 2 * time.Hour
 	defaultMessagePrefix  = "Casper needs attention"
 	defaultClearMessage   = "You have satisfied Casper"
+	defaultClearDelay     = 30 * time.Second
 )
 
 // LoadConfig reads the vacuum plugin config from a YAML file. Missing fields
@@ -90,6 +101,21 @@ func (c *Config) applyDefaultsAndValidate() error {
 	}
 	if c.Vacuum.ClearAnnouncement.Message == "" {
 		c.Vacuum.ClearAnnouncement.Message = defaultClearMessage
+	}
+	if c.Vacuum.ClearAnnouncement.ConfirmationDelayRaw == "" {
+		c.Vacuum.ClearAnnouncement.ConfirmationDelay = defaultClearDelay
+	} else {
+		d, err := time.ParseDuration(c.Vacuum.ClearAnnouncement.ConfirmationDelayRaw)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("vacuum.clear_announcement.confirmation_delay must be a positive duration: %q",
+				c.Vacuum.ClearAnnouncement.ConfirmationDelayRaw)
+		}
+		c.Vacuum.ClearAnnouncement.ConfirmationDelay = d
+	}
+	for _, condition := range c.Vacuum.ClearAnnouncement.ResolutionConditions {
+		if condition.EntityID == "" || condition.ResolvedValue == "" {
+			return fmt.Errorf("vacuum.clear_announcement resolution conditions require entity_id and resolved_value")
+		}
 	}
 
 	if c.Vacuum.Announcement.RepeatIntervalRaw == "" {

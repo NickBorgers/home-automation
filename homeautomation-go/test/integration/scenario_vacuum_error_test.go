@@ -71,6 +71,7 @@ func setupVacuumTestWithDebounce(t *testing.T, fixedTime time.Time, unavailableD
 	// Pre-seed the sensor with the healthy "No error" state so the plugin's
 	// initial GetState call sees it.
 	server.SetState(vacuumErrorEntity, "No error", nil)
+	server.SetState("input_boolean.vacuum_water_empty", "off", nil)
 
 	cfg := &vacuum.Config{}
 	cfg.Vacuum.ErrorSensorID = vacuumErrorEntity
@@ -84,6 +85,9 @@ func setupVacuumTestWithDebounce(t *testing.T, fixedTime time.Time, unavailableD
 		"media_player.kids_bathroom",
 	}
 	cfg.Vacuum.ClearAnnouncement.Message = "You have satisfied Casper"
+	cfg.Vacuum.ClearAnnouncement.ResolutionConditions = []vacuum.ResolutionCondition{
+		{EntityID: "input_boolean.vacuum_water_empty", ResolvedValue: "off"},
+	}
 
 	tp := plugin.FixedTimeProvider{FixedTime: fixedTime}
 	// Use a real notifier with a fake TTS synthesizer so the resulting
@@ -113,6 +117,77 @@ func setupVacuumTestWithDebounce(t *testing.T, fixedTime time.Time, unavailableD
 		baseCleanup()
 	}
 	return env, clk, cleanup
+}
+
+// TestScenario_VacuumError_TransientClearWhileConditionUnresolved replays the
+// production ordering where a run reports no water, the error sensor briefly
+// clears as the robot starts again, and the scheduler's durable condition is
+// still active.
+func TestScenario_VacuumError_TransientClearWhileConditionUnresolved(t *testing.T) {
+	t.Parallel()
+	fixedTime := time.Date(2026, 12, 1, 2, 42, 0, 0, time.UTC)
+	env, clk, cleanup := setupVacuumTestWithDebounce(t, fixedTime, 0)
+	defer cleanup()
+	env.vacuum.SetClearConfirmationForTest(30*time.Second, clk)
+
+	t.Log("GIVEN: the water error was announced and the scheduler condition remains unresolved")
+	require.NoError(t, env.manager.SetBool("isAnyoneHome", true))
+	require.NoError(t, env.manager.SetBool("isMasterAsleep", false))
+	env.server.SetState(vacuumErrorEntity, "Mop Dock Clean Water Tank empty", nil)
+	env.server.SetState("input_boolean.vacuum_water_empty", "on", nil)
+	require.Eventually(t, func() bool { return len(env.ntfy.GetCalls()) == 1 },
+		stateWaitTimeout, statePollInterval)
+
+	t.Log("WHEN: a run produces a transient nominal sensor update")
+	env.server.SetState(vacuumErrorEntity, "No error", nil)
+	waitForCondition(t, func() bool {
+		return env.vacuum.GetShadowState().Outputs.RecoveryPending
+	}, "the nominal edge should begin recovery verification")
+	clk.Advance(10 * time.Second)
+	env.server.SetState(vacuumErrorEntity, "Mop Dock Clean Water Tank empty", nil)
+	waitForCondition(t, func() bool { return !env.vacuum.GetShadowState().Outputs.RecoveryPending },
+		"a renewed error should cancel pending recovery")
+	clk.Advance(30 * time.Second)
+
+	t.Log("THEN: no all-clear is emitted and the active error remains visible")
+	assert.Len(t, env.ntfy.GetCalls(), 1, "the real error should not be pushed twice inside the repeat interval")
+	assert.NotContains(t, env.synth.Messages(), "You have satisfied Casper")
+	shadow := env.vacuum.GetShadowState().Outputs
+	assert.Equal(t, "Mop Dock Clean Water Tank empty", shadow.CurrentError)
+	assert.False(t, shadow.RecoveryPending)
+
+	t.Log("WHEN: the sensor clears again but the scheduler condition is still unresolved")
+	env.server.SetState(vacuumErrorEntity, "No error", nil)
+	waitForCondition(t, func() bool { return env.vacuum.GetShadowState().Outputs.RecoveryPending },
+		"the second clear should also require verification")
+	clk.Advance(30 * time.Second)
+	// verifyClear fires: condition is unresolved, so it clears recoveryPending.
+	// Wait for that to propagate before asserting and before resolving the condition.
+	waitForCondition(t, func() bool { return !env.vacuum.GetShadowState().Outputs.RecoveryPending },
+		"timer firing with unresolved condition should clear recovery pending")
+
+	t.Log("THEN: the blocker suppresses the misleading all-clear and preserves unresolved state")
+	assert.NotContains(t, env.synth.Messages(), "You have satisfied Casper")
+	shadow = env.vacuum.GetShadowState().Outputs
+	assert.Equal(t, "Mop Dock Clean Water Tank empty", shadow.CurrentError)
+	assert.False(t, shadow.RecoveryPending)
+
+	t.Log("WHEN: the durable condition resolves while the sensor remains stably nominal")
+	env.server.SetState("input_boolean.vacuum_water_empty", "off", nil)
+	// RecoveryPending is now false; wait for the subscription callback to fire
+	// scheduleClearVerification and set it back to true before advancing the clock.
+	waitForCondition(t, func() bool { return env.vacuum.GetShadowState().Outputs.RecoveryPending },
+		"resolving the condition should restart stable recovery verification")
+	clk.Advance(30 * time.Second)
+
+	t.Log("THEN: exactly one verified recovery is announced and shadow state clears")
+	require.Eventually(t, func() bool {
+		return len(env.synth.Messages()) == 2
+	}, stateWaitTimeout, statePollInterval)
+	assert.Equal(t, "You have satisfied Casper", env.synth.Messages()[1])
+	shadow = env.vacuum.GetShadowState().Outputs
+	assert.Empty(t, shadow.CurrentError)
+	assert.False(t, shadow.RecoveryPending)
 }
 
 func vacuumTTSCalls(server *MockHAServer) []ServiceCall {
