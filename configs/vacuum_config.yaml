@@ -107,6 +107,11 @@ vacuum:
     # the helper input_boolean.vacuum_water_empty (toggle); without it the
     # state is kept in memory only. See docs/flows/VACUUM.md.
     water_empty_error: "Clean Water Tank empty"
+    # A dock component state is supporting evidence, not a water-level reading. Clear the
+    # water-empty latch only after it stays OK for this long while the robot is docked.
+    freshwater_component_entity: "sensor.valetudo_mellowslimyloris_freshwater_dock_component"
+    freshwater_component_ok: "ok"
+    freshwater_stable_for: "10m"
 
     # With no run tracked, a robot standing idle or paused away from the dock
     # this long is sent home once its way home is clear.

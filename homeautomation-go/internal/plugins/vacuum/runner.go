@@ -138,9 +138,11 @@ type Scheduler struct {
 	// waterErrorNow is true while the error sensor reports the water error. waterFallback holds the out-of-water
 	// state when its helper is missing. dryVacuumed is when each room last got a vacuum-only pass while out of
 	// water; it is kept in memory only. See water.go.
-	waterErrorNow bool
-	waterFallback bool
-	dryVacuumed   map[string]time.Time
+	waterErrorNow         bool
+	waterFallback         bool
+	freshwaterOKSince     time.Time
+	freshwaterDockedSince time.Time
+	dryVacuumed           map[string]time.Time
 
 	eventsMu sync.Mutex
 	events   []boolEvent
@@ -388,6 +390,7 @@ func (s *Scheduler) tick(woke bool) {
 	}
 	prev := s.robotState
 	s.robotState, s.robotErr, s.lastPoll = st, "", now
+	s.checkFreshwaterRecovery(now, st)
 	if prev == nil || prev.Battery != st.Battery || prev.Status != st.Status {
 		woke = true
 	}

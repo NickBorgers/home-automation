@@ -11,10 +11,10 @@ import (
 )
 
 // Out of water: when the mop dock's clean water tank runs dry, the robot reports an error and cannot mop. The
-// scheduler then turns waterEntity on and plans vacuum-only runs until the tank is refilled. The robot gives
-// no signal when the tank is refilled, so the helper turns off when someone comes home, when the water error
-// clears while someone is home and no run of ours is going, or by hand. If that guess is wrong, the next full
-// run hits the error again and the helper turns back on.
+// scheduler then turns waterEntity on and plans vacuum-only runs until the tank is refilled. An optional dock
+// component sensor can confirm recovery after it stays OK while the robot is docked. The helper also turns off
+// when someone comes home, when the water error clears while someone is home and no run of ours is going, or
+// by hand. If that guess is wrong, the next full run hits the error again and the helper turns back on.
 
 // waterEntity is on while the clean water tank is empty. It survives restarts, and the owner may turn it off
 // by hand.
@@ -41,7 +41,11 @@ func (s *Scheduler) startWater() {
 	if s.cfg.errorSensorID == "" {
 		return
 	}
-	for _, entity := range []string{s.cfg.errorSensorID, waterEntity} {
+	entities := []string{s.cfg.errorSensorID, waterEntity}
+	if s.cfg.FreshwaterComponentEntity != "" {
+		entities = append(entities, s.cfg.FreshwaterComponentEntity)
+	}
+	for _, entity := range entities {
 		if err := s.subHelper.SubscribeToEntity(entity, s.queueBoolEvent); err != nil {
 			s.logger.Warn("Cannot subscribe for the out-of-water rule", zap.String("entity", entity), zap.Error(err))
 		}
@@ -59,6 +63,10 @@ func (s *Scheduler) startWater() {
 		s.setWater(true, "the robot reports: "+st.State)
 		s.tickMu.Unlock()
 	}
+	if st, ok := s.getState(s.cfg.FreshwaterComponentEntity); ok &&
+		strings.EqualFold(strings.TrimSpace(st.State), strings.TrimSpace(s.cfg.FreshwaterComponentOK)) {
+		s.freshwaterOKSince = s.timeProvider.Now()
+	}
 }
 
 // handleWaterEvent handles an event for the out-of-water rule. It reports whether the event was one. The
@@ -75,6 +83,13 @@ func (s *Scheduler) handleWaterEvent(ev boolEvent) bool {
 		if ev.from == "on" && ev.to == "off" {
 			s.waterFallback = false
 			s.logger.Info("Vacuum clean water counts as refilled; full runs may start again", zap.String("why", "helper turned off by hand"))
+		}
+		return true
+	case s.cfg.FreshwaterComponentEntity != "" && ev.entity == s.cfg.FreshwaterComponentEntity:
+		if strings.EqualFold(strings.TrimSpace(ev.to), strings.TrimSpace(s.cfg.FreshwaterComponentOK)) {
+			s.freshwaterOKSince = ev.at
+		} else {
+			s.freshwaterOKSince = time.Time{}
 		}
 		return true
 	case s.cfg.errorSensorID == "" || ev.entity != s.cfg.errorSensorID:
@@ -120,6 +135,9 @@ func (s *Scheduler) setWater(on bool, why string) {
 	}
 	s.waterFallback = on
 	if on {
+		if !s.freshwaterOKSince.IsZero() {
+			s.freshwaterOKSince = s.timeProvider.Now()
+		}
 		s.logger.Info("Vacuum is out of clean water; runs are vacuum only until it is refilled", zap.String("why", why))
 	} else {
 		s.logger.Info("Vacuum clean water counts as refilled; full runs may start again", zap.String("why", why))
@@ -127,6 +145,24 @@ func (s *Scheduler) setWater(on bool, why string) {
 	if _, ok := s.getState(waterEntity); ok {
 		_ = s.setBool(waterEntity, on)
 	}
+}
+
+// checkFreshwaterRecovery clears the latch only after the dock component has stayed OK for the configured
+// interval and the robot is docked. Generic robot errors neither confirm nor cancel this signal.
+func (s *Scheduler) checkFreshwaterRecovery(now time.Time, st *valetudo.State) {
+	if !st.Docked() {
+		s.freshwaterDockedSince = time.Time{}
+		return
+	}
+	if s.freshwaterDockedSince.IsZero() {
+		s.freshwaterDockedSince = now
+	}
+	if !s.waterEmpty() || s.freshwaterOKSince.IsZero() ||
+		now.Sub(s.freshwaterOKSince) < s.cfg.FreshwaterStableFor ||
+		now.Sub(s.freshwaterDockedSince) < s.cfg.FreshwaterStableFor {
+		return
+	}
+	s.setWater(false, "the freshwater dock component stayed OK while the robot was docked")
 }
 
 // robotCanStart reports whether the robot may start a run: on the dock, or in the water error, which the

@@ -37,14 +37,18 @@ import (
 
 // restartScheduler stops the scheduler and starts a new one on the same Home Assistant, robot and occupancy
 // hub, as a deploy does.
-func (v *vacuumScenario) restartScheduler() {
+func (v *vacuumScenario) restartScheduler(extraConfig ...string) {
 	v.t.Helper()
 	v.sched.Stop()
 	m, err := housemap.Load(filepath.Join("..", "..", "internal", "housemap", "testdata", "example_house_map.yaml"))
 	require.NoError(v.t, err)
 	m.Valetudo = &housemap.Valetudo{PixelSizeM: 0.05, AnchorPx: []float64{0, 400}, AnchorM: []float64{0, 0},
 		DockM: []float64{1, 1}}
-	cfg := loadVacuumSchedulerConfig(v.t, v.robot.URL, "")
+	extra := ""
+	if len(extraConfig) > 0 {
+		extra = extraConfig[0]
+	}
+	cfg := loadVacuumSchedulerConfig(v.t, v.robot.URL, extra)
 	v.shadow = shadowstate.NewVacuumTracker()
 	logCore, logs := observer.New(zap.InfoLevel)
 	v.logs = logs
