@@ -199,6 +199,21 @@ func (m *Manager) removeSpeakersFromZone(zone *Zone, speakers []string, trigger 
 		zap.String("trigger", trigger))
 
 	for _, speaker := range speakers {
+		// Zone resolution starts higher-priority zones before updating older
+		// ones. If this speaker was reassigned, the new zone owns its volume and
+		// group state; stale cleanup from the old zone must leave it alone.
+		currentZone, assigned := "", false
+		if m.zoneManager != nil {
+			currentZone, assigned = m.zoneManager.GetSpeakerZone(speaker)
+		}
+		if assigned && currentZone != zone.Name {
+			m.logger.Info("Skipping removal of speaker reassigned to another zone",
+				zap.String("speaker", speaker),
+				zap.String("old_zone", zone.Name),
+				zap.String("current_zone", currentZone))
+			continue
+		}
+
 		// Fade out the speaker first
 		m.fadeOutSingleSpeaker(speaker)
 
