@@ -53,6 +53,9 @@ type token struct {
 	lastSeen time.Time // when a track holding it last reported
 	camera   string
 	reason   string
+
+	cameIn time.Time // when an outside door let this person in; zero for other tokens
+	atDoor bool      // made by an outside door and has not moved since
 }
 
 type track struct {
@@ -132,6 +135,11 @@ type Tracker struct {
 	lastLeft map[string]time.Time
 	// presenceOn lists the presence sensors that are on now.
 	presenceOn map[string]bool
+	// doorState is each outside door's last reported state. doorMoves are recent outside door moves, by
+	// area. lastDoorMove is the last time any outside door moved.
+	doorState    map[string]string
+	doorMoves    map[string][]time.Time
+	lastDoorMove time.Time
 
 	peopleKnown bool
 	peopleHome  int
@@ -172,6 +180,8 @@ func NewTracker(cfg *Config) *Tracker {
 		arrivals:      make(map[string][]arrival),
 		lastLeft:      make(map[string]time.Time),
 		presenceOn:    make(map[string]bool),
+		doorState:     make(map[string]string),
+		doorMoves:     make(map[string][]time.Time),
 		anyoneHome:    true,
 	}
 	for cam, areas := range cfg.Cameras {
@@ -207,6 +217,11 @@ func (t *Tracker) HandleEvent(now time.Time, ev FrigateEvent) {
 	if obj.FalsePositive {
 		tr.outcome = "dropped: Frigate marked it a false positive"
 		t.finishTrack(now, tr)
+		return
+	}
+
+	if (!tr.confirmed || tr.tokenID == "") && t.sealedHouse(now) {
+		t.holdSealedTrack(now, tr, obj, ev.Type)
 		return
 	}
 
@@ -289,6 +304,7 @@ func (t *Tracker) occupy(now time.Time, area, reason string) {
 // old state, empty when unknown.
 func (t *Tracker) SensorChanged(now time.Time, entity, from, to string) {
 	roles := t.cfg.sensorAreas(entity)
+	t.outsideDoorChanged(now, entity, from, to, roles.outsideDoors)
 	if (from == "off" && to == "on") || (from == "on" && to == "off") {
 		for _, area := range roles.doors {
 			if left, ok := t.lastLeft[area]; ok && now.Sub(left) <= t.cfg.ExitWindow {
@@ -373,10 +389,11 @@ func (t *Tracker) matchExits(now time.Time, area string) {
 	keep := t.exitEdges[area][:0]
 	for _, e := range t.exitEdges[area] {
 		var best *token
+		doorOK := t.exitDoorOK(area, e.at)
 		for _, tok := range t.tokensIn(area) {
-			tooOld := tok.since.Before(e.at.Add(-t.cfg.ExitWindow))
+			tooOld := t.reachedDoor(tok, area, e.at).Before(e.at.Add(-t.cfg.ExitWindow))
 			tooNew := tok.since.After(e.at.Add(t.cfg.HandoffWindow))
-			if t.held(tok.id) || tooOld || tooNew {
+			if t.held(tok.id) || tooOld || tooNew || !doorOK {
 				continue
 			}
 			if best == nil || tok.since.After(best.since) {
@@ -514,6 +531,9 @@ func (t *Tracker) Tick(now time.Time) {
 		t.clearedAway = true
 		for _, id := range sortedKeys(t.tokens) {
 			tok := t.tokens[id]
+			if t.cameInWhileAway(tok) {
+				continue
+			}
 			if first || (!t.guests && now.Sub(tok.created) >= t.cfg.NobodyHomeDelay) {
 				t.removeToken(now, tok, "nobody home")
 			}
@@ -1096,8 +1116,10 @@ func (t *Tracker) moveToken(now time.Time, tok *token, area, cam, reason string)
 		tok.camera = cam
 	}
 	if from != area {
+		tok.atDoor = false
 		t.lastLeft[from] = now
 		t.signalEntry(now, area)
+		t.dropDoorTwin(now, tok, area)
 	}
 }
 
