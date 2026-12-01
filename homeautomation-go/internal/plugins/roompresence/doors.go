@@ -25,9 +25,9 @@ func (c *Config) validateOutsideDoors(name string, a *AreaConfig) []string {
 		errs = append(errs, fmt.Sprintf("area %q: outside_doors needs leads_outside", name))
 	}
 	for _, d := range a.OutsideDoors {
-		for _, x := range append(append(append([]string{}, a.ExitSensors...), a.ApproachSensors...), a.DoorSensors...) {
+		for _, x := range append(append(append(append([]string{}, a.ExitSensors...), a.ApproachSensors...), a.DoorSensors...), a.EntrySensors...) {
 			if d == x {
-				errs = append(errs, fmt.Sprintf("area %q: %s is an outside door and an exit, approach or door sensor", name, d))
+				errs = append(errs, fmt.Sprintf("area %q: %s is an outside door and an exit, approach, door or entry sensor", name, d))
 			}
 		}
 	}

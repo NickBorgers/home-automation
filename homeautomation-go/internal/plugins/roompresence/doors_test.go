@@ -47,6 +47,7 @@ func TestConfig_OutsideDoors(t *testing.T) {
 		"not outside":     "room_presence:\n  areas: {den: {outside_doors: [b.door]}}\n",
 		"door is exit":    "room_presence:\n  areas: {den: {leads_outside: true, exit_sensors: [b.x], outside_doors: [b.x]}}\n",
 		"door is inside":  "room_presence:\n  areas: {den: {leads_outside: true, door_sensors: [b.x], outside_doors: [b.x]}}\n",
+		"door is entry":   "room_presence:\n  areas: {den: {leads_outside: true, entry_sensors: [b.x], outside_doors: [b.x]}}\n",
 		"complete, empty": "room_presence:\n  outside_doors_complete: true\n  areas: {den: {}}\n",
 	}
 	for name, yml := range cases {
