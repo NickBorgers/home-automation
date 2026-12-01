@@ -158,7 +158,7 @@ func TestSchedulerErrorThenDockedResumableStalls(t *testing.T) {
 
 // The live occupancy-routing rules paused the robot because its return path is blocked. The scheduler still owns the run:
 // it is not a stall, and the robot is sent home once the way clears.
-func TestSchedulerSafetyPauseDoesNotStall(t *testing.T) {
+func TestSchedulerOccupancyPauseDoesNotStall(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.start()
 	e.startRun("kitchen", "lounge")
