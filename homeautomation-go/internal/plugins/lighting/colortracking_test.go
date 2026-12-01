@@ -122,6 +122,51 @@ func TestColorTracking_SourceUpdateAppliesWhileTargetOn(t *testing.T) {
 	assert.NotContains(t, calls[0].Data, "state")
 }
 
+func TestColorTracking_AdjustsAndClampsColorTemperatureToTargetCapabilities(t *testing.T) {
+	tests := []struct {
+		name       string
+		source     float64
+		attributes map[string]interface{}
+		expected   int
+	}{
+		{
+			name: "within range", source: 3000,
+			attributes: map[string]interface{}{"min_color_temp_kelvin": float64(1800), "max_color_temp_kelvin": float64(4000)},
+			expected:   2000,
+		},
+		{
+			name: "below reported minimum", source: 2500,
+			attributes: map[string]interface{}{"min_color_temp_kelvin": float64(1800), "max_color_temp_kelvin": float64(4000)},
+			expected:   1800,
+		},
+		{
+			name: "above reported maximum", source: 6000,
+			attributes: map[string]interface{}{"min_color_temp_kelvin": float64(1800), "max_color_temp_kelvin": float64(4000)},
+			expected:   4000,
+		},
+		{name: "missing capability metadata", source: 3000, expected: 2000},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager, client := newColorTrackingManager(t)
+			manager.config.ColorTracking.KelvinAdjustment = -1000
+			client.SetState(testColorTarget, "on", tt.attributes)
+			client.ClearServiceCalls()
+
+			client.SetState(testColorSource, "on", map[string]interface{}{
+				"color_mode": "color_temp", "color_temp_kelvin": tt.source,
+			})
+
+			calls := client.GetServiceCalls()
+			require.Len(t, calls, 1)
+			assert.Equal(t, tt.expected, calls[0].Data["color_temp_kelvin"])
+			assert.Equal(t, tt.expected,
+				manager.shadowTracker.GetState().Outputs.ColorTracking.LastApplied.ColorTempKelvin)
+		})
+	}
+}
+
 func TestColorTracking_SourceUpdateDoesNotApplyAfterTargetOffEvent(t *testing.T) {
 	manager, client := newColorTrackingManager(t)
 	client.SetState(testColorTarget, "on", nil)
