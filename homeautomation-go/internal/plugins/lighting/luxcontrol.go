@@ -903,8 +903,14 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 					zap.Int("off_path_members", offPath), zap.Time("window_end", luxLateReportEnd(st.cmd)))
 				return
 			}
-			if s.State == "on" && !st.cmd.resent && luxActive(room) && !m.readOnly {
-				m.resendLuxCommand(room, st, s, reason, now) // unlocks luxMu
+			if !st.cmd.resent {
+				if luxActive(room) && !m.readOnly {
+					m.resendLuxCommand(room, st, s, reason, now) // unlocks luxMu
+					return
+				}
+				// The plugin may not write to the lights now, so it cannot check by re-sending.
+				// An ambiguous reading never holds on its own.
+				m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; the fade could explain it and the plugin cannot re-send") // unlocks luxMu
 				return
 			}
 		}

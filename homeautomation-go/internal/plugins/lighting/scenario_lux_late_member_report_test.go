@@ -162,3 +162,24 @@ func TestScenario_UserStory_LateReportOfTheColorBeforeATurnOnDoesNotHold(t *test
 	require.Len(t, calls, 1, "one re-sent command")
 	assert.Equal(t, 5000, calls[0].Data["color_temp_kelvin"], "the original target")
 }
+
+func TestLux_AmbiguousReadingDoesNotHoldWhenThePluginCannotResend(t *testing.T) {
+	t.Parallel()
+	// GIVEN: a check waits on a reading the fade could explain
+	f, t0 := staleReportFade(t)
+	f.report(t0, 22*time.Second, 78)
+	require.True(t, f.checking())
+	f.env.MockHA.ClearServiceCalls()
+
+	// WHEN: the room leaves active mode before the late-report window ends
+	f.manager.luxMu.Lock()
+	f.room.LuxControl.Mode = LuxModeLogOnly
+	f.manager.luxMu.Unlock()
+	f.advanceTo(t0, luxTransition+luxLateReportWindow+10*time.Second)
+
+	// THEN: the check clears without holding, and nothing is sent
+	assert.False(t, f.checking())
+	assert.False(t, f.manager.luxHeld(f.room), "an ambiguous reading never holds on its own")
+	assert.Empty(t, f.lightCalls())
+	assert.False(t, f.holdHelperTurnedOn())
+}
