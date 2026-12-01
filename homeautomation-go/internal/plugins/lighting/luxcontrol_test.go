@@ -150,7 +150,7 @@ func (f *luxFixture) waitOutLateReports(t *testing.T) {
 func (f *luxFixture) expectResendThenHold(t *testing.T, s *ha.State) {
 	t.Helper()
 	f.waitOutLateReports(t)
-	assert.False(t, f.manager.luxHeld(f.room), "a change the fade could explain is not held at once")
+	require.False(t, f.manager.luxHeld(f.room), "a change the fade could explain is not held at once")
 	require.Len(t, f.lightCalls(), 1, "the plugin sends its command once more at the end of the window")
 	f.env.MockHA.ClearServiceCalls()
 	f.changeByHand(s)
