@@ -105,6 +105,51 @@ music:
         volume_multiplier: 1.0
 `
 
+const overlappingZoneUpdateMusicConfig = `
+zones:
+  - name: "winddown"
+    priority: 40
+    trigger:
+      - variable: isAnyoneHome
+        value: true
+  - name: "sleep-prep"
+    priority: 90
+    trigger:
+      - variable: dayPhase
+        value: night
+      - variable: isAnyoneHome
+        value: true
+music:
+  winddown:
+    participants:
+      - player_name: "Pantry"
+        base_volume: 7
+        exclude_if:
+          - variable: dayPhase
+            value: night
+      - player_name: "Primary Bed"
+        base_volume: 5
+        exclude_if:
+          - variable: dayPhase
+            value: night
+      - player_name: "Kids Bathroom"
+        base_volume: 5
+    playback_options:
+      - uri: "http://music.test/winddown.m3u"
+        media_type: music
+        volume_multiplier: 1.0
+  sleep-prep:
+    participants:
+      - player_name: "Pantry"
+        base_volume: 9
+      - player_name: "Primary Bed"
+        base_volume: 9
+    playback_options:
+      - uri: "http://music.test/sleep-prep.m3u"
+        media_type: music
+        volume_multiplier: 1.0
+`
+
 // seamlessGuardTestConfig has sleep-prep and sleep zones that share both Pantry
 // and the same rain URI. This means findSeamlessTransitions would normally
 // consider sleep-prep→sleep a seamless transition. The guard at zone_manager.go
@@ -201,6 +246,12 @@ func (f *fakeSoCoServer) callCount(speaker, action string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[speaker+"/"+action]
+}
+
+func (f *fakeSoCoServer) volume(speaker string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.speakers[speaker].volume
 }
 
 func (f *fakeSoCoServer) setUnreachable(speaker string, down bool) {
@@ -513,6 +564,47 @@ func TestScenario_DelayedWinddownJoinDoesNotTakeOverSexMusic(t *testing.T) {
 		return soco.callCount("Primary Bed", "group") > 0
 	}, 500*time.Millisecond, 10*time.Millisecond, "a stale winddown join must not group Primary Bed")
 	require.Equal(t, music.ZonePlaybackPlaying, zonePlaybackStatus(musicMgr, "sex"))
+}
+
+// TestScenario_ZoneUpdateDoesNotCancelJoinForReassignedSpeaker reproduces issue #1508.
+//
+// INVARIANT: A speaker moved from an updated old zone into a newly started zone
+// must complete the new join and restore a nonzero volume, even though the old zone remains active.
+func TestScenario_ZoneUpdateDoesNotCancelJoinForReassignedSpeaker(t *testing.T) {
+	t.Parallel()
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	var musicConfig music.MusicConfig
+	require.NoError(t, yaml.Unmarshal([]byte(overlappingZoneUpdateMusicConfig), &musicConfig))
+	soco := newFakeSoCoServer()
+	socoServer := httptest.NewServer(soco)
+	defer socoServer.Close()
+
+	logger := testlogger.New()
+	musicMgr := music.NewManager(context.Background(), client, stateManager, &musicConfig, logger, false, nil, nil)
+	musicMgr.SetSleepFunc(func(time.Duration) {})
+	musicMgr.SetSoCoClient(music.NewSoCoClient(socoServer.URL, logger, false))
+
+	t.Log("GIVEN: winddown is playing and Primary Bed belongs to its group")
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_text.day_phase", "winddown", nil)
+	require.NoError(t, musicMgr.Start())
+	defer musicMgr.Stop()
+	waitForCondition(t, func() bool {
+		return soco.callCount("Primary Bed", "group") > 0
+	}, "Primary Bed should join winddown before the transition")
+	initialJoins := soco.callCount("Primary Bed", "group")
+
+	t.Log("WHEN T+0: sleep-prep starts while winddown updates to keep only Kids Bathroom")
+	server.SetState("input_text.day_phase", "night", nil)
+
+	t.Log("THEN T+2min: the pending sleep-prep join completes and restores the target volume")
+	require.Eventually(t, func() bool {
+		return soco.callCount("Primary Bed", "group") > initialJoins &&
+			soco.volume("Primary Bed") > 0
+	}, 2*time.Second, 10*time.Millisecond,
+		"a reassigned speaker must join its authoritative zone and restore a nonzero volume")
 }
 
 // TestScenario_SleepPrepRain_RetryStopsWhenZoneEnds checks that a pending retry

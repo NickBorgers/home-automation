@@ -1830,7 +1830,23 @@ func (m *Manager) handleSexModeOn() {
 
 ---
 
+## Lesson 30: Cleanup Must Verify Ownership Before Mutating Shared Resources
+
+**Pattern**: When one resolution starts a new owner before updating an old owner, old-owner cleanup must conditionally remove bookkeeping and recheck ownership before issuing device commands.
+
+**Why**: A music zone resolution can assign a speaker to a newly started zone, then update an older zone that previously contained the same speaker. Unconditional deletion erased the new assignment, so its delayed join appeared stale. Concurrent cleanup from the old zone could also fade and unjoin the speaker after reassignment.
+
+**Where Applied**: `internal/plugins/music/zone_manager.go` preserves assignments owned by another zone, and `internal/plugins/music/zones.go` skips stale fade/unjoin cleanup (Issue #1508).
+
+**Test**: `TestScenario_ZoneUpdateDoesNotCancelJoinForReassignedSpeaker`
+
+---
+
 ## Change Log
+
+### 2026-12-01
+- **Added Lesson 30**: Cleanup Must Verify Ownership Before Mutating Shared Resources
+  - Old-zone updates preserve newer speaker assignments and skip stale device cleanup (Issue #1508)
 
 ### 2026-11-24
 - **Added Lesson 29**: Record State Before the Network Call, Restore on Failure

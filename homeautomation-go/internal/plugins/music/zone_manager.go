@@ -1607,7 +1607,12 @@ func (zm *ZoneManager) updateZoneSpeakers(zoneName string, newSpeakers []string,
 
 	// Update tracking
 	for _, s := range speakersToRemove {
-		delete(zm.speakerZone, s)
+		// A higher-priority zone started earlier in this resolution may already
+		// own this speaker. Do not erase that newer assignment while updating
+		// the old zone.
+		if zm.speakerZone[s] == zoneName {
+			delete(zm.speakerZone, s)
+		}
 	}
 	for _, s := range speakersToAdd {
 		zm.speakerZone[s] = zoneName
