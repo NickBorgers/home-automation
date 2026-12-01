@@ -251,7 +251,10 @@ func (f *fakeSoCoServer) callCount(speaker, action string) int {
 func (f *fakeSoCoServer) volume(speaker string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.speakers[speaker].volume
+	if s := f.speakers[speaker]; s != nil {
+		return s.volume
+	}
+	return 0
 }
 
 func (f *fakeSoCoServer) setUnreachable(speaker string, down bool) {
@@ -599,7 +602,7 @@ func TestScenario_ZoneUpdateDoesNotCancelJoinForReassignedSpeaker(t *testing.T) 
 	t.Log("WHEN T+0: sleep-prep starts while winddown updates to keep only Kids Bathroom")
 	server.SetState("input_text.day_phase", "night", nil)
 
-	t.Log("THEN T+2min: the pending sleep-prep join completes and restores the target volume")
+	t.Log("THEN: the pending sleep-prep join completes and restores a nonzero volume")
 	require.Eventually(t, func() bool {
 		return soco.callCount("Primary Bed", "group") > initialJoins &&
 			soco.volume("Primary Bed") > 0
