@@ -388,6 +388,101 @@ func TestRule4_GuestsMakeTheCountUnknown(t *testing.T) {
 	s.empty("kitchen")
 }
 
+// Frigate lost a person in the kitchen and finds them again in the lounge after the hand-off window. The
+// new track is unconfirmed, because the lounge holds no token. When it confirms, it takes over the kitchen
+// token, which no track follows, instead of making a second token for the same person.
+func TestConfirm_TakesOverUnheldTokenNextDoor(t *testing.T) {
+	s := newScene(t)
+	s.tr.SetPeople(at(0), 2, false, true)
+	s.seed(0, "bedroom")
+	s.seed(0, "kitchen") // t2
+	s.event(60, "update", "a", "cam_lounge", []string{"lounge"}, "lounge")
+	require.Equal(t, ruleUnconfirmed, s.tr.active["a"].rule)
+	s.empty("lounge")
+
+	s.event(62, "update", "a", "cam_lounge", []string{"lounge", "lounge_to_study"}, "lounge_to_study")
+	s.tokens(2)
+	s.occupied("lounge", "bedroom")
+	s.empty("kitchen", "study")
+	a := s.tr.active["a"]
+	assert.True(t, a.confirmed)
+	assert.Equal(t, ruleResume, a.rule)
+	assert.Equal(t, "t2", a.tokenID)
+	assert.Equal(t, "confirmed: reached a doorway; was in kitchen", s.tr.tokens["t2"].reason)
+}
+
+// When several tokens nearby could be the person, the one seen most recently is taken.
+func TestConfirm_TakesTheTokenSeenMostRecently(t *testing.T) {
+	s := newScene(t)
+	s.tr.SetPeople(at(0), 2, false, true)
+	s.seed(0, "lounge")   // t1: lost long ago
+	s.seed(50, "kitchen") // t2: lost just now
+	s.event(60, "update", "a", "cam_kitchen", []string{"hall_doormat"}, "hall_doormat")
+	s.event(61, "update", "a", "cam_kitchen", []string{"hall_doormat", "kitchen"}, "kitchen")
+	s.tokens(2)
+	assert.Equal(t, "t2", s.tr.active["a"].tokenID)
+}
+
+// "Frigate keeps losing me in the open-plan kitchen and lounge. The house still counts one of me."
+// Each time, the new track starts in the other area after the hand-off window, so no start rule matches.
+// Before, each one made a new token when it walked, and the old token stayed until its idle limit.
+func TestStory_RefoundPersonKeepsOneToken(t *testing.T) {
+	s := newScene(t)
+	s.tr.SetPeople(at(0), 2, false, true)
+	s.seed(0, "bedroom") // the other person, asleep
+	s.walk(1, "in", "cam_kitchen", "kitchen_to_hall", "kitchen")
+	s.tokens(2)
+
+	sec := 10.0
+	for i := 0; i < 5; i++ {
+		id := fmt.Sprintf("p%d", i)
+		sec = s.walk(sec+10, id, "cam_lounge", "lounge", "kitchen")
+		assert.Equal(t, ruleResume, s.tr.ended[len(s.tr.ended)-1].rule, "track %s", id)
+		s.tokens(2)
+	}
+	s.occupied("kitchen", "bedroom")
+	s.empty("lounge")
+}
+
+// "When a second person nobody saw arrive walks in next to me, they still count." The house has fewer
+// tokens than people home, so the new track makes its own token.
+func TestConfirm_SecondPersonGetsOwnTokenWhenCountIsShort(t *testing.T) {
+	s := newScene(t)
+	s.tr.SetPeople(at(0), 2, false, true)
+	s.seed(0, "lounge") // sitting still, out of Frigate's view
+	s.event(60, "update", "b", "cam_kitchen", []string{"kitchen"}, "kitchen")
+	s.event(62, "update", "b", "cam_kitchen", []string{"kitchen", "lounge"}, "lounge")
+	s.tokens(2)
+	assert.Len(t, s.tr.tokensIn("lounge"), 2)
+	// rule stays ruleUnconfirmed: a new token was minted (not a resume), so the original start rule is unchanged
+	assert.Equal(t, ruleUnconfirmed, s.tr.active["b"].rule)
+}
+
+// A token a track still follows is a person in view. Another track on the same camera does not take it.
+func TestConfirm_DoesNotTakeHeldToken(t *testing.T) {
+	s := newScene(t)
+	s.tr.SetPeople(at(0), 1, false, true)
+	s.seed(0, "kitchen")
+	s.event(1, "update", "a", "cam_kitchen", []string{"kitchen"}, "kitchen") // resumes t1
+	s.event(10, "update", "a", "cam_kitchen", []string{"kitchen"}, "kitchen")
+	s.event(10, "update", "b", "cam_kitchen", []string{"lounge"}, "lounge")
+	s.event(11, "update", "a", "cam_kitchen", []string{"kitchen"}, "kitchen")
+	s.event(12, "update", "b", "cam_kitchen", []string{"lounge", "kitchen"}, "kitchen")
+	s.tokens(2)
+	assert.NotEqual(t, s.tr.active["a"].tokenID, s.tr.active["b"].tokenID)
+}
+
+// A token in an unseen area is a person behind a door. A confirmed track next to it does not take it.
+func TestConfirm_DoesNotTakeTokenInUnseenArea(t *testing.T) {
+	s := newScene(t)
+	s.tr.SetPeople(at(0), 1, false, true)
+	s.seed(0, "study")
+	s.event(60, "update", "a", "cam_kitchen", []string{"kitchen"}, "kitchen")
+	s.event(62, "update", "a", "cam_kitchen", []string{"kitchen", "lounge"}, "lounge")
+	s.tokens(2)
+	s.occupied("study", "lounge")
+}
+
 // A track that ends at a boundary to a seen area moves its token there if no camera picks it up.
 func TestEnd_BoundaryToSeenWithoutPickup(t *testing.T) {
 	s := newScene(t)
