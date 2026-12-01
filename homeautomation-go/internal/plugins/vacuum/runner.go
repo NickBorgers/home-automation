@@ -1099,8 +1099,9 @@ func (s *Scheduler) observe(r *run, now time.Time, st *valetudo.State, room stri
 	}
 	// The next room of the tour advances inferred progress once the robot has been in it for NextRoomDwell
 	// without going back to the current room; blips to a neighbour or to no room do not restart the wait. The
-	// first room becomes current at once. Out-of-order targets and resumed runs without targets still use
-	// MinDwell for steering, but that evidence is not eligible for completion.
+	// first room becomes current at once. Out-of-order targets in a targeted run still use MinDwell for steering
+	// and are still confirmable (currentConfirmable = len(r.targets) > 0). Resumed runs without targets use
+	// MinDwell too, but their evidence is diagnostic only: currentConfirmable stays false.
 	expected := room == r.nextTarget()
 	switch {
 	case expected && r.current != "":
@@ -1145,7 +1146,6 @@ func (s *Scheduler) markInferred(room string, confirmable bool, evidence string)
 	}
 	r.inferredSet[room] = true
 	r.inferred = append(r.inferred, room)
-	r.sampled[room] = r.roomDrop[room]
 	s.logger.Info("Vacuum room cleaning inferred", zap.String("room", room), zap.String("origin", r.origin),
 		zap.String("evidence", evidence), zap.Float64("battery_drop", r.roomDrop[room]))
 }
