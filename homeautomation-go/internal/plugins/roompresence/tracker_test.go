@@ -454,6 +454,7 @@ func TestConfirm_SecondPersonGetsOwnTokenWhenCountIsShort(t *testing.T) {
 	s.event(62, "update", "b", "cam_kitchen", []string{"kitchen", "lounge"}, "lounge")
 	s.tokens(2)
 	assert.Len(t, s.tr.tokensIn("lounge"), 2)
+	// rule stays ruleUnconfirmed: a new token was minted (not a resume), so the original start rule is unchanged
 	assert.Equal(t, ruleUnconfirmed, s.tr.active["b"].rule)
 }
 

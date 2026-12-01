@@ -942,6 +942,8 @@ func (t *Tracker) maybeConfirm(now time.Time, tr *track, obj FrigateObject) {
 			t.attach(tr, tok)
 			if tok.area != area {
 				t.moveToken(now, tok, area, tr.camera, "confirmed: "+reason+"; was in "+tok.area)
+			} else {
+				tok.reason = "confirmed: " + reason
 			}
 			return
 		}
