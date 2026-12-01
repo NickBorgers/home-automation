@@ -563,7 +563,11 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		cmd.pct = math.Max(1, math.Min(100, math.Round(luxToBrightness(lc.Calibration, rec.NeededLux))))
 		rec.GoalBrightnessPct = cmd.pct
 		if prev != nil && prev.on {
-			cmd.pct = clampStep(prev.pct, cmd.pct, maxBrightnessStep)
+			// A presence boost going up is not slew limited: a person who walks in expects the room to
+			// respond in one fade. Every other change, including the drop after the room empties, is.
+			if rec.TargetSource != "presence_override" || cmd.pct < prev.pct {
+				cmd.pct = clampStep(prev.pct, cmd.pct, maxBrightnessStep)
+			}
 			if kelvin != 0 {
 				cmd.kelvin = int(clampStep(float64(prev.kelvin), float64(kelvin), maxKelvinStep))
 			}
