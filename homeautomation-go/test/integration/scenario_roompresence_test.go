@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -601,4 +602,105 @@ func TestScenario_RoomPresence_NobodyHomeRemovesLaterFalseTokens(t *testing.T) {
 	}
 	assert.Equal(t, "nobody home", reasons["kitchen"])
 	assert.Equal(t, "nobody home", reasons["bedroom"])
+}
+
+// twoPeopleHome sets two known people home and no guests, and waits until the plugin has read it.
+func twoPeopleHome(t *testing.T, server *MockHAServer, mgr *roompresence.Manager) {
+	t.Helper()
+	server.SetState("input_boolean.nick_home", "on", nil)
+	server.SetState("input_boolean.caroline_home", "on", nil)
+	server.SetState("input_boolean.assistant_here", "off", nil)
+	server.SetState("input_boolean.have_guests", "off", nil)
+	require.Eventually(t, func() bool {
+		in := mgr.GetShadowState().Inputs.Current
+		return in["isCarolineHome"] == true && in["isNickHome"] == true && in["isHaveGuests"] == false
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// GIVEN two people are home: one went into the bedroom, one is in the kitchen
+// WHEN Frigate keeps losing the person in the kitchen and finding them again a step away in the lounge, after
+// the hand-off window, and each time they step back into the kitchen or towards the study door
+// THEN the house holds two tokens the whole time
+//
+// INVARIANT: one person has one token. Before the fix each new track started where no token was, stayed
+// unconfirmed, and made a new token when it walked. The old token stayed until its idle limit, so the count
+// grew by one with every re-detection.
+func TestScenario_RoomPresence_RefoundPersonKeepsOneToken(t *testing.T) {
+	server, mgr, cleanup := setupRoomPresenceScenario(t, func(cfg *roompresence.Config) {
+		cfg.HandoffWindow = 100 * time.Millisecond
+	})
+	defer cleanup()
+	tokens := func() int { return len(mgr.GetShadowState().Outputs.Tokens) }
+
+	t.Log("GIVEN: two people are home; one went into the bedroom, the other into the kitchen")
+	twoPeopleHome(t, server, mgr)
+	publishFrigate(t, server, "update", "sleeper", "cam_hall", []string{"hall_to_bedroom"}, "hall_to_bedroom")
+	publishFrigate(t, server, "end", "sleeper", "cam_hall", []string{"hall_to_bedroom"}, "hall_to_bedroom")
+	require.Eventually(t, func() bool { return mgr.Occupied("bedroom") }, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(200 * time.Millisecond) // the cook is someone else, not a hand-off
+	publishFrigate(t, server, "update", "cook", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
+	publishFrigate(t, server, "end", "cook", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
+	require.Eventually(t, func() bool { return mgr.Occupied("bedroom") && mgr.Occupied("kitchen") && tokens() == 2 },
+		5*time.Second, 10*time.Millisecond)
+
+	walks := []struct {
+		cam   string
+		zones []string // the person is in the first zone when Frigate finds them
+		last  string   // where they are when the track ends
+	}{
+		{"cam_lounge", []string{"lounge", "kitchen"}, "kitchen"},           // found in the lounge, steps back into the kitchen
+		{"cam_lounge", []string{"lounge", "lounge_to_study"}, "lounge"},    // found in the lounge, turns at the study door
+		{"cam_kitchen", []string{"kitchen", "kitchen_to_hall"}, "kitchen"}, // found in the kitchen, turns at the hall door
+	}
+	for i, w := range walks {
+		id := fmt.Sprintf("refound%d", i)
+		t.Logf("WHEN: Frigate finds the cook again in the %s after the hand-off window (%s)", w.zones[0], id)
+		time.Sleep(200 * time.Millisecond) // outside the 100 ms hand-off window
+		publishFrigate(t, server, "update", id, w.cam, w.zones[:1], w.zones[0])
+		publishFrigate(t, server, "update", id, w.cam, w.zones, w.zones[1])
+		publishFrigate(t, server, "end", id, w.cam, w.zones, w.last)
+		require.Eventually(t, func() bool {
+			for _, r := range mgr.GetShadowState().Outputs.RecentTracks {
+				if r.ID == id {
+					return r.Confirmed
+				}
+			}
+			return false
+		}, 5*time.Second, 10*time.Millisecond)
+
+		t.Log("THEN: the house still holds two tokens, one in the bedroom")
+		assert.Equal(t, 2, tokens(), "after %s", id)
+		assert.True(t, mgr.Occupied("bedroom"))
+	}
+	assert.True(t, mgr.Occupied("kitchen"), "the last track ended in the kitchen")
+	assert.False(t, mgr.Occupied("lounge"), "no token is left behind in the lounge")
+}
+
+// GIVEN two people are home, and one of them sits still in the lounge, out of Frigate's view
+// WHEN the other, whom no camera saw arrive, appears in the kitchen and walks into the lounge
+// THEN both people count: the lounge holds two tokens
+//
+// INVARIANT: a real second person still gets a token. The house had fewer tokens than people home, so the new
+// track makes its own token instead of taking over the sitter's.
+func TestScenario_RoomPresence_SecondPersonNextToStillPersonGetsToken(t *testing.T) {
+	server, mgr, cleanup := setupRoomPresenceScenario(t, func(cfg *roompresence.Config) {
+		cfg.HandoffWindow = 100 * time.Millisecond
+	})
+	defer cleanup()
+
+	t.Log("GIVEN: two people are home; one walked to the lounge couch and Frigate lost them")
+	twoPeopleHome(t, server, mgr)
+	publishFrigate(t, server, "update", "sitter", "cam_lounge", []string{"lounge_to_study", "lounge"}, "lounge")
+	publishFrigate(t, server, "end", "sitter", "cam_lounge", []string{"lounge_to_study", "lounge"}, "lounge")
+	require.Eventually(t, func() bool { return mgr.Occupied("lounge") }, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(200 * time.Millisecond) // outside the 100 ms hand-off window
+
+	t.Log("WHEN: a second person appears in the kitchen and walks into the lounge")
+	publishFrigate(t, server, "update", "second", "cam_kitchen", []string{"kitchen"}, "kitchen")
+	publishFrigate(t, server, "update", "second", "cam_kitchen", []string{"kitchen", "lounge"}, "lounge")
+
+	t.Log("THEN: the lounge holds two tokens")
+	require.Eventually(t, func() bool { return mgr.GetShadowState().Outputs.Areas["lounge"].Tokens == 2 },
+		5*time.Second, 10*time.Millisecond)
+	assert.Len(t, mgr.GetShadowState().Outputs.Tokens, 2)
 }

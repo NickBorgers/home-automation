@@ -126,7 +126,7 @@ doorway to that area, takes no token. See [The robot vacuum](#false-people).
    under `neighbors`. The rule has no time limit, because nothing Frigate reports marks the moment the
    person came back through the doorway.
 5. **None of the above.** The person "appeared from nowhere". Mark the track **unconfirmed**. See
-   [False people](#false-people).
+   [False people](#false-people). When it confirms, it first takes over a lost token nearby, if one is there.
 
 Rule 2 is tried first: a hand-off is the most precise evidence of identity. When rules 3 and 4 both match,
 the person who disappeared most recently is the one who reappeared: the idle token's last sighting is
@@ -304,6 +304,18 @@ starts by rule 5 is **unconfirmed**. It turns into a token only when one of thes
 
 An unconfirmed track does not turn on lights. A real entry almost always comes with a hand-off, so this adds no
 delay to normal room entry.
+
+**A confirmed track first looks for a lost token nearby.** Many unconfirmed tracks are not new people. Frigate
+often loses a person who stops moving, and finds them again a step away, in the next area of an open space,
+after the hand-off window. No start rule matches: their token is in the area next door, and the resume rule
+looks only in the area where the track starts. So when an unconfirmed track confirms, it takes over a token that
+no track holds, in a seen area that is the track's area or next to it. If several qualify, it takes the one seen
+most recently, and the track's rule becomes resume. Only when there is no such token does it make a new one.
+Without this, each re-detection made a new token, and the old one stayed until its idle limit, so the count grew
+by one each time.
+
+Two cases still make a new token. A token in an unseen area is a person behind a door, so it is never taken. When
+the house has fewer tokens than people home, the track is a person who has no token yet, so it gets its own.
 
 An object mask in Frigate is still the right fix for a known false spot. This rule catches the ones nobody has
 found yet.

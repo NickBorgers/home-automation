@@ -920,7 +920,8 @@ func (t *Tracker) maybeConfirm(now time.Time, tr *track, obj FrigateObject) {
 	if reason == "" && len(distinct) >= 2 {
 		reason = "entered two zones"
 	}
-	if reason == "" && t.peopleKnown && !t.guests && len(t.tokens) < t.peopleHome {
+	short := t.peopleKnown && !t.guests && len(t.tokens) < t.peopleHome
+	if reason == "" && short {
 		reason = "fewer tokens than people home"
 	}
 	if reason == "" {
@@ -931,7 +932,38 @@ func (t *Tracker) maybeConfirm(now time.Time, tr *track, obj FrigateObject) {
 	if area == "" {
 		area = tr.startArea
 	}
+	// Frigate often loses a person who stops moving and finds them again a step away, in the next area of an
+	// open space, after the hand-off window. Their old token is still there and no track follows it, so
+	// take it over instead of making a second token for one person. When the house has fewer tokens than
+	// people home, a new token is right: a person nobody saw arrive still gets one.
+	if !short {
+		if tok := t.nearbyUnheldToken(area); tok != nil {
+			tr.rule = ruleResume
+			t.attach(tr, tok)
+			if tok.area != area {
+				t.moveToken(now, tok, area, tr.camera, "confirmed: "+reason+"; was in "+tok.area)
+			}
+			return
+		}
+	}
 	t.attach(tr, t.newToken(now, area, tr.camera, "confirmed: "+reason, true))
+}
+
+// nearbyUnheldToken finds a token that no track holds, in a seen area that is area or next to it. The one
+// seen most recently wins: the person who disappeared last is the one most likely to reappear. A token in
+// an unseen area is a person behind a door, so it stays.
+func (t *Tracker) nearbyUnheldToken(area string) *token {
+	var best *token
+	for _, id := range sortedKeys(t.tokens) {
+		tok := t.tokens[id]
+		if !t.cfg.Areas[tok.area].Seen || !t.cfg.neighbors(area, tok.area) || t.held(id) {
+			continue
+		}
+		if best == nil || tok.lastSeen.After(best.lastSeen) {
+			best = tok
+		}
+	}
+	return best
 }
 
 // atVacuum is the robot vacuum's area when the track started there, is there now, or stands in a doorway
