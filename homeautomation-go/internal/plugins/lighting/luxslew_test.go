@@ -215,7 +215,7 @@ func TestLux_StepConstantsStayAboveTheMinimumStep(t *testing.T) {
 // Story: "When I walk into a dim room that brightens for presence, it reaches the brighter level in one
 // fade, not over several minutes." The slew limit keeps curve changes invisible. A person walking in
 // expects the room to respond, so a presence boost going up is not limited. Going down still is.
-func TestScenario_UserStory_PresenceBoostRisesInOneFade(t *testing.T) {
+func TestLux_PresenceBoostRisesInOneFade(t *testing.T) {
 	t.Parallel()
 	t.Log("GIVEN: a dim, lit room that boosts 4x while occupied, and nobody in it")
 	f := darkOutsideFixture(t)
