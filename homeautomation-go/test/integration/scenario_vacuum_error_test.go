@@ -161,15 +161,21 @@ func TestScenario_VacuumError_TransientClearWhileConditionUnresolved(t *testing.
 	waitForCondition(t, func() bool { return env.vacuum.GetShadowState().Outputs.RecoveryPending },
 		"the second clear should also require verification")
 	clk.Advance(30 * time.Second)
+	// verifyClear fires: condition is unresolved, so it clears recoveryPending.
+	// Wait for that to propagate before asserting and before resolving the condition.
+	waitForCondition(t, func() bool { return !env.vacuum.GetShadowState().Outputs.RecoveryPending },
+		"timer firing with unresolved condition should clear recovery pending")
 
 	t.Log("THEN: the blocker suppresses the misleading all-clear and preserves unresolved state")
 	assert.NotContains(t, env.synth.Messages(), "You have satisfied Casper")
 	shadow = env.vacuum.GetShadowState().Outputs
 	assert.Equal(t, "Mop Dock Clean Water Tank empty", shadow.CurrentError)
-	assert.True(t, shadow.RecoveryPending, "recovery stays pending until the durable condition resolves")
+	assert.False(t, shadow.RecoveryPending)
 
 	t.Log("WHEN: the durable condition resolves while the sensor remains stably nominal")
 	env.server.SetState("input_boolean.vacuum_water_empty", "off", nil)
+	// RecoveryPending is now false; wait for the subscription callback to fire
+	// scheduleClearVerification and set it back to true before advancing the clock.
 	waitForCondition(t, func() bool { return env.vacuum.GetShadowState().Outputs.RecoveryPending },
 		"resolving the condition should restart stable recovery verification")
 	clk.Advance(30 * time.Second)

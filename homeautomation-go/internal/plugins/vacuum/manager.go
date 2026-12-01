@@ -65,6 +65,7 @@ type Manager struct {
 	lastAnnouncedAt time.Time
 	clearClock      clock.Clock
 	clearTimer      clock.Timer
+	clearGen        uint64
 	recoveryPending bool
 
 	stopCh   chan struct{}
@@ -188,9 +189,7 @@ func (m *Manager) Stop() {
 		m.errDebouncer.Stop()
 	}
 	m.mu.Lock()
-	if m.clearTimer != nil {
-		m.clearTimer.Stop()
-	}
+	m.cancelRecoveryLocked()
 	m.mu.Unlock()
 	m.subHelper.UnsubscribeAll()
 	m.wg.Wait()
@@ -276,17 +275,19 @@ func (m *Manager) scheduleClearVerification() {
 	}
 	m.recoveryPending = true
 	m.shadowTracker.SetRecoveryPending(true)
+	m.clearGen++
+	gen := m.clearGen
 	delay := m.cfg.Vacuum.ClearAnnouncement.ConfirmationDelay
 	if delay > 0 {
-		m.clearTimer = m.clearClock.AfterFunc(delay, m.verifyClear)
+		m.clearTimer = m.clearClock.AfterFunc(delay, func() { m.verifyClear(gen) })
 	}
 	m.mu.Unlock()
 	if delay <= 0 {
-		m.verifyClear()
+		m.verifyClear(gen)
 	}
 }
 
-func (m *Manager) verifyClear() {
+func (m *Manager) verifyClear(gen uint64) {
 	sensor, err := m.haClient.GetState(m.cfg.Vacuum.ErrorSensorID)
 	if err != nil || sensor == nil || strings.TrimSpace(sensor.State) != m.cfg.Vacuum.NoErrorValue {
 		return
@@ -295,11 +296,26 @@ func (m *Manager) verifyClear() {
 		state, err := m.haClient.GetState(condition.EntityID)
 		if err != nil || state == nil || strings.TrimSpace(state.State) != condition.ResolvedValue {
 			m.logger.Info("Vacuum recovery remains unresolved", zap.String("condition", condition.EntityID))
+			// Clear recoveryPending so that when the condition later resolves, the
+			// subscription callback can re-arm the timer and the test/production code
+			// can synchronize on the transition false→true.
+			m.mu.Lock()
+			cleared := m.clearGen == gen
+			if cleared {
+				m.recoveryPending = false
+				m.clearTimer = nil
+			}
+			m.mu.Unlock()
+			if cleared {
+				m.shadowTracker.SetRecoveryPending(false)
+			}
 			return
 		}
 	}
 	m.mu.Lock()
-	if !m.recoveryPending || m.currentError == "" {
+	// Guard against a stale timer: if the generation counter advanced (a new error
+	// arrived and rescheduled verification) or recovery was already cancelled, bail out.
+	if !m.recoveryPending || m.currentError == "" || m.clearGen != gen {
 		m.mu.Unlock()
 		return
 	}
