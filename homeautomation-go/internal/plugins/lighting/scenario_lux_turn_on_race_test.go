@@ -14,10 +14,11 @@ import (
 // system answers by fading them to its own level. That is not me overriding it, so it must not
 // hold the room, and the lights must end at the system's level."
 //
-// Invariant: a command sent within luxFreshTurnOnWindow of the cans turning on answers that
-// turn-on. When a confirmed mismatch follows it, the command is sent once more instead of holding.
-// The re-sent command does not answer a turn-on, so the same mismatch after it holds the room.
-// A turn-on older than the window holds on a confirmed mismatch, as before.
+// Invariant: a mismatch that the plugin's own fade could explain is not held on its own. Here the
+// light keeps the color the fade started from. When that is still so at the end of the
+// late-report window, the command is sent once more instead of holding. The re-sent command is
+// sent once, so the same mismatch after it holds the room. How long before the command the light
+// turned on does not matter.
 //
 // Regression: the plugin had no last command for a room and the cans were off. A light turned on
 // by hand outside Home Assistant, and the turn-on reached Home Assistant a moment before the
@@ -74,9 +75,13 @@ func turnOnRace(t *testing.T, f *luxFixture, turnedOn time.Time) time.Time {
 	return t0
 }
 
+// raceWindowEnd is when the hold check decides after the race: the plugin's fade, its late-report
+// window, and the read interval.
+const raceWindowEnd = luxTransitionUp + luxLateReportWindow + luxHoldConfirmDelay
+
 // bridgeKeepsTurnOnColor plays what the bridge does after the plugin's command: the cans take the
 // plugin's brightness but keep the turn-on color. A report mid-fade is off the fade path, and a
-// fresh report after the fade shows the turn-on color. It returns when the hold check has decided.
+// report after the fade shows the turn-on color. It returns when the hold check has decided.
 func bridgeKeepsTurnOnColor(t *testing.T, f *luxFixture, t0, turnedOn time.Time) {
 	t.Helper()
 	f.advanceTo(t0, 28*time.Second)
@@ -85,43 +90,59 @@ func bridgeKeepsTurnOnColor(t *testing.T, f *luxFixture, t0, turnedOn time.Time)
 	f.env.MockHA.SetMockState(luxTestCans, cansOn(raceCmdPct, raceTurnOnKelvin, turnedOn))
 	f.advanceTo(t0, 40*time.Second)
 	f.deliver(cansOn(raceCmdPct, raceTurnOnKelvin, turnedOn))
-	f.advanceTo(t0, 60*time.Second)
+	f.advanceTo(t0, raceWindowEnd-2*luxHoldConfirmDelay)
+	require.True(t, f.checking(), "the check waits out the late-report window")
+	require.Empty(t, f.lightCalls(), "no command while the check waits")
+	f.advanceTo(t0, raceWindowEnd)
 	require.False(t, f.checking(), "the check has decided")
 }
 
 func TestScenario_UserStory_TurnOnRaceSendsTheCommandAgainInsteadOfHolding(t *testing.T) {
 	t.Parallel()
-	// GIVEN: the plugin has no last command, and the cans turn on by hand a moment before the
-	// loop evaluates the room
-	t.Log("GIVEN: the cans turn on by hand just before the plugin's command")
-	f := newLuxFixture(t, LuxModeActive, false)
-	turnedOn := f.clock.Now()
-	f.clock.Advance(330 * time.Millisecond)
-	t0 := turnOnRace(t, f, turnedOn)
+	tests := []struct {
+		name string
+		// before is how long before the plugin's command the cans turned on.
+		before time.Duration
+	}{
+		{"turned on just before the command", 330 * time.Millisecond},
+		{"turned on well before the command", 10 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			// GIVEN: the plugin has no last command, and the cans turn on by hand before the loop
+			// evaluates the room
+			t.Logf("GIVEN: the cans turn on by hand %s before the plugin's command", tt.before)
+			f := newLuxFixture(t, LuxModeActive, false)
+			turnedOn := f.clock.Now()
+			f.clock.Advance(tt.before)
+			t0 := turnOnRace(t, f, turnedOn)
 
-	// WHEN: the bridge applies the turn-on's color after the command
-	t.Log("WHEN: the cans keep the turn-on color after the fade")
-	bridgeKeepsTurnOnColor(t, f, t0, turnedOn)
+			// WHEN: the bridge applies the turn-on's color after the command
+			t.Log("WHEN: the cans keep the turn-on color after the fade")
+			bridgeKeepsTurnOnColor(t, f, t0, turnedOn)
 
-	// THEN: the room is not held, and the command is sent once more with the same targets
-	t.Log("THEN: the command is sent again, and the room is not held")
-	assert.False(t, f.manager.luxHeld(f.room), "the mismatch is a race with the turn-on, not a person")
-	assert.False(t, f.holdHelperTurnedOn(), "the hold helper stays off")
-	calls := f.lightCalls()
-	require.Len(t, calls, 1, "one re-sent command")
-	assert.Equal(t, "turn_on", calls[0].Service)
-	assert.Equal(t, raceCmdPct, calls[0].Data["brightness_pct"])
-	assert.Equal(t, raceCmdKelvin, calls[0].Data["color_temp_kelvin"])
-	assert.Equal(t, float64(maxReturnHomeTransition), calls[0].Data["transition"], "a short transition")
+			// THEN: the room is not held, and the command is sent once more with the same targets
+			t.Log("THEN: the command is sent again, and the room is not held")
+			assert.False(t, f.manager.luxHeld(f.room), "the light shows the color the fade started from")
+			assert.False(t, f.holdHelperTurnedOn(), "the hold helper stays off")
+			calls := f.lightCalls()
+			require.Len(t, calls, 1, "one re-sent command")
+			assert.Equal(t, "turn_on", calls[0].Service)
+			assert.Equal(t, raceCmdPct, calls[0].Data["brightness_pct"])
+			assert.Equal(t, raceCmdKelvin, calls[0].Data["color_temp_kelvin"])
+			assert.Equal(t, float64(maxReturnHomeTransition), calls[0].Data["transition"], "a short transition")
 
-	// The bridge takes the re-sent command: the cans reach the plugin's level and stay unheld.
-	f.env.MockHA.ClearServiceCalls()
-	f.advanceTo(t0, 70*time.Second)
-	f.deliver(cansOn(raceCmdPct, raceCmdKelvin, turnedOn))
-	f.advanceTo(t0, 2*time.Minute)
-	assert.False(t, f.checking())
-	assert.False(t, f.manager.luxHeld(f.room))
-	assert.False(t, f.holdHelperTurnedOn())
+			// The bridge takes the re-sent command: the cans reach the plugin's level and stay unheld.
+			f.env.MockHA.ClearServiceCalls()
+			f.advanceTo(t0, raceWindowEnd+10*time.Second)
+			f.deliver(cansOn(raceCmdPct, raceCmdKelvin, turnedOn))
+			f.advanceTo(t0, raceWindowEnd+time.Minute)
+			assert.False(t, f.checking())
+			assert.False(t, f.manager.luxHeld(f.room))
+			assert.False(t, f.holdHelperTurnedOn())
+		})
+	}
 }
 
 func TestScenario_UserStory_TurnOnRaceMismatchAfterResendHolds(t *testing.T) {
@@ -139,34 +160,13 @@ func TestScenario_UserStory_TurnOnRaceMismatchAfterResendHolds(t *testing.T) {
 
 	// WHEN: after the re-sent fade, the cans still show the turn-on color
 	t.Log("WHEN: the cans show the turn-on color again after the re-sent command")
-	f.advanceTo(t0, 70*time.Second)
+	f.advanceTo(t0, raceWindowEnd+10*time.Second)
 	f.deliver(cansOn(raceCmdPct, raceTurnOnKelvin, turnedOn))
-	f.advanceTo(t0, 2*time.Minute)
+	f.advanceTo(t0, raceWindowEnd+10*time.Second+maxReturnHomeTransition*time.Second+luxLateReportWindow+2*luxHoldConfirmDelay)
 
 	// THEN: that is a person's change, so the room is held and nothing more is sent
 	t.Log("THEN: the room is held")
-	assert.True(t, f.manager.luxHeld(f.room), "a mismatch after the re-send is a person")
+	assert.True(t, f.manager.luxHeld(f.room), "a mismatch after the re-send holds the room")
 	assert.True(t, f.holdHelperTurnedOn())
 	assert.Empty(t, f.lightCalls(), "the command is sent again only once")
-}
-
-func TestScenario_UserStory_OlderTurnOnMismatchStillHolds(t *testing.T) {
-	t.Parallel()
-	// GIVEN: the cans turned on well before the plugin's command
-	t.Log("GIVEN: the cans turned on by hand 10 s before the plugin's command")
-	f := newLuxFixture(t, LuxModeActive, false)
-	turnedOn := f.clock.Now()
-	f.clock.Advance(10 * time.Second)
-	require.Greater(t, 10*time.Second, luxFreshTurnOnWindow)
-	t0 := turnOnRace(t, f, turnedOn)
-
-	// WHEN: the cans show a color off the commanded one after the fade
-	t.Log("WHEN: the cans show another color after the fade")
-	bridgeKeepsTurnOnColor(t, f, t0, turnedOn)
-
-	// THEN: the room is held, as for any confirmed manual change
-	t.Log("THEN: the room is held")
-	assert.True(t, f.manager.luxHeld(f.room), "a turn-on older than the window is not a race")
-	assert.True(t, f.holdHelperTurnedOn())
-	assert.Empty(t, f.lightCalls())
 }

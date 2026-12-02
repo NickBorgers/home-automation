@@ -56,16 +56,9 @@ func TestSchedulerReadOnlyKeepsLearnedCostsInMemory(t *testing.T) {
 	e.moveTo("mud", 90)
 	e.advance(30 * time.Second)
 	e.advance(30 * time.Second)
-	require.Equal(t, []string{"office"}, e.sched().LastRun.Done)
+	require.Empty(t, e.sched().LastRun.Done, "a resumed run without active segments has no completion evidence")
 	assert.Empty(t, haWrites(e.ha), "read-only writes nothing")
-	assert.Less(t, itemCostOf(e, "office"), 9.6, "the sample still lowers the cost in memory")
-	for _, it := range e.sched().Items {
-		if it.Room == "office" {
-			assert.False(t, it.Dirty)
-			require.NotNil(t, it.LastCleaned)
-			assert.True(t, it.LastCleaned.After(schedT0))
-		}
-	}
+	assert.Equal(t, 9.6, itemCostOf(e, "office"), "uncertain rooms do not teach costs")
 }
 
 func TestSchedulerMissingTripHelperUsesDefault(t *testing.T) {

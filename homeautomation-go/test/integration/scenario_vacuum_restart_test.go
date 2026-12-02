@@ -37,14 +37,18 @@ import (
 
 // restartScheduler stops the scheduler and starts a new one on the same Home Assistant, robot and occupancy
 // hub, as a deploy does.
-func (v *vacuumScenario) restartScheduler() {
+func (v *vacuumScenario) restartScheduler(extraConfig ...string) {
 	v.t.Helper()
 	v.sched.Stop()
 	m, err := housemap.Load(filepath.Join("..", "..", "internal", "housemap", "testdata", "example_house_map.yaml"))
 	require.NoError(v.t, err)
 	m.Valetudo = &housemap.Valetudo{PixelSizeM: 0.05, AnchorPx: []float64{0, 400}, AnchorM: []float64{0, 0},
 		DockM: []float64{1, 1}}
-	cfg := loadVacuumSchedulerConfig(v.t, v.robot.URL, "")
+	extra := ""
+	if len(extraConfig) > 0 {
+		extra = extraConfig[0]
+	}
+	cfg := loadVacuumSchedulerConfig(v.t, v.robot.URL, extra)
 	v.shadow = shadowstate.NewVacuumTracker()
 	logCore, logs := observer.New(zap.InfoLevel)
 	v.logs = logs
@@ -55,7 +59,7 @@ func (v *vacuumScenario) restartScheduler() {
 	v.t.Cleanup(v.sched.Stop)
 }
 
-// GIVEN a run of the kitchen and the hall, with the kitchen done and the robot cleaning the hall
+// GIVEN a run of the kitchen and the hall, with kitchen cleaning inferred and the robot cleaning the hall
 // WHEN the app restarts, and the robot cleans the hall for 30 more seconds and docks
 // THEN the found run is tracked as the scheduler's own, and the hall is marked clean
 func TestScenario_Vacuum_RestartMidRunCreditsRemainingRoom(t *testing.T) {
@@ -72,7 +76,8 @@ func TestScenario_Vacuum_RestartMidRunCreditsRemainingRoom(t *testing.T) {
 	v.step("hall", 97)
 	v.step("hall", 97)
 	v.step("hall", 96)
-	waitForServerState(t, v.server, "input_boolean.vacuum_dirty_kitchen", "off")
+	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_kitchen").State)
+	assert.Equal(t, []string{"kitchen"}, v.out().Run.Inferred)
 	require.Equal(t, "hall", v.out().Run.Current)
 	v.step("hall", 95)
 
@@ -87,7 +92,7 @@ func TestScenario_Vacuum_RestartMidRunCreditsRemainingRoom(t *testing.T) {
 	assert.Equal(t, "resumed", run.Origin)
 	assert.Equal(t, "full", run.Treatment)
 	assert.Equal(t, []string{"hall", "kitchen"}, run.Targets,
-		"the job's active segments, from the robot's room on; the kitchen was done before the restart")
+		"the job's active segments are rebuilt from the robot map")
 	assert.Equal(t, "hall", run.Current, "the room the robot is cleaning counts at once")
 
 	t.Log("WHEN: the robot cleans the hall for 30 more seconds, then goes home and docks")
@@ -105,7 +110,8 @@ func TestScenario_Vacuum_RestartMidRunCreditsRemainingRoom(t *testing.T) {
 	require.NotNil(t, last)
 	assert.Equal(t, "completed", last.Outcome)
 	assert.Equal(t, []string{"hall"}, last.Done)
-	assert.Equal(t, "off", v.server.GetState("input_boolean.vacuum_dirty_kitchen").State)
+	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_kitchen").State,
+		"pre-restart inference is not promoted after the process loses that evidence")
 
 	t.Log("AND: no battery cost is learned from a drop seen only in part")
 	assert.Equal(t, "0.0", v.server.GetState("input_number.vacuum_cost_hall").State)

@@ -39,7 +39,7 @@ func (v *vacuumScenario) moveToPoint(x, y float64, battery int) {
 // GIVEN the lounge and the kitchen are dirty and quiet travel is set to "low"
 // WHEN the robot cleans the lounge, its position falls into the kitchen for two polls near the opening,
 // and it goes on cleaning the lounge for 9 minutes before it moves to the kitchen
-// THEN the lounge is finished only after the real move, and the fan stays high the whole time
+// THEN lounge cleaning is inferred only after the real move, and confirmed when the run completes
 func TestScenario_Vacuum_NextRoomDwell_BlipOverOpenBoundary(t *testing.T) {
 	v := setupQuietTravelScenario(t)
 
@@ -91,14 +91,15 @@ func TestScenario_Vacuum_NextRoomDwell_BlipOverOpenBoundary(t *testing.T) {
 		"30 seconds in the kitchen do not yet confirm it")
 	v.step("kitchen", battery)
 
-	t.Log("THEN: the lounge is finished now, and the kitchen is the room being cleaned")
-	waitForServerState(t, v.server, "input_boolean.vacuum_dirty_lounge", "off")
+	t.Log("THEN: lounge cleaning is inferred, and the kitchen is the room being cleaned")
+	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_lounge").State)
 	assert.Equal(t, "kitchen", v.out().Run.Current)
 	assert.Empty(t, v.out().Run.Pending)
 	assert.Nil(t, v.out().Run.PendingSince)
-	assert.Equal(t, []string{"lounge"}, v.out().Run.Done)
-	assert.NotEqual(t, "0.0", v.server.GetState("input_number.vacuum_cost_lounge").State,
-		"the lounge's cost sample is learned from its real drop")
+	assert.Equal(t, []string{"lounge"}, v.out().Run.Inferred)
+	assert.Empty(t, v.out().Run.Done)
+	assert.Equal(t, "0.0", v.server.GetState("input_number.vacuum_cost_lounge").State,
+		"cost learning waits for run completion")
 	assert.Equal(t, []string{"low", "high"}, v.fanCommands(), "the fan never went down on the whole tour")
 
 	t.Log("AND: the run ends normally with both rooms done")
@@ -107,6 +108,7 @@ func TestScenario_Vacuum_NextRoomDwell_BlipOverOpenBoundary(t *testing.T) {
 	v.robot.SetStatus("docked", "none")
 	v.step("lounge", battery)
 	v.step("lounge", battery)
+	waitForServerState(t, v.server, "input_boolean.vacuum_dirty_lounge", "off")
 	waitForServerState(t, v.server, "input_boolean.vacuum_dirty_kitchen", "off")
 	require.NotNil(t, v.out().LastRun)
 	assert.Equal(t, "completed", v.out().LastRun.Outcome)

@@ -54,7 +54,8 @@ func TestScenario_Vacuum_ErrorStallThenNewJobIsANewRun(t *testing.T) {
 	dwell("kitchen", 6)
 	dwell("hall", 6)
 	require.Equal(t, "hall", v.out().Run.Current, "the robot is cleaning the hall")
-	require.Equal(t, []string{"study", "kitchen"}, v.out().Run.Done)
+	require.Equal(t, []string{"study", "kitchen"}, v.out().Run.Inferred)
+	require.Empty(t, v.out().Run.Done)
 
 	t.Log("WHEN: the robot heads home, docks and goes into error (dust bag full)")
 	v.robot.SetStatus("returning", "none")
@@ -77,7 +78,7 @@ func TestScenario_Vacuum_ErrorStallThenNewJobIsANewRun(t *testing.T) {
 	assert.Equal(t, "error", first.Outcome)
 	assert.Contains(t, first.EndReason, "robot in error for 30m")
 	assert.Equal(t, "vacuum", first.Treatment)
-	assert.Equal(t, []string{"study", "kitchen"}, first.Done, "the hall, where it stalled, is unfinished")
+	assert.Empty(t, first.Done, "an interrupted run confirms no inferred room")
 	assert.Equal(t, "1.3", v.server.GetState("input_number.vacuum_cost_trip").State,
 		"a stalled run teaches no trip cost")
 
@@ -109,15 +110,15 @@ func TestScenario_Vacuum_ErrorStallThenNewJobIsANewRun(t *testing.T) {
 	v.step("lounge", battery)
 	v.step("lounge", battery)
 
-	t.Log("THEN: the second run completes and clears the porch's full taint")
+	t.Log("THEN: the second run completes, but without active-segment evidence the porch remains uncertain")
 	last := v.out().LastRun
 	require.NotNil(t, last)
 	assert.Equal(t, "completed", last.Outcome)
 	assert.Equal(t, "full", last.Treatment)
-	assert.Equal(t, []string{"porch"}, last.Done)
+	assert.Empty(t, last.Done)
 	ts, ok := v.server.GetState("input_datetime.vacuum_cleaned_porch").Attributes["timestamp"].(float64)
 	require.True(t, ok)
-	assert.Greater(t, int64(ts), vacuumT0.Add(4*time.Hour).Unix(), "the porch was fully cleaned by the second run")
+	assert.Less(t, int64(ts), vacuumT0.Unix(), "the uncertain run does not update the completion time")
 
 	t.Log("AND: no trip sample is learned: a run found in progress saw only part of its battery drop")
 	trip, err := strconv.ParseFloat(v.server.GetState("input_number.vacuum_cost_trip").State, 64)

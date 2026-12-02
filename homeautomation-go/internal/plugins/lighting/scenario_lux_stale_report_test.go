@@ -11,11 +11,13 @@ import (
 // User story: "The lights dim on their own and I did not touch them. The system must keep
 // following the curve, even when the bridge tells Home Assistant about the dimming minutes late."
 //
-// Invariant: a stale reading never holds the room. After the fade ends, the hold check decides
-// only on a report that arrived after the fade ended. When none arrives within
-// luxFreshReportWait, the check gives up without holding and the loop resumes. While the check
-// waits, the loop sends nothing, so a person's change is never overwritten. A person's change
-// still holds once a fresh report shows it, also when that report arrives minutes late.
+// Invariant: a reading the fade could explain never holds the room on its own. While a reading
+// lies within the range the fade passes through, the check waits until luxLateReportWindow after
+// the fade ends. A newer report on the path clears it. A reading still off the path then makes
+// the plugin send its command once more instead of holding. While the check waits, the loop sends
+// nothing, so a person's change is not overwritten. A person's change outside the fade's range
+// holds at once. One within it holds when it stays after the re-send, or at once when it is made
+// after the window.
 //
 // Regression: a light group whose bridge reports each member minutes apart. The
 // plugin faded the group from 80% to 55%. Early in the fade the group read 78%, off the path, so
@@ -96,7 +98,7 @@ func TestScenario_UserStory_StaleGroupReadingAfterTheFadeDoesNotHold(t *testing.
 	assert.NotContains(t, f.decision(), "held")
 }
 
-func TestScenario_UserStory_NoFreshReportGivesUpWithoutHolding(t *testing.T) {
+func TestScenario_UserStory_NoNewerReportSendsTheCommandAgain(t *testing.T) {
 	t.Parallel()
 	// GIVEN: the plugin fades the cans from 80% to 55%, and the group read 78% early in the fade
 	t.Log("GIVEN: a check started on a 78% reading early in the fade")
@@ -106,17 +108,19 @@ func TestScenario_UserStory_NoFreshReportGivesUpWithoutHolding(t *testing.T) {
 
 	// WHEN: no newer report arrives at all
 	t.Log("WHEN: the bridge sends nothing more")
-	f.advanceTo(t0, luxTransition+luxFreshReportWait-5*time.Second)
-	assert.True(t, f.checking(), "the check waits for a fresh report")
+	f.advanceTo(t0, luxTransition+luxLateReportWindow-5*time.Second)
+	assert.True(t, f.checking(), "the check waits out the late-report window")
 	assert.False(t, f.manager.luxHeld(f.room))
 	f.env.MockHA.ClearServiceCalls()
-	f.advanceTo(t0, luxTransition+luxFreshReportWait+10*time.Second)
+	f.advanceTo(t0, luxTransition+luxLateReportWindow+10*time.Second)
 
-	// THEN: the check gives up without holding, and the skipped evaluation runs at once
-	t.Log("THEN: the room is not held and the loop resumes")
-	assert.False(t, f.manager.luxHeld(f.room), "a stale reading never holds the room")
+	// THEN: the room is not held, and the plugin sends its command once more
+	t.Log("THEN: the room is not held and the command is sent again")
+	assert.False(t, f.manager.luxHeld(f.room), "a reading the fade could explain never holds on its own")
 	assert.False(t, f.checking())
-	assert.NotContains(t, f.decision(), "checking")
+	calls := f.lightCalls()
+	require.Len(t, calls, 1, "one re-sent command")
+	assert.Equal(t, 55, calls[0].Data["brightness_pct"], "the original target")
 	assert.NotContains(t, f.decision(), "held")
 }
 
@@ -129,17 +133,14 @@ func TestScenario_UserStory_ManualChangeMidFadeReportedLateHolds(t *testing.T) {
 		staleFirst bool
 		// pct is the level a person sets 30 s into the fade. Its report arrives 150 s in.
 		pct float64
-		// holdBy is the latest offset from the command at which the room must be held.
-		holdBy time.Duration
+		// inFadeRange is true when pct lies within the range the fade passes through (80% to 55%,
+		// give or take the tolerance), where a late report of the fade could show it.
+		inFadeRange bool
 	}{
-		// Within the range the fade passes through: the late report may be a group whose members
-		// have not all reported, so the check waits out luxFreshReportWait before it holds.
-		{"within the fade's range, after a stale reading", true, 65, luxTransition + luxFreshReportWait + 10*time.Second},
-		// Far outside the fade's range: held at once.
-		{"far below the fade, after a stale reading", true, 35, 165 * time.Second},
-		// No earlier reading: the late report is the first one off the path, so it is confirmed
-		// by the next read.
-		{"within the fade's range, the only report", false, 65, 160 * time.Second},
+		{"within the fade's range, after a stale reading", true, 65, true},
+		{"far below the fade, after a stale reading", true, 35, false},
+		{"within the fade's range, the only report", false, 65, true},
+		{"far below the fade, the only report", false, 35, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -161,16 +162,18 @@ func TestScenario_UserStory_ManualChangeMidFadeReportedLateHolds(t *testing.T) {
 				}
 			}
 			f.report(t0, 150*time.Second, tt.pct)
-			f.advanceTo(t0, tt.holdBy)
+			f.advanceTo(t0, 160*time.Second)
+			if tt.inFadeRange {
+				t.Log("AND: the plugin sends its command once more after the late-report window, and the person sets the level again")
+				f.expectResendThenHold(t, canReport("on", pct255(tt.pct), 5000))
+			}
 
-			// THEN: the room is held, and the plugin never overwrote the person's level
+			// THEN: the room is held, and the plugin sends nothing more
 			t.Log("THEN: the room is held")
 			assert.True(t, f.manager.luxHeld(f.room), "a person's change must hold the room")
 			f.clock.Advance(time.Minute)
 			f.manager.luxTick()
-			if tt.staleFirst {
-				assert.Empty(t, f.lightCalls(), "no command while the check waits, nor after the hold")
-			}
+			assert.Empty(t, f.lightCalls(), "no command after the hold")
 			assert.Contains(t, f.decision(), "held")
 		})
 	}
@@ -178,20 +181,40 @@ func TestScenario_UserStory_ManualChangeMidFadeReportedLateHolds(t *testing.T) {
 
 func TestScenario_UserStory_ManualChangeAfterTheFadeHolds(t *testing.T) {
 	t.Parallel()
-	// GIVEN: the plugin faded the cans from 80% to 55%, and the fade has ended
-	t.Log("GIVEN: the fade to 55% has ended")
-	f, t0 := staleReportFade(t)
-	f.env.MockHA.ClearServiceCalls()
+	tests := []struct {
+		name string
+		// at is when a person turns the cans up to 78%, within the fade's range. The report
+		// arrives at once.
+		at time.Duration
+		// afterWindow is true when that is after the fade's late-report window has ended.
+		afterWindow bool
+	}{
+		{"within the late-report window", 120 * time.Second, false},
+		{"after the late-report window", luxTransition + luxLateReportWindow + 30*time.Second, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			// GIVEN: the plugin faded the cans from 80% to 55%, and the fade has ended
+			t.Log("GIVEN: the fade to 55% has ended")
+			f, t0 := staleReportFade(t)
+			f.env.MockHA.ClearServiceCalls()
 
-	// WHEN: a person turns the cans up to 78% two minutes in, and the report arrives at once
-	t.Log("WHEN: a person sets 78% after the fade")
-	f.report(t0, 120*time.Second, 78)
-	f.advanceTo(t0, 125*time.Second)
+			// WHEN: a person turns the cans up to 78%
+			t.Logf("WHEN: a person sets 78%% %s after the command", tt.at)
+			f.report(t0, tt.at, 78)
+			f.advanceTo(t0, tt.at+luxHoldConfirmDelay)
+			if !tt.afterWindow {
+				t.Log("AND: the plugin sends its command once more after the late-report window, and the person sets 78% again")
+				f.expectResendThenHold(t, canReport("on", pct255(78), 5000))
+			}
 
-	// THEN: the fresh report holds the room on the first confirming read
-	t.Log("THEN: the room is held")
-	assert.True(t, f.manager.luxHeld(f.room), "a fresh report off the commanded value is a person")
-	f.manager.luxTick()
-	assert.Empty(t, f.lightCalls())
-	assert.Contains(t, f.decision(), "held")
+			// THEN: the room is held; after the window, on the first confirming read
+			t.Log("THEN: the room is held")
+			assert.True(t, f.manager.luxHeld(f.room), "a report off the commanded value that the fade cannot explain is a person")
+			f.manager.luxTick()
+			assert.Empty(t, f.lightCalls())
+			assert.Contains(t, f.decision(), "held")
+		})
+	}
 }

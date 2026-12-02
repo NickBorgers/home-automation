@@ -16,13 +16,13 @@ import (
 // following the curve, even when the bulbs in a light group tell Home Assistant about the fade
 // one at a time, minutes apart."
 //
-// Invariant: a light group's level is the average of its members' last reports. A group report
-// that arrives after the fade can still average members whose own last report is from before the
-// fade ended. Such a member is stale: it is never enough to hold the room. The hold check judges
-// each member. It holds only when a member is off the fade path with a report from after the fade
-// ended, and no off-path member is stale. While a stale member is off the path, the check waits
-// for it, and it gives up without holding when luxFreshReportWait ends. A person's change reaches
-// every member it touches with fresh reports, so it still holds.
+// Invariant: a light group's level is the average of its members' last reports, so the hold
+// check judges each member with its own report time. A member on the fade path agrees, however
+// old its report. A member off the path that the fade could explain (within the fade's range,
+// reported before the late-report window ended, or before the command) is never enough to hold:
+// the check waits for newer reports, and when such a member is still off the path at the end of
+// the window, the plugin sends its command once more. A member off the path that the fade cannot
+// explain holds the room.
 //
 // Regression: a Hue room or zone light group whose member bulbs report one at a time. After a fade
 // ended, one member reported the target, so the group's average moved and arrived as a fresh
@@ -145,7 +145,7 @@ func TestScenario_UserStory_GroupReportAveragingStaleMembersDoesNotHold(t *testi
 	assert.NotContains(t, f.decision(), "held")
 }
 
-func TestScenario_UserStory_SilentStaleMembersGiveUpWithoutHolding(t *testing.T) {
+func TestScenario_UserStory_SilentStaleMembersMakeThePluginSendAgain(t *testing.T) {
 	t.Parallel()
 	// GIVEN: the plugin turns a 4-member group on from off, to 72% over 5 s
 	t.Log("GIVEN: the plugin turns a 4-member group on to 72% with a 5 s fade")
@@ -171,34 +171,49 @@ func TestScenario_UserStory_SilentStaleMembersGiveUpWithoutHolding(t *testing.T)
 	for _, at := range []time.Duration{20 * time.Second, 80 * time.Second, 170 * time.Second} {
 		f.advanceTo(t0, at)
 		f.manager.luxTick() // skipped while the check runs
-		assert.False(t, f.manager.luxHeld(f.room), "stale members are not enough to hold (at %s)", at)
-		assert.True(t, f.checking(), "the check waits for the stale members (at %s)", at)
+		assert.False(t, f.manager.luxHeld(f.room), "members at a level from the fade are not enough to hold (at %s)", at)
+		assert.True(t, f.checking(), "the check waits for newer reports (at %s)", at)
 		assert.Empty(t, f.lightCalls(), "no command while the check waits (at %s)", at)
 	}
-	f.advanceTo(t0, 5*time.Second+luxFreshReportWait+10*time.Second)
+	f.advanceTo(t0, 5*time.Second+luxLateReportWindow+10*time.Second)
 
-	// THEN: the check gives up without holding, and the skipped evaluation runs at once
-	t.Log("THEN: the room is not held and the loop resumes")
-	assert.False(t, f.manager.luxHeld(f.room), "stale members never hold the room")
+	// THEN: the room is not held, and the plugin sends its command once more
+	t.Log("THEN: the room is not held and the command is sent again")
+	assert.False(t, f.manager.luxHeld(f.room), "members at a level from the fade never hold the room on their own")
 	assert.False(t, f.checking())
-	assert.NotContains(t, f.decision(), "checking")
+	calls := f.lightCalls()
+	require.Len(t, calls, 1, "one re-sent command")
+	assert.Equal(t, 72, calls[0].Data["brightness_pct"], "the original target")
+	assert.Len(t, logs.FilterMessageSnippet("sending the command again").All(), 1, "the re-send is logged")
+
+	// The bridge reports every member at the target after the re-send.
+	f.advanceTo(t0, 5*time.Second+luxLateReportWindow+12*time.Second)
+	for _, id := range members {
+		f.setMember(id, 72, f.clock.Now())
+	}
+	f.manager.handleCansChange(f.room, f.setGroup(members))
+	f.advanceTo(t0, 5*time.Second+luxLateReportWindow+time.Minute)
+	assert.False(t, f.manager.luxHeld(f.room))
 	assert.NotContains(t, f.decision(), "held")
-	gaveUp := logs.FilterMessageSnippet("no fresh report").All()
-	require.Len(t, gaveUp, 1, "the give-up is logged")
-	assert.Equal(t, int64(2), gaveUp[0].ContextMap()["stale_members"], "the log counts the stale members")
 }
 
 func TestScenario_UserStory_ManualChangeToGroupMembersHolds(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
-		// changed are the members a person sets to 80%, and gap is the time between their reports.
+		// changed are the members a person sets to pct, and gap is the time between their reports.
 		changed int
 		gap     time.Duration
+		pct     float64
+		// inFadeRange is true when pct lies within the range the fade passed through (77% to
+		// 52%, give or take the tolerance), where a late report of the fade could show it.
+		inFadeRange bool
 	}{
-		{"every member reports at once", 4, 0},
-		{"members report one at a time", 4, 2 * time.Second},
-		{"a person changes some of the members", 2, 0},
+		{"every member reports at once", 4, 0, 95, false},
+		{"members report one at a time", 4, 2 * time.Second, 95, false},
+		{"a person changes some of the members", 2, 0, 95, false},
+		{"within the fade's range, every member at once", 4, 0, 70, true},
+		{"within the fade's range, one member at a time", 4, 2 * time.Second, 70, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -212,24 +227,38 @@ func TestScenario_UserStory_ManualChangeToGroupMembersHolds(t *testing.T) {
 			f.manager.logger = zap.New(core)
 			f.env.MockHA.ClearServiceCalls()
 
-			// WHEN: a person sets members to 80% after the fade, and they report it
-			t.Logf("WHEN: a person sets %d members to 80%% after the fade", tt.changed)
-			at := 200 * time.Second
-			if tt.gap == 0 {
-				f.advanceTo(t0, at)
-				for _, id := range members[:tt.changed] {
-					f.setMember(id, 80, f.clock.Now())
+			// WHEN: a person sets members to pct after the fade, and they report it
+			t.Logf("WHEN: a person sets %d members to %.0f%% after the fade", tt.changed, tt.pct)
+			change := func(at time.Duration) time.Duration {
+				if tt.gap == 0 {
+					f.advanceTo(t0, at)
+					for _, id := range members[:tt.changed] {
+						f.setMember(id, tt.pct, f.clock.Now())
+					}
+					f.manager.handleCansChange(f.room, f.setGroup(members))
+					return at
 				}
-				f.manager.handleCansChange(f.room, f.setGroup(members))
-			} else {
 				for _, id := range members[:tt.changed] {
-					f.memberReport(t0, at, id, 80, members)
+					f.memberReport(t0, at, id, tt.pct, members)
 					at += tt.gap
 				}
+				return at
 			}
-			f.advanceTo(t0, at+25*time.Second)
+			at := change(200 * time.Second)
+			f.advanceTo(t0, at+luxHoldConfirmDelay)
+			if tt.inFadeRange {
+				t.Log("AND: the plugin sends its command once more after the late-report window, and the person sets the members again")
+				f.waitOutLateReports(t)
+				assert.False(t, f.manager.luxHeld(f.room), "a change the fade could explain is not held at once")
+				require.Len(t, f.lightCalls(), 1, "the plugin sends its command once more")
+				f.env.MockHA.ClearServiceCalls()
+				// The person sets the members again once the re-sent fade has moved the lights.
+				at = change(f.clock.Now().Sub(t0) + 2*maxReturnHomeTransition*time.Second)
+				f.advanceTo(t0, at+luxHoldConfirmDelay)
+				f.waitOutLateReports(t)
+			}
 
-			// THEN: the room is held promptly, and the plugin never overwrote the person's level
+			// THEN: the room is held, and the plugin never overwrote the person's level after that
 			t.Log("THEN: the room is held")
 			assert.True(t, f.manager.luxHeld(f.room), "a person's change must hold the room")
 			f.manager.luxTick()
@@ -238,7 +267,7 @@ func TestScenario_UserStory_ManualChangeToGroupMembersHolds(t *testing.T) {
 			held := logs.FilterMessageSnippet("holding room").All()
 			require.Len(t, held, 1, "the hold is logged")
 			assert.Equal(t, int64(len(members)), held[0].ContextMap()["members"], "the members decided the hold")
-			assert.Equal(t, int64(0), held[0].ContextMap()["stale_members"])
+			assert.Greater(t, held[0].ContextMap()["off_path_members"], int64(0), "members off the path decided the hold")
 		})
 	}
 }
@@ -251,14 +280,14 @@ func TestLux_GroupMemberReadFailureKeepsGroupLevelCheck(t *testing.T) {
 		fromOn: true, fromPct: 77, fromKelvin: 5000}, members, 52, 40*time.Second)
 	g := f.setGroup(append([]string{"light.test_missing_bulb"}, members...))
 
-	// WHEN: a fresh group report after the fade is off the path and steady
+	// WHEN: a group report after the fade is off the path, outside the range the fade passed through
 	f.advanceTo(t0, 120*time.Second)
-	g.Attributes["brightness"] = pct255(80)
+	g.Attributes["brightness"] = pct255(95)
 	g.LastUpdated = f.clock.Now()
 	f.env.MockHA.SetMockState(luxTestCans, g)
 	f.manager.handleCansChange(f.room, g)
 	f.advanceTo(t0, 126*time.Second)
 
 	// THEN: the group-level check decides, as for a single light: the room is held
-	assert.True(t, f.manager.luxHeld(f.room), "without every member's state, the group's fresh report decides")
+	assert.True(t, f.manager.luxHeld(f.room), "without every member's state, the group's report decides")
 }

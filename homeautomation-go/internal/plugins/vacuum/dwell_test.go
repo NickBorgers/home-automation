@@ -64,17 +64,18 @@ func TestSchedulerBlipIntoNextRoomDoesNotFinishCurrent(t *testing.T) {
 	e.step("kitchen", battery)
 	run = e.sched().Run
 	assert.Equal(t, "kitchen", run.Current)
-	assert.Equal(t, []string{"pantry"}, run.Done)
-	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_pantry"))
-	cleaned := e.cleanedAt(itemKey{"pantry", TreatmentFull})
-	assert.False(t, cleaned.Before(movedAt.Add(time.Minute)), "the pantry is done only after the real move")
+	assert.Equal(t, []string{"pantry"}, run.Inferred)
+	assert.Empty(t, run.Done)
+	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_pantry"))
+	assert.True(t, e.cleanedAt(itemKey{"pantry", TreatmentFull}).Before(movedAt),
+		"the dwell heuristic does not update completion time")
 	assert.Equal(t, []string{"low", "medium"}, e.fanCmds(), "no fan change on the whole move")
 
 	// The pantry's sample is its real drop, and not the 0% the blip produced in production. The robot went
 	// 99 -> 92 while in the pantry, but the drop to the first pantry poll after the blip goes to the kitchen,
 	// the room at the earlier poll, so the sample is 6. The first guess is 16 m2 * 0.6 = 9.6.
 	require.Equal(t, 92, battery)
-	assert.InDelta(t, 9.6+0.3*(6-9.6), e.cost("input_number.vacuum_cost_pantry"), 0.05)
+	assert.Equal(t, costBefore, e.cost("input_number.vacuum_cost_pantry"), "cost waits for run completion")
 }
 
 // Blips to no room or to a room that is not a target do not restart the wait in the next room. Only going
@@ -99,7 +100,8 @@ func TestSchedulerNextRoomDwellSurvivesBlipsAway(t *testing.T) {
 	assert.Equal(t, []string{"low", "medium", "low", "medium"}, e.fanCmds(), "the next room gets the treatment fan")
 	e.advance(5 * time.Second)
 	assert.Equal(t, "kitchen", e.sched().Run.Current, "a minute since the robot first entered the kitchen")
-	assert.Equal(t, []string{"pantry"}, e.sched().Run.Done)
+	assert.Equal(t, []string{"pantry"}, e.sched().Run.Inferred)
+	assert.Empty(t, e.sched().Run.Done)
 
 	// Going back to the current room restarts the wait.
 	e2 := newSchedEnv(t, ModeActive)

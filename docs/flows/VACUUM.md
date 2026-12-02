@@ -104,7 +104,7 @@ stateDiagram-v2
     [*] --> Clean
     Clean --> Dirty: interval passed since last clean
     Clean --> Dirty: owner turns the taint on (manual)
-    Dirty --> Clean: robot finishes the room
+    Dirty --> Clean: inferred room and segment run complete
     Dirty --> Clean: owner turns the taint off (counts as cleaned now)
 ```
 
@@ -258,15 +258,19 @@ sequenceDiagram
     R-->>S: position in lounge (driving through)
     R-->>S: position in kitchen (next target)
     R-->>S: still in kitchen after next_room_dwell
-    S->>H: study cleaned now, taint off, cost sample
+    S->>S: study cleaning inferred; helper stays dirty
     R-->>S: status returning
-    S->>H: kitchen cleaned now, taint off, cost sample
     R-->>S: status docked
+    S->>H: inferred rooms confirmed, taints off, cost samples
     S->>H: trip cost sample
 ```
 
-- A room is done when the robot leaves it for the next target and stays there. It is marked clean then. The
-  last room is done when the run ends (see below), because heading to the dock may only be a mop wash.
+- `targets` are planned rooms. `visited` means the robot reported cleaning while its mapped position was in a
+  target; it may only have traversed that room. `inferred` means the ordered dwell heuristic observed likely
+  cleaning. Neither clears a dirty helper. `done` means an inferred room was confirmed by the overall segment
+  run completing. An interrupted run exposes its unfinished targets as `uncertain` and leaves them dirty.
+- The automation cannot verify coverage or guarantee that a floor is debris-free. Even `done` is evidence that
+  the robot completed its segment job after room-level cleaning was inferred, not a cleanliness measurement.
 - The first room of the tour counts at once. The next room after it counts once the robot has been in it for
   `next_room_dwell` (1 minute) without cleaning in the current room again. Near an open boundary, such as two
   rooms joined by an opening, the robot's position can fall into the next room for a poll or two while
@@ -276,19 +280,19 @@ sequenceDiagram
   - Polls in no room or in a room that is not a target do not restart the wait.
   - Time not cleaning, such as a mop wash, does not count. The wait starts over when the robot cleans in the
     next room again.
-  - If the run completes while the robot was cleaning in the next room, that room is done too, even if the
-    wait was not over. A small last room needs this.
-- Any other room counts only after the robot stays in it for `min_dwell` (2 minutes). This keeps a room the
-  robot drives through from counting. `next_room_dwell` must not be longer than `min_dwell`.
+  - If the run completes while the robot was cleaning in the next room, cleaning is inferred for that room too,
+    even if the wait was not over. A small last room needs this.
+- A short out-of-order target visit is recorded only as visited. If it lasts for `min_dwell`, it becomes
+  inferred progress, but still cannot clear a helper unless the overall segment run completes.
 - The battery drop between two polls goes to the room the robot was in at the first poll. Battery used at
   the dock — during a mid-job mop wash, a recharge or the final return — is left out, and so is battery used
-  while the robot is stopped in `error`, `idle` or `paused`. A finished room's drop is its cost sample. The rest of the run's drop is the trip sample. Samples move the learned cost by
+  while the robot is stopped in `error`, `idle` or `paused`. A confirmed room's drop is its cost sample. The rest of the run's drop is the trip sample. Samples move the learned cost by
   `learning_rate` (0.3).
 - Before any sample, a room's cost is its floor area times `default_cost_per_m2`.
 - If the position cannot be trusted, the run is tracked without it. The position is not trusted when the
   house map has no `valetudo` frame, the pixel size differs, or the dock seems to have moved more than 0.5 m
-  (the robot made a new map). Then the scheduler's own run marks every target done when it completes, and
-  splits the battery drop beyond the trip by floor area.
+  (the robot made a new map). A completed run without room-position evidence leaves every target uncertain;
+  it does not clear helpers or learn room and trip costs.
 
 ### Dock visits in the middle of a job
 
@@ -332,8 +336,8 @@ What counts as no progress:
 
 When a stalled run ends:
 
-- The room the robot was in stays unfinished and dirty. Rooms it finished before stay finished.
-- No trip cost is learned. Room samples already taken stand; no sample includes stopped time.
+- Every target stays unfinished and dirty, including rooms whose cleaning was inferred before the stall.
+- No room or trip cost is learned from the interrupted run.
 - The next `cleaning` is tracked as a run found in progress (see
   [Runs found in progress](#runs-found-in-progress)).
 - `lastRun` shows the outcome, `error` or `stalled`, and `endReason`, such as
@@ -357,7 +361,12 @@ the error sensor of the `vacuum:` section. When the error text contains `schedul
   stays dirty for its full clean, and its last full clean time does not change. The skip reason shows when the
   next pass is due. A room with its own `vacuum` interval gets no extra pass: its vacuum taint covers it.
 
-The robot gives no signal when someone refills the tank. So the helper turns off when:
+An optional `scheduler.freshwater_component_entity` supplies supporting recovery evidence. It is not a
+water-level measurement. When it stays at `freshwater_component_ok` (default `ok`) for
+`freshwater_stable_for` (default 10 minutes) while the robot is docked, the helper turns off. A restart starts
+the confirmation interval again. Other robot errors do not affect this confirmation.
+
+The helper also turns off when:
 
 - someone comes home (`isAnyoneHome` turns true),
 - the water error changes to the no-error value while someone is home and no scheduler run is going, or
@@ -372,8 +381,8 @@ flowchart TD
     R -- no --> H
     X --> H[vacuum_water_empty on]
     H --> P[Plans are vacuum only<br/>one pass per room per full interval]
-    P --> C{Someone home and refilled?}
-    C -- "arrival, error cleared while home, or by hand" --> F[Helper off: full runs again]
+    P --> C{Recovery confirmed?}
+    C -- "component stable while docked, arrival,<br/>error cleared while home, or by hand" --> F[Helper off: full runs again]
     C -- no --> P
     F -. tank still empty .-> E
 ```
@@ -390,7 +399,7 @@ flowchart TD
     A[Robot cleaning,<br/>no run tracked] --> B[Read the robot map]
     B --> C{Segments marked active?}
     C -- yes --> D[Targets: their rooms,<br/>a tour from the robot's room]
-    C -- no --> E[No targets: a room counts<br/>after min_dwell]
+    C -- no --> E[No targets:<br/>visits are diagnostic only]
     D --> F{Robot in a target?}
     F -- yes --> H[That room counts at once]
     F -- no --> G[Track as the scheduler's run]
@@ -400,17 +409,17 @@ flowchart TD
 
 - **Targets.** Valetudo's map marks the segments of the job in progress `active`. The targets are the
   configured rooms of those segments, ordered as a nearest-neighbour tour from the robot's room. A room the
-  scheduler finished before the restart may still be marked active. It stays in the targets, and it is not
-  marked again unless the robot cleans it again.
+  scheduler inferred before the restart may still be marked active. The restarted process conservatively
+  rebuilds evidence from what it can observe.
 - **The room being cleaned.** When the robot is in a target, that room is the first of the tour and counts at
-  once. It is marked clean when the robot moves on to the next target or the run completes.
+  once as visited/current. It is confirmed only if the resumed segment run later completes.
 - **Treatment.** The robot's operation mode decides what the run clears: `vacuum_and_mop` clears both
   taints, `vacuum` clears the vacuum taint, and `mop` clears nothing.
 - **Costs.** No cost sample is learned for the room the robot was in when the run was found, and no trip
   sample is learned: the scheduler saw only part of their battery drop. A target the robot enters later
   gives a sample as usual.
-- **No targets.** If the map cannot be read or marks no segment active, every configured room counts once
-  the robot stays in it for `min_dwell`.
+- **No targets.** If the map cannot be read or marks no segment active, position observations remain diagnostic;
+  no room helper is cleared.
 - Quiet travel stays off for the rest of the run. Walls from before the restart stay on the robot until the
   run ends (see [Restarts](#restarts)).
 
@@ -542,7 +551,7 @@ pixel size and to check the frame. It never reads or writes the restrictions.
 | `robot` | Status, battery, room, last poll, last error |
 | `items` | Every room and treatment: dirty, manual, last clean, score, cost, missing helpers |
 | `plan` | Latest plan, `noEnter`, `noClean`, `skipped` reasons, `pendingSince`, `startsAt`, `wouldStartAt` |
-| `run`, `lastRun` | Origin, targets, done rooms, current room, pending next room, `pendingSince` (when the robot was first seen cleaning in the pending room), abort reason, paused, outcome (`completed`, `aborted`, `stopped`, `stalled`, `error`, `no_water`), `endReason` (why a run ended early), `quietTravel` (fan switching on for the run), `fanSpeed` (fan preset the scheduler last set), `fencedDoors` (doors walled off for the run) |
+| `run`, `lastRun` | Origin; planned `targets`; `visited`, position-based `inferred`, confirmed `done`, and interrupted `uncertain` rooms; current and pending room; evidence timing; abort reason; outcome; fan and fence state |
 | `fenceRestorePending` | Scheduler walls may still be on the robot. No run starts until the owner's set is back |
 | `waterEmpty` | The clean water counts as empty. Plans are vacuum only |
 | `tripCost` | Learned trip cost |
@@ -559,7 +568,7 @@ shadow state. It never stops the error announcer.
   be chosen differently by the robot.
 - The end-of-run rule relies on Valetudo's `resumable` flag and the dock status, as Valetudo's Dreame code
   sets them. A robot that goes to the dock in the middle of a job without either, and stays there for two
-  polls, ends the run early. Its current room then counts as done. Check this during the `log_only` period.
+  polls, can end the run early and confirm inferred rooms. Validate those signals before enabling writes.
 - A robot in `error` for less than `stall_timeout` keeps its run open, so a stuck robot that is freed and
   resumes soon is still the same run. One freed later is a new run, tracked as a run found in progress.
 - A run found in progress learns where it is from the map's `active` segments. Valetudo's Dreame code sets
