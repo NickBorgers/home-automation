@@ -150,24 +150,20 @@ func (s *Scheduler) setWater(on bool, why string) {
 }
 
 // checkFreshwaterRecovery clears the latch only after the dock component has stayed OK for the configured
-// interval and the robot is docked. Generic robot errors neither confirm nor cancel this signal.
+// interval while the robot is stationary. Generic robot errors neither confirm nor cancel this signal.
 func (s *Scheduler) checkFreshwaterRecovery(now time.Time, st *valetudo.State) {
 	if s.cfg.FreshwaterComponentEntity == "" {
 		return
 	}
-	if !st.Docked() {
-		s.freshwaterDockedSince = time.Time{}
+	stationary := st.Docked() || st.Status == valetudo.StatusIdle || st.Status == valetudo.StatusPaused
+	if !stationary {
 		return
-	}
-	if s.freshwaterDockedSince.IsZero() {
-		s.freshwaterDockedSince = now
 	}
 	if !s.waterEmpty() || s.freshwaterOKSince.IsZero() ||
-		now.Sub(s.freshwaterOKSince) < s.cfg.FreshwaterStableFor ||
-		now.Sub(s.freshwaterDockedSince) < s.cfg.FreshwaterStableFor {
+		now.Sub(s.freshwaterOKSince) < s.cfg.FreshwaterStableFor {
 		return
 	}
-	s.setWater(false, "the freshwater dock component stayed OK while the robot was docked")
+	s.setWater(false, "the freshwater dock component stayed OK while the robot was stationary")
 }
 
 // robotCanStart reports whether the robot may start a run: on the dock, or in the water error, which the

@@ -138,11 +138,10 @@ type Scheduler struct {
 	// waterErrorNow is true while the error sensor reports the water error. waterFallback holds the out-of-water
 	// state when its helper is missing. dryVacuumed is when each room last got a vacuum-only pass while out of
 	// water; it is kept in memory only. See water.go.
-	waterErrorNow         bool
-	waterFallback         bool
-	freshwaterOKSince     time.Time
-	freshwaterDockedSince time.Time
-	dryVacuumed           map[string]time.Time
+	waterErrorNow     bool
+	waterFallback     bool
+	freshwaterOKSince time.Time
+	dryVacuumed       map[string]time.Time
 
 	eventsMu sync.Mutex
 	events   []boolEvent

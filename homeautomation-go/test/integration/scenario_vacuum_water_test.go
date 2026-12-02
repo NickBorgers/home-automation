@@ -216,6 +216,48 @@ func TestScenario_Vacuum_StableFreshwaterComponentRestoresFullRuns(t *testing.T)
 	assert.Equal(t, "full", v.out().Run.Treatment)
 }
 
+// GIVEN a water error latched vacuum-only mode and a later route error cleared
+// WHEN the freshwater component stays OK while the robot is paused
+// THEN stable confirmation clears both the helper and shadow latch, and full cleaning resumes
+func TestScenario_Vacuum_StableFreshwaterComponentRecoversWhilePaused(t *testing.T) {
+	v := setupVacuumScenarioWith(t, nil, nil, freshwaterConfig, nil)
+	require.NoError(t, v.sm.SetBool("isAnyoneHome", false))
+	v.server.SetState(freshwaterSensor, "empty", map[string]interface{}{})
+	v.waitClient(freshwaterSensor, "empty")
+
+	t.Log("GIVEN: a water error latched vacuum-only mode, followed by an unrelated route error")
+	v.robot.SetStatus("error", "none")
+	v.setWaterError(waterEmptyText)
+	v.tick()
+	waitForServerState(t, v.server, waterHelper, "on")
+	v.setWaterError("Cannot reach target")
+
+	t.Log("WHEN: the route error clears and the freshwater component stays OK while the robot is paused")
+	v.setWaterError("No error")
+	v.robot.SetStatus("cleaning", "segment")
+	v.server.SetState(freshwaterSensor, "ok", map[string]interface{}{})
+	v.waitClient(freshwaterSensor, "ok")
+	v.tick()
+	v.advance(9 * time.Minute)
+	v.tick()
+	require.Equal(t, "on", v.server.GetState(waterHelper).State,
+		"the component must remain OK for the full debounce interval")
+	v.advance(time.Minute)
+	v.robot.SetStatus("paused", "resumable")
+	v.tick()
+
+	t.Log("THEN: the helper and shadow latch clear, and the next plan is not vacuum-only")
+	waitForServerState(t, v.server, waterHelper, "off")
+	require.Eventually(t, func() bool {
+		return !v.shadow.GetState().Outputs.Scheduler.WaterEmpty
+	}, 5*time.Second, 10*time.Millisecond)
+	v.robot.SetStatus("docked", "none")
+	v.tick()
+	v.markDirty("study")
+	v.startRun()
+	assert.Equal(t, "full", v.out().Run.Treatment)
+}
+
 // GIVEN the freshwater component has been OK for part of its stable interval
 // WHEN a new water error latches vacuum-only mode
 // THEN the component must stay OK for a full stable interval after the error before full runs resume
