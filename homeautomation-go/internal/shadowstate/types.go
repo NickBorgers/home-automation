@@ -1289,6 +1289,10 @@ type VacuumSchedulerOutputs struct {
 	FenceRestorePending bool `json:"fenceRestorePending,omitempty"`
 	// WaterEmpty is true while the mop dock's clean water counts as empty. Runs are vacuum only.
 	WaterEmpty bool `json:"waterEmpty,omitempty"`
+	// RetryTrigger and RetryOutcome describe the latest event-driven occupancy retry decision.
+	RetryTrigger string `json:"retryTrigger,omitempty"`
+	RetryOutcome string `json:"retryOutcome,omitempty"`
+	RetryReason  string `json:"retryReason,omitempty"`
 	// Warnings lists problems such as missing helpers.
 	Warnings  []string  `json:"warnings"`
 	UpdatedAt time.Time `json:"updatedAt"`

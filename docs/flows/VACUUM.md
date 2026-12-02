@@ -152,6 +152,11 @@ flowchart TD
 The same plan must hold for `stable_for` (10 minutes) before it starts. Any change restarts the wait. The
 plan's `startsAt` in shadow state shows when it will start.
 
+After an occupancy block aborts a run with unfinished rooms, occupancy changes wake the scheduler immediately.
+A newly valid plan uses `occupancy_retry_stable_for` (default 30 seconds) instead of the broad start gate. The
+planner still applies every occupancy, sleep, hold, battery, water, fence and robot guard. A changed or blocked
+plan resets or skips the retry, so event bursts do not send duplicate starts.
+
 ### Hold while
 
 `scheduler.hold_while` lists conditions on boolean state variables, in the same shape as the music and lighting
@@ -489,9 +494,15 @@ flowchart TD
     H -- yes --> R[Resume: start]
     H -- no, normal wait over --> F
     H -- no, within wait --> G
-    F --> B{Way home clear or<br/>blocked_return_after reached?}
-    B -- yes --> C
-    B -- no --> F
+    F --> Q{Way home clear or<br/>blocked_return_after reached?}
+    Q -- yes --> C
+    Q -- no --> F
+    D --> I[Aborted run ends with<br/>unfinished rooms dirty]
+    I --> J[Occupancy changes]
+    J --> K{Full plan and safety<br/>guards allow work?}
+    K -- no --> L[Skip with reason]
+    K -- yes --> M[Debounce for<br/>occupancy_retry_stable_for]
+    M --> N[Start one new run]
 ```
 
 - When the way home is clear, an unavailable route aborts the run at once and sends the robot home, as before.
@@ -507,6 +518,8 @@ flowchart TD
     (default 10 minutes from the pause), it makes a best-effort home attempt anyway. A failed command is retried;
     a successful command is not repeated. Battery-floor and other non-occupancy constraints are not overridden.
     The unfinished rooms stay dirty.
+  - After the aborted run ends, unfinished rooms are reconsidered when occupancy changes. Shadow state records
+    the retry trigger and whether it is waiting, debouncing, newly started or skipped, including the skip reason.
   - A failed `start` is tried again on each poll until the wait is over. Then the run aborts.
 - A paused robot of an aborted run goes home once the way clears or the occupancy return bound expires. It does
   not resume the run. Shadow state exposes the deadline, reason, and `waiting`, `cleared`, `failed`, or `sent` outcome.

@@ -42,6 +42,7 @@ vacuum:
 		"a full clean costs more")
 	assert.Equal(t, 5*time.Minute, sc.ReplanInterval)
 	assert.Equal(t, 10*time.Minute, sc.StableFor)
+	assert.Equal(t, 30*time.Second, sc.OccupancyRetryStableFor)
 	assert.Equal(t, 30*time.Second, sc.TrackInterval)
 	assert.Equal(t, 2*time.Minute, sc.MinDwell)
 	assert.Equal(t, time.Minute, sc.NextRoomDwell)
@@ -86,6 +87,8 @@ func TestSchedulerConfigProblemsDoNotFailLoad(t *testing.T) {
 		{"negative trip", base + room + "    battery: {default_trip_cost: -1}\n", "default_trip_cost"},
 		{"unknown treatment", base + room + "    treatments: {mop: {}}\n", "unknown treatment"},
 		{"bad duration", base + "    stable_for: soon\n" + room, "stable_for"},
+		{"bad occupancy retry duration", base + "    occupancy_retry_stable_for: 0s\n" + room,
+			"occupancy_retry_stable_for"},
 		{"bad stall timeout", base + "    stall_timeout: -5m\n" + room, "stall_timeout"},
 		{"bad travel interval", base + "    travel_track_interval: 0s\n" + room, "travel_track_interval"},
 		{"spaced travel fan", base + "    travel_fan_speed: \" low\"\n" + room, "travel_fan_speed"},
