@@ -877,14 +877,14 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 	offPath, unexplained := 0, 0
 	if err == nil && s != nil {
 		if reason = cansChangeReason(room, st, s, now); reason == "" {
-			m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; the cans are on the fade path") // unlocks luxMu
+			m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; the cans are on the fade path")
 			return
 		}
 		if members != nil {
 			offPath, unexplained = luxMembersTally(room, st, members, now)
 			if offPath == 0 {
 				// The group's report averaged members that have reported since.
-				m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; every group member is on the fade path") // unlocks luxMu
+				m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; every group member is on the fade path")
 				return
 			}
 		} else {
@@ -910,7 +910,8 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 				}
 				// The plugin may not write to the lights now, so it cannot check by re-sending.
 				// An ambiguous reading never holds on its own.
-				m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; the fade could explain it and the plugin cannot re-send") // unlocks luxMu
+				m.clearLuxHoldCheck(room, check,
+					"Possible manual change not confirmed; the fade could explain it and the plugin cannot re-send")
 				return
 			}
 		}
@@ -1090,9 +1091,11 @@ func luxFadeSettled(cmd *luxCommand, now time.Time) bool {
 // temperature, that the running fades pass through, with the normal tolerance. The range runs
 // from each fade's start to its target. It covers the latest command, and the previous one when
 // the latest was sent before the previous fade ended, since overlapping fades blend on the light.
-// When a fade's starting color temperature is unknown (the light was off), the color it passed
-// through is unknown too, so color does not narrow the range. A report outside it is far off any
-// fade, so it is not a light lagging the fade or a late report of it.
+// When the current command's starting color temperature is unknown (the light was off when it
+// began), the color it passed through is unknown too, so color does not narrow the range. A
+// previous command's unknown starting temperature is simply excluded from the range endpoints.
+// A report outside the range is far off any fade, so it is not a light lagging a fade or a late
+// report of it.
 // Caller must hold luxMu.
 func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) bool {
 	cmds := []*luxCommand{cmd}
@@ -1119,11 +1122,11 @@ func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) 
 		return true
 	}
 	if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok {
+		if cmd.kelvin != 0 && cmd.fromKelvin == 0 {
+			return true // current fade started from an unknown color temperature
+		}
 		var ends []float64
 		for _, c := range cmds {
-			if c.kelvin != 0 && c.fromKelvin == 0 {
-				return true // a fade from an unknown color temperature
-			}
 			for _, v := range []int{c.fromKelvin, c.kelvin} {
 				if v != 0 { // 0 is an unknown color temperature
 					ends = append(ends, float64(v))
