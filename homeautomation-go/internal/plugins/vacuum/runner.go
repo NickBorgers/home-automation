@@ -1351,7 +1351,7 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 	if goingHome && !clear && !r.blockedReturnAt.IsZero() && now.Before(r.blockedReturnAt) {
 		r.blockedReturnOutcome = "waiting"
 	}
-	if goingHome && !clear && !r.blockedReturnAt.IsZero() && !now.Before(r.blockedReturnAt) &&
+	if goingHome && r.aborted && !clear && !r.blockedReturnAt.IsZero() && !now.Before(r.blockedReturnAt) &&
 		r.blockedReturnOutcome != "sent" && st.Status != valetudo.StatusError && s.routeWaitable(st, at) {
 		r.blockedReturnOutcome = "failed"
 		s.logger.Warn("Vacuum occupancy return bound reached; overriding blocked route",
