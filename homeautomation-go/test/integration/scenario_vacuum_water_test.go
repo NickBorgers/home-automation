@@ -216,6 +216,37 @@ func TestScenario_Vacuum_StableFreshwaterComponentRestoresFullRuns(t *testing.T)
 	assert.Equal(t, "full", v.out().Run.Treatment)
 }
 
+// GIVEN the freshwater component has been OK for part of its stable interval
+// WHEN a new water error latches vacuum-only mode
+// THEN the component must stay OK for a full stable interval after the error before full runs resume
+func TestScenario_Vacuum_WaterErrorRestartsFreshwaterRecoveryClock(t *testing.T) {
+	v := setupVacuumScenarioWith(t, nil, nil, freshwaterConfig, nil)
+	require.NoError(t, v.sm.SetBool("isAnyoneHome", false))
+	v.server.SetState(freshwaterSensor, "ok", map[string]interface{}{})
+	v.waitClient(freshwaterSensor, "ok")
+	v.tick()
+
+	t.Log("GIVEN: the docked robot's freshwater component has been OK for five minutes")
+	v.advance(5 * time.Minute)
+	v.tick()
+
+	t.Log("WHEN: a new water error latches vacuum-only mode")
+	v.setWaterError(waterEmptyText)
+	v.tick()
+	waitForServerState(t, v.server, waterHelper, "on")
+
+	t.Log("THEN: the original recovery deadline does not clear vacuum-only mode")
+	v.advance(5 * time.Minute)
+	v.tick()
+	require.Equal(t, "on", v.server.GetState(waterHelper).State,
+		"a water error must restart the freshwater recovery clock")
+
+	t.Log("AND: a full stable interval after the water error clears vacuum-only mode")
+	v.advance(5 * time.Minute)
+	v.tick()
+	waitForServerState(t, v.server, waterHelper, "off")
+}
+
 // GIVEN the latch is on and the component already reads OK
 // WHEN the scheduler restarts while the robot is docked
 // THEN it requires a fresh stable interval before restoring full runs
