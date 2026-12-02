@@ -355,7 +355,16 @@ starts by rule 5 is **unconfirmed**. It turns into a token only when one of thes
   counts while it is on and for 5 minutes after it turns `off`. `unavailable` and `unknown` do not end its
   `on`. Some bed sensors are polled from a cloud service and all drop to `off` or `unavailable` together for
   a polling period or two while people stay in bed. Without this, the house looks short of tokens all night,
-  and every short false track confirms.
+  and every short false track confirms. A sensor that never recovers from `unavailable` after reporting `on`
+  keeps its bed counted permanently — the safe failure mode: the house never looks short, so it never
+  confirms false tracks.
+
+  During the gap between a person getting up and their cloud-polled bed sensor reporting `off`, that bed is
+  still counted. If Frigate has already moved their token out of the bedroom, the house counts the same
+  person twice: once as a moving token and once as a counted bed. The house is not short, so a real new
+  arrival in another room must reach a doorway or enter two zones rather than confirming through the people
+  count. The gap is at most the sensor's poll interval plus the five-minute grace, usually under ten
+  minutes.
 
   The bed count can count one person twice for a short time. A person gets up, and a camera moves the bedroom
   token out with them. Their bed still counts until the sensor reports `off`, then for the 5-minute grace. That
