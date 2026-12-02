@@ -191,7 +191,7 @@ music:
       - uri: >-
           https://tidal.com/browse/playlist/0f68e61c-40ca-4d3a-baa2-bb99730376bc
         media_type: tidal
-        volume_multiplier: 1.0
+        volume_multiplier: 0.9
       # Hans Zimmer - LIVE
       # yamllint disable-line rule:line-length
       - uri: http://rain-sounds.nickborgers.net:8080/playlists/evening-zimmer-live.m3u
