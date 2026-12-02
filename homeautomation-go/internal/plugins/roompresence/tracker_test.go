@@ -875,6 +875,7 @@ func TestBedCount_BedOffPastGraceStopsCounting(t *testing.T) {
 
 	s.weakTrack(100+bedOffGrace.Seconds()-1, "early")
 	s.empty("kitchen")
+	assert.False(t, s.tr.active["early"].confirmed)
 
 	s.weakTrack(100+bedOffGrace.Seconds()+1, "late")
 	s.occupied("kitchen")

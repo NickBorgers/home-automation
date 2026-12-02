@@ -357,6 +357,13 @@ starts by rule 5 is **unconfirmed**. It turns into a token only when one of thes
   a polling period or two while people stay in bed. Without this, the house looks short of tokens all night,
   and every short false track confirms.
 
+  The bed count can count one person twice for a short time. A person gets up, and a camera moves the bedroom
+  token out with them. Their bed still counts until the sensor reports `off`, then for the 5-minute grace. That
+  person's token now stands somewhere else, so the bed's extra count is too many. During this time the people
+  count does not confirm a track. A real person still confirms by reaching a doorway or another area, or by
+  entering two zones. The tracker does not know which bed a token came from, so it cannot tell this case apart.
+  A phantom token every few minutes all night does more harm than this short wait.
+
 An unconfirmed track does not turn on lights. A real entry almost always comes with a hand-off, so this adds no
 delay to normal room entry.
 
