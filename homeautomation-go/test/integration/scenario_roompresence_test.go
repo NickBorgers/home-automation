@@ -462,6 +462,33 @@ func TestScenario_RoomPresence_PresenceSensorKeepsBedroomOccupied(t *testing.T) 
 	require.Eventually(t, func() bool { return mgr.Occupied("bedroom") }, 5*time.Second, 10*time.Millisecond)
 }
 
+// GIVEN a configured bed sensor is off
+// WHEN it turns on and then off
+// THEN shadow state exposes both transitions for diagnosis
+//
+// INVARIANT: shadow state always reports the bed sensor state used by peopleAccountedFor.
+func TestScenario_RoomPresence_ShadowStateExposesBedSensors(t *testing.T) {
+	server, mgr, cleanup := setupRoomPresenceScenario(t)
+	defer cleanup()
+
+	const bedSensor = "binary_sensor.example_bed_presence"
+	t.Log("GIVEN: the configured bed sensor is off")
+	server.SetState(bedSensor, "off", nil)
+
+	t.Log("WHEN: the bed sensor turns on")
+	server.SetState(bedSensor, "on", nil)
+	require.Eventually(t, func() bool {
+		return mgr.GetShadowState().Outputs.BedOn[bedSensor]
+	}, 5*time.Second, 10*time.Millisecond)
+
+	t.Log("WHEN: the bed sensor turns off")
+	server.SetState(bedSensor, "off", nil)
+	require.Eventually(t, func() bool {
+		_, on := mgr.GetShadowState().Outputs.BedOn[bedSensor]
+		return !on && !mgr.GetShadowState().Outputs.BedOff[bedSensor].IsZero()
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 // GIVEN the bedroom holds no token, because the cameras missed a person going in
 // WHEN the bedroom door closes
 // THEN the bedroom is occupied
