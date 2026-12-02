@@ -364,6 +364,9 @@ starts by rule 5 is **unconfirmed**. It turns into a token only when one of thes
   entering two zones. The tracker does not know which bed a token came from, so it cannot tell this case apart.
   A phantom token every few minutes all night does more harm than this short wait.
 
+  A bed sensor that goes from `on` to `unavailable` and never comes back keeps counting until it reports `off`
+  or the plugin restarts. Then the people count does not confirm tracks, which is the safe way to fail.
+
 An unconfirmed track does not turn on lights. A real entry almost always comes with a hand-off, so this adds no
 delay to normal room entry.
 
