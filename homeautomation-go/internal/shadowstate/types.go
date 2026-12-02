@@ -1601,6 +1601,8 @@ type RoomPresenceOutputs struct {
 	// PendingOff gives, for each output that output_off_delay holds true, when it turns false if it stays
 	// false until then.
 	PendingOff map[string]time.Time `json:"pendingOff,omitempty"`
+	BedOn      map[string]bool      `json:"bedOn,omitempty"`
+	BedOff     map[string]time.Time `json:"bedOff,omitempty"`
 
 	Areas        map[string]RoomPresenceArea   `json:"areas,omitempty"`
 	Tokens       []RoomPresenceToken           `json:"tokens"`

@@ -1326,6 +1326,8 @@ func (t *Tracker) updateUnknownAreas(now time.Time) {
 func (t *Tracker) Snapshot() shadowstate.RoomPresenceOutputs {
 	out := shadowstate.RoomPresenceOutputs{
 		Outputs:       t.Outputs(),
+		BedOn:         make(map[string]bool, len(t.bedOn)),
+		BedOff:        make(map[string]time.Time, len(t.bedOff)),
 		Areas:         make(map[string]shadowstate.RoomPresenceArea, len(t.cfg.Areas)),
 		Tokens:        []shadowstate.RoomPresenceToken{},
 		ActiveTracks:  []shadowstate.RoomPresenceTrack{},
@@ -1336,6 +1338,12 @@ func (t *Tracker) Snapshot() shadowstate.RoomPresenceOutputs {
 		EventsHandled: t.eventsHandled,
 		LastEventAt:   t.lastEventAt,
 		VacuumArea:    t.vacuumArea,
+	}
+	for entity, on := range t.bedOn {
+		out.BedOn[entity] = on
+	}
+	for entity, off := range t.bedOff {
+		out.BedOff[entity] = off
 	}
 	if t.lastEntry != nil {
 		e := *t.lastEntry
