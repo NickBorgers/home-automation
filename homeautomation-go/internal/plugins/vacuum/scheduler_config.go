@@ -27,19 +27,20 @@ const (
 
 // Scheduler defaults.
 const (
-	defaultStartMin       = 70.0
-	defaultFloor          = 30.0
-	defaultLearningRate   = 0.3
-	defaultTripCost       = 5.0
-	defaultCostPerM2Full  = 0.6
-	defaultCostPerM2Vac   = 0.4
-	defaultReplanInterval = 5 * time.Minute
-	defaultStableFor      = 10 * time.Minute
-	defaultTrackInterval  = 30 * time.Second
-	defaultTravelTrack    = 5 * time.Second
-	defaultMinDwell       = 2 * time.Minute
-	defaultNextRoomDwell  = time.Minute
-	defaultStallTimeout   = 30 * time.Minute
+	defaultStartMin            = 70.0
+	defaultFloor               = 30.0
+	defaultLearningRate        = 0.3
+	defaultTripCost            = 5.0
+	defaultCostPerM2Full       = 0.6
+	defaultCostPerM2Vac        = 0.4
+	defaultReplanInterval      = 5 * time.Minute
+	defaultStableFor           = 10 * time.Minute
+	defaultTrackInterval       = 30 * time.Second
+	defaultTravelTrack         = 5 * time.Second
+	defaultMinDwell            = 2 * time.Minute
+	defaultNextRoomDwell       = time.Minute
+	defaultStallTimeout        = 30 * time.Minute
+	defaultFreshwaterStableFor = 10 * time.Minute
 )
 
 // defaultWaterEmptyError is the error text of a Dreame mop dock whose clean water tank is empty.
@@ -127,6 +128,12 @@ type SchedulerConfig struct {
 	// empty, matched without regard to case. While the tank is empty, runs are vacuum only. Default
 	// "Clean Water Tank empty". See water.go.
 	WaterEmptyError string `yaml:"water_empty_error"`
+	// FreshwaterComponentEntity is an optional dock component sensor. When it remains at
+	// FreshwaterComponentOK while the robot is docked, the water-empty latch is cleared.
+	FreshwaterComponentEntity string        `yaml:"freshwater_component_entity"`
+	FreshwaterComponentOK     string        `yaml:"freshwater_component_ok"`
+	FreshwaterStableForRaw    string        `yaml:"freshwater_stable_for"`
+	FreshwaterStableFor       time.Duration `yaml:"-"`
 	// errorSensorID and noErrorValue come from the vacuum: section. An empty errorSensorID turns the
 	// out-of-water rule off.
 	errorSensorID string
@@ -272,6 +279,7 @@ func (c *SchedulerConfig) validate() error {
 		{"next_room_dwell", c.NextRoomDwellRaw, defaultNextRoomDwell, &c.NextRoomDwell},
 		{"stall_timeout", c.StallTimeoutRaw, defaultStallTimeout, &c.StallTimeout},
 		{"travel_track_interval", c.TravelTrackIntervalRaw, defaultTravelTrack, &c.TravelTrackInterval},
+		{"freshwater_stable_for", c.FreshwaterStableForRaw, defaultFreshwaterStableFor, &c.FreshwaterStableFor},
 	} {
 		if *d.out, err = parseDuration("scheduler."+d.name, d.raw, d.def, false); err != nil {
 			return err
@@ -280,6 +288,9 @@ func (c *SchedulerConfig) validate() error {
 
 	if c.WaterEmptyError == "" {
 		c.WaterEmptyError = defaultWaterEmptyError
+	}
+	if c.FreshwaterComponentOK == "" {
+		c.FreshwaterComponentOK = "ok"
 	}
 
 	if c.NextRoomDwell > c.MinDwell {

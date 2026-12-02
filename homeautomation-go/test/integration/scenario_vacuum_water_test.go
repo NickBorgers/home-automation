@@ -31,10 +31,17 @@ import (
 // ============================================================================
 
 const (
-	waterHelper     = "input_boolean.vacuum_water_empty"
-	vacuumErrSensor = "sensor.valetudo_mellowslimyloris_error"
-	waterEmptyText  = "Mop Dock Clean Water Tank empty"
+	waterHelper      = "input_boolean.vacuum_water_empty"
+	vacuumErrSensor  = "sensor.valetudo_mellowslimyloris_error"
+	freshwaterSensor = "sensor.valetudo_mellowslimyloris_freshwater_dock_component"
+	waterEmptyText   = "Mop Dock Clean Water Tank empty"
 )
+
+const freshwaterConfig = `
+    freshwater_component_entity: "sensor.valetudo_mellowslimyloris_freshwater_dock_component"
+    freshwater_component_ok: "ok"
+    freshwater_stable_for: "10m"
+`
 
 // setWaterError sets the robot's error sensor and waits until the app sees it.
 func (v *vacuumScenario) setWaterError(text string) {
@@ -145,4 +152,88 @@ func TestScenario_Vacuum_OutOfWaterClearedByHand(t *testing.T) {
 
 	v.startRun()
 	assert.Equal(t, "full", v.out().Run.Treatment)
+}
+
+// GIVEN a water error latched vacuum-only mode while nobody was home
+// WHEN the generic error clears transiently, then the dock's freshwater component stays OK while docked
+// THEN an unrelated robot error does not interfere, and full cleaning resumes only after stable confirmation
+func TestScenario_Vacuum_StableFreshwaterComponentRestoresFullRuns(t *testing.T) {
+	v := setupVacuumScenarioWith(t, nil, nil, freshwaterConfig, nil)
+	require.NoError(t, v.sm.SetBool("isAnyoneHome", false))
+	v.server.SetState(freshwaterSensor, "empty", map[string]interface{}{})
+	v.waitClient(freshwaterSensor, "empty")
+
+	t.Log("GIVEN: a water error latched vacuum-only mode")
+	v.robot.SetStatus("error", "none")
+	v.setWaterError(waterEmptyText)
+	v.tick()
+	waitForServerState(t, v.server, waterHelper, "on")
+
+	t.Log("WHEN: the generic error clears briefly, but the component has not recovered")
+	v.setWaterError("No error")
+	v.robot.SetStatus("docked", "none")
+	v.advance(15 * time.Minute)
+	v.tick()
+	require.Equal(t, "on", v.server.GetState(waterHelper).State,
+		"a generic error clear must not prove that water is available")
+
+	t.Log("WHEN: the freshwater component becomes OK while the robot is docked")
+	v.server.SetState(freshwaterSensor, "ok", map[string]interface{}{})
+	v.waitClient(freshwaterSensor, "ok")
+	require.Eventually(t, func() bool {
+		return v.shadow.GetState().Inputs.Current[freshwaterSensor] == "ok"
+	}, 5*time.Second, 10*time.Millisecond)
+	v.tick()
+	v.advance(5 * time.Minute)
+	v.tick()
+	assert.Equal(t, "on", v.server.GetState(waterHelper).State,
+		"the component must remain OK for the full debounce interval")
+	v.server.SetState(freshwaterSensor, "empty", map[string]interface{}{})
+	v.waitClient(freshwaterSensor, "empty")
+	require.Eventually(t, func() bool {
+		return v.shadow.GetState().Inputs.Current[freshwaterSensor] == "empty"
+	}, 5*time.Second, 10*time.Millisecond)
+	v.tick()
+	v.server.SetState(freshwaterSensor, "ok", map[string]interface{}{})
+	v.waitClient(freshwaterSensor, "ok")
+	require.Eventually(t, func() bool {
+		return v.shadow.GetState().Inputs.Current[freshwaterSensor] == "ok"
+	}, 5*time.Second, 10*time.Millisecond)
+	v.tick()
+
+	t.Log("AND: a separate route error occurs during confirmation")
+	v.advance(5 * time.Minute)
+	v.setWaterError("Cannot reach target")
+	v.advance(5 * time.Minute)
+	v.tick()
+
+	t.Log("THEN: stable component recovery clears vacuum-only mode")
+	waitForServerState(t, v.server, waterHelper, "off")
+	v.setWaterError("No error")
+	v.robot.SetStatus("docked", "none")
+	v.markDirty("study")
+	v.startRun()
+	assert.Equal(t, "full", v.out().Run.Treatment)
+}
+
+// GIVEN the latch is on and the component already reads OK
+// WHEN the scheduler restarts while the robot is docked
+// THEN it requires a fresh stable interval before restoring full runs
+func TestScenario_Vacuum_FreshwaterRecoverySurvivesRestart(t *testing.T) {
+	v := setupVacuumScenarioWith(t, nil, nil, freshwaterConfig, nil)
+	v.server.SetState(waterHelper, "on", map[string]interface{}{})
+	v.waitClient(waterHelper, "on")
+	v.server.SetState(freshwaterSensor, "ok", map[string]interface{}{})
+	v.waitClient(freshwaterSensor, "ok")
+	v.robot.SetStatus("docked", "none")
+
+	t.Log("WHEN: the scheduler restarts with vacuum-only mode latched")
+	v.restartScheduler(freshwaterConfig)
+	v.tick()
+	v.advance(9 * time.Minute)
+	assert.Equal(t, "on", v.server.GetState(waterHelper).State)
+
+	t.Log("THEN: a fresh stable interval clears the latch")
+	v.advance(time.Minute)
+	waitForServerState(t, v.server, waterHelper, "off")
 }

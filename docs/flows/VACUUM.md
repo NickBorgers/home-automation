@@ -361,7 +361,12 @@ the error sensor of the `vacuum:` section. When the error text contains `schedul
   stays dirty for its full clean, and its last full clean time does not change. The skip reason shows when the
   next pass is due. A room with its own `vacuum` interval gets no extra pass: its vacuum taint covers it.
 
-The robot gives no signal when someone refills the tank. So the helper turns off when:
+An optional `scheduler.freshwater_component_entity` supplies supporting recovery evidence. It is not a
+water-level measurement. When it stays at `freshwater_component_ok` (default `ok`) for
+`freshwater_stable_for` (default 10 minutes) while the robot is docked, the helper turns off. A restart starts
+the confirmation interval again. Other robot errors do not affect this confirmation.
+
+The helper also turns off when:
 
 - someone comes home (`isAnyoneHome` turns true),
 - the water error changes to the no-error value while someone is home and no scheduler run is going, or
@@ -376,8 +381,8 @@ flowchart TD
     R -- no --> H
     X --> H[vacuum_water_empty on]
     H --> P[Plans are vacuum only<br/>one pass per room per full interval]
-    P --> C{Someone home and refilled?}
-    C -- "arrival, error cleared while home, or by hand" --> F[Helper off: full runs again]
+    P --> C{Recovery confirmed?}
+    C -- "component stable while docked, arrival,<br/>error cleared while home, or by hand" --> F[Helper off: full runs again]
     C -- no --> P
     F -. tank still empty .-> E
 ```
