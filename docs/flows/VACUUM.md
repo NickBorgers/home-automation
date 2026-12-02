@@ -509,7 +509,9 @@ flowchart TD
     The unfinished rooms stay dirty.
   - A failed `start` is tried again on each poll until the wait is over. Then the run aborts.
 - A paused robot of an aborted run goes home once the way clears or the occupancy return bound expires. It does
-  not resume the run. Shadow state exposes the deadline, reason, and `waiting`, `cleared`, `failed`, or `sent` outcome.
+  not resume the run. Shadow state exposes the deadline, reason, and `waiting`, `cleared`, `deferred`, `failed`,
+  or `sent` outcome. `deferred` means the deadline passed but a battery-floor, sleeper, or other non-occupancy
+  guard blocked the override.
 - A remaining room enters `no_clean` when a sleeper falls asleep next door, or when an area in its `quiet_for`
   fills. Either one makes the route unavailable, even while the robot is cleaning that room.
 - A robot the scheduler paused is waiting for its way home, whether it reports `paused` or `idle`. That run never
