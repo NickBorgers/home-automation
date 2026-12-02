@@ -842,7 +842,7 @@ func TestFenceHelperBlockedReason(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // A Dreame reports idle, not paused, after the pause command, with the flag resumable or none. The run stays
-// ours: no stall, no end, and home as soon as the way clears.
+// ours: no stall or end, and bounded eventual return still applies.
 func TestSchedulerIdleAfterOccupancyPauseIsOurPause(t *testing.T) {
 	for _, flag := range []string{"resumable", "none"} {
 		t.Run(flag, func(t *testing.T) {
@@ -857,16 +857,16 @@ func TestSchedulerIdleAfterOccupancyPauseIsOurPause(t *testing.T) {
 			e.robot.SetStatus("idle", flag)
 			e.robot.ClearCommands()
 
-			for i := 0; i < 240; i++ { // two hours
+			for i := 0; i < 22; i++ { // eleven minutes: past the default return bound
 				e.advance(30 * time.Second)
 			}
-			require.NotNil(t, e.sched().Run, "waiting for the way home is not a stall, nor the end of the run")
-			assert.True(t, e.sched().Run.Paused)
-			assert.Empty(t, e.robot.Commands(), "nothing is sent while the return path is blocked")
+			require.NotNil(t, e.sched().Run, "returning home is not a stall, nor the end of the run")
+			assert.False(t, e.sched().Run.Paused)
+			assert.Equal(t, []string{cmdHome}, e.commandPaths())
 
 			clearAreas(e.hub)
 			e.s.TickForTest(true)
-			assert.Equal(t, []string{cmdHome}, e.commandPaths())
+			assert.Equal(t, []string{cmdHome}, e.commandPaths(), "home is not repeated when the way clears")
 		})
 	}
 }

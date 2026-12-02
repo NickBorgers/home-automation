@@ -487,9 +487,11 @@ flowchart TD
     W -- yes --> G[Wait, re-check on each poll]
     G --> H{Route available again?}
     H -- yes --> R[Resume: start]
-    H -- no, wait over --> F
+    H -- no, normal wait over --> F
     H -- no, within wait --> G
-    F --> C
+    F --> B{Way home clear or<br/>blocked_return_after reached?}
+    B -- yes --> C
+    B -- no --> F
 ```
 
 - When the way home is clear, an unavailable route aborts the run at once and sends the robot home, as before.
@@ -501,9 +503,13 @@ flowchart TD
     sends `start`. Valetudo resumes the job it paused and cleans the rooms that are left. The run goes on as
     one run and is not aborted.
   - If the route stays blocked past `route_blocked_wait`, the run aborts with the reason it had. A paused
-    robot then goes home once its way is clear, and the unfinished rooms stay dirty.
+    robot goes home when its way clears. If occupancy remains blocked or unknown until `blocked_return_after`
+    (default 10 minutes from the pause), it makes a best-effort home attempt anyway. A failed command is retried;
+    a successful command is not repeated. Battery-floor and other non-occupancy constraints are not overridden.
+    The unfinished rooms stay dirty.
   - A failed `start` is tried again on each poll until the wait is over. Then the run aborts.
-- A paused robot of an aborted run goes home once the way clears. It does not resume the run.
+- A paused robot of an aborted run goes home once the way clears or the occupancy return bound expires. It does
+  not resume the run. Shadow state exposes the deadline, reason, and `waiting`, `cleared`, `failed`, or `sent` outcome.
 - A remaining room enters `no_clean` when a sleeper falls asleep next door, or when an area in its `quiet_for`
   fills. Either one makes the route unavailable, even while the robot is cleaning that room.
 - A robot the scheduler paused is waiting for its way home, whether it reports `paused` or `idle`. That run never

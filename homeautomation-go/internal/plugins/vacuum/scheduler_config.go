@@ -53,6 +53,8 @@ const (
 	defaultStrandedAfter = 5 * time.Minute
 	// defaultRouteBlockedWait is how long a paused run waits for an occupied area to clear.
 	defaultRouteBlockedWait = 5 * time.Minute
+	// defaultBlockedReturnAfter bounds how long occupancy may keep an aborted robot away from its dock.
+	defaultBlockedReturnAfter = 10 * time.Minute
 	// defaultFenceHelperGrace is how long input_text.vacuum_fence_saved may read "unknown" before the
 	// scheduler treats it as empty.
 	defaultFenceHelperGrace = 2 * time.Minute
@@ -123,6 +125,11 @@ type SchedulerConfig struct {
 	RouteBlockedWaitRaw string `yaml:"route_blocked_wait"`
 	// RouteBlockedWait is the parsed route_blocked_wait.
 	RouteBlockedWait time.Duration `yaml:"-"`
+	// BlockedReturnAfterRaw is the maximum time from an occupancy pause until an aborted robot makes a
+	// best-effort return attempt despite the occupied or unknown route. Default 10m.
+	BlockedReturnAfterRaw string `yaml:"blocked_return_after"`
+	// BlockedReturnAfter is the parsed blocked_return_after.
+	BlockedReturnAfter time.Duration `yaml:"-"`
 
 	// WaterEmptyError is text in the error sensor's state that means the mop dock's clean water tank is
 	// empty, matched without regard to case. While the tank is empty, runs are vacuum only. Default
@@ -406,6 +413,13 @@ func (c *SchedulerConfig) validate() error {
 	if c.RouteBlockedWait, err = parseDuration("scheduler.route_blocked_wait", c.RouteBlockedWaitRaw,
 		defaultRouteBlockedWait, false); err != nil {
 		return err
+	}
+	if c.BlockedReturnAfter, err = parseDuration("scheduler.blocked_return_after", c.BlockedReturnAfterRaw,
+		defaultBlockedReturnAfter, false); err != nil {
+		return err
+	}
+	if c.BlockedReturnAfter < c.RouteBlockedWait {
+		return fmt.Errorf("scheduler.blocked_return_after must be at least route_blocked_wait (%s)", c.RouteBlockedWait)
 	}
 	c.FenceHelperGrace = defaultFenceHelperGrace
 	if c.FenceHelperGraceRaw != "" {

@@ -1378,6 +1378,11 @@ type VacuumRun struct {
 	AbortReason       string `json:"abortReason,omitempty"`
 	Paused            bool   `json:"paused"`
 	PositionAvailable bool   `json:"positionAvailable"`
+	// BlockedReturnAt is the deadline for overriding an occupancy-blocked return route. Reason describes the
+	// occupancy restriction and Outcome is waiting, cleared, failed, or sent.
+	BlockedReturnAt      *time.Time `json:"blockedReturnAt,omitempty"`
+	BlockedReturnReason  string     `json:"blockedReturnReason,omitempty"`
+	BlockedReturnOutcome string     `json:"blockedReturnOutcome,omitempty"`
 	// QuietTravel is true while the scheduler switches the fan for this run: the travel fan speed between
 	// rooms, the treatment's fan speed in the room being cleaned. It turns false when switching stopped.
 	QuietTravel bool `json:"quietTravel"`

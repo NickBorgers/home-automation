@@ -22,7 +22,7 @@ import (
 // INVARIANTS:
 //   - A run whose route is blocked by an occupied area, with the way home blocked too, pauses the robot.
 //   - If the area clears within route_blocked_wait (default 5m), the robot resumes and the run is not aborted.
-//   - If it stays blocked longer, the run aborts as before: home once the way is clear, rooms stay dirty.
+//   - If it stays blocked longer, the run aborts and eventually tries home despite stale occupancy.
 // ============================================================================
 
 const vacuumBasicControl = "/api/v2/robot/capabilities/BasicControlCapability"
@@ -73,6 +73,7 @@ func TestScenario_Vacuum_BriefBlockResumesRun(t *testing.T) {
 	assert.Equal(t, []string{"pause", "start"}, v.basicActions())
 	assert.False(t, v.out().Run.Paused)
 	assert.False(t, v.out().Run.Aborted)
+	assert.Equal(t, "cleared", v.out().Run.BlockedReturnOutcome)
 	v.robot.SetStatus("cleaning", "segment")
 
 	t.Log("AND: the run carries on and completes both rooms")
@@ -166,4 +167,37 @@ func TestScenario_Vacuum_LongBlockStillAborts(t *testing.T) {
 	v.step("lounge", 90)
 	assert.Equal(t, "aborted", v.out().LastRun.Outcome)
 	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_kitchen").State)
+}
+
+// GIVEN a run paused because occupied space blocks both its work and return routes
+// WHEN occupancy remains blocked past the normal wait and the configured eventual-return bound
+// THEN the run aborts and makes one best-effort home attempt despite occupancy; it does not repeat the command
+func TestScenario_Vacuum_PersistentBlockEventuallyReturnsHome(t *testing.T) {
+	v := setupVacuumScenarioWith(t, nil, nil, "    route_blocked_wait: 2m\n    blocked_return_after: 4m\n", nil)
+	v.markDirty("study", "kitchen")
+	v.startRun()
+	v.step("study", 97)
+	v.robot.ClearCommands()
+
+	t.Log("GIVEN: occupied space blocks the remaining route and the way home")
+	v.walkIntoKitchen()
+	v.tick()
+	require.Equal(t, []string{"pause"}, v.basicActions())
+	v.robot.SetStatus("paused", "resumable")
+	require.NotNil(t, v.out().Run.BlockedReturnAt)
+	assert.Equal(t, "waiting", v.out().Run.BlockedReturnOutcome)
+	assert.Contains(t, v.out().Run.BlockedReturnReason, "occupied or unknown")
+
+	t.Log("WHEN: the normal two-minute grace expires, but the four-minute return bound has not")
+	v.advance(3 * time.Minute)
+	assert.True(t, v.out().Run.Aborted)
+	assert.Equal(t, []string{"pause"}, v.basicActions())
+	assert.Equal(t, "waiting", v.out().Run.BlockedReturnOutcome)
+
+	t.Log("THEN: at the bound the robot gets one home command even though occupancy remains blocked")
+	v.advance(2 * time.Minute)
+	assert.Equal(t, []string{"pause", "home"}, v.basicActions())
+	assert.Equal(t, "sent", v.out().Run.BlockedReturnOutcome)
+	v.advance(time.Minute)
+	assert.Equal(t, []string{"pause", "home"}, v.basicActions(), "home is not repeatedly issued")
 }

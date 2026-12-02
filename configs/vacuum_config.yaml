@@ -119,9 +119,14 @@ vacuum:
 
     # When an occupied area blocks the run's route and the way home, the robot
     # pauses and waits this long for it to clear. If it clears in time, the
-    # robot resumes cleaning the unfinished rooms. If not, the run aborts and
-    # the robot goes home once its way is clear. Default 5m.
+    # robot resumes cleaning the unfinished rooms. If not, the run aborts.
     route_blocked_wait: "5m"
+
+    # Bound the total occupancy wait from the first pause. At this deadline an
+    # aborted robot makes one best-effort home attempt despite occupied or
+    # unknown route state. It retries only after command failure. Must be at
+    # least route_blocked_wait. Default 10m.
+    blocked_return_after: "10m"
 
     # Start no new run while any of these boolean state variables has the
     # given value, for example while the TV plays. A run that is going goes
