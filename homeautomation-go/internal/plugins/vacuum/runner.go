@@ -766,9 +766,13 @@ type run struct {
 	// waitSince is when the robot paused to wait for an occupied area to clear; zero when it is not waiting.
 	// While it waits the run is not aborted: a way that clears in time resumes the run. See routeBlockedWait.
 	waitSince time.Time
-	endedAt   time.Time
-	outcome   string
-	endReason string
+	// blockedReturnAt bounds an occupancy wait. Its reason and outcome are retained for shadow diagnostics.
+	blockedReturnAt      time.Time
+	blockedReturnReason  string
+	blockedReturnOutcome string
+	endedAt              time.Time
+	outcome              string
+	endReason            string
 
 	// fan is quiet travel for this run; nil when it does not apply. fanSpeed is the fan preset the scheduler
 	// last set.
@@ -1344,6 +1348,19 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 	clear := ok && crossed == ""
 
 	goingHome := r.aborted || r.paused || st.Status == valetudo.StatusReturning
+	if goingHome && !clear && !r.blockedReturnAt.IsZero() && now.Before(r.blockedReturnAt) {
+		r.blockedReturnOutcome = "waiting"
+	}
+	if goingHome && !clear && !r.blockedReturnAt.IsZero() && !now.Before(r.blockedReturnAt) &&
+		r.blockedReturnOutcome != "sent" && st.Status != valetudo.StatusError && s.routeWaitable(st, at) {
+		r.blockedReturnOutcome = "failed"
+		s.logger.Warn("Vacuum occupancy return bound reached; overriding blocked route",
+			zap.String("reason", r.blockedReturnReason), zap.Duration("waited", now.Sub(r.blockedReturnAt.Add(-s.cfg.BlockedReturnAfter))))
+		if s.command(valetudo.ActionHome, "occupancy return bound reached: "+r.blockedReturnReason) == nil {
+			r.homeSent, r.paused, r.blockedReturnOutcome = true, false, "sent"
+		}
+		return
+	}
 	var waiting bool
 	if !goingHome {
 		reason := s.routeUnavailableReason(st, restr, at)
@@ -1367,8 +1384,11 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 		}
 		if s.command(valetudo.ActionHome, why) == nil {
 			r.homeSent, r.paused = true, false
+			if !r.blockedReturnAt.IsZero() {
+				r.blockedReturnOutcome = "sent"
+			}
 		}
-	case !clear && !r.paused:
+	case !clear && !r.paused && r.blockedReturnOutcome != "sent":
 		why := "return path blocked"
 		if crossed != "" {
 			why += ": " + restr.NoEnter[crossed]
@@ -1377,6 +1397,9 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 			r.paused, r.homeSent = true, false
 			if waiting {
 				r.waitSince = now
+				r.blockedReturnAt = now.Add(s.cfg.BlockedReturnAfter)
+				r.blockedReturnReason = r.abortReason
+				r.blockedReturnOutcome = "waiting"
 			}
 		}
 	}
@@ -1410,6 +1433,7 @@ func (s *Scheduler) checkBlockedWait(now time.Time, st *valetudo.State, restr Re
 		s.logger.Info("Vacuum route is available again; resuming the run", zap.Duration("waited", now.Sub(r.waitSince)),
 			zap.Strings("unfinished", r.remaining()))
 		r.paused, r.waitSince, r.abortReason = false, time.Time{}, ""
+		r.blockedReturnOutcome = "cleared"
 		return true
 	case !s.routeWaitable(st, at):
 		r.abortReason = reason
@@ -1568,6 +1592,12 @@ func runView(r *run) *shadowstate.VacuumRun {
 		Paused: r.paused, PositionAvailable: r.positionSeen,
 		QuietTravel: r.fan != nil && !r.fan.gaveUp, FanSpeed: r.fanSpeed,
 		FencedDoors: append([]string(nil), r.fenced...),
+	}
+	if !r.blockedReturnAt.IsZero() {
+		at := r.blockedReturnAt
+		v.BlockedReturnAt = &at
+		v.BlockedReturnReason = r.blockedReturnReason
+		v.BlockedReturnOutcome = r.blockedReturnOutcome
 	}
 	if !r.endedAt.IsZero() && len(r.remaining()) > 0 {
 		v.Uncertain = r.remaining()

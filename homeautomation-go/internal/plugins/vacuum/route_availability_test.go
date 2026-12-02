@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"homeautomation/internal/housemap"
+	"homeautomation/pkg/occupancy"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -210,4 +211,73 @@ func TestSchedulerBlockedWaitStartFailureStillTimesOut(t *testing.T) {
 	e.robot.Fail(basicControl, 0)
 	e.s.TickForTest(true)
 	assert.Equal(t, []string{cmdPause, cmdHome}, e.commandPaths(), "the aborted run's robot goes home")
+}
+
+func TestSchedulerBlockedUnknownEventuallyOverridesReturnRoute(t *testing.T) {
+	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
+		cfg.RouteBlockedWaitRaw = "1m"
+		cfg.BlockedReturnAfterRaw = "2m"
+		cfg.applyDefaultsAndValidate()
+	})
+	e.start()
+	e.startRun("kitchen", "lounge")
+	e.moveTo("lounge", 97)
+	e.advance(30 * time.Second)
+	e.robot.ClearCommands()
+	areas := map[string]occupancy.Status{"pantry": {Unknown: true}}
+	e.hub.Publish(areas)
+	e.s.TickForTest(true)
+	require.Equal(t, []string{cmdPause}, e.commandPaths())
+
+	e.advance(3 * time.Minute)
+	assert.Equal(t, []string{cmdPause, cmdHome}, e.commandPaths())
+	assert.Equal(t, "sent", e.sched().Run.BlockedReturnOutcome)
+}
+
+func TestSchedulerBlockedReturnDoesNotOverrideBatteryFloor(t *testing.T) {
+	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
+		cfg.RouteBlockedWaitRaw = "1m"
+		cfg.BlockedReturnAfterRaw = "2m"
+		cfg.applyDefaultsAndValidate()
+	})
+	e.start()
+	e.startRun("kitchen", "lounge")
+	e.moveTo("lounge", 31)
+	e.advance(30 * time.Second)
+	e.robot.ClearCommands()
+	clearAreas(e.hub, "pantry")
+	e.s.TickForTest(true)
+	require.Equal(t, []string{cmdPause}, e.commandPaths())
+
+	e.moveTo("lounge", 30)
+	e.advance(3 * time.Minute)
+	assert.Equal(t, []string{cmdPause}, e.commandPaths(), "occupancy override must not replace battery-floor handling")
+	assert.Equal(t, "waiting", e.sched().Run.BlockedReturnOutcome)
+}
+
+func TestSchedulerBlockedReturnRetriesCommandFailure(t *testing.T) {
+	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
+		cfg.RouteBlockedWaitRaw = "1m"
+		cfg.BlockedReturnAfterRaw = "2m"
+		cfg.applyDefaultsAndValidate()
+	})
+	e.start()
+	e.startRun("kitchen", "lounge")
+	e.moveTo("lounge", 97)
+	e.advance(30 * time.Second)
+	e.robot.ClearCommands()
+	clearAreas(e.hub, "pantry")
+	e.s.TickForTest(true)
+	require.Equal(t, []string{cmdPause}, e.commandPaths())
+
+	const basicControl = "/api/v2/robot/capabilities/BasicControlCapability"
+	e.robot.Fail(basicControl, http.StatusInternalServerError)
+	e.advance(3 * time.Minute)
+	assert.Equal(t, "failed", e.sched().Run.BlockedReturnOutcome)
+	assert.Equal(t, []string{cmdPause}, e.commandPaths())
+
+	e.robot.Fail(basicControl, 0)
+	e.advance(30 * time.Second)
+	assert.Equal(t, []string{cmdPause, cmdHome}, e.commandPaths())
+	assert.Equal(t, "sent", e.sched().Run.BlockedReturnOutcome)
 }

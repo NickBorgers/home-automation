@@ -157,7 +157,7 @@ func TestSchedulerErrorThenDockedResumableStalls(t *testing.T) {
 }
 
 // The live occupancy-routing rules paused the robot because its return path is blocked. The scheduler still owns the run:
-// it is not a stall, and the robot is sent home once the way clears.
+// it is not a stall, and the bounded return attempt is not repeated once the way clears.
 func TestSchedulerOccupancyPauseDoesNotStall(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.start()
@@ -169,11 +169,12 @@ func TestSchedulerOccupancyPauseDoesNotStall(t *testing.T) {
 	require.True(t, e.sched().Run.Paused)
 	e.advance(2 * time.Hour)
 	require.NotNil(t, e.sched().Run, "waiting for the way home is not a stall")
+	assert.Equal(t, []string{cmdPause, cmdHome}, e.commandPaths()[len(e.commandPaths())-2:])
 
 	e.robot.ClearCommands()
 	clearAreas(e.hub)
 	e.s.TickForTest(true)
-	assert.Equal(t, []string{cmdHome}, e.commandPaths())
+	assert.Empty(t, e.commandPaths(), "the successful bounded return command is not repeated")
 }
 
 // A recharge in the middle of a job is the same run going on.
