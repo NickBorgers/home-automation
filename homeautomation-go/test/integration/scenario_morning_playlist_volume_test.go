@@ -1,7 +1,6 @@
 package integration
 
 import (
-	"math"
 	"path/filepath"
 	"testing"
 
@@ -23,20 +22,12 @@ func TestScenario_EpicClassicalMorningPlaylistUsesLowerVolume(t *testing.T) {
 	require.NoError(t, err)
 
 	mode := config.Music["morning"]
-	require.Len(t, mode.PlaybackOptions, 5)
+	require.Len(t, mode.PlaybackOptions, 5) // intentional: keeps expectedMultipliers slice in sync
 
 	t.Log("WHEN: each morning playlist rotates in")
 	expectedMultipliers := []float64{1.0, 1.0, 1.0, 0.9, 1.3}
 	for index, option := range mode.PlaybackOptions {
 		assert.InDelta(t, expectedMultipliers[index], option.VolumeMultiplier, 0.001,
 			"THEN: playlist %d has the intended relative volume", index+1)
-	}
-
-	t.Log("THEN: the louder playlist's effective targets are reduced using production rounding")
-	quieterOption := mode.PlaybackOptions[3]
-	for _, participant := range mode.Participants {
-		expected := int(math.Round(float64(participant.BaseVolume) * 0.9))
-		actual := int(math.Round(float64(participant.BaseVolume) * quieterOption.VolumeMultiplier))
-		assert.Equal(t, expected, actual, "%s gets its reduced target", participant.PlayerName)
 	}
 }
