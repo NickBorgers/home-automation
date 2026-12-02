@@ -733,11 +733,17 @@ type run struct {
 	startBattery, lastBattery int
 	haveBattery               bool
 
-	current   string
-	done      []string
-	doneSet   map[string]bool
-	room      string // room at the last poll; "" when unknown
-	roomSince time.Time
+	current            string
+	currentConfirmable bool
+	done               []string
+	doneSet            map[string]bool
+	visited            []string
+	visitedSet         map[string]bool
+	inferred           []string
+	inferredSet        map[string]bool
+	confirmableSet     map[string]bool
+	room               string // room at the last poll; "" when unknown
+	roomSince          time.Time
 	// pending is the next room of our own tour once the robot was seen cleaning in it, while that is not yet
 	// confirmed; pendingSince is when the robot was first seen cleaning there. It is cleared when the robot is
 	// seen cleaning in the current room again. Time not cleaning, such as a mop wash, zeroes pendingSince: the
@@ -775,8 +781,10 @@ type run struct {
 func newRun(origin string, t Treatment, targets []string, now time.Time, st *valetudo.State) *run {
 	r := &run{
 		origin: origin, treatment: t, targets: append([]string(nil), targets...), startedAt: now,
-		doneSet: map[string]bool{}, roomDrop: map[string]float64{},
-		sampled: map[string]float64{},
+		doneSet: map[string]bool{}, visitedSet: map[string]bool{}, inferredSet: map[string]bool{},
+		confirmableSet: map[string]bool{},
+		roomDrop:       map[string]float64{},
+		sampled:        map[string]float64{},
 	}
 	if st != nil && st.HasBattery {
 		r.startBattery, r.lastBattery, r.haveBattery = st.Battery, st.Battery, true
@@ -800,7 +808,7 @@ func modeTreatment(st *valetudo.State) Treatment {
 // nextTarget is the first target the run has not finished and is not cleaning now.
 func (r *run) nextTarget() string {
 	for _, t := range r.targets {
-		if !r.doneSet[t] && t != r.current {
+		if !r.inferredSet[t] && t != r.current {
 			return t
 		}
 	}
@@ -920,7 +928,7 @@ func (s *Scheduler) resumeRun(now time.Time, st *valetudo.State, room string, po
 		zap.String("robot_room", room)}
 	if len(targets) == 0 {
 		s.logger.Warn("Vacuum run in progress found, but the robot reports no target rooms; tracking it, and a "+
-			"room counts once the robot stays in it for min_dwell", fields...)
+			"room visit is diagnostic only without active-segment evidence", fields...)
 		return
 	}
 	s.logger.Info("Vacuum run in progress found; tracking it as the scheduler's own", fields...)
@@ -1069,7 +1077,7 @@ func (s *Scheduler) observe(r *run, now time.Time, st *valetudo.State, room stri
 			zap.String("current", r.current))
 		r.pending = ""
 	}
-	if r.aborted || !cleaning || room == "" || room == r.current || r.doneSet[room] {
+	if r.aborted || !cleaning || room == "" || room == r.current || r.inferredSet[room] {
 		return
 	}
 	target := false
@@ -1083,11 +1091,17 @@ func (s *Scheduler) observe(r *run, now time.Time, st *valetudo.State, room stri
 	if !target {
 		return
 	}
-	// The next room of the tour counts once the robot has been in it for NextRoomDwell without going back to
-	// the room it cleans; blips to a neighbour or to no room in between do not restart the wait. The first
-	// room of the tour counts at once: no room is finished by it. Any other room, such as a target the robot
-	// reaches out of order, or any room of a resumed run without targets, counts once the robot has stayed in
-	// it for MinDwell.
+	if !r.visitedSet[room] {
+		r.visitedSet[room] = true
+		r.visited = append(r.visited, room)
+		s.logger.Info("Vacuum visited target room", zap.String("room", room), zap.String("origin", r.origin),
+			zap.String("evidence", "cleaning status and mapped position"))
+	}
+	// The next room of the tour advances inferred progress once the robot has been in it for NextRoomDwell
+	// without going back to the current room; blips to a neighbour or to no room do not restart the wait. The
+	// first room becomes current at once. Out-of-order targets in a targeted run still use MinDwell for steering
+	// and are still confirmable (currentConfirmable = len(r.targets) > 0). Resumed runs without targets use
+	// MinDwell too, but their evidence is diagnostic only: currentConfirmable stays false.
 	expected := room == r.nextTarget()
 	switch {
 	case expected && r.current != "":
@@ -1111,13 +1125,32 @@ func (s *Scheduler) observe(r *run, now time.Time, st *valetudo.State, room stri
 		return
 	}
 	if r.current != "" {
-		s.markDone(now, r.current)
+		s.markInferred(r.current, r.currentConfirmable, "next target observed after dwell")
 	}
-	r.current, r.pending = room, ""
+	r.current, r.currentConfirmable, r.pending = room, len(r.targets) > 0, ""
 	s.logger.Info("Vacuum entered room", zap.String("room", room), zap.String("origin", r.origin))
 }
 
-// markDone records that the robot finished a room: taints cleared and a battery cost sample learned.
+// markInferred records position-based progress without clearing a dirty helper. The robot's mapped room and
+// dwell establish visitation and likely cleaning, not completion of the segment job.
+func (s *Scheduler) markInferred(room string, confirmable bool, evidence string) {
+	r := s.run
+	if room == "" {
+		return
+	}
+	if confirmable {
+		r.confirmableSet[room] = true
+	}
+	if r.inferredSet[room] {
+		return
+	}
+	r.inferredSet[room] = true
+	r.inferred = append(r.inferred, room)
+	s.logger.Info("Vacuum room cleaning inferred", zap.String("room", room), zap.String("origin", r.origin),
+		zap.String("evidence", evidence), zap.Float64("battery_drop", r.roomDrop[room]))
+}
+
+// markDone confirms an inferred room after the segment run completed: taints clear and a cost sample is learned.
 func (s *Scheduler) markDone(now time.Time, room string) {
 	r := s.run
 	if r.doneSet[room] {
@@ -1150,27 +1183,31 @@ func (s *Scheduler) markDone(now time.Time, room string) {
 	}
 	s.logger.Info("Vacuum finished room", zap.String("room", room), zap.String("origin", r.origin),
 		zap.Strings("cleared", names), zap.Float64("battery_drop", r.roomDrop[room]),
-		zap.String("mode", s.cfg.Mode))
+		zap.String("mode", s.cfg.Mode), zap.String("evidence", "segment run completed after cleaning inference"))
 }
 
-// finish ends the tracked run. A completed run finishes its current room and teaches the trip cost. Any other
-// outcome leaves the current room unfinished and teaches no trip cost. reason says why a run ended early; it
-// may be empty.
+// finish ends the tracked run. A completed run confirms eligible inferred rooms and teaches the trip cost.
+// Any other outcome leaves every room unfinished and teaches no costs. reason may be empty.
 func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 	r := s.run
 	if outcome == outcomeCompleted {
 		if r.current != "" {
-			s.markDone(now, r.current)
+			s.markInferred(r.current, r.currentConfirmable, "segment run completed while room was current")
 		}
 		// The robot was cleaning in the next room and never went back: the job ended there, so that room was
 		// cleaned too, even if the run ended before next_room_dwell passed. A short last room needs this.
 		if r.pending != "" {
-			s.markDone(now, r.pending)
+			s.markInferred(r.pending, true, "segment run completed while room was pending")
+		}
+		for _, room := range r.inferred {
+			if r.confirmableSet[room] {
+				s.markDone(now, room)
+			}
 		}
 		// A resumed run saw only part of the battery drop, so it teaches no trip cost.
 		switch {
 		case len(r.targets) > 0 && !r.positionSeen:
-			s.finishWithoutPosition(now)
+			s.finishWithoutPosition()
 		case r.positionSeen && len(r.done) > 0 && r.origin != originResumed:
 			trip := r.totalDrop
 			for _, room := range r.done {
@@ -1201,28 +1238,11 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 	s.lastPlanAt = time.Time{} // plan again right away
 }
 
-// finishWithoutPosition handles a completed run when the map position never worked: every target counts as
-// done, and the battery drop beyond the trip is split by floor area. A resumed run saw only part of the drop
-// and learns nothing from it.
-func (s *Scheduler) finishWithoutPosition(now time.Time) {
+// finishWithoutPosition records why a completed run cannot confirm any target.
+func (s *Scheduler) finishWithoutPosition() {
 	r := s.run
-	trip := s.tripCost()
-	rest := math.Max(0, r.totalDrop-trip)
-	var total float64
-	for _, room := range r.targets {
-		total += s.graph.FloorArea(room)
-	}
-	s.logger.Warn("Vacuum run finished without robot position; marking every target done",
-		zap.Strings("targets", r.targets))
-	for _, room := range r.targets {
-		if r.doneSet[room] {
-			continue
-		}
-		s.markDone(now, room)
-		if total > 0 && r.treatment != "" && r.origin != originResumed {
-			s.learnItem(itemKey{Room: room, Treatment: r.treatment}, rest*s.graph.FloorArea(room)/total)
-		}
-	}
+	s.logger.Warn("Vacuum run finished without robot position; targets remain uncertain",
+		zap.Strings("targets", r.targets), zap.String("evidence", "run outcome without per-room position"))
 }
 
 // locate reads the robot's room from the Valetudo map. ok is false when the position cannot be trusted.
@@ -1537,6 +1557,7 @@ func runView(r *run) *shadowstate.VacuumRun {
 	}
 	v := &shadowstate.VacuumRun{
 		Origin: r.origin, Treatment: string(r.treatment), Targets: append([]string(nil), r.targets...),
+		Visited: append([]string{}, r.visited...), Inferred: append([]string{}, r.inferred...),
 		Done: append([]string{}, r.done...), Current: r.current, Pending: r.pending, StartedAt: r.startedAt,
 		Outcome:      r.outcome,
 		EndReason:    r.endReason,
@@ -1544,6 +1565,9 @@ func runView(r *run) *shadowstate.VacuumRun {
 		Paused: r.paused, PositionAvailable: r.positionSeen,
 		QuietTravel: r.fan != nil && !r.fan.gaveUp, FanSpeed: r.fanSpeed,
 		FencedDoors: append([]string(nil), r.fenced...),
+	}
+	if !r.endedAt.IsZero() && len(r.remaining()) > 0 {
+		v.Uncertain = r.remaining()
 	}
 	if r.pending != "" && !r.pendingSince.IsZero() {
 		pendingSince := r.pendingSince

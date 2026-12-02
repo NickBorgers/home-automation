@@ -388,8 +388,8 @@ func TestSchedulerPresetFailureDoesNotStart(t *testing.T) {
 	assert.Empty(t, e.robot.Commands(), "a refused start waits for the gate again")
 }
 
-// TestSchedulerTracksOwnRun follows a run room by room: each room is marked clean when the robot leaves it,
-// battery drops become cost samples, and the rest is the trip.
+// TestSchedulerTracksOwnRun follows a run room by room: transitions infer progress, while a completed segment
+// run confirms rooms, learns their battery samples, and clears their helpers.
 func TestSchedulerTracksOwnRun(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.start()
@@ -409,10 +409,10 @@ func TestSchedulerTracksOwnRun(t *testing.T) {
 	step("kitchen", 88)
 	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_lounge"), "the kitchen is not yet confirmed")
 	step("kitchen", 85)
-	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_lounge"),
-		"lounge done once the robot stayed in the kitchen for next_room_dwell")
-	assert.True(t, e.cleanedAt(itemKey{"lounge", TreatmentFull}).After(runStart))
-	assert.InDelta(t, 8.2, e.cost("input_number.vacuum_cost_lounge"), 1e-9, "9.6 + 0.3 * (5 - 9.6)")
+	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_lounge"),
+		"dwell infers progress but cannot confirm completion")
+	assert.Equal(t, []string{"lounge"}, e.sched().Run.Inferred)
+	assert.Empty(t, e.sched().Run.Done)
 
 	e.robot.SetStatus("returning", "none")
 	step("kitchen", 84)
@@ -423,6 +423,9 @@ func TestSchedulerTracksOwnRun(t *testing.T) {
 	step("mud", 83)
 	assert.NotNil(t, e.sched().Run, "one docked poll is not yet the end")
 	step("mud", 83)
+	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_lounge"), "completed run confirms lounge")
+	assert.True(t, e.cleanedAt(itemKey{"lounge", TreatmentFull}).After(runStart))
+	assert.InDelta(t, 8.2, e.cost("input_number.vacuum_cost_lounge"), 1e-9, "9.6 + 0.3 * (5 - 9.6)")
 	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_kitchen"), "kitchen done when the run ends")
 	assert.InDelta(t, 8.8, e.cost("input_number.vacuum_cost_kitchen"), 1e-9,
 		"9.6 + 0.3 * (7 - 9.6); the drop on the dock is left out")
@@ -668,11 +671,11 @@ func TestSchedulerTracksResumedRunWithoutTargets(t *testing.T) {
 
 			last := e.sched().LastRun
 			require.NotNil(t, last)
-			assert.Equal(t, []string{"kitchen"}, last.Done, "the pantry was only driven through")
+			assert.Empty(t, last.Done, "a resumed run without active segments has no completion evidence")
 			cleanedFull := e.cleanedAt(itemKey{"kitchen", TreatmentFull}).After(schedT0)
 			cleanedVac := e.cleanedAt(itemKey{"kitchen", TreatmentVacuum}).After(schedT0)
-			assert.Equal(t, tt.fullCleared, cleanedFull)
-			assert.Equal(t, tt.vacCleared, cleanedVac)
+			assert.False(t, cleanedFull)
+			assert.False(t, cleanedVac)
 			assert.False(t, e.cleanedAt(itemKey{"pantry", TreatmentFull}).After(schedT0))
 			assert.Empty(t, e.robot.Commands(), "log_only sends nothing")
 		})
@@ -731,12 +734,13 @@ func TestSchedulerManualOffCountsAsCleaned(t *testing.T) {
 	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_kitchen_vacuum"), "and not turned on again")
 }
 
-func TestSchedulerNoPositionFallsBackToWholeRun(t *testing.T) {
+func TestSchedulerNoPositionLeavesTargetsUncertain(t *testing.T) {
 	e := newSchedEnv(t, ModeActive, func(_ *SchedulerConfig, m *housemap.Map) {
 		m.Valetudo.PixelSizeM = 0.04 // does not match the robot's 5 cm: the position is not trusted
 	})
 	e.start()
 	e.startRun("kitchen", "lounge")
+	costBefore := e.cost("input_number.vacuum_cost_kitchen")
 	e.moveTo("kitchen", 90)
 	e.advance(30 * time.Second)
 	e.moveTo("kitchen", 75)
@@ -749,10 +753,11 @@ func TestSchedulerNoPositionFallsBackToWholeRun(t *testing.T) {
 	e.moveTo("mud", 75)
 	e.advance(30 * time.Second)
 	e.advance(30 * time.Second)
-	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_lounge"))
-	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_kitchen"))
-	// Drop 25, trip 5, rest 20 split evenly by area: 10 each. 9.6 + 0.3 * (10 - 9.6) = 9.72 -> 9.7.
-	assert.InDelta(t, 9.7, e.cost("input_number.vacuum_cost_kitchen"), 1e-9)
+	assert.Empty(t, e.sched().LastRun.Done)
+	assert.ElementsMatch(t, []string{"lounge", "kitchen"}, e.sched().LastRun.Uncertain)
+	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_lounge"))
+	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_kitchen"))
+	assert.Equal(t, costBefore, e.cost("input_number.vacuum_cost_kitchen"))
 	assert.InDelta(t, 0.0, e.cost(tripEntity), 1e-9, "the trip is not learned without positions")
 }
 

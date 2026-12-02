@@ -128,8 +128,9 @@ func TestSchedulerMidJobMopWashIsPartOfTheRun(t *testing.T) {
 	e.advance(30 * time.Second)
 	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_lounge"), "the kitchen is not yet confirmed")
 	e.advance(30 * time.Second)
-	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_lounge"),
-		"lounge done once the robot stayed in the kitchen for next_room_dwell")
+	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_lounge"),
+		"next-room dwell only infers progress")
+	assert.Equal(t, []string{"lounge"}, e.sched().Run.Inferred)
 	e.robot.SetStatus("docked", "none")
 	e.robot.SetDockStatus("cleaning") // washes the mop after the job
 	e.moveTo("mud", 88)
@@ -142,6 +143,7 @@ func TestSchedulerMidJobMopWashIsPartOfTheRun(t *testing.T) {
 	require.Nil(t, e.sched().Run)
 	assert.Equal(t, "completed", e.sched().LastRun.Outcome)
 	assert.Equal(t, []string{"lounge", "kitchen"}, e.sched().LastRun.Done)
+	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_lounge"))
 	assert.Empty(t, e.robot.Commands()[4:], "no pause and no home: the wash does not affect route availability")
 }
 

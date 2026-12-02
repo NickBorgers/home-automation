@@ -1350,10 +1350,19 @@ type VacuumSkip struct {
 type VacuumRun struct {
 	// Origin is "scheduler" for a run this process started and "resumed" for a run it found in progress, such
 	// as after a restart. Both are the scheduler's own runs.
-	Origin       string     `json:"origin"`
-	Treatment    string     `json:"treatment,omitempty"`
-	Targets      []string   `json:"targets,omitempty"`
-	Done         []string   `json:"done"`
+	Origin    string   `json:"origin"`
+	Treatment string   `json:"treatment,omitempty"`
+	Targets   []string `json:"targets,omitempty"`
+	// Visited means the robot reported cleaning while its mapped position was in the target room. It does not
+	// establish that the room was covered.
+	Visited []string `json:"visited"`
+	// Inferred means the room-order and dwell heuristic observed likely cleaning progress. Dirty helpers are
+	// not cleared until the overall segment run completes.
+	Inferred []string `json:"inferred"`
+	// Done contains rooms confirmed by both cleaning inference and a completed segment run.
+	Done []string `json:"done"`
+	// Uncertain contains unfinished targets after an interrupted run or a completed run without room evidence.
+	Uncertain    []string   `json:"uncertain"`
 	Current      string     `json:"current,omitempty"`
 	Pending      string     `json:"pending,omitempty"`
 	PendingSince *time.Time `json:"pendingSince,omitempty"`
