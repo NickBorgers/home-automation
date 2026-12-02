@@ -192,7 +192,8 @@ Other evidence also moves tokens:
   `isAnyoneHome` stays false and `isHaveGuests` is off, also remove each later token once it is
   `nobody_home_delay` old. See "Nobody home" below.
 - **A bed presence sensor** listed in the area's `bed_sensors` turns on: make sure the area holds at least
-  one token.
+  one token. The area gets one token however many of its beds are occupied. Each occupied bed still counts as
+  a person for the people count. See "False people".
 - **A presence sensor** listed in the area's `presence_sensors` is on: make sure the area holds at least one
   token, for as long as the sensor stays on. See "Secondary signals".
 - **A door sensor** listed in the area's `door_sensors` opens or closes: make sure the area holds at least one
@@ -348,7 +349,13 @@ starts by rule 5 is **unconfirmed**. It turns into a token only when one of thes
 
 - It reaches a boundary zone or another area. Real people go somewhere.
 - It has entered at least two distinct zones within the track. Real false positives are stationary.
-- The house has fewer tokens than people home, for example right after the plugin starts.
+- The house accounts for fewer people than are home, for example right after the plugin starts. Each token
+  accounts for one person. So does each occupied bed in an area that holds fewer tokens than occupied beds:
+  two people asleep in one bedroom with two bed sensors on hold one token, but count as two. A bed sensor
+  counts while it is on and for 5 minutes after it turns `off`. `unavailable` and `unknown` do not end its
+  `on`. Some bed sensors are polled from a cloud service and all drop to `off` or `unavailable` together for
+  a polling period or two while people stay in bed. Without this, the house looks short of tokens all night,
+  and every short false track confirms.
 
 An unconfirmed track does not turn on lights. A real entry almost always comes with a hand-off, so this adds no
 delay to normal room entry.
@@ -363,7 +370,8 @@ Without this, each re-detection made a new token, and the old one stayed until i
 by one each time.
 
 Two cases still make a new token. A token in an unseen area is a person behind a door, so it is never taken. When
-the house has fewer tokens than people home, the track is a person who has no token yet, so it gets its own.
+the house accounts for fewer people than are home, the track is a person who has no token yet, so it gets its
+own.
 
 An object mask in Frigate is still the right fix for a known false spot. This rule catches the ones nobody has
 found yet.

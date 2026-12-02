@@ -676,6 +676,68 @@ func TestScenario_RoomPresence_RefoundPersonKeepsOneToken(t *testing.T) {
 	assert.False(t, mgr.Occupied("lounge"), "no token is left behind in the lounge")
 }
 
+// GIVEN two people are home and both asleep in the bedroom, with both bed sensors on
+// WHEN the bed sensors blip to off and unavailable together, as a polled integration does, and Frigate
+// reports short false person tracks in the kitchen meanwhile
+// THEN the kitchen stays empty and the house holds one token
+//
+// INVARIANT: an occupied bed counts as a person. The bedroom holds one token for both beds, by design. Before
+// the fix the house looked short of tokens all night, so every short false track confirmed through "fewer
+// tokens than people home" and made a phantom token.
+func TestScenario_RoomPresence_TwoSleepersInOneBedroomBlockFalseTokens(t *testing.T) {
+	const bedB = "binary_sensor.example_bed_presence_2"
+	server, mgr, cleanup := setupRoomPresenceScenario(t, func(cfg *roompresence.Config) {
+		cfg.HandoffWindow = 100 * time.Millisecond
+		cfg.Areas["bedroom"].BedSensors = append(cfg.Areas["bedroom"].BedSensors, bedB)
+	})
+	defer cleanup()
+
+	t.Log("GIVEN: two people are home and both get into bed")
+	twoPeopleHome(t, server, mgr)
+	server.SetState("binary_sensor.example_bed_presence", "on", nil)
+	server.SetState(bedB, "on", nil)
+	require.Eventually(t, func() bool { return mgr.Occupied("bedroom") }, 5*time.Second, 10*time.Millisecond)
+	tokens := func() int { return len(mgr.GetShadowState().Outputs.Tokens) }
+	require.Equal(t, 1, tokens(), "one token stands for both beds")
+
+	ghost := func(id string) {
+		t.Helper()
+		publishFrigate(t, server, "update", id, "cam_kitchen", []string{"kitchen"}, "kitchen")
+		publishFrigate(t, server, "end", id, "cam_kitchen", []string{"kitchen"}, "kitchen")
+		require.Eventually(t, func() bool {
+			for _, r := range mgr.GetShadowState().Outputs.RecentTracks {
+				if r.ID == id {
+					return true
+				}
+			}
+			return false
+		}, 5*time.Second, 10*time.Millisecond)
+	}
+
+	t.Log("WHEN: a short false track appears in the kitchen")
+	ghost("ghost1")
+
+	t.Log("AND: both bed sensors drop to off together, a false track appears, and they come back on")
+	server.SetState("binary_sensor.example_bed_presence", "off", nil)
+	server.SetState(bedB, "off", nil)
+	ghost("ghost2")
+	server.SetState("binary_sensor.example_bed_presence", "on", nil)
+	server.SetState(bedB, "on", nil)
+
+	t.Log("AND: both bed sensors go unavailable together, and a false track appears")
+	server.SetState("binary_sensor.example_bed_presence", "unavailable", nil)
+	server.SetState(bedB, "unavailable", nil)
+	ghost("ghost3")
+
+	t.Log("THEN: the kitchen stays empty and the house still holds one token")
+	assert.False(t, mgr.Occupied("kitchen"))
+	assert.Equal(t, 1, tokens())
+	for _, r := range mgr.GetShadowState().Outputs.RecentTracks {
+		assert.False(t, r.Confirmed, "track %s", r.ID)
+		assert.Equal(t, "dropped: never confirmed", r.Outcome, "track %s", r.ID)
+	}
+}
+
 // GIVEN two people are home, and one of them sits still in the lounge, out of Frigate's view
 // WHEN the other, whom no camera saw arrive, appears in the kitchen and walks into the lounge
 // THEN both people count: the lounge holds two tokens

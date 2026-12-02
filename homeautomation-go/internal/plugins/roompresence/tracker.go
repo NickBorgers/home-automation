@@ -29,6 +29,13 @@ const (
 // taken to be the same person. A person still in view keeps sending updates.
 const twinQuiet = 2 * time.Second
 
+// bedOffGrace is how long a bed sensor still counts as a person in bed after it turns off. Some bed sensors
+// are polled from a cloud service. Every few minutes they all report off, or unavailable, together for one
+// or more polling periods while the people stay in bed. Such spells of 30 s to almost 4 min have been seen.
+// A longer grace costs little: while it runs, the people count cannot confirm a track, but a person who
+// really got up and walks still confirms by reaching a doorway or another area.
+const bedOffGrace = 5 * time.Minute
+
 // FrigateEvent is one message on frigate/events.
 type FrigateEvent struct {
 	Type  string        `json:"type"`
@@ -135,6 +142,9 @@ type Tracker struct {
 	lastLeft map[string]time.Time
 	// presenceOn lists the presence sensors that are on now.
 	presenceOn map[string]bool
+	// bedOn lists the bed sensors that are on now. bedOff is when each bed sensor last turned from on to off.
+	bedOn  map[string]bool
+	bedOff map[string]time.Time
 	// doorState is each outside door's last reported state. doorMoves are recent outside door moves, by
 	// area. lastDoorMove is the last time any outside door moved.
 	doorState    map[string]string
@@ -180,6 +190,8 @@ func NewTracker(cfg *Config) *Tracker {
 		arrivals:      make(map[string][]arrival),
 		lastLeft:      make(map[string]time.Time),
 		presenceOn:    make(map[string]bool),
+		bedOn:         make(map[string]bool),
+		bedOff:        make(map[string]time.Time),
 		doorState:     make(map[string]string),
 		doorMoves:     make(map[string][]time.Time),
 		anyoneHome:    true,
@@ -280,9 +292,44 @@ func (t *Tracker) SetPeople(now time.Time, count int, guests, anyoneHome bool) {
 	t.anyoneHome = anyoneHome
 }
 
-// BedOccupied makes sure an area with an occupied bed holds a token.
-func (t *Tracker) BedOccupied(now time.Time, area string) {
+// BedOccupied records that a bed sensor is on and makes sure its area holds a token. The area gets one token
+// however many of its beds are occupied. peopleAccountedFor counts the other sleepers.
+func (t *Tracker) BedOccupied(now time.Time, area, entity string) {
+	t.bedOn[entity] = true
+	delete(t.bedOff, entity)
 	t.occupy(now, area, "bed sensor is on")
+}
+
+// bedCounts reports whether a bed sensor counts as a person in bed: it is on, or turned off less than
+// bedOffGrace ago.
+func (t *Tracker) bedCounts(now time.Time, entity string) bool {
+	if t.bedOn[entity] {
+		return true
+	}
+	off, ok := t.bedOff[entity]
+	return ok && now.Sub(off) < bedOffGrace
+}
+
+// peopleAccountedFor is how many people the house accounts for: one per token, plus each person in bed that
+// no token stands for. occupy gives an area one token however many of its beds are occupied. So in an area
+// with more counted beds than tokens, each extra bed is one more person.
+func (t *Tracker) peopleAccountedFor(now time.Time) int {
+	n := len(t.tokens)
+	for name, a := range t.cfg.Areas {
+		beds := 0
+		for _, entity := range a.BedSensors {
+			if t.bedCounts(now, entity) {
+				beds++
+			}
+		}
+		if beds == 0 {
+			continue
+		}
+		if extra := beds - len(t.tokensIn(name)); extra > 0 {
+			n += extra
+		}
+	}
+	return n
 }
 
 // PresenceOn records that an area's presence sensor is on and makes sure the area holds a token. Tick keeps a
@@ -317,10 +364,16 @@ func (t *Tracker) SensorChanged(now time.Time, entity, from, to string) {
 		if len(roles.presence) > 0 {
 			delete(t.presenceOn, entity)
 		}
+		// Only off ends a bed's on state. unavailable and unknown are the integration losing contact, not
+		// the person getting up.
+		if to == "off" && t.bedOn[entity] {
+			delete(t.bedOn, entity)
+			t.bedOff[entity] = now
+		}
 		return
 	}
 	for _, area := range roles.beds {
-		t.BedOccupied(now, area)
+		t.BedOccupied(now, area, entity)
 	}
 	for _, area := range roles.presence {
 		t.PresenceOn(now, area, entity)
@@ -940,7 +993,7 @@ func (t *Tracker) maybeConfirm(now time.Time, tr *track, obj FrigateObject) {
 	if reason == "" && len(distinct) >= 2 {
 		reason = "entered two zones"
 	}
-	short := t.peopleKnown && !t.guests && len(t.tokens) < t.peopleHome
+	short := t.peopleKnown && !t.guests && t.peopleAccountedFor(now) < t.peopleHome
 	if reason == "" && short {
 		reason = "fewer tokens than people home"
 	}
@@ -954,8 +1007,8 @@ func (t *Tracker) maybeConfirm(now time.Time, tr *track, obj FrigateObject) {
 	}
 	// Frigate often loses a person who stops moving and finds them again a step away, in the next area of an
 	// open space, after the hand-off window. Their old token is still there and no track follows it, so
-	// take it over instead of making a second token for one person. When the house has fewer tokens than
-	// people home, a new token is right: a person nobody saw arrive still gets one.
+	// take it over instead of making a second token for one person. When the house accounts for fewer people
+	// than are home, a new token is right: a person nobody saw arrive still gets one.
 	if !short {
 		if tok := t.nearbyUnheldToken(area); tok != nil {
 			tr.rule = ruleResume

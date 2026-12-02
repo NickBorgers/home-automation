@@ -167,8 +167,9 @@ func (m *Manager) Start() error {
 	for _, name := range sortedKeys(m.cfg.Areas) {
 		area := name
 		for _, entity := range m.cfg.Areas[name].BedSensors {
+			entity := entity
 			if s, err := m.haClient.GetState(entity); err == nil && s != nil && s.State == "on" {
-				m.apply(func(t *Tracker, now time.Time) { t.BedOccupied(now, area) })
+				m.apply(func(t *Tracker, now time.Time) { t.BedOccupied(now, area, entity) })
 			}
 		}
 		for _, entity := range m.cfg.Areas[name].PresenceSensors {

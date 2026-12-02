@@ -770,13 +770,115 @@ func TestTwin_NotWhileOldTrackIsStillInView(t *testing.T) {
 
 func TestBedSensor_EnsuresToken(t *testing.T) {
 	s := newScene(t)
-	s.tr.BedOccupied(at(0), "bedroom")
+	s.tr.BedOccupied(at(0), "bedroom", bedA)
 	s.occupied("bedroom")
-	s.tr.BedOccupied(at(1), "bedroom")
+	s.tr.BedOccupied(at(1), "bedroom", bedA)
 	s.tokens(1)
 	s.tick(48 * 3600)
 	s.occupied("bedroom") // no idle limit
 	assert.Empty(t, s.tr.DrainEntries(), "a bed sensor is not an entry")
+}
+
+// The two bed sensors of a shared bed in the example bedroom.
+const (
+	bedA = "binary_sensor.example_bed_presence"
+	bedB = "binary_sensor.example_bed_presence_2"
+)
+
+// twoBedScene is the example house with a second bed sensor in the bedroom, and two people home.
+func twoBedScene(t *testing.T) *scene {
+	s := newScene(t)
+	s.tr.cfg.Areas["bedroom"].BedSensors = append(s.tr.cfg.Areas["bedroom"].BedSensors, bedB)
+	s.tr.SetPeople(at(0), 2, false, true)
+	return s
+}
+
+// bed reports a bed sensor change.
+func (s *scene) bed(sec float64, entity, from, to string) {
+	s.tr.SensorChanged(at(sec), entity, from, to)
+}
+
+// weakTrack is a short track that stays in one kitchen zone. Only the people count can confirm it.
+func (s *scene) weakTrack(sec float64, id string) {
+	s.event(sec, "update", id, "cam_kitchen", []string{"kitchen"}, "kitchen")
+}
+
+// "We are both asleep in the bedroom. A false person in the kitchen does not count as a third token."
+// The bedroom holds one token for both beds, by design. Each occupied bed counts as a person, so the house
+// is not short of tokens and the false track stays unconfirmed.
+func TestBedCount_TwoBedsOneTokenAccountForTwoPeople(t *testing.T) {
+	s := twoBedScene(t)
+	s.bed(0, bedA, "off", "on")
+	s.bed(1, bedB, "off", "on")
+	s.tokens(1)
+	s.occupied("bedroom")
+
+	s.weakTrack(60, "ghost")
+	s.empty("kitchen")
+	s.tokens(1)
+	assert.False(t, s.tr.active["ghost"].confirmed)
+}
+
+// "When only one of us is in bed, the other still counts." One occupied bed and one token account for one
+// person, so a track elsewhere is the second person and confirms.
+func TestBedCount_OneBedStillLeavesSomeoneUnaccounted(t *testing.T) {
+	s := twoBedScene(t)
+	s.bed(0, bedA, "off", "on")
+	s.tokens(1)
+
+	s.weakTrack(60, "b")
+	s.occupied("kitchen")
+	s.tokens(2)
+	assert.Equal(t, "confirmed: fewer tokens than people home", s.tr.tokens[s.tr.active["b"].tokenID].reason)
+}
+
+// Some bed sensors poll a cloud service and all drop to off, or unavailable, together for a polling period
+// or two while the sleepers stay in bed. Such a blip must not let a false track confirm.
+func TestBedCount_PollingBlipKeepsBedsCounted(t *testing.T) {
+	s := twoBedScene(t)
+	s.bed(0, bedA, "off", "on")
+	s.bed(0, bedB, "off", "on")
+
+	t.Log("both beds report off for a polling period, then on again")
+	s.bed(100, bedA, "on", "off")
+	s.bed(100, bedB, "on", "off")
+	s.weakTrack(110, "g1")
+	s.bed(131, bedA, "off", "on")
+	s.bed(131, bedB, "off", "on")
+	s.weakTrack(140, "g2")
+
+	t.Log("both beds go unavailable for a long time")
+	s.bed(200, bedA, "on", "unavailable")
+	s.bed(200, bedB, "on", "unavailable")
+	s.weakTrack(3600, "g3")
+
+	t.Log("they come back off, then on, within the grace")
+	s.bed(3610, bedA, "unavailable", "off")
+	s.bed(3610, bedB, "unavailable", "off")
+	s.weakTrack(3620, "g4")
+	s.bed(3640, bedA, "off", "on")
+	s.bed(3640, bedB, "off", "on")
+
+	s.empty("kitchen")
+	s.tokens(1)
+	for _, id := range []string{"g1", "g2", "g3", "g4"} {
+		assert.False(t, s.tr.active[id].confirmed, "track %s", id)
+	}
+}
+
+// A bed that stays off past the grace no longer counts: the person got up.
+func TestBedCount_BedOffPastGraceStopsCounting(t *testing.T) {
+	s := twoBedScene(t)
+	s.bed(0, bedA, "off", "on")
+	s.bed(0, bedB, "off", "on")
+	s.bed(100, bedB, "on", "off")
+
+	s.weakTrack(100+bedOffGrace.Seconds()-1, "early")
+	s.empty("kitchen")
+
+	s.weakTrack(100+bedOffGrace.Seconds()+1, "late")
+	s.occupied("kitchen")
+	s.tokens(2)
 }
 
 // Frigate often ends a track with no current zones. The last zone the person stood in decides.
