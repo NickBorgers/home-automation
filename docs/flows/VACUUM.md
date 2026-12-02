@@ -573,6 +573,7 @@ pixel size and to check the frame. It never reads or writes the restrictions.
 | `run`, `lastRun` | Origin; planned `targets`; `visited`, position-based `inferred`, confirmed `done`, and interrupted `uncertain` rooms; current and pending room; evidence timing; abort reason; outcome; fan and fence state |
 | `fenceRestorePending` | Scheduler walls may still be on the robot. No run starts until the owner's set is back |
 | `waterEmpty` | The clean water counts as empty. Plans are vacuum only |
+| `retryTrigger`, `retryOutcome`, `retryReason` | Occupancy retry state after an aborted run with unfinished rooms: trigger event, current phase (`waiting`, `debouncing`, `newly_started`, `skipped`), and skip reason when blocked |
 | `tripCost` | Learned trip cost |
 | `warnings` | Missing helpers, untrusted position, unreadable sleepers, fan presets that failed or are not valid, fencing problems, a stranded robot that cannot go home |
 

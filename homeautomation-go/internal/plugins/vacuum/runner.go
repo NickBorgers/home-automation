@@ -1268,6 +1268,10 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 		zap.Strings("done", r.done), zap.Strings("unfinished", r.remaining()),
 		zap.Float64("battery_drop", r.totalDrop), zap.String("abort_reason", r.abortReason))
 	s.lastRun, s.run = r, nil
+	// Always clear occupancyRetry; re-arm it only when this run was itself aborted by an occupancy block.
+	// Without this, a resumeRun (process restart mid-run) followed by a non-aborted finish would leave
+	// a prior occupancyRetry flag set, incorrectly applying the short stability gate to the next plan.
+	s.occupancyRetry = false
 	if outcome == outcomeAborted && !r.blockedReturnAt.IsZero() && len(r.remaining()) > 0 {
 		s.occupancyRetry = true
 		s.retryTrigger, s.retryOutcome, s.retrySkipReason = "occupancy_block_ended_run", "waiting", r.abortReason

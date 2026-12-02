@@ -1289,7 +1289,10 @@ type VacuumSchedulerOutputs struct {
 	FenceRestorePending bool `json:"fenceRestorePending,omitempty"`
 	// WaterEmpty is true while the mop dock's clean water counts as empty. Runs are vacuum only.
 	WaterEmpty bool `json:"waterEmpty,omitempty"`
-	// RetryTrigger and RetryOutcome describe the latest event-driven occupancy retry decision.
+	// RetryTrigger, RetryOutcome, and RetryReason describe the most recent occupancy retry decision.
+	// These fields are historical: once set they persist until the next occupancy-aborted run.
+	// RetryOutcome cycles through "waiting" → "debouncing" → "newly_started" or "skipped".
+	// RetryReason holds the abort reason in the "waiting" phase and the plan-block reason in "skipped".
 	RetryTrigger string `json:"retryTrigger,omitempty"`
 	RetryOutcome string `json:"retryOutcome,omitempty"`
 	RetryReason  string `json:"retryReason,omitempty"`
