@@ -479,6 +479,8 @@ The plugin also reports, in shadow state only (query in real time with `curl /ap
 - Camera health.
 - Zones that match no area.
 - `pendingOff`: for each output that `output_off_delay` holds true, when it turns false if it stays false.
+- `bedOn`: map of bed sensor entity ID → bool; true while the sensor reports on.
+- `bedOff`: map of bed sensor entity ID → last-off time; populated once the sensor has reported off at least once.
 
 A short **entry signal** goes with each occupied change: "a token just arrived from outside the area". The lux
 controller can use it for a fast fade-in on room entry. A token that only expired, or the plugin starting up,
