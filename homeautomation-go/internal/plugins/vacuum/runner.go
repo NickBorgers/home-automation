@@ -1352,12 +1352,17 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 		r.blockedReturnOutcome = "waiting"
 	}
 	if goingHome && r.aborted && !clear && !r.blockedReturnAt.IsZero() && !now.Before(r.blockedReturnAt) &&
-		r.blockedReturnOutcome != "sent" && st.Status != valetudo.StatusError && s.routeWaitable(st, at) {
-		r.blockedReturnOutcome = "failed"
-		s.logger.Warn("Vacuum occupancy return bound reached; overriding blocked route",
-			zap.String("reason", r.blockedReturnReason), zap.Duration("waited", now.Sub(r.blockedReturnAt.Add(-s.cfg.BlockedReturnAfter))))
-		if s.command(valetudo.ActionHome, "occupancy return bound reached: "+r.blockedReturnReason) == nil {
-			r.homeSent, r.paused, r.blockedReturnOutcome = true, false, "sent"
+		r.blockedReturnOutcome != "sent" && st.Status != valetudo.StatusError {
+		if !s.routeWaitable(st, at) {
+			r.blockedReturnOutcome = "deferred"
+		} else {
+			r.blockedReturnOutcome = "failed"
+			s.logger.Warn("Vacuum occupancy return bound reached; overriding blocked route",
+				zap.String("reason", r.blockedReturnReason),
+				zap.Duration("waited", now.Sub(r.blockedReturnAt.Add(-s.cfg.BlockedReturnAfter))))
+			if s.command(valetudo.ActionHome, "occupancy return bound reached: "+r.blockedReturnReason) == nil {
+				r.homeSent, r.paused, r.blockedReturnOutcome = true, false, "sent"
+			}
 		}
 		return
 	}

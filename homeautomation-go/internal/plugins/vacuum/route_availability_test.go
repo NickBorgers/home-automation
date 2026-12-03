@@ -252,7 +252,7 @@ func TestSchedulerBlockedReturnDoesNotOverrideBatteryFloor(t *testing.T) {
 	e.moveTo("lounge", 30)
 	e.advance(3 * time.Minute)
 	assert.Equal(t, []string{cmdPause}, e.commandPaths(), "occupancy override must not replace battery-floor handling")
-	assert.Equal(t, "waiting", e.sched().Run.BlockedReturnOutcome)
+	assert.Equal(t, "deferred", e.sched().Run.BlockedReturnOutcome)
 }
 
 func TestSchedulerBlockedReturnRetriesCommandFailure(t *testing.T) {

@@ -201,3 +201,33 @@ func TestScenario_Vacuum_PersistentBlockEventuallyReturnsHome(t *testing.T) {
 	v.advance(time.Minute)
 	assert.Equal(t, []string{"pause", "home"}, v.basicActions(), "home is not repeatedly issued")
 }
+
+// GIVEN a run paused because occupied space blocks both its work and return routes
+// WHEN the battery reaches its floor before the eventual-return bound expires
+// THEN the occupancy override stays blocked and its shadow outcome says deferred after the deadline
+func TestScenario_Vacuum_BatteryFloorDefersBlockedReturn(t *testing.T) {
+	v := setupVacuumScenarioWith(t, nil, nil, "    route_blocked_wait: 2m\n    blocked_return_after: 4m\n", nil)
+	v.markDirty("study", "kitchen")
+	v.startRun()
+	v.step("study", 97)
+	v.robot.ClearCommands()
+
+	t.Log("GIVEN: occupied space blocks the remaining route and the way home")
+	v.walkIntoKitchen()
+	v.tick()
+	require.Equal(t, []string{"pause"}, v.basicActions())
+	v.robot.SetStatus("paused", "resumable")
+	assert.Equal(t, "waiting", v.out().Run.BlockedReturnOutcome)
+
+	t.Log("WHEN: the normal wait expires and the battery reaches its floor before the return bound")
+	v.robot.SetBattery(30)
+	v.advance(3 * time.Minute)
+	assert.True(t, v.out().Run.Aborted)
+	assert.Equal(t, []string{"pause"}, v.basicActions())
+	assert.Equal(t, "waiting", v.out().Run.BlockedReturnOutcome)
+
+	t.Log("THEN: after the bound, the battery guard still blocks home and the diagnostic says deferred")
+	v.advance(2 * time.Minute)
+	assert.Equal(t, []string{"pause"}, v.basicActions(), "battery floor must block the occupancy override")
+	assert.Equal(t, "deferred", v.out().Run.BlockedReturnOutcome)
+}
