@@ -201,6 +201,28 @@ covers companion scenes and lux accent scenes.
   change are left alone.
 - The lighting shadow state records the recalled entity in `rooms.<room>.sceneEntityId`.
 
+### Bright Mode
+
+While `isBrightMode` (`input_boolean.bright`, a HomeKit toggle) is on, every room the plugin
+turns on recalls `scene.{group}_bright` in place of its phase scene. A Hue scene named `Bright`
+in the group appears in Home Assistant under that ID. The ID has no day phase in it, so one
+Bright scene serves every phase.
+
+- Bright wins over Christmas mode. A room without a Bright scene (missing or `unavailable`)
+  keeps its phase scene, or its Christmas variant. Existence is read at each activation.
+- Companion scenes use `scene.{companion}_bright` the same way.
+- A Bright scene is static. A room with `has_dynamics` recalls it with a plain `scene.turn_on`.
+- Lux-controlled rooms: the accent group recalls `scene.{accent_scene_group}_bright`, and the
+  cans go to 100% at 2700 K (the color temperature of the Bright Hue scenes). Brightness-only
+  cans go to 100%. Entering and leaving Bright mode is not slew limited, so the cans go back to
+  the curve in one fade. Put the Bright scene in the accent group, not in the room that holds the
+  cans: the cans belong to lux control.
+- When the mode changes, the plugin re-applies scenes at once in every room whose conditions say
+  `on`. Rooms that are off, skipped (for example while the TV plays) or held after a manual
+  change are left alone. Bright never turns a room on.
+- Lighting shadow state shows `isBrightMode` in its inputs, the recalled entity in
+  `rooms.<room>.sceneEntityId`, and `targetSource: bright_mode` in `luxControl.<room>`.
+
 ### Lighting Scene Characteristics
 
 | Day Phase | Typical Scene Characteristics |

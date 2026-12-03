@@ -965,6 +965,7 @@ graph LR
         NickOffice[isNickOfficeOccupied]
         SexModeInput[input_boolean.sex]
         ChristmasMode[isChristmasMode<br/>input_boolean.christmas]
+        BrightMode[isBrightMode<br/>input_boolean.bright]
     end
 
     subgraph "Computed State Variables"
@@ -1098,6 +1099,7 @@ graph LR
     TVPlaying --> Lighting
     HaveGuests --> Lighting
     ChristmasMode -->|prefer scene _christmas variants| Lighting
+    BrightMode -->|scene _bright, lux cans 100%| Lighting
     NickOffice --> Lighting
     Kitchen -->|Lux Override| Lighting
     WeatherStationIlluminance -->|Outdoor Lux Reference| Lighting
