@@ -70,6 +70,8 @@ vacuum:
     # boundary from ending a room early. It must not be longer than min_dwell.
     replan_interval: "5m"
     stable_for: "10m"
+    # An occupancy-aborted run with unfinished rooms uses this shorter gate once a valid plan returns.
+    occupancy_retry_stable_for: "30s"
     track_interval: "30s"
     min_dwell: "2m"
     next_room_dwell: "1m"

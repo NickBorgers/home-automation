@@ -27,20 +27,21 @@ const (
 
 // Scheduler defaults.
 const (
-	defaultStartMin            = 70.0
-	defaultFloor               = 30.0
-	defaultLearningRate        = 0.3
-	defaultTripCost            = 5.0
-	defaultCostPerM2Full       = 0.6
-	defaultCostPerM2Vac        = 0.4
-	defaultReplanInterval      = 5 * time.Minute
-	defaultStableFor           = 10 * time.Minute
-	defaultTrackInterval       = 30 * time.Second
-	defaultTravelTrack         = 5 * time.Second
-	defaultMinDwell            = 2 * time.Minute
-	defaultNextRoomDwell       = time.Minute
-	defaultStallTimeout        = 30 * time.Minute
-	defaultFreshwaterStableFor = 10 * time.Minute
+	defaultStartMin                = 70.0
+	defaultFloor                   = 30.0
+	defaultLearningRate            = 0.3
+	defaultTripCost                = 5.0
+	defaultCostPerM2Full           = 0.6
+	defaultCostPerM2Vac            = 0.4
+	defaultReplanInterval          = 5 * time.Minute
+	defaultStableFor               = 10 * time.Minute
+	defaultOccupancyRetryStableFor = 30 * time.Second
+	defaultTrackInterval           = 30 * time.Second
+	defaultTravelTrack             = 5 * time.Second
+	defaultMinDwell                = 2 * time.Minute
+	defaultNextRoomDwell           = time.Minute
+	defaultStallTimeout            = 30 * time.Minute
+	defaultFreshwaterStableFor     = 10 * time.Minute
 )
 
 // defaultWaterEmptyError is the error text of a Dreame mop dock whose clean water tank is empty.
@@ -76,8 +77,10 @@ type SchedulerConfig struct {
 
 	ReplanIntervalRaw string `yaml:"replan_interval"`
 	StableForRaw      string `yaml:"stable_for"`
-	TrackIntervalRaw  string `yaml:"track_interval"`
-	MinDwellRaw       string `yaml:"min_dwell"`
+	// OccupancyRetryStableForRaw is the shorter stability gate used after occupancy aborted unfinished work.
+	OccupancyRetryStableForRaw string `yaml:"occupancy_retry_stable_for"`
+	TrackIntervalRaw           string `yaml:"track_interval"`
+	MinDwellRaw                string `yaml:"min_dwell"`
 	// NextRoomDwellRaw is how long the robot must stay in the next room of our own tour, without going back
 	// to the room it cleans, before that room counts and the room before it is done. It keeps a brief blip
 	// over an open boundary from ending a room early. Default 1m: two track_interval polls after the first.
@@ -147,12 +150,13 @@ type SchedulerConfig struct {
 	noErrorValue  string
 
 	// Parsed by validate.
-	ReplanInterval time.Duration `yaml:"-"`
-	StableFor      time.Duration `yaml:"-"`
-	TrackInterval  time.Duration `yaml:"-"`
-	MinDwell       time.Duration `yaml:"-"`
-	NextRoomDwell  time.Duration `yaml:"-"`
-	StallTimeout   time.Duration `yaml:"-"`
+	ReplanInterval          time.Duration `yaml:"-"`
+	StableFor               time.Duration `yaml:"-"`
+	OccupancyRetryStableFor time.Duration `yaml:"-"`
+	TrackInterval           time.Duration `yaml:"-"`
+	MinDwell                time.Duration `yaml:"-"`
+	NextRoomDwell           time.Duration `yaml:"-"`
+	StallTimeout            time.Duration `yaml:"-"`
 	// TravelTrackInterval is the parsed travel_track_interval.
 	TravelTrackInterval time.Duration `yaml:"-"`
 
@@ -281,6 +285,8 @@ func (c *SchedulerConfig) validate() error {
 	}{
 		{"replan_interval", c.ReplanIntervalRaw, defaultReplanInterval, &c.ReplanInterval},
 		{"stable_for", c.StableForRaw, defaultStableFor, &c.StableFor},
+		{"occupancy_retry_stable_for", c.OccupancyRetryStableForRaw, defaultOccupancyRetryStableFor,
+			&c.OccupancyRetryStableFor},
 		{"track_interval", c.TrackIntervalRaw, defaultTrackInterval, &c.TrackInterval},
 		{"min_dwell", c.MinDwellRaw, defaultMinDwell, &c.MinDwell},
 		{"next_room_dwell", c.NextRoomDwellRaw, defaultNextRoomDwell, &c.NextRoomDwell},

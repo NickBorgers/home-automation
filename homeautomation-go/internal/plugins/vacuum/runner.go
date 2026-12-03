@@ -93,30 +93,34 @@ type Scheduler struct {
 	dirtyKeys map[string]itemKey
 
 	// tickMu serializes ticks. Everything below it, down to eventsMu, belongs to the tick.
-	tickMu         sync.Mutex
-	taints         []taint
-	plan           *Plan
-	planAt         time.Time
-	lastPlanAt     time.Time
-	pendingKey     string
-	pendingSince   time.Time
-	loggedWould    string    // key of the plan a passive scheduler "would have started"
-	wouldAt        time.Time // when it would have started
-	run            *run
-	lastRun        *run
-	robotState     *valetudo.State
-	robotErr       string
-	lastPoll       time.Time
-	robotRoom      string
-	cleanedOverlay map[itemKey]time.Time
-	boolOverlay    map[string]bool
-	numOverlay     map[string]float64
-	expectOff      map[string]bool
-	warnings       map[string]string
-	warnedOnce     map[string]bool
-	retryTarget    string
-	retryReason    string
-	retryAfter     time.Time
+	tickMu          sync.Mutex
+	taints          []taint
+	plan            *Plan
+	planAt          time.Time
+	lastPlanAt      time.Time
+	pendingKey      string
+	pendingSince    time.Time
+	loggedWould     string    // key of the plan a passive scheduler "would have started"
+	wouldAt         time.Time // when it would have started
+	run             *run
+	lastRun         *run
+	robotState      *valetudo.State
+	robotErr        string
+	lastPoll        time.Time
+	robotRoom       string
+	cleanedOverlay  map[itemKey]time.Time
+	boolOverlay     map[string]bool
+	numOverlay      map[string]float64
+	expectOff       map[string]bool
+	warnings        map[string]string
+	warnedOnce      map[string]bool
+	retryTarget     string
+	retryReason     string
+	retryAfter      time.Time
+	occupancyRetry  bool
+	retryTrigger    string
+	retryOutcome    string
+	retrySkipReason string
 
 	// travelFanTried is set once the first tick has asked the robot for its fan presets. It keeps an
 	// unreachable robot from being asked on every poll; startRun asks again while travelFanChecked is false.
@@ -544,6 +548,13 @@ func (s *Scheduler) replan(now time.Time) {
 	s.plan, s.planAt, s.lastPlanAt = &p, now, now
 
 	if p.Empty() {
+		if s.occupancyRetry {
+			if s.retryOutcome != "skipped" || s.retrySkipReason != p.Reason {
+				s.logger.Info("Vacuum occupancy retry skipped", zap.String("trigger", s.retryTrigger),
+					zap.String("reason", p.Reason))
+			}
+			s.retryOutcome, s.retrySkipReason = "skipped", p.Reason
+		}
 		if s.pendingKey != "" {
 			s.logger.Info("Vacuum plan dropped", zap.String("reason", p.Reason))
 		}
@@ -555,13 +566,22 @@ func (s *Scheduler) replan(now time.Time) {
 		return
 	}
 	s.loggedWould, s.wouldAt = "", time.Time{}
+	stableFor := s.cfg.StableFor
+	if s.occupancyRetry {
+		stableFor = s.cfg.OccupancyRetryStableFor
+	}
 	if p.Key() != s.pendingKey {
 		s.pendingKey, s.pendingSince = p.Key(), now
+		if s.occupancyRetry {
+			s.retryOutcome, s.retrySkipReason = "debouncing", ""
+			s.logger.Info("Vacuum occupancy retry triggered", zap.String("trigger", s.retryTrigger),
+				zap.Duration("stable_for", s.cfg.OccupancyRetryStableFor), zap.Strings("rooms", p.Rooms))
+		}
 		s.logger.Info("Vacuum plan pending", zap.String("plan", p.Key()), zap.Float64("cost", p.Cost),
-			zap.Float64("budget", p.Budget), zap.Duration("stable_for", s.cfg.StableFor))
+			zap.Float64("budget", p.Budget), zap.Duration("stable_for", stableFor))
 		return
 	}
-	if now.Sub(s.pendingSince) < s.cfg.StableFor {
+	if now.Sub(s.pendingSince) < stableFor {
 		return
 	}
 	if fenceBlock != "" {
@@ -696,6 +716,12 @@ func (s *Scheduler) startRun(now time.Time, p Plan) {
 		zap.Strings("rooms", p.Rooms), zap.Strings("segments", p.Segments),
 		zap.Float64("cost", p.Cost), zap.Float64("budget", p.Budget))
 	s.run = newRun(originScheduler, p.Treatment, p.Rooms, now, s.robotState)
+	if s.occupancyRetry {
+		s.retryOutcome, s.retrySkipReason = "newly_started", ""
+		s.logger.Info("Vacuum occupancy retry started unfinished work", zap.String("trigger", s.retryTrigger),
+			zap.Strings("rooms", p.Rooms))
+		s.occupancyRetry = false
+	}
 	s.retryTarget, s.retryReason, s.retryAfter = "", "", time.Time{}
 	s.run.fan, s.run.fanSpeed = fan, fanSet
 	s.run.route, _ = plannedRoute(s.graph, s.dockRoom, p.Rooms)
@@ -1242,6 +1268,14 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 		zap.Strings("done", r.done), zap.Strings("unfinished", r.remaining()),
 		zap.Float64("battery_drop", r.totalDrop), zap.String("abort_reason", r.abortReason))
 	s.lastRun, s.run = r, nil
+	// Always clear occupancyRetry; re-arm it only when this run was itself aborted by an occupancy block.
+	// Without this, a resumeRun (process restart mid-run) followed by a non-aborted finish would leave
+	// a prior occupancyRetry flag set, incorrectly applying the short stability gate to the next plan.
+	s.occupancyRetry = false
+	if outcome == outcomeAborted && !r.blockedReturnAt.IsZero() && len(r.remaining()) > 0 {
+		s.occupancyRetry = true
+		s.retryTrigger, s.retryOutcome, s.retrySkipReason = "occupancy_block_ended_run", "waiting", r.abortReason
+	}
 	s.lastPlanAt = time.Time{} // plan again right away
 }
 
@@ -1515,14 +1549,15 @@ func (s *Scheduler) location() *time.Location {
 func (s *Scheduler) publish(now time.Time) {
 	s.shareRobotArea()
 	o := &shadowstate.VacuumSchedulerOutputs{
-		Mode:       s.cfg.Mode,
-		ReadOnly:   s.readOnly,
-		Configured: s.reason == "",
-		Reason:     s.reason,
-		DockRoom:   s.dockRoom,
-		Items:      []shadowstate.VacuumItem{},
-		Warnings:   s.warningList(),
-		UpdatedAt:  now,
+		Mode:         s.cfg.Mode,
+		ReadOnly:     s.readOnly,
+		Configured:   s.reason == "",
+		Reason:       s.reason,
+		DockRoom:     s.dockRoom,
+		Items:        []shadowstate.VacuumItem{},
+		Warnings:     s.warningList(),
+		UpdatedAt:    now,
+		RetryTrigger: s.retryTrigger, RetryOutcome: s.retryOutcome, RetryReason: s.retrySkipReason,
 	}
 	if s.reason != "" {
 		s.shadow.SetScheduler(o)
@@ -1562,7 +1597,11 @@ func (s *Scheduler) publish(now time.Time) {
 				Reason: sk.Reason})
 		}
 		if s.pendingKey != "" && s.pendingKey == p.Key() {
-			since, starts := s.pendingSince, s.pendingSince.Add(s.cfg.StableFor)
+			stableFor := s.cfg.StableFor
+			if s.occupancyRetry {
+				stableFor = s.cfg.OccupancyRetryStableFor
+			}
+			since, starts := s.pendingSince, s.pendingSince.Add(stableFor)
 			vp.PendingSince, vp.StartsAt = &since, &starts
 		}
 		if s.loggedWould != "" && s.loggedWould == p.Key() {

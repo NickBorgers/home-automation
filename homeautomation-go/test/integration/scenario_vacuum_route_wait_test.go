@@ -201,3 +201,48 @@ func TestScenario_Vacuum_PersistentBlockEventuallyReturnsHome(t *testing.T) {
 	v.advance(time.Minute)
 	assert.Equal(t, []string{"pause", "home"}, v.basicActions(), "home is not repeatedly issued")
 }
+
+// GIVEN an occupancy block outlasts the wait and the robot returns home with unfinished dirty rooms
+// WHEN the blocked area becomes available after the aborted run has ended
+// THEN one new run starts after the short occupancy-retry stability window, without waiting for stable_for
+func TestScenario_Vacuum_AbortedOccupancyRunRetriesWhenPathClears(t *testing.T) {
+	v := setupVacuumScenarioWith(t, nil, nil, "    route_blocked_wait: 1m\n"+
+		"    blocked_return_after: 2m\n    occupancy_retry_stable_for: 20s\n", nil)
+	v.markDirty("study", "kitchen")
+	v.startRun()
+	v.step("study", 97)
+	v.robot.ClearCommands()
+
+	t.Log("GIVEN: occupancy stays blocked until the run aborts and makes its bounded return attempt")
+	v.walkIntoKitchen()
+	v.tick()
+	v.robot.SetStatus("paused", "resumable")
+	v.advance(3 * time.Minute)
+	require.Equal(t, []string{"pause", "home"}, v.basicActions())
+	v.robot.SetStatus("docked", "none")
+	v.moveTo("lounge", 90)
+	v.tick()
+	v.tick()
+	require.Nil(t, v.out().Run)
+	require.Equal(t, "aborted", v.out().LastRun.Outcome)
+	v.robot.ClearCommands()
+
+	t.Log("WHEN: the occupied route clears after the run has ended")
+	v.clearOccupancy()
+	v.tick()
+	v.advance(10 * time.Second)
+	v.walkIntoKitchen()
+	v.tick()
+	v.clearOccupancy()
+	v.tick()
+	v.advance(19 * time.Second)
+	assert.Empty(t, v.segmentCleans(), "occupancy flapping is coalesced during the retry stability window")
+
+	t.Log("THEN: unfinished work starts once, promptly, without waiting for the normal ten-minute gate")
+	v.advance(2 * time.Second)
+	require.NotNil(t, v.out().Run)
+	assert.Equal(t, []string{"study", "kitchen"}, v.out().Run.Targets)
+	assert.Len(t, v.segmentCleans(), 1)
+	assert.Equal(t, "occupancy_block_ended_run", v.out().RetryTrigger)
+	assert.Equal(t, "newly_started", v.out().RetryOutcome)
+}
