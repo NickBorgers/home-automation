@@ -13,7 +13,8 @@ import (
 // HolidayLightLabelID is the Home Assistant label ID (slug) for holiday lights
 const HolidayLightLabelID = "holiday_light"
 
-// Manager handles Christmas/holiday light activation
+// Manager turns on holiday lights when Christmas mode (input_boolean.christmas) turns on.
+// It never writes input_boolean.christmas: the mode belongs to the person who sets it.
 type Manager struct {
 	ctx           context.Context
 	haClient      ha.HAClient
@@ -87,10 +88,12 @@ func (m *Manager) handleChristmasChange(entity string, oldState, newState *ha.St
 	if newState.State == "on" {
 		m.handleChristmasOn()
 	}
-	// No action needed when turned off - lights will be turned off by their respective rooms
+	// Turning the mode off does not turn the holiday lights off.
 }
 
-// handleChristmasOn activates holiday lights and resets the toggle
+// handleChristmasOn activates holiday lights. input_boolean.christmas is a durable
+// mode (isChristmasMode), so it stays on; the lighting plugin reads it to pick
+// Christmas scene variants.
 func (m *Manager) handleChristmasOn() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -100,11 +103,7 @@ func (m *Manager) handleChristmasOn() {
 	// Snapshot inputs for the action
 	m.shadowTracker.SnapshotInputsForAction()
 
-	// 1. Turn on all lights with the "Holiday Light" label
 	lightsActivated := m.activateHolidayLights()
-
-	// 2. Immediately toggle the input_boolean back to off
-	m.resetChristmasToggle()
 
 	// Record action in shadow state
 	m.shadowTracker.RecordActivation(lightsActivated, "Holiday lights activated via input_boolean.christmas")
@@ -138,25 +137,6 @@ func (m *Manager) activateHolidayLights() int {
 	// We don't have an easy way to count how many lights were activated
 	// Just return 1 to indicate success
 	return 1
-}
-
-// resetChristmasToggle turns off the input_boolean.christmas
-func (m *Manager) resetChristmasToggle() {
-	m.logger.Info("Resetting input_boolean.christmas to off")
-
-	if m.readOnly {
-		m.logger.Info("READ-ONLY: Would turn off input_boolean.christmas")
-		return
-	}
-
-	err := m.haClient.CallService(m.ctx, "input_boolean", "turn_off", map[string]interface{}{
-		"entity_id": "input_boolean.christmas",
-	})
-	if err != nil {
-		m.logger.Error("Failed to reset input_boolean.christmas", zap.Error(err))
-	} else {
-		m.logger.Info("input_boolean.christmas reset to off")
-	}
 }
 
 // GetShadowState returns the current shadow state

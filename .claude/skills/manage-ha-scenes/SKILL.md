@@ -16,6 +16,10 @@ scene.{snake_case(hue_group + " " + dayPhase)}      # Kitchen + morning -> scene
 right after the main scene. Home Assistant cannot nest scenes and Hue scenes cannot be edited there,
 so a companion is how one phase activates two scenes.
 
+While `isChristmasMode` (`input_boolean.christmas`) is on, each of these IDs is first tried with a
+`_christmas` suffix (Hue scene `<Phase> Christmas` -> `scene.kitchen_morning_christmas`); the scene's
+existence is the opt-in, so deleting it returns that room and phase to the normal scene.
+
 Scene names must match these IDs exactly. A mismatch fails quietly: the wrong scene runs, or none does.
 
 ## Rules

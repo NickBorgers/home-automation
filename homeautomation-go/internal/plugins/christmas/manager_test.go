@@ -51,8 +51,8 @@ func TestChristmasManager_ActivationTurnsOnHolidayLights(t *testing.T) {
 	}
 }
 
-// TestChristmasManager_ActivationResetsToggle tests that christmas toggle is reset to off after activation
-func TestChristmasManager_ActivationResetsToggle(t *testing.T) {
+// TestChristmasManager_ActivationKeepsToggleOn tests that christmas mode stays on after activation
+func TestChristmasManager_ActivationKeepsToggleOn(t *testing.T) {
 	t.Parallel(
 	// Setup
 	)
@@ -76,7 +76,7 @@ func TestChristmasManager_ActivationResetsToggle(t *testing.T) {
 	// Simulate christmas being turned on
 	mockHA.SimulateStateChange("input_boolean.christmas", "on")
 
-	// Verify input_boolean.christmas was turned off
+	// Christmas mode is durable: the plugin must not turn input_boolean.christmas off
 	calls := mockHA.GetServiceCallsSince(snapshot)
 	foundTurnOff := false
 	for _, call := range calls {
@@ -88,8 +88,8 @@ func TestChristmasManager_ActivationResetsToggle(t *testing.T) {
 		}
 	}
 
-	if !foundTurnOff {
-		t.Errorf("Expected input_boolean.turn_off for input_boolean.christmas to be called, but it was not. Calls: %+v", calls)
+	if foundTurnOff {
+		t.Errorf("input_boolean.christmas must stay on, but the plugin turned it off. Calls: %+v", calls)
 	}
 }
 
@@ -226,10 +226,10 @@ func TestChristmasManager_Reset(t *testing.T) {
 		t.Fatalf("Reset failed: %v", err)
 	}
 
-	// Verify services were called (light turn on and toggle reset)
+	// Verify only the holiday lights were turned on; the mode itself stays on
 	calls := mockHA.GetServiceCallsSince(snapshot)
-	if len(calls) < 2 {
-		t.Errorf("Expected at least 2 service calls after reset (light.turn_on and input_boolean.turn_off), got %d", len(calls))
+	if len(calls) != 1 {
+		t.Errorf("Expected exactly 1 service call after reset (light.turn_on), got %d: %+v", len(calls), calls)
 	}
 
 	// Verify light was turned on via target label_id
