@@ -26,7 +26,7 @@ import (
 //   companion scene, lux accent scene) uses scene.<id>_christmas when that
 //   scene exists, and scene.<id> when it does not.
 // - Changing the mode re-applies scenes right away, but only in rooms whose
-//   conditions say "on". Rooms that are off or skipped (TV playing) are untouched.
+//   conditions say "on". Rooms that are held, off, or skipped (TV playing) are untouched.
 //
 // All group names are made-up examples.
 // ============================================================================
@@ -126,6 +126,7 @@ func TestScenario_UserStory_ChristmasModeUsesChristmasScenes(t *testing.T) {
 	server.SetState("input_boolean.tv_playing", "on", nil)
 	server.SetState("input_boolean.have_guests", "off", nil)
 	server.SetState("input_boolean.christmas", "off", nil)
+	server.SetState("input_boolean.lux_hold_example_lounge", "off", nil)
 	server.SetState("input_text.day_phase", "afternoon", nil)
 	require.NoError(t, stateManager.SyncFromHA())
 
@@ -164,6 +165,10 @@ func TestScenario_UserStory_ChristmasModeUsesChristmasScenes(t *testing.T) {
 		assert.NotContains(t, id, "_christmas", "no Christmas scene while the mode is off")
 	}
 
+	t.Log("GIVEN: The lux-controlled lounge is held after a manual change")
+	server.SetState("input_boolean.lux_hold_example_lounge", "on", nil)
+	client.WaitForHandlers()
+
 	t.Log("WHEN: Christmas mode is turned on")
 	snapshot = server.ServiceCallCount()
 	server.SetState("input_boolean.christmas", "on", nil)
@@ -172,13 +177,13 @@ func TestScenario_UserStory_ChristmasModeUsesChristmasScenes(t *testing.T) {
 	waitForCondition(t, func() bool {
 		ids := sceneCallsSince(server, snapshot)
 		return containsAll(ids, "scene.example_den_evening_christmas", "scene.example_den_lamp_evening_christmas",
-			"scene.example_study_evening", "scene.example_lounge_accent_evening_christmas")
+			"scene.example_study_evening")
 	}, "Christmas scenes should be activated right after the mode turns on")
 	waitForServiceCallQuiescenceSince(t, server, snapshot, 300*time.Millisecond)
 	ids := sceneCallsSince(server, snapshot)
 	assert.NotContains(t, ids, "scene.example_den_evening", "a room with a Christmas scene must not get the normal one")
-	assert.NotContains(t, ids, "scene.example_lounge_accent_evening", "the accent Christmas scene replaces the normal one")
 	for _, id := range ids {
+		assert.NotContains(t, id, "example_lounge", "a lux-held room must not change")
 		assert.NotContains(t, id, "example_media", "a room skipped while the TV plays must not change")
 		assert.NotContains(t, id, "example_guest", "a room that should be off must not be turned on")
 	}
@@ -193,6 +198,9 @@ func TestScenario_UserStory_ChristmasModeUsesChristmasScenes(t *testing.T) {
 	t.Log("THEN: Lighting shadow state records the chosen Christmas scene")
 	den := lightingManager.GetShadowState().Outputs.Rooms["Example Den"]
 	assert.Equal(t, "scene.example_den_evening_christmas", den.SceneEntityID)
+
+	server.SetState("input_boolean.lux_hold_example_lounge", "off", nil)
+	client.WaitForHandlers()
 
 	// The Christmas scene's existence is the per-room, per-phase opt-in. Deleting it
 	// (or it going unavailable) must take effect at the next activation, with no restart.
