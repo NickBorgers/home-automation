@@ -368,8 +368,8 @@ the error sensor of the `vacuum:` section. When the error text contains `schedul
 
 An optional `scheduler.freshwater_component_entity` supplies supporting recovery evidence. It is not a
 water-level measurement. When it stays at `freshwater_component_ok` (default `ok`) for
-`freshwater_stable_for` (default 10 minutes) while the robot is docked, the helper turns off. A restart starts
-the confirmation interval again. Other robot errors do not affect this confirmation.
+`freshwater_stable_for` (default 10 minutes), the helper turns off once the robot is docked, idle or paused.
+A restart starts the confirmation interval again. Other robot errors do not affect this confirmation.
 
 The helper also turns off when:
 
@@ -387,7 +387,7 @@ flowchart TD
     X --> H[vacuum_water_empty on]
     H --> P[Plans are vacuum only<br/>one pass per room per full interval]
     P --> C{Recovery confirmed?}
-    C -- "component stable while docked, arrival,<br/>error cleared while home, or by hand" --> F[Helper off: full runs again]
+    C -- "component stable, then robot stationary; arrival;<br/>error cleared while home; or by hand" --> F[Helper off: full runs again]
     C -- no --> P
     F -. tank still empty .-> E
 ```
