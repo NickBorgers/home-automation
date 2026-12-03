@@ -363,22 +363,32 @@ func TestTurnOffRoomRespectsLightHolds(t *testing.T) {
 
 // TestTurnOffRoomIncludesHolidayLights checks that every turn-off path reaches the holiday lights in
 // the room's area: by area, by turn_off_entity_id, and after a light hold switches area_id to entity_id.
+// It also checks that the shadow state records exactly the lights that were actually turned off.
 func TestTurnOffRoomIncludesHolidayLights(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name      string
-		turnOffID string
-		held      []string
-		wantArea  bool
-		wantIDs   []string
+		name              string
+		turnOffID         string
+		held              []string
+		wantArea          bool
+		wantIDs           []string
+		wantHolidayLights []string // nil means area-based (no lights list); empty means none recorded
 	}{
 		{name: "by area", wantArea: true},
 		{name: "by entity", turnOffID: "light.example_group",
-			wantIDs: []string{"light.example_group", "light.example_tree"}},
+			wantIDs:           []string{"light.example_group", "light.example_tree"},
+			wantHolidayLights: []string{"light.example_tree"}},
 		{name: "by entity with the group held", turnOffID: "light.example_group", held: []string{"light.example_group"},
-			wantIDs: []string{"light.example_tree"}},
+			wantIDs:           []string{"light.example_tree"},
+			wantHolidayLights: []string{"light.example_tree"}},
+		// Issue 1: a held holiday light must not appear in the shadow record.
+		{name: "by entity with holiday light held", turnOffID: "light.example_group", held: []string{"light.example_tree"},
+			wantIDs:           []string{"light.example_group"},
+			wantHolidayLights: []string{}},
 		{name: "by area with another light held", held: []string{"light.example_lamp"},
-			wantIDs: []string{"light.example_tree"}},
+			wantIDs: []string{"light.example_tree"},
+			// Issue 2: area→entity conversion; holiday light must appear in the shadow record.
+			wantHolidayLights: []string{"light.example_tree"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -414,6 +424,14 @@ func TestTurnOffRoomIncludesHolidayLights(t *testing.T) {
 			assert.NotContains(t, ids, "light.example_elsewhere", "a holiday light in another area must not turn off")
 			for _, h := range tt.held {
 				assert.NotContains(t, ids, h, "a held light must stay on")
+			}
+			// Shadow state must record exactly the holiday lights that were turned off.
+			shadow := manager.GetShadowState().Outputs.HolidayLights["Example Room"]
+			if tt.wantHolidayLights == nil {
+				assert.Empty(t, shadow.Lights, "area-based turn-off records no lights list")
+			} else {
+				assert.ElementsMatch(t, tt.wantHolidayLights, shadow.Lights,
+					"shadow must record exactly the holiday lights that turned off")
 			}
 		})
 	}

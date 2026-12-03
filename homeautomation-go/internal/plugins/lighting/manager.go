@@ -1335,6 +1335,29 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 		// from the registry (disabled, briefly disconnected) are not silently missed.
 		if len(kept) > 0 || split {
 			serviceData = map[string]interface{}{"entity_id": remaining}
+			// Update holidayOff to reflect the lights actually turned off, so the
+			// shadow record matches reality.
+			remainingSet := make(map[string]bool, len(remaining))
+			for _, r := range remaining {
+				remainingSet[r] = true
+			}
+			if len(holidayOff) > 0 {
+				// Entity-based: a held holiday light was recorded but kept on.
+				var actualOff []string
+				for _, h := range holidayOff {
+					if remainingSet[h] {
+						actualOff = append(actualOff, h)
+					}
+				}
+				holidayOff = actualOff
+			} else if room.HASSAreaID != "" {
+				// Area→entity conversion: find holiday lights among the remaining entities.
+				for _, h := range m.holidayLightsInArea(room.HASSAreaID) {
+					if remainingSet[h] {
+						holidayOff = append(holidayOff, h)
+					}
+				}
+			}
 		}
 	}
 
