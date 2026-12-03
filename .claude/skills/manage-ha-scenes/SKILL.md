@@ -115,6 +115,42 @@ Then confirm the plugin chose the scene you expect:
 scripts/loki-query.sh '{service="home-automation"} |= "Activating scene"' 1h
 ```
 
+## Edit Hue scenes on the bridge
+
+Home Assistant cannot see which lights a Hue scene sets, and it cannot edit one. The Hue bridge's local
+CLIP v2 API can do both. It needs `HUE_BRIDGE_IP` and `HUE_APP_KEY` in `homeautomation-go/.env`.
+
+To get a key, press the link button on the bridge. Then, within 30 seconds, send:
+
+```bash
+curl -sk -X POST "https://$HUE_BRIDGE_IP/api" \
+  -H "Content-Type: application/json" \
+  -d '{"devicetype":"home_automation#cli","generateclientkey":true}'
+```
+
+(`-k` skips TLS verification; the bridge uses a self-signed certificate on a trusted local network.)
+
+The key is `success.username` in the reply. Save it to `.env`. Do not print it — it grants full
+bridge control, including editing and deleting any scene or light.
+
+Read scenes, rooms, zones and lights:
+
+```bash
+curl -sk -H "hue-application-key: $HUE_APP_KEY" "https://$HUE_BRIDGE_IP/clip/v2/resource/scene"
+```
+
+- A scene's `group` points to a room or a zone. A room lists devices as children, and each device lists
+  its lights under `services`. A zone lists its lights directly.
+- A scene cannot change its group. To move a scene, create a copy in the new group with `POST
+  /clip/v2/resource/scene`, check the copy, then delete the old scene. The copy can only set lights that
+  are in the new group.
+- Save the scene JSON before you delete anything. With it, you can rebuild a deleted scene.
+- In a `POST`, `palette` needs the `color`, `dimming` and `color_temperature` keys, even when a list is
+  empty. Leave out empty `effects` and `effects_v2` lists. The bridge rejects a palette that has both.
+- A scene with a palette and `"auto_dynamic": true` is dynamic. When it runs, each light moves slowly
+  through the palette colors.
+- A new scene shows up in Home Assistant within seconds. Check its entity ID (see Gotchas).
+
 ## Undo
 
 Run the same `config/entity_registry/update` commands with the old and new IDs swapped. Undo in
@@ -123,6 +159,12 @@ reverse order, so each name is free before you take it. Set `"name": null` to re
 ## Gotchas
 
 - A new entity ID briefly carries the old state timestamp. This is cosmetic.
+- A scene created in a Hue **room** can get the room name twice in its entity ID, for example
+  `scene.example_room_example_room_day`. The room is a device in Home Assistant, and the scene name
+  already starts with the room name, so Home Assistant joins them. The plugin looks for
+  `scene.example_room_day` and quietly skips the doubled ID. Older scenes keep the IDs they got when
+  Home Assistant first saw them. Zone scenes are not affected. After you create a room scene, list
+  its ID. If the ID is doubled, rename it as in Step 3.
 - Deploy order matters. If the plugin config names a companion scene that does not exist yet, the plugin
   logs a warning for it and carries on. If you rename a scene before the plugin change ships, the plugin
   runs only the scene that now holds the plain name.
