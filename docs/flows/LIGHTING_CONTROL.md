@@ -291,7 +291,9 @@ the requested scene.
 
 The dynamic phase fires asynchronously via a timer callback. If the
 room-scoped context is cancelled during the gap (a newer evaluation came
-in), the dynamic phase is skipped.
+in), the dynamic phase is skipped. The callback resolves the scene entity
+again so a mode change during the gap is reflected in both the Hue call and
+the lighting shadow state.
 
 Rooms without `has_dynamics` make a single recall, with no `dynamic` key,
 deferring to the scene's own configuration.

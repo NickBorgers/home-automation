@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"homeautomation/internal/clock"
 	"homeautomation/internal/plugins/christmas"
 	"homeautomation/internal/plugins/lighting"
 	"homeautomation/internal/testlogger"
@@ -229,6 +230,65 @@ func TestScenario_UserStory_ChristmasModeUsesChristmasScenes(t *testing.T) {
 	for _, id := range sceneCallsSince(server, snapshot) {
 		assert.NotContains(t, id, "_christmas", "no Christmas scene after the mode turns off")
 	}
+}
+
+func TestScenario_ChristmasModeChangesBetweenDynamicScenePhases(t *testing.T) {
+	t.Parallel()
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	for _, id := range []string{"scene.example_den_evening", "scene.example_den_evening_christmas"} {
+		server.SetState(id, "2026-01-01T00:00:00+00:00", map[string]interface{}{})
+	}
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_boolean.christmas", "off", nil)
+	server.SetState("input_text.day_phase", "afternoon", nil)
+	require.NoError(t, stateManager.SyncFromHA())
+
+	logger := testlogger.New()
+	christmasManager := christmas.NewManager(context.Background(), client, logger, false, nil)
+	require.NoError(t, christmasManager.Start())
+	defer christmasManager.Stop()
+
+	cfg := &lighting.HueConfig{Rooms: []lighting.RoomConfig{{
+		HueGroup: "Example Den", HasDynamics: true,
+		Conditions: []lighting.LightingCondition{{Action: "on", Variable: "isAnyoneHome", Value: true}},
+	}}}
+	mockClock := clock.NewMockClock(time.Now())
+	lightingManager := lighting.NewManager(context.Background(), client, stateManager, cfg, logger, false, nil)
+	lightingManager.SetClock(mockClock)
+	lightingManager.SetDebounceDelay(time.Second)
+	require.NoError(t, lightingManager.Start())
+	defer lightingManager.Stop()
+
+	t.Log("GIVEN: A normal dynamic scene has completed its static phase")
+	snapshot := server.ServiceCallCount()
+	server.SetState("input_text.day_phase", "evening", nil)
+	waitForProcessing(t, stateManager)
+	mockClock.AdvanceAndProcess(1100 * time.Millisecond)
+	waitForServiceCallSince(t, server, snapshot, "hue", "activate_scene", "static phase should run")
+	calls := filterServiceCalls(server.GetServiceCallsSince(snapshot), "hue", "activate_scene")
+	require.NotEmpty(t, calls)
+	assert.Equal(t, "scene.example_den_evening", calls[len(calls)-1].ServiceData["entity_id"])
+	assert.Equal(t, false, calls[len(calls)-1].ServiceData["dynamic"])
+
+	t.Log("WHEN: Christmas mode turns on during the gap before the dynamic phase")
+	server.SetState("input_boolean.christmas", "on", nil)
+	waitForBoolState(t, stateManager, "isChristmasMode", true, "Christmas mode should update")
+	mockClock.AdvanceAndProcess(600 * time.Millisecond)
+
+	t.Log("THEN: The dynamic phase uses the Christmas scene selected at execution time")
+	require.Eventually(t, func() bool {
+		return len(filterServiceCalls(server.GetServiceCallsSince(snapshot), "hue", "activate_scene")) >= 2
+	}, stateWaitTimeout, 10*time.Millisecond)
+	calls = filterServiceCalls(server.GetServiceCallsSince(snapshot), "hue", "activate_scene")
+	dynamicCall := calls[len(calls)-1]
+	assert.Equal(t, true, dynamicCall.ServiceData["dynamic"])
+	assert.Equal(t, "scene.example_den_evening_christmas", dynamicCall.ServiceData["entity_id"],
+		"the dynamic phase must re-resolve the scene after a mode change")
+	assert.Equal(t, "scene.example_den_evening_christmas",
+		lightingManager.GetShadowState().Outputs.Rooms["Example Den"].SceneEntityID,
+		"shadow state must record the same scene sent to Home Assistant")
 }
 
 // containsAll reports whether every want is in ids.
