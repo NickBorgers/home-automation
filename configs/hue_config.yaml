@@ -56,7 +56,7 @@ rooms:
     transition_seconds: 30
     # Lux-target control for the ceiling cans. See docs/flows/LUX_LIGHTING.md.
     # active: the plugin drives the cans (light.living_cans) from the lux curve. The accent
-    # lights stay on per-phase scenes: scene.main_living_accent_<phase>. Until those six
+    # lights stay on per-phase scenes: scene.living_accent_<phase>. Until those six
     # scenes exist in Hue, the scene call fails and logs an error, and the accents stay as they are.
     # log_only (for testing): scenes drive the whole room; shadow state shows what lux control would do.
     #
@@ -67,7 +67,7 @@ rooms:
     lux_control:
       mode: active
       cans: light.living_cans
-      accent_scene_group: Main Living Accent
+      accent_scene_group: Living Accent
       # MEASURED 2026-10-31 13:10-13:30: 39.45 lux indoors (cans off) / station 24,000-39,000 lux.
       # One sky condition only (sun and thin cloud), so treat it as a single sample.
       daylight_factor: 0.0011
