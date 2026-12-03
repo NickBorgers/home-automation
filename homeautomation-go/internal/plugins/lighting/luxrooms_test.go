@@ -128,7 +128,7 @@ func TestProductionConfig_LivingAccentSceneIDs(t *testing.T) {
 	living := findRoom(cfg, "Living")
 	require.NotNil(t, living)
 	assert.Equal(t, "Living Accent", living.LuxControl.AccentSceneGroup)
-	for _, phase := range []string{"morning", "day", "evening", "winddown", "night"} {
+	for _, phase := range []string{"morning", "day", "sunset", "dusk", "winddown", "night"} {
 		got := "scene." + toSnakeCase(living.LuxControl.AccentSceneGroup+" "+phase)
 		assert.Equal(t, "scene.living_accent_"+phase, got)
 	}
