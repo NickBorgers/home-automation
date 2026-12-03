@@ -823,7 +823,8 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 		}
 	}
 	sceneName := sceneGroup + " " + dayPhase
-	sceneEntityID := m.resolveSceneEntity("scene." + toSnakeCase(sceneName))
+	baseSceneEntityID := "scene." + toSnakeCase(sceneName)
+	sceneEntityID := m.resolveSceneEntity(baseSceneEntityID)
 
 	// Home Assistant accepts a service call for a missing entity without an error,
 	// so check the entity exists before calling and before claiming success.
@@ -963,7 +964,9 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 		dynamicData["dynamic"] = true
 		roomName := room.HueGroup
 		m.clock.AfterFunc(twoStepRecallGap, func() {
-			m.activateSceneDynamicPhase(ctx, roomName, sceneEntityID, dayPhase, trigger, dynamicData)
+			dynamicSceneEntityID := m.resolveSceneEntity(baseSceneEntityID)
+			dynamicData["entity_id"] = dynamicSceneEntityID
+			m.activateSceneDynamicPhase(ctx, roomName, dynamicSceneEntityID, dayPhase, trigger, dynamicData)
 		})
 		return
 	}
