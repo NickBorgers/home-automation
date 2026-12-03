@@ -183,6 +183,24 @@ flowchart LR
     style construct fill:#e17055,color:#fff
 ```
 
+### Christmas Scene Variants
+
+While `isChristmasMode` (`input_boolean.christmas`) is on, the plugin first looks for
+`scene.{room}_{dayPhase}_christmas` before it recalls `scene.{room}_{dayPhase}`. A Hue scene
+named `<Phase> Christmas` in the group appears in Home Assistant under that ID. The same rule
+covers companion scenes and lux accent scenes.
+
+- The variant is used only when its entity exists and is not `unavailable`. Otherwise, or when
+  the lookup fails, the normal scene is used.
+- The existence of a `_christmas` scene is the per-room, per-phase opt-in. Delete the Hue scene
+  to turn Christmas colors off for that room and phase. The check reads the current Home
+  Assistant state at each activation, so a deletion takes effect at the next activation, with
+  no restart.
+- When the mode changes, the plugin re-applies scenes at once in every room whose conditions
+  say `on`. Rooms that are off, skipped (for example while the TV plays) or held after a manual
+  change are left alone.
+- The lighting shadow state records the recalled entity in `rooms.<room>.sceneEntityId`.
+
 ### Lighting Scene Characteristics
 
 | Day Phase | Typical Scene Characteristics |

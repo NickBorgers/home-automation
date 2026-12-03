@@ -175,3 +175,38 @@ func TestActivateScene_ReadOnlyMissingCompanionHasReadOnlyPrefix(t *testing.T) {
 	assert.False(t, hasLog(logs, zapcore.WarnLevel, "Failed to activate companion scene: scene entity does not exist"),
 		"must not log the live-mode message in read-only mode")
 }
+
+func TestResolveSceneEntity_ChristmasVariant(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		christmas    bool
+		variantState string // "" means the variant does not exist
+		failLookup   bool
+		want         string
+	}{
+		{"mode off ignores variant", false, "2026-01-01T00:00:00+00:00", false, "scene.example_den_dusk"},
+		{"mode on uses existing variant", true, "2026-01-01T00:00:00+00:00", false, "scene.example_den_dusk_christmas"},
+		{"mode on without variant", true, "", false, "scene.example_den_dusk"},
+		{"mode on with unavailable variant", true, "unavailable", false, "scene.example_den_dusk"},
+		{"mode on with failed lookup", true, "2026-01-01T00:00:00+00:00", true, "scene.example_den_dusk"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			env := testutil.NewEnv(t)
+			if tt.variantState != "" {
+				env.MockHA.SetState("scene.example_den_dusk_christmas", tt.variantState, nil)
+			}
+			require.NoError(t, env.StateMgr.SetBool("isChristmasMode", tt.christmas))
+			var client ha.HAClient = env.MockHA
+			if tt.failLookup {
+				client = &lookupFailingClient{env.MockHA}
+			}
+			manager, _ := newObservedManager(t, client, env, false)
+
+			assert.Equal(t, tt.want, manager.resolveSceneEntity("scene.example_den_dusk"))
+		})
+	}
+}

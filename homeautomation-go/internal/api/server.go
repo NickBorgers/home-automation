@@ -360,7 +360,7 @@ var pluginRegistry = []PluginMetadata{
 	{
 		Name:        "lighting",
 		Description: "Controls lighting scenes based on time, presence, and activity",
-		Reads:       []string{"dayPhase", "sunevent", "isAnyoneHome", "isTVPlaying", "isEveryoneAsleep", "isMasterAsleep", "isHaveGuests", "lightingReset"},
+		Reads:       []string{"dayPhase", "sunevent", "isAnyoneHome", "isTVPlaying", "isEveryoneAsleep", "isMasterAsleep", "isHaveGuests", "lightingReset", "isChristmasMode"},
 		Writes:      []string{"isDarkOutside"},
 	},
 	{

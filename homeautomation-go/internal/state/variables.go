@@ -21,9 +21,9 @@ type StateVariable struct {
 	ComputedOutput bool        // If true, can be written even in read-only mode (for computed values)
 }
 
-// AllVariables contains all 47 state variables (44 synced with HA + 3 local-only)
+// AllVariables contains every state variable: those synced with HA and the local-only ones.
 var AllVariables = []StateVariable{
-	// Booleans (33)
+	// Booleans
 	{Key: "isNickHome", EntityID: "input_boolean.nick_home", Type: TypeBool, Default: false},
 	{Key: "isCarolineHome", EntityID: "input_boolean.caroline_home", Type: TypeBool, Default: false},
 	{Key: "isAssistantHere", EntityID: "input_boolean.assistant_here", Type: TypeBool, Default: false},
@@ -60,14 +60,17 @@ var AllVariables = []StateVariable{
 	{Key: "lightingReset", EntityID: "input_boolean.lighting_reset", Type: TypeBool, Default: false},
 	{Key: "audioReset", EntityID: "input_boolean.audio_reset", Type: TypeBool, Default: false},
 	{Key: "isFrontOfHousePersonPresent", EntityID: "input_boolean.front_of_house_person_present", Type: TypeBool, Default: false},
+	// isChristmasMode is a durable seasonal mode set by a person (HomeKit). No plugin writes it.
+	// While it is on, lighting prefers scene.<id>_christmas over scene.<id> when it exists.
+	{Key: "isChristmasMode", EntityID: "input_boolean.christmas", Type: TypeBool, Default: false},
 	{Key: "isDarkOutside", EntityID: "input_boolean.dark_outside", Type: TypeBool, Default: false, ComputedOutput: true},
 
-	// Numbers (3)
+	// Numbers
 	{Key: "alarmTime", EntityID: "input_number.alarm_time", Type: TypeNumber, Default: 0.0},
 	{Key: "remainingSolarGeneration", EntityID: "input_number.remaining_solar_generation", Type: TypeNumber, Default: 0.0},
 	{Key: "thisHourSolarGeneration", EntityID: "input_number.this_hour_solar_generation", Type: TypeNumber, Default: 0.0},
 
-	// Text (8)
+	// Text
 	{Key: "dayPhase", EntityID: "input_text.day_phase", Type: TypeString, Default: ""},
 	{Key: "sunevent", EntityID: "input_text.sun_event", Type: TypeString, Default: ""},
 	{Key: "musicPlaybackType", EntityID: "input_text.music_playback_type", Type: TypeString, Default: ""},

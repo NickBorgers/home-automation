@@ -416,11 +416,14 @@ type LuxControlState struct {
 
 // RoomState represents the state of a single room
 type RoomState struct {
-	ActiveScene string    `json:"activeScene,omitempty"`
-	TurnedOff   bool      `json:"turnedOff,omitempty"`
-	LastAction  time.Time `json:"lastAction"`
-	ActionType  string    `json:"actionType"` // "activate_scene" or "turn_off"
-	Reason      string    `json:"reason"`
+	ActiveScene string `json:"activeScene,omitempty"`
+	// SceneEntityID is the scene entity recalled for the room, such as scene.den_evening
+	// or its Christmas variant scene.den_evening_christmas.
+	SceneEntityID string    `json:"sceneEntityId,omitempty"`
+	TurnedOff     bool      `json:"turnedOff,omitempty"`
+	LastAction    time.Time `json:"lastAction"`
+	ActionType    string    `json:"actionType"` // "activate_scene" or "turn_off"
+	Reason        string    `json:"reason"`
 }
 
 // ============================================================================

@@ -964,6 +964,7 @@ graph LR
         CarolineNearHome[isCarolineNearHome]
         NickOffice[isNickOfficeOccupied]
         SexModeInput[input_boolean.sex]
+        ChristmasMode[isChristmasMode<br/>input_boolean.christmas]
     end
 
     subgraph "Computed State Variables"
@@ -1096,6 +1097,7 @@ graph LR
     AnyoneHomeAndAwake --> Lighting
     TVPlaying --> Lighting
     HaveGuests --> Lighting
+    ChristmasMode -->|prefer scene _christmas variants| Lighting
     NickOffice --> Lighting
     Kitchen -->|Lux Override| Lighting
     WeatherStationIlluminance -->|Outdoor Lux Reference| Lighting
@@ -1166,8 +1168,7 @@ graph LR
     AssistantHere --> RoomPresencePlugin
     RoomPresencePlugin --> Kitchen
 
-    DayPhase --> ChristmasPlugin
-    AnyoneHome --> ChristmasPlugin
+    ChristmasMode -->|turns on: holiday_light lights| ChristmasPlugin
 
     HumiditySensors --> EnvironmentalPlugin
     WeatherStationHumidity -->|Outdoor Reference| EnvironmentalPlugin

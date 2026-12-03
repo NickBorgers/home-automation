@@ -211,6 +211,20 @@ func (s *MockHAServer) SetState(entityID, state string, attributes map[string]in
 	s.SetStateWithContext(entityID, state, attributes, nil)
 }
 
+// RemoveState deletes an entity and broadcasts a state_changed event with a null
+// new_state, as Home Assistant does when an entity is removed.
+func (s *MockHAServer) RemoveState(entityID string) {
+	s.statesMu.Lock()
+	oldState := s.states[entityID]
+	delete(s.states, entityID)
+	s.statesMu.Unlock()
+
+	if s.eventDelay > 0 {
+		time.Sleep(s.eventDelay)
+	}
+	s.broadcastStateChange(entityID, oldState, nil)
+}
+
 // SetCurrentUserID sets the user ID that auth/current_user returns. It stands
 // for the Home Assistant user that owns the app's access token.
 func (s *MockHAServer) SetCurrentUserID(userID string) {
@@ -278,6 +292,7 @@ func (s *MockHAServer) InitializeStates() {
 		"wake_sequence_active",          // Added for wake sequence user story tests
 		"early_wake_active",             // Common areas awake while a bedroom sleeps
 		"front_of_house_person_present", // Person detection at front of house
+		"christmas",                     // Christmas mode (isChristmasMode)
 	}
 
 	for _, name := range boolEntities {

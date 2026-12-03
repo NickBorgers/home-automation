@@ -2,14 +2,14 @@
 
 This document maps Node Red global state variables to their Home Assistant entity equivalents.
 
-**Last Updated:** 2026-05-19
+**Last Updated:** 2026-12-03
 
 ## Migration Summary
 
-- **Total state variables in Go implementation**: 45
-- **Synced with Home Assistant**: 43
-- **Local-only (memory only)**: 2
-- **Booleans**: 32
+- **Total state variables in Go implementation**: 50
+- **Synced with Home Assistant**: 46
+- **Local-only (memory only)**: 4
+- **Booleans**: 35
 - **Numbers**: 3
 - **Text/String**: 8
 - **JSON (local-only)**: 1
@@ -18,9 +18,9 @@ This document maps Node Red global state variables to their Home Assistant entit
 
 ## Complete State Variable Reference
 
-All 45 state variables currently implemented in the Go application, organized by type.
+All 50 state variables currently implemented in the Go application, organized by type.
 
-### Boolean Variables (32)
+### Boolean Variables (35)
 
 | Variable | Home Assistant Entity | Description | Flags |
 |----------|----------------------|-------------|-------|
@@ -57,6 +57,7 @@ All 45 state variables currently implemented in the Go application, organized by
 | lightingReset | input_boolean.lighting_reset | Manual lighting reset trigger. Re-applies scenes for the current day phase (HomeKit "Lighting Reset" button). A reset left on while the app was down runs at startup | - |
 | audioReset | input_boolean.audio_reset | Manual audio reset trigger. Stops music and re-resolves it for the current mode (HomeKit "Audio Reset" button). A reset left on while the app was down runs at startup | - |
 | isFrontOfHousePersonPresent | input_boolean.front_of_house_person_present | Front porch presence | - |
+| isChristmasMode | input_boolean.christmas | Durable Christmas mode, set by a person (HomeKit). No plugin writes it. Lighting prefers `scene.<id>_christmas` variants while it is on; the christmas plugin turns on `holiday_light` lights when it turns on | - |
 | isDarkOutside | input_boolean.dark_outside | Smoothed outdoor illuminance is below 30 lux; remains unchanged until above 80 lux. Falls back to dusk, winddown, or night day phases when unavailable. | ComputedOutput |
 
 ### Numeric Variables (3)
@@ -80,7 +81,7 @@ All 45 state variables currently implemented in the Go application, organized by
 | currentEnergyLevel | input_text.current_energy_level | Overall energy level | ComputedOutput |
 | solarProductionEnergyLevel | input_text.solar_production_energy_level | Solar production level | ComputedOutput |
 
-### Local-Only Variables (2)
+### Local-Only Variables (4)
 
 These variables exist only in memory and are not synced with Home Assistant.
 

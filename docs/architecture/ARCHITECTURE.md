@@ -304,7 +304,7 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - Activate lighting scenes based on day phase
 - Respond to sun events (sunrise, sunset, dusk)
 - Protect special modes (manual override holds planned, not yet implemented)
-- Manage Christmas tree seasonal lighting
+- Prefer `_christmas` scene variants while `isChristmasMode` is on
 
 **Key Automations:**
 - **Sun Event Scenes**: On sun event change → Activate appropriate scene
@@ -446,10 +446,11 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 ### 11. Christmas Plugin ✅
 
 **Responsibilities:**
-- Manage Christmas tree lighting based on season and presence
-- Control tree on/off based on day phase
+- Turn on lights labeled `holiday_light` when Christmas mode (`input_boolean.christmas`, `isChristmasMode`) turns on
+- Leave the mode alone: it is a durable toggle that a person sets. The plugin never writes it.
+- The lighting plugin reads `isChristmasMode` to prefer `scene.<id>_christmas` variants (see `docs/flows/DAY_PHASE_MODES.md`)
 
-**Events Consumed:** `state.dayPhase.changed`, `state.isAnyoneHome.changed`
+**Events Consumed:** `input_boolean.christmas`
 
 ### 12. Reset Coordinator ✅
 

@@ -178,6 +178,11 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("failed to subscribe to isHaveGuests: %w", err)
 	}
 
+	// Subscribe to Christmas mode: scenes switch to their Christmas variants and back
+	if err := m.subHelper.SubscribeToState("isChristmasMode", m.handleChristmasModeChange); err != nil {
+		return fmt.Errorf("failed to subscribe to isChristmasMode: %w", err)
+	}
+
 	// Subscribe to the manual lighting reset trigger (input_boolean.lighting_reset, exposed to HomeKit)
 	if err := m.subHelper.SubscribeToState("lightingReset", m.handleLightingResetChange); err != nil {
 		return fmt.Errorf("failed to subscribe to lightingReset: %w", err)
@@ -425,6 +430,35 @@ func (m *Manager) handleSleepStateChange(key string, oldValue, newValue interfac
 	m.evaluateAllRooms(dayPhase, key)
 }
 
+// handleChristmasModeChange re-applies scenes when Christmas mode turns on or off, so
+// the Christmas variants appear (or go away) without waiting for the next day phase.
+// Only rooms whose conditions say "on" are re-applied. Rooms that are off, skipped
+// (for example while the TV plays) or have no matching condition are left alone.
+func (m *Manager) handleChristmasModeChange(key string, oldValue, newValue interface{}) {
+	// Shadow state inputs are automatically captured by SubscriptionHelper before this handler runs
+
+	m.logger.Info("Christmas mode changed, re-applying scenes in rooms that are on",
+		zap.Any("old", oldValue),
+		zap.Any("new", newValue))
+
+	dayPhase, err := m.stateManager.GetString("dayPhase")
+	if err != nil {
+		m.logger.Error("Failed to get dayPhase", zap.Error(err))
+		return
+	}
+
+	for i := range m.config.Rooms {
+		room := &m.config.Rooms[i]
+		if action, _ := m.evaluateConditions(room); action != "on" {
+			m.logger.Debug("Christmas mode change: room not on, leaving it alone",
+				zap.String("room", room.HueGroup),
+				zap.String("action", action))
+			continue
+		}
+		m.evaluateAndActivateRoom(room, dayPhase, key)
+	}
+}
+
 // collectConditionVariables collects all unique variables from room conditions
 // These are variables like isNickOfficeOccupied, isKitchenOccupied that need subscriptions
 func (m *Manager) collectConditionVariables() []string {
@@ -440,6 +474,7 @@ func (m *Manager) collectConditionVariables() []string {
 		"isEveryoneAsleep": true,
 		"isMasterAsleep":   true,
 		"isHaveGuests":     true,
+		"isChristmasMode":  true,
 	}
 
 	for _, room := range m.config.Rooms {
@@ -788,7 +823,7 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 		}
 	}
 	sceneName := sceneGroup + " " + dayPhase
-	sceneEntityID := "scene." + toSnakeCase(sceneName)
+	sceneEntityID := m.resolveSceneEntity("scene." + toSnakeCase(sceneName))
 
 	// Home Assistant accepts a service call for a missing entity without an error,
 	// so check the entity exists before calling and before claiming success.
@@ -809,9 +844,9 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 			zap.String("entity_id", sceneEntityID),
 			zap.String("trigger", trigger))
 		// Record shadow state even in read-only mode for consistency with music plugin
-		m.recordAction(room.HueGroup, "activate_scene",
+		m.recordSceneAction(room.HueGroup, "activate_scene",
 			fmt.Sprintf("Would activate scene '%s'", dayPhase),
-			dayPhase, false, trigger)
+			dayPhase, sceneEntityID, trigger)
 		// Mirror live mode: companions are skipped when the main scene is missing.
 		if sceneProblem == "" {
 			m.activateCompanionScenes(ctx, room, dayPhase, nil)
@@ -907,9 +942,9 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 				zap.String("scene", dayPhase),
 				zap.String("entity_id", sceneEntityID))
 			activated := m.activateCompanionScenes(ctx, room, dayPhase, serviceData["transition"])
-			m.recordAction(room.HueGroup, "activate_scene",
+			m.recordSceneAction(room.HueGroup, "activate_scene",
 				fmt.Sprintf("Activated scene '%s' (dynamic fallback)%s", dayPhase, companionSuffix(activated)),
-				dayPhase, false, trigger)
+				dayPhase, sceneEntityID, trigger)
 			return
 		}
 		m.logger.Info("Static phase of dynamic scene activated; scheduling dynamic phase",
@@ -959,9 +994,31 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 	activated := m.activateCompanionScenes(ctx, room, dayPhase, serviceData["transition"])
 
 	// Record action in shadow state
-	m.recordAction(room.HueGroup, "activate_scene",
+	m.recordSceneAction(room.HueGroup, "activate_scene",
 		fmt.Sprintf("Activated scene '%s'%s", dayPhase, companionSuffix(activated)),
-		dayPhase, false, trigger)
+		dayPhase, sceneEntityID, trigger)
+}
+
+// christmasSceneSuffix is appended to a scene entity ID to name its Christmas variant.
+// A Hue scene "<Phase> Christmas" in a group appears as scene.<group>_<phase>_christmas.
+const christmasSceneSuffix = "_christmas"
+
+// resolveSceneEntity returns the scene entity to recall in place of entityID. While
+// isChristmasMode is on and entityID + "_christmas" exists in Home Assistant (its
+// state is known and not "unavailable"), it returns that variant. Otherwise, including
+// when the lookup fails, it returns entityID unchanged.
+func (m *Manager) resolveSceneEntity(entityID string) string {
+	if on, err := m.stateManager.GetBool("isChristmasMode"); err != nil || !on {
+		return entityID
+	}
+	variant := entityID + christmasSceneSuffix
+	st, err := m.haClient.GetState(variant)
+	if err != nil || st == nil || st.State == "unavailable" {
+		m.logger.Debug("No Christmas scene variant; using the normal scene",
+			zap.String("entity_id", entityID), zap.String("variant", variant))
+		return entityID
+	}
+	return variant
 }
 
 // sceneProblem returns a reason the scene entity cannot be activated, or "" if
@@ -1007,7 +1064,7 @@ func (m *Manager) activateCompanionScenes(ctx context.Context, room *RoomConfig,
 	transition interface{}) []string {
 	var activated []string
 	for _, base := range room.CompanionScenes {
-		entityID := "scene." + toSnakeCase(base+" "+dayPhase)
+		entityID := m.resolveSceneEntity("scene." + toSnakeCase(base+" "+dayPhase))
 
 		if problem := m.sceneProblem(entityID); problem != "" {
 			if m.readOnly {
@@ -1087,9 +1144,9 @@ func (m *Manager) activateSceneDynamicPhase(ctx context.Context, roomName, scene
 		zap.String("room", roomName),
 		zap.String("scene", dayPhase),
 		zap.String("entity_id", sceneEntityID))
-	m.recordAction(roomName, "activate_scene",
+	m.recordSceneAction(roomName, "activate_scene",
 		fmt.Sprintf("Activated scene '%s' (with dynamics)", dayPhase),
-		dayPhase, false, trigger)
+		dayPhase, sceneEntityID, trigger)
 }
 
 // copyServiceData returns a shallow copy of a service data map. Used by the
@@ -1450,6 +1507,14 @@ func (m *Manager) recordAction(roomName string, actionType string, reason string
 
 	// Record the action
 	m.shadowTracker.RecordRoomAction(roomName, actionType, reason, activeScene, turnedOff)
+}
+
+// recordSceneAction is recordAction for a scene recall. It also stores the scene entity
+// that was chosen, which can be a Christmas variant.
+func (m *Manager) recordSceneAction(roomName, actionType, reason, activeScene, sceneEntityID, trigger string) {
+	m.addTriggerToInputs(trigger)
+	m.shadowTracker.SnapshotInputsForAction()
+	m.shadowTracker.RecordRoomScene(roomName, actionType, reason, activeScene, sceneEntityID)
 }
 
 // GetShadowState returns the current shadow state

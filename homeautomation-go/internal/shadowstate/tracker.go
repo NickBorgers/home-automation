@@ -191,17 +191,32 @@ func NewLightingTracker() *LightingTracker {
 
 // RecordRoomAction records an action taken on a room
 func (lt *LightingTracker) RecordRoomAction(roomName string, actionType string, reason string, activeScene string, turnedOff bool) {
+	lt.recordRoom(roomName, RoomState{
+		ActiveScene: activeScene,
+		TurnedOff:   turnedOff,
+		ActionType:  actionType,
+		Reason:      reason,
+	})
+}
+
+// RecordRoomScene records a scene action on a room, with the scene entity that was chosen
+// (for example a Christmas variant).
+func (lt *LightingTracker) RecordRoomScene(roomName, actionType, reason, activeScene, sceneEntityID string) {
+	lt.recordRoom(roomName, RoomState{
+		ActiveScene:   activeScene,
+		SceneEntityID: sceneEntityID,
+		ActionType:    actionType,
+		Reason:        reason,
+	})
+}
+
+func (lt *LightingTracker) recordRoom(roomName string, rs RoomState) {
 	lt.Lock()
 	defer lt.Unlock()
 
 	now := time.Now()
-	lt.State().Outputs.Rooms[roomName] = RoomState{
-		ActiveScene: activeScene,
-		TurnedOff:   turnedOff,
-		LastAction:  now,
-		ActionType:  actionType,
-		Reason:      reason,
-	}
+	rs.LastAction = now
+	lt.State().Outputs.Rooms[roomName] = rs
 	lt.State().Outputs.LastActionTime = now
 	lt.State().Metadata.LastUpdated = now
 }

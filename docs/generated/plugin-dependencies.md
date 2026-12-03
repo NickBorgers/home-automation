@@ -18,6 +18,7 @@ graph LR
         isAppleTVPlaying["isAppleTVPlaying"]
         isAssistantHere["isAssistantHere"]
         isCarolineHome["isCarolineHome"]
+        isChristmasMode["isChristmasMode"]
         isDarkOutside["isDarkOutside"]
         isEarlyWakeActive["isEarlyWakeActive"]
         isEveryoneAsleep["isEveryoneAsleep"]
@@ -80,6 +81,7 @@ graph LR
     solarProductionEnergyLevel -.-> energy
     dayPhase -.-> lighting
     isAnyoneHome -.-> lighting
+    isChristmasMode -.-> lighting
     isEveryoneAsleep -.-> lighting
     isHaveGuests -.-> lighting
     isMasterAsleep -.-> lighting
