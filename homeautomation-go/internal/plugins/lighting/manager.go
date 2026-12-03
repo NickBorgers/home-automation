@@ -483,6 +483,9 @@ func (m *Manager) handleBrightModeChange(key string, oldValue, newValue interfac
 	for i := range m.config.Rooms {
 		room := &m.config.Rooms[i]
 		if action, _ := m.evaluateConditions(room); action != "on" {
+			m.logger.Debug("Bright mode change: room not on, leaving it alone",
+				zap.String("room", room.HueGroup),
+				zap.String("action", action))
 			continue
 		}
 		m.evaluateAndActivateRoom(room, dayPhase, key)
