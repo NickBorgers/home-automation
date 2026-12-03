@@ -383,6 +383,8 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - Adjust thermostat settings based on energy state
 - Widen temperature ranges when energy is scarce
 - Restore comfort settings when energy is plentiful
+- Turn the optional EV charger off at red and back on when energy recovers (skipped when `ev_charger_config.yaml`
+  configures no EV charger)
 - **Thermal battery**: Pre-condition house by shifting HVAC setpoints when energy is abundant (white level)
 
 **Events Consumed:** `state.currentEnergyLevel.changed`, `state.isAnyoneHome.changed`, `state.isEveryoneAsleep.changed`
@@ -479,18 +481,19 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 ### 14. EV Charger Safety Plugin ✅
 
 **Responsibilities:**
-- Monitor EV charger plug (Shelly Wave Plug US) for safety conditions
+- Monitor an optional EV charger plug for safety conditions
 - Detect overheat, overcurrent, and overvoltage conditions
 - Emergency shutoff with retry mechanism when any safety condition triggers
 - Send urgent notifications via ntfy and TTS announcements
 
 **Key Automations:**
+- **Configuration**: The `ev_charger` block in `configs/ev_charger_config.yaml` names the switch and sensors. Load shedding reads the same block. With no switch configured, the plugin subscribes to nothing, calls no service and reports `configured: false` in shadow state
 - **Safety Monitoring**: Subscribe to binary safety sensors → On any "on" state → Emergency shutoff
-- **Emergency Shutoff**: Turn off `switch.leaf_charger` with up to 3 retries on failure
+- **Emergency Shutoff**: Turn off the configured switch with up to 3 retries on failure
 - **Startup Check**: On plugin start → Verify no safety conditions already active
 - **Notifications**: Rate-limited (5 min cooldown) ntfy alerts + TTS announcements to all speakers
 
-**Entities Monitored:** `binary_sensor.leaf_charger_overheat_detected`, `binary_sensor.leaf_charger_over_current_detected`, `binary_sensor.leaf_charger_over_voltage_detected`, `sensor.leaf_charger_electric_consumption_w`, `switch.leaf_charger`
+**Entities Monitored:** the configured `overheat_sensor`, `over_current_sensor`, `over_voltage_sensor`, `power_sensor` and `switch` (none when not configured)
 
 ### 15. Vacuum Plugin ✅
 
@@ -787,6 +790,7 @@ The system reuses existing YAML configuration files:
 | `schedule_config.yaml` | Time-based schedules, wakeup times |
 | `energy_config.yaml` | Energy level thresholds |
 | `sensor_config.yaml` | Zigbee sensor thresholds and alert settings |
+| `ev_charger_config.yaml` | Optional EV charger switch and safety sensors (evcharger and loadshedding plugins) |
 
 ---
 

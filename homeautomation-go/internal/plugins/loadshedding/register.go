@@ -3,6 +3,8 @@ package loadshedding
 import (
 	"fmt"
 
+	"homeautomation/internal/config"
+
 	pkgha "homeautomation/pkg/ha"
 	"homeautomation/pkg/plugin"
 	"homeautomation/pkg/shadowstate"
@@ -32,7 +34,12 @@ func createPlugin(ctx *plugin.Context) (plugin.Plugin, error) {
 		return nil, fmt.Errorf("loadshedding plugin requires internal state.Manager")
 	}
 
-	manager := NewManager(ctx.ShutdownCtx, haClient, stateManager, ctx.Logger, ctx.ReadOnly, ctx.Registry, ctx.AlertNotifier)
+	evCharger, err := config.LoadEVChargerConfig(ctx.ConfigDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load EV charger config: %w", err)
+	}
+
+	manager := NewManager(ctx.ShutdownCtx, haClient, stateManager, ctx.Logger, ctx.ReadOnly, ctx.Registry, ctx.AlertNotifier, evCharger)
 	return &pluginAdapter{manager: manager}, nil
 }
 

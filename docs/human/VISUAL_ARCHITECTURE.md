@@ -1035,7 +1035,7 @@ graph LR
         BatteryStateSensors[sensor.*_battery]
         NodeStatusSensors[sensor.*_node_status]
         WaterFlowSensor[sensor.droplet_flow_rate]
-        EVChargerSensors[binary_sensor.leaf_charger_*<br/>sensor.leaf_charger_*<br/>switch.leaf_charger]
+        EVChargerSensors["EV charger switch + sensors<br/>(optional, ev_charger_config.yaml)"]
         VacuumErrorSensor[sensor.valetudo_*_error]
         VacuumResolutionConditions["input_boolean.* (resolution_conditions in vacuum_config.yaml)"]
         FreshwaterComponentSensor["sensor.* (optional freshwater_component_entity)"]

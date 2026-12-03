@@ -25,7 +25,7 @@ func TestLoadShedding_EnergyStateRed(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	assert.NoError(t, err)
 	defer ls.Stop()
@@ -55,7 +55,7 @@ func TestLoadShedding_EnergyStateRed(t *testing.T) {
 	assert.Equal(t, tempHighRestricted, climateCall.Data["target_temp_high"])
 
 	// Check for switch.turn_off call (EV charger)
-	evCall := testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", evChargerSwitch)
+	evCall := testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", testEVCharger.Switch)
 	assert.NotNil(t, evCall, "Expected switch.turn_off service call for EV charger")
 
 	// Check for switch.turn_off call (dehumidifier)
@@ -74,7 +74,7 @@ func TestLoadShedding_EnergyStateGreen(t *testing.T) {
 	err := env.StateMgr.SyncFromHA()
 	assert.NoError(t, err)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	// Manually set loadSheddingOn to true to simulate that load shedding was previously enabled
 	ls.loadSheddingOn = true
 
@@ -105,7 +105,7 @@ func TestLoadShedding_EnergyStateGreen(t *testing.T) {
 	assert.True(t, foundThermostatOff, "Expected switch.turn_off service call for thermostat holds")
 
 	// Check for switch.turn_on call (EV charger)
-	evCall := testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", evChargerSwitch)
+	evCall := testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", testEVCharger.Switch)
 	assert.NotNil(t, evCall, "Expected switch.turn_on service call for EV charger")
 
 	// Green leaves both EV charging policies available, but the dehumidifier is white-only.
@@ -126,7 +126,7 @@ func TestLoadShedding_EnergyStateWhite(t *testing.T) {
 	err := env.StateMgr.SyncFromHA()
 	assert.NoError(t, err)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	// Manually set loadSheddingOn to true to simulate that load shedding was previously enabled
 	ls.loadSheddingOn = true
 
@@ -138,7 +138,7 @@ func TestLoadShedding_EnergyStateWhite(t *testing.T) {
 	err = env.StateMgr.SetString("currentEnergyLevel", "white")
 	assert.NoError(t, err)
 
-	// Verify service calls: white restores HVAC, Leaf charger, and dehumidifier.
+	// Verify service calls: white restores HVAC, EV charger, and dehumidifier.
 	// Unlike green (which sheds the dehumidifier), white is the only level that turns it on.
 	calls := env.MockHA.GetServiceCalls()
 	assert.GreaterOrEqual(t, len(calls), 3, "Expected at least 3 service calls (thermostat hold off, EV charger on, dehumidifier on)")
@@ -155,7 +155,7 @@ func TestLoadShedding_EnergyStateWhite(t *testing.T) {
 	assert.True(t, foundThermostatOff, "Expected switch.turn_off for thermostat holds")
 
 	// Check for switch.turn_on call (EV charger)
-	evCall := testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", evChargerSwitch)
+	evCall := testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", testEVCharger.Switch)
 	assert.NotNil(t, evCall, "Expected switch.turn_on service call for EV charger")
 
 	// Check for switch.turn_on call (dehumidifier)
@@ -167,7 +167,7 @@ func TestLoadShedding_RateLimiting(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 
 	// Override minimum action interval for testing
 	err := ls.Start()
@@ -195,7 +195,7 @@ func TestLoadShedding_RateLimiting(t *testing.T) {
 	assert.NotNil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", dehumidifierSwitch))
 	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", dehumidifierSwitch),
 		"A deferred EV/HVAC restore must not restore the dehumidifier at green")
-	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", evChargerSwitch),
+	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", testEVCharger.Switch),
 		"EV charger restore should be rate limited")
 }
 
@@ -203,7 +203,7 @@ func TestLoadShedding_StartStop(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 
 	// Start
 	err := ls.Start()
@@ -227,7 +227,7 @@ func TestLoadShedding_UnknownState(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	assert.NoError(t, err)
 	defer ls.Stop()
@@ -251,7 +251,7 @@ func TestLoadShedding_EnergyStateYellow_ShedsOnlyDehumidifier(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	assert.NoError(t, err)
 	defer ls.Stop()
@@ -267,7 +267,7 @@ func TestLoadShedding_EnergyStateYellow_ShedsOnlyDehumidifier(t *testing.T) {
 	assert.NotNil(t, dehumOff, "Dehumidifier should be shed at yellow")
 
 	// Verify EV charger was NOT touched at yellow
-	evOff := testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", evChargerSwitch)
+	evOff := testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", testEVCharger.Switch)
 	assert.Nil(t, evOff, "EV charger should not be shed at yellow")
 
 	// Verify HVAC was NOT touched (no thermostat hold changes)
@@ -285,7 +285,7 @@ func TestScenario_UserStory_DehumidifierRunsOnlyAtWhite(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	assert.NoError(t, err)
 	defer ls.Stop()
@@ -300,8 +300,8 @@ func TestScenario_UserStory_DehumidifierRunsOnlyAtWhite(t *testing.T) {
 	t.Log("THEN: The dehumidifier is turned off")
 	calls := env.MockHA.GetServiceCallsSince(snapshot)
 	assert.NotNil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", dehumidifierSwitch))
-	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", evChargerSwitch),
-		"Green must not shed the Leaf charger")
+	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", testEVCharger.Switch),
+		"Green must not shed the EV charger")
 
 	t.Log("WHEN: Energy level climbs back to white")
 	snapshot = env.MockHA.ServiceCallCount()
@@ -311,20 +311,20 @@ func TestScenario_UserStory_DehumidifierRunsOnlyAtWhite(t *testing.T) {
 	calls = env.MockHA.GetServiceCallsSince(snapshot)
 	assert.NotNil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", dehumidifierSwitch))
 
-	t.Log("THEN: The Leaf charger was not shed while returning to white")
+	t.Log("THEN: The EV charger was not shed while returning to white")
 	whiteCalls := env.MockHA.GetServiceCallsSince(snapshot)
-	assert.Nil(t, testutil.FindServiceCallWithEntity(whiteCalls, "switch", "turn_off", evChargerSwitch))
+	assert.Nil(t, testutil.FindServiceCallWithEntity(whiteCalls, "switch", "turn_off", testEVCharger.Switch))
 
 	t.Log("WHEN: Energy level drops to yellow and then climbs back to white")
 	assert.NoError(t, env.StateMgr.SetString("currentEnergyLevel", "yellow"))
 	snapshot = env.MockHA.ServiceCallCount()
 	assert.NoError(t, env.StateMgr.SetString("currentEnergyLevel", "white"))
 
-	t.Log("THEN: White restores the dehumidifier without changing the Leaf charger")
+	t.Log("THEN: White restores the dehumidifier without changing the EV charger")
 	calls = env.MockHA.GetServiceCallsSince(snapshot)
 	assert.NotNil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", dehumidifierSwitch))
-	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", evChargerSwitch))
-	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", evChargerSwitch))
+	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", testEVCharger.Switch))
+	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", testEVCharger.Switch))
 }
 
 func TestLoadShedding_WhiteToYellowOrRedShedsDehumidifier(t *testing.T) {
@@ -333,7 +333,7 @@ func TestLoadShedding_WhiteToYellowOrRedShedsDehumidifier(t *testing.T) {
 	for _, level := range []string{"yellow", "red"} {
 		t.Run(level, func(t *testing.T) {
 			env := setupLoadSheddingEnv(t)
-			ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+			ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 			assert.NoError(t, ls.Start())
 			defer ls.Stop()
 
@@ -353,7 +353,7 @@ func TestLoadShedding_WhiteDoesNotRestoreDehumidifierTwice(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	assert.NoError(t, err)
 	defer ls.Stop()
@@ -374,7 +374,7 @@ func TestLoadShedding_RestartAtWhiteRestoresDehumidifier(t *testing.T) {
 	env := setupLoadSheddingEnv(t)
 	assert.NoError(t, env.StateMgr.SetString("currentEnergyLevel", "white"))
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	assert.NoError(t, ls.Start())
 	defer ls.Stop()
 
@@ -387,7 +387,7 @@ func TestLoadShedding_YellowReadOnlySendsNoCommands(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, true, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, true, nil, nil, testEVCharger)
 	assert.NoError(t, ls.Start())
 	defer ls.Stop()
 
@@ -403,7 +403,7 @@ func TestLoadShedding_YellowCarriesPriorLoadShedState(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	assert.NoError(t, err)
 	defer ls.Stop()
@@ -420,7 +420,7 @@ func TestLoadShedding_YellowCarriesPriorLoadShedState(t *testing.T) {
 
 	// Verify no restore calls were made (yellow carries the shed state)
 	calls := env.MockHA.GetServiceCallsSince(snapshot)
-	evOn := testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", evChargerSwitch)
+	evOn := testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", testEVCharger.Switch)
 	assert.Nil(t, evOn, "EV charger should not be restored at yellow")
 	dehumOn := testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", dehumidifierSwitch)
 	assert.Nil(t, dehumOn, "Dehumidifier should not be restored at yellow")
@@ -433,7 +433,7 @@ func TestLoadShedding_RedToGreenTransition(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 
 	// Manually set last action to past to avoid rate limiting
 	ls.lastAction = time.Now().Add(-2 * time.Hour)
@@ -467,7 +467,7 @@ func TestManagerReset(t *testing.T) {
 	// Set up initial state
 	env.StateMgr.SetString("currentEnergyLevel", "high")
 
-	manager := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	manager := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 
 	err := manager.Start()
 	assert.NoError(t, err)
@@ -484,7 +484,7 @@ func TestLoadShedding_DeferredActionAfterRateLimit(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 
 	// Use a short rate limit interval for testing (100ms instead of 1 hour)
 	ls.SetRateLimitIntervalForTesting(100 * time.Millisecond)
@@ -543,7 +543,7 @@ func TestLoadShedding_DeferredActionAfterRateLimit(t *testing.T) {
 		"Deferred action should execute switch.turn_off for thermostat holds after rate limit expires")
 
 	// Verify EV charger was turned on in deferred action
-	evCall := testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", evChargerSwitch)
+	evCall := testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", testEVCharger.Switch)
 	assert.NotNil(t, evCall,
 		"Deferred action should execute switch.turn_on for EV charger after rate limit expires")
 
@@ -563,7 +563,7 @@ func TestLoadShedding_DeferredActionCancelledByNewAction(t *testing.T) {
 	t.Parallel()
 	env := setupLoadSheddingEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 
 	// Use a short rate limit interval for testing
 	ls.SetRateLimitIntervalForTesting(200 * time.Millisecond)
@@ -606,7 +606,7 @@ func TestLoadShedding_DeferredActionCancelledByNewAction(t *testing.T) {
 	}
 
 	// Verify that the deferred disable did not release thermostat holds or restore
-	// the Leaf charger. The new red level does turn the dehumidifier off promptly.
+	// the EV charger. The new red level does turn the dehumidifier off promptly.
 	calls := env.MockHA.GetServiceCallsSince(snapshot)
 	// Thermostat holds are issued with entity_id as []string — FindServiceCallWithEntity
 	// only matches plain string entity_id, so check the slice form directly.
@@ -618,7 +618,7 @@ func TestLoadShedding_DeferredActionCancelledByNewAction(t *testing.T) {
 			}
 		}
 	}
-	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", evChargerSwitch))
+	assert.Nil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_on", testEVCharger.Switch))
 	assert.NotNil(t, testutil.FindServiceCallWithEntity(calls, "switch", "turn_off", dehumidifierSwitch))
 
 	// Load shedding should still be on

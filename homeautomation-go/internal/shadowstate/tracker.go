@@ -2208,6 +2208,14 @@ func NewEVChargerTracker() *EVChargerTracker {
 	}
 }
 
+// SetConfigured records whether an EV charger is configured and which switch it uses.
+func (et *EVChargerTracker) SetConfigured(configured bool, switchEntity string) {
+	et.Lock()
+	defer et.Unlock()
+	et.State().Outputs.Configured = configured
+	et.State().Outputs.SwitchEntity = switchEntity
+}
+
 // UpdateOverheatState updates the overheat sensor state
 func (et *EVChargerTracker) UpdateOverheatState(isOverheat bool) {
 	et.Lock()
@@ -2327,6 +2335,8 @@ func (et *EVChargerTracker) GetState() *EVChargerShadowState {
 			Current: copyInputMap(s.Inputs.Current),
 		},
 		Outputs: EVChargerOutputs{
+			Configured:       s.Outputs.Configured,
+			SwitchEntity:     s.Outputs.SwitchEntity,
 			IsOverheat:       s.Outputs.IsOverheat,
 			IsOverCurrent:    s.Outputs.IsOverCurrent,
 			IsOverVoltage:    s.Outputs.IsOverVoltage,

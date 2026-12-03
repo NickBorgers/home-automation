@@ -1,6 +1,7 @@
-// Package evcharger provides safety monitoring for the EV charger plug.
+// Package evcharger provides safety monitoring for an optional EV charger plug.
 // It monitors for overheat, overcurrent, and overvoltage conditions and
-// immediately turns off the plug when any condition is detected.
+// immediately turns off the plug when any condition is detected. The plug and its
+// sensors come from config.EVChargerConfig; with none configured the plugin does nothing.
 package evcharger
 
 import (
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/config"
 	"homeautomation/internal/ha"
 	"homeautomation/internal/notify"
 	"homeautomation/internal/ntfy"
@@ -19,15 +21,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// Entity IDs for the Shelly Wave Plug US used as the EV (Leaf) charger plug.
-// The "leaf_charger" prefix comes from the Home Assistant device name.
 const (
-	SwitchEntity      = "switch.leaf_charger"
-	OverheatSensor    = "binary_sensor.leaf_charger_overheat_detected"
-	OverCurrentSensor = "binary_sensor.leaf_charger_over_current_detected"
-	OverVoltageSensor = "binary_sensor.leaf_charger_over_voltage_detected"
-	PowerSensor       = "sensor.leaf_charger_electric_consumption_w"
-
 	// NotificationCooldown prevents notification spam
 	NotificationCooldown = 5 * time.Minute
 
@@ -47,6 +41,9 @@ type Manager struct {
 	readOnly     bool
 	alerter      alert.Alerter
 
+	// cfg names the charger entities. An empty switch means no EV charger is configured.
+	cfg config.EVChargerConfig
+
 	// Shadow state tracking
 	shadowTracker *shadowstate.EVChargerTracker
 	subHelper     *shadowstate.SubscriptionHelper
@@ -57,8 +54,9 @@ type Manager struct {
 }
 
 // NewManager creates a new EV charger safety manager
-func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.Manager, logger *zap.Logger, readOnly bool, registry *shadowstate.SubscriptionRegistry, alerter alert.Alerter) *Manager {
+func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.Manager, logger *zap.Logger, readOnly bool, registry *shadowstate.SubscriptionRegistry, alerter alert.Alerter, cfg config.EVChargerConfig) *Manager {
 	shadowTracker := shadowstate.NewEVChargerTracker()
+	shadowTracker.SetConfigured(cfg.Configured(), cfg.Switch)
 
 	return &Manager{
 		ctx:           ctx,
@@ -67,6 +65,7 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 		logger:        logger.Named("evcharger"),
 		readOnly:      readOnly,
 		alerter:       alerter,
+		cfg:           cfg,
 		shadowTracker: shadowTracker,
 		subHelper:     shadowstate.NewSubscriptionHelper(haClient, stateManager, registry, shadowTracker, "evcharger", logger.Named("evcharger")),
 	}
@@ -81,25 +80,31 @@ func (m *Manager) GetShadowState() *shadowstate.EVChargerShadowState {
 func (m *Manager) Start() error {
 	m.logger.Info("Starting EV Charger Safety Manager")
 
+	if !m.cfg.Configured() {
+		m.logger.Info("No EV charger configured; safety monitoring is off",
+			zap.String("config_file", config.EVChargerConfigFileName))
+		return nil
+	}
+
 	// Subscribe to safety sensors
-	if err := m.subHelper.SubscribeToEntity(OverheatSensor, m.handleOverheat); err != nil {
+	if err := m.subHelper.SubscribeToEntity(m.cfg.OverheatSensor, m.handleOverheat); err != nil {
 		return fmt.Errorf("failed to subscribe to overheat sensor: %w", err)
 	}
 
-	if err := m.subHelper.SubscribeToEntity(OverCurrentSensor, m.handleOverCurrent); err != nil {
+	if err := m.subHelper.SubscribeToEntity(m.cfg.OverCurrentSensor, m.handleOverCurrent); err != nil {
 		return fmt.Errorf("failed to subscribe to overcurrent sensor: %w", err)
 	}
 
-	if err := m.subHelper.SubscribeToEntity(OverVoltageSensor, m.handleOverVoltage); err != nil {
+	if err := m.subHelper.SubscribeToEntity(m.cfg.OverVoltageSensor, m.handleOverVoltage); err != nil {
 		return fmt.Errorf("failed to subscribe to overvoltage sensor: %w", err)
 	}
 
 	// Subscribe to power sensors for monitoring (informational)
-	if err := m.subHelper.SubscribeToEntity(PowerSensor, m.handlePowerChange); err != nil {
+	if err := m.subHelper.SubscribeToEntity(m.cfg.PowerSensor, m.handlePowerChange); err != nil {
 		return fmt.Errorf("failed to subscribe to power sensor: %w", err)
 	}
 
-	if err := m.subHelper.SubscribeToEntity(SwitchEntity, m.handleSwitchChange); err != nil {
+	if err := m.subHelper.SubscribeToEntity(m.cfg.Switch, m.handleSwitchChange); err != nil {
 		return fmt.Errorf("failed to subscribe to switch: %w", err)
 	}
 
@@ -115,7 +120,10 @@ func (m *Manager) Start() error {
 
 // checkInitialSafetyState checks if any safety condition is already active
 func (m *Manager) checkInitialSafetyState() {
-	sensors := []string{OverheatSensor, OverCurrentSensor, OverVoltageSensor}
+	if !m.cfg.Configured() {
+		return
+	}
+	sensors := []string{m.cfg.OverheatSensor, m.cfg.OverCurrentSensor, m.cfg.OverVoltageSensor}
 	for _, sensor := range sensors {
 		state, err := m.haClient.GetState(sensor)
 		if err != nil {
@@ -255,7 +263,7 @@ func (m *Manager) emergencyShutoff(conditionType, sensor string) {
 	var lastErr error
 	for attempt := 1; attempt <= shutoffMaxRetries; attempt++ {
 		if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-			"entity_id": SwitchEntity,
+			"entity_id": m.cfg.Switch,
 		}); err != nil {
 			lastErr = err
 			m.logger.Error("Failed to turn off EV charger (will retry)",
