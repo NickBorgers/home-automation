@@ -22,7 +22,7 @@ func createTestManager(mockHA *ha.MockClient, mockAlerter *alert.MockAlerter) *M
 	logger := zap.NewNop()
 	stateMgr := state.NewManager(mockHA, logger, false)
 	registry := shadowstate.NewSubscriptionRegistry()
-	return NewManager(context.Background(), mockHA, stateMgr, logger, false, registry, mockAlerter)
+	return NewManager(context.Background(), mockHA, stateMgr, logger, false, registry, mockAlerter, testEVCharger)
 }
 
 // Helper to create a test manager in read-only mode
@@ -30,7 +30,7 @@ func createTestManagerReadOnly(mockHA *ha.MockClient, mockAlerter *alert.MockAle
 	logger := zap.NewNop()
 	stateMgr := state.NewManager(mockHA, logger, false)
 	registry := shadowstate.NewSubscriptionRegistry()
-	return NewManager(context.Background(), mockHA, stateMgr, logger, true, registry, mockAlerter)
+	return NewManager(context.Background(), mockHA, stateMgr, logger, true, registry, mockAlerter, testEVCharger)
 }
 
 func TestManager_OverheatDetection(t *testing.T) {
@@ -47,14 +47,14 @@ func TestManager_OverheatDetection(t *testing.T) {
 	defer manager.Stop()
 
 	// Simulate overheat detection
-	mockHA.SimulateStateChange(OverheatSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
 
 	// Verify switch was turned off
 	calls := mockHA.GetServiceCalls()
 	found := false
 	for _, call := range calls {
 		if call.Domain == "switch" && call.Service == "turn_off" {
-			if entityID, ok := call.Data["entity_id"].(string); ok && entityID == SwitchEntity {
+			if entityID, ok := call.Data["entity_id"].(string); ok && entityID == testEVCharger.Switch {
 				found = true
 				break
 			}
@@ -99,7 +99,7 @@ func TestManager_OverCurrentDetection(t *testing.T) {
 	defer manager.Stop()
 
 	// Simulate overcurrent detection
-	mockHA.SimulateStateChange(OverCurrentSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverCurrentSensor, "on")
 
 	// Verify switch was turned off
 	calls := mockHA.GetServiceCalls()
@@ -135,7 +135,7 @@ func TestManager_OverVoltageDetection(t *testing.T) {
 	defer manager.Stop()
 
 	// Simulate overvoltage detection
-	mockHA.SimulateStateChange(OverVoltageSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverVoltageSensor, "on")
 
 	// Verify switch was turned off
 	calls := mockHA.GetServiceCalls()
@@ -172,7 +172,7 @@ func TestManager_ReadOnlyMode(t *testing.T) {
 	defer manager.Stop()
 
 	// Simulate overheat detection
-	mockHA.SimulateStateChange(OverheatSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
 
 	// Verify switch was NOT turned off (read-only mode)
 	calls := mockHA.GetServiceCalls()
@@ -197,8 +197,8 @@ func TestManager_Recovery(t *testing.T) {
 	defer manager.Stop()
 
 	// Simulate overheat then recovery
-	mockHA.SimulateStateChange(OverheatSensor, "on")
-	mockHA.SimulateStateChange(OverheatSensor, "off")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "off")
 
 	// Verify shadow state shows recovery
 	shadowState := manager.GetShadowState()
@@ -219,7 +219,7 @@ func TestManager_InitialStateCheck(t *testing.T) {
 	mockAlerter := &alert.MockAlerter{}
 
 	// Pre-set the overheat sensor to "on" before starting
-	mockHA.SetState(OverheatSensor, "on", nil)
+	mockHA.SetState(testEVCharger.OverheatSensor, "on", nil)
 
 	manager := createTestManager(mockHA, mockAlerter)
 
@@ -259,7 +259,7 @@ func TestManager_EmergencyShutoffRetry(t *testing.T) {
 	defer manager.Stop()
 
 	// Simulate overheat detection - should retry and eventually succeed
-	mockHA.SimulateStateChange(OverheatSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
 
 	// Verify switch was eventually turned off (after retries)
 	calls := mockHA.GetServiceCalls()
@@ -298,7 +298,7 @@ func TestManager_EmergencyShutoffAllRetriesFail(t *testing.T) {
 	defer manager.Stop()
 
 	// Simulate overheat detection - all retries should fail
-	mockHA.SimulateStateChange(OverheatSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
 
 	// Verify no successful service call was recorded
 	calls := mockHA.GetServiceCalls()
@@ -332,9 +332,9 @@ func TestManager_Reset(t *testing.T) {
 	defer manager.Stop()
 
 	// Trigger a safety event then recovery to set and leave notification cooldown
-	mockHA.SimulateStateChange(OverheatSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
 	assert.Equal(t, 1, manager.GetShadowState().Outputs.SafetyEventCount)
-	mockHA.SimulateStateChange(OverheatSensor, "off") // Clear the condition
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "off") // Clear the condition
 
 	// Verify lastNotificationTime is non-zero before reset
 	manager.mu.Lock()
@@ -369,7 +369,7 @@ func TestManager_ResetRechecksSafetyState(t *testing.T) {
 	snapshot := mockHA.ServiceCallCount()
 
 	// Set overcurrent sensor to "on" (simulating condition already active)
-	mockHA.SetState(OverCurrentSensor, "on", nil)
+	mockHA.SetState(testEVCharger.OverCurrentSensor, "on", nil)
 
 	// Reset re-checks safety state - should trigger emergency shutoff
 	err := manager.Reset()
@@ -398,7 +398,7 @@ func TestManager_HandlePowerChange(t *testing.T) {
 	defer manager.Stop()
 
 	// Simulate power reading change
-	mockHA.SimulateStateChange(PowerSensor, "1200.5")
+	mockHA.SimulateStateChange(testEVCharger.PowerSensor, "1200.5")
 
 	shadowState := manager.GetShadowState()
 	assert.Equal(t, "1200.5", shadowState.Outputs.PowerReading)
@@ -414,7 +414,7 @@ func TestManager_HandlePowerChangeNilState(t *testing.T) {
 
 	// Call handler directly with nil newState - should not panic
 	assert.NotPanics(t, func() {
-		manager.handlePowerChange(PowerSensor, nil, nil)
+		manager.handlePowerChange(testEVCharger.PowerSensor, nil, nil)
 	})
 }
 
@@ -440,7 +440,7 @@ func TestManager_HandleSwitchChange(t *testing.T) {
 			require.NoError(t, manager.Start())
 			defer manager.Stop()
 
-			mockHA.SimulateStateChange(SwitchEntity, tc.stateValue)
+			mockHA.SimulateStateChange(testEVCharger.Switch, tc.stateValue)
 
 			shadowState := manager.GetShadowState()
 			assert.Equal(t, tc.expectOn, shadowState.Outputs.IsSwitchOn)
@@ -458,7 +458,7 @@ func TestManager_HandleSwitchChangeNilState(t *testing.T) {
 
 	// Call handler directly with nil newState - should not panic
 	assert.NotPanics(t, func() {
-		manager.handleSwitchChange(SwitchEntity, nil, nil)
+		manager.handleSwitchChange(testEVCharger.Switch, nil, nil)
 	})
 }
 
@@ -474,8 +474,8 @@ func TestManager_OverCurrentRecovery(t *testing.T) {
 	defer manager.Stop()
 
 	// Trigger overcurrent then recovery
-	mockHA.SimulateStateChange(OverCurrentSensor, "on")
-	mockHA.SimulateStateChange(OverCurrentSensor, "off")
+	mockHA.SimulateStateChange(testEVCharger.OverCurrentSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverCurrentSensor, "off")
 
 	shadowState := manager.GetShadowState()
 	assert.False(t, shadowState.Outputs.IsOverCurrent)
@@ -495,8 +495,8 @@ func TestManager_OverVoltageRecovery(t *testing.T) {
 	defer manager.Stop()
 
 	// Trigger overvoltage then recovery
-	mockHA.SimulateStateChange(OverVoltageSensor, "on")
-	mockHA.SimulateStateChange(OverVoltageSensor, "off")
+	mockHA.SimulateStateChange(testEVCharger.OverVoltageSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverVoltageSensor, "off")
 
 	shadowState := manager.GetShadowState()
 	assert.False(t, shadowState.Outputs.IsOverVoltage)
@@ -516,14 +516,14 @@ func TestManager_NotificationRateLimiting(t *testing.T) {
 	defer manager.Stop()
 
 	// Trigger first safety event - notification should be sent
-	mockHA.SimulateStateChange(OverheatSensor, "on")
-	mockHA.SimulateStateChange(OverheatSensor, "off")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "off")
 
 	firstCalls := len(mockAlerter.Calls())
 	assert.Equal(t, 1, firstCalls, "Expected 1 notification for first event")
 
 	// Trigger second safety event immediately - within cooldown window
-	mockHA.SimulateStateChange(OverCurrentSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverCurrentSensor, "on")
 
 	secondCalls := len(mockAlerter.Calls())
 	assert.Equal(t, 1, secondCalls, "Expected no additional notification within cooldown window")
@@ -538,14 +538,14 @@ func TestManager_NotificationWithNilAlerter(t *testing.T) {
 	registry := shadowstate.NewSubscriptionRegistry()
 
 	// Create manager with nil alerter
-	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, registry, nil)
+	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, registry, nil, testEVCharger)
 
 	require.NoError(t, manager.Start())
 	defer manager.Stop()
 
 	// Trigger safety event - should not panic without alerter
 	assert.NotPanics(t, func() {
-		mockHA.SimulateStateChange(OverheatSensor, "on")
+		mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
 	})
 
 	// Safety event should still be recorded
@@ -566,7 +566,7 @@ func TestManager_AlertSendFailure(t *testing.T) {
 
 	// Trigger safety event - alert send will fail but shouldn't crash
 	assert.NotPanics(t, func() {
-		mockHA.SimulateStateChange(OverheatSensor, "on")
+		mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
 	})
 
 	// Safety event and shutoff should still be recorded
@@ -590,7 +590,7 @@ func TestManager_SafetyEventRecordedOnAlert(t *testing.T) {
 
 	// Trigger safety event - alert handles both ntfy and TTS internally
 	assert.NotPanics(t, func() {
-		mockHA.SimulateStateChange(OverheatSensor, "on")
+		mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
 	})
 
 	// Safety event should still be recorded
@@ -611,7 +611,7 @@ func TestManager_TTSReadOnlyMode(t *testing.T) {
 	defer manager.Stop()
 
 	// Trigger safety event in read-only mode
-	mockHA.SimulateStateChange(OverheatSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
 
 	// Verify no switch service calls were made (read-only suppresses emergency shutoff)
 	calls := mockHA.GetServiceCalls()
@@ -632,19 +632,19 @@ func TestManager_HandlerNilStateChecks(t *testing.T) {
 		{
 			name: "handleOverheat nil newState",
 			handler: func(m *Manager) {
-				m.handleOverheat(OverheatSensor, nil, nil)
+				m.handleOverheat(testEVCharger.OverheatSensor, nil, nil)
 			},
 		},
 		{
 			name: "handleOverCurrent nil newState",
 			handler: func(m *Manager) {
-				m.handleOverCurrent(OverCurrentSensor, nil, nil)
+				m.handleOverCurrent(testEVCharger.OverCurrentSensor, nil, nil)
 			},
 		},
 		{
 			name: "handleOverVoltage nil newState",
 			handler: func(m *Manager) {
-				m.handleOverVoltage(OverVoltageSensor, nil, nil)
+				m.handleOverVoltage(testEVCharger.OverVoltageSensor, nil, nil)
 			},
 		},
 	}
@@ -689,9 +689,9 @@ func TestManager_MultipleSimultaneousSafetyConditions(t *testing.T) {
 	mockAlerter := &alert.MockAlerter{}
 
 	// Pre-set all three sensors to "on" before starting
-	mockHA.SetState(OverheatSensor, "on", nil)
-	mockHA.SetState(OverCurrentSensor, "on", nil)
-	mockHA.SetState(OverVoltageSensor, "on", nil)
+	mockHA.SetState(testEVCharger.OverheatSensor, "on", nil)
+	mockHA.SetState(testEVCharger.OverCurrentSensor, "on", nil)
+	mockHA.SetState(testEVCharger.OverVoltageSensor, "on", nil)
 
 	manager := createTestManager(mockHA, mockAlerter)
 
@@ -726,8 +726,8 @@ func TestManager_NotificationCooldownReset(t *testing.T) {
 	defer manager.Stop()
 
 	// Trigger first event
-	mockHA.SimulateStateChange(OverheatSensor, "on")
-	mockHA.SimulateStateChange(OverheatSensor, "off")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverheatSensor, "off")
 	assert.Len(t, mockAlerter.Calls(), 1)
 
 	// Set notification time to far in the past to simulate cooldown expiry
@@ -736,6 +736,6 @@ func TestManager_NotificationCooldownReset(t *testing.T) {
 	manager.mu.Unlock()
 
 	// Trigger another event - should send notification since cooldown expired
-	mockHA.SimulateStateChange(OverCurrentSensor, "on")
+	mockHA.SimulateStateChange(testEVCharger.OverCurrentSensor, "on")
 	assert.Len(t, mockAlerter.Calls(), 2, "Expected notification after cooldown expired")
 }

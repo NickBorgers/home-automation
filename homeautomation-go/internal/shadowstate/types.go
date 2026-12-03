@@ -1187,6 +1187,10 @@ type WaterFlowNotice struct {
 
 // EVChargerOutputs tracks the state of EV charger safety monitoring
 type EVChargerOutputs struct {
+	// Configured is false when no EV charger switch is configured; the plugin then watches nothing.
+	Configured   bool   `json:"configured"`
+	SwitchEntity string `json:"switchEntity,omitempty"`
+
 	// Current sensor states
 	IsOverheat    bool   `json:"isOverheat"`
 	IsOverCurrent bool   `json:"isOverCurrent"`

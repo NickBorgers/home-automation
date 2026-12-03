@@ -1,0 +1,22 @@
+---
+# EV charger plug, read by the evcharger and loadshedding plugins.
+#
+# With no `ev_charger` block (or an empty `switch`), no EV charger is configured:
+# - evcharger subscribes to nothing, calls no service and reports `configured: false`
+#   at /api/shadow/evcharger.
+# - loadshedding skips its EV charger step and still runs every other step.
+#
+# When configured:
+# - evcharger watches the three safety sensors. If any turns on, it turns the switch
+#   off (up to 3 attempts) and sends an urgent alert.
+# - loadshedding turns the switch off when load shedding starts and on when it ends.
+#
+# When `switch` is set, every sensor below must be set too.
+# The entity IDs below are made-up examples. Replace them with your charger's entities.
+#
+# ev_charger:
+#   switch: switch.example_ev_charger
+#   overheat_sensor: binary_sensor.example_ev_charger_overheat_detected
+#   over_current_sensor: binary_sensor.example_ev_charger_over_current_detected
+#   over_voltage_sensor: binary_sensor.example_ev_charger_over_voltage_detected
+#   power_sensor: sensor.example_ev_charger_electric_consumption_w

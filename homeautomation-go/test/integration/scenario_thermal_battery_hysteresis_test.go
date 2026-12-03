@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"homeautomation/internal/config"
 	"homeautomation/internal/plugins/loadshedding"
 	"homeautomation/internal/shadowstate"
 	"homeautomation/internal/state"
@@ -61,7 +62,7 @@ func setupThermalBatteryHysteresisTest(t *testing.T) (*MockHAServer, *loadsheddi
 
 	logger := testlogger.New()
 	registry := shadowstate.NewSubscriptionRegistry()
-	ls := loadshedding.NewManager(context.Background(), client, manager, logger, false, registry, nil)
+	ls := loadshedding.NewManager(context.Background(), client, manager, logger, false, registry, nil, config.EVChargerConfig{})
 	// Long enough to outlast the test, but bounded so we never hang.
 	ls.SetThermalBatteryHysteresisDurationForTesting(30 * time.Second)
 	require.NoError(t, ls.Start())

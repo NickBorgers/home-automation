@@ -4,13 +4,13 @@ This document describes the load shedding automation flow, which manages HVAC th
 
 ## Overview
 
-The load shedding plugin controls thermostats, the Leaf charger, and the dehumidifier based on energy levels to:
+The load shedding plugin controls thermostats, the EV charger, and the dehumidifier based on energy levels to:
 1. Restrict HVAC, disable EV charger, and disable dehumidifier when battery is low (red, <15%)
-2. Return HVAC and the Leaf charger to their existing policy when energy is available (green/white)
+2. Return HVAC and the EV charger to their existing policy when energy is available (green/white)
 3. **Thermal battery**: Pre-condition the house by shifting HVAC setpoints when energy is abundant (white)
 4. Run the dehumidifier only at white, independently of both EV charging policies
 
-The Leaf charger is the only EV controlled by this plugin (`switch.leaf_charger`). Tesla charging is controlled separately through the Tesla Fleet API: it stops at red/yellow, charges slowly at green, and charges at full speed at white. The dehumidifier policy does not change either charger policy.
+The EV charger is optional. Its switch comes from the `ev_charger` block in `configs/ev_charger_config.yaml`, which the `evcharger` safety plugin reads too. With no EV charger configured, load shedding skips the EV charger step and runs every other step. This plugin controls no other EV. Tesla charging is controlled separately through the Tesla Fleet API: it stops at red/yellow, charges slowly at green, and charges at full speed at white. The dehumidifier policy does not change either charger policy.
 
 ## Energy Level Response
 
@@ -60,7 +60,7 @@ flowchart TD
     subgraph Actions["Enable Actions"]
         turnOnHold["Turn on thermostat hold<br/>(both zones)"]
         setTemp["Set temperature range<br/>65°F - 80°F"]
-        turnOffEV["Turn off EV charger"]
+        turnOffEV["Turn off EV charger<br/>(if configured)"]
     end
 
     alreadyOn -->|Yes| skipOn
@@ -97,7 +97,7 @@ flowchart TD
 
     subgraph Actions["Disable Actions"]
         turnOffHold["Turn off thermostat hold<br/>(both zones)"]
-        turnOnEV["Turn on EV charger"]
+        turnOnEV["Turn on EV charger<br/>(if configured)"]
     end
 
     alreadyOff -->|Yes| skipOff
@@ -262,14 +262,14 @@ Any in-progress stepping goroutine and any deferred-activation recheck timer are
 
 ## Yellow State — Hysteresis Carry
 
-The yellow (15-59%) energy state is the wide hysteresis band that covers normal nightly arbitrage operation. It does **not** shed HVAC or the Leaf charger — it carries whatever state red (engage) or green (release) last set. The dehumidifier runs only at white and remains off at yellow.
+The yellow (15-59%) energy state is the wide hysteresis band that covers normal nightly arbitrage operation. It does **not** shed HVAC or the EV charger — it carries whatever state red (engage) or green (release) last set. The dehumidifier runs only at white and remains off at yellow.
 
 **Yellow actions:**
 - Deactivate thermal battery (energy is declining, stop pre-conditioning)
 - Turn off the dehumidifier (`switch.barn_dehumidifier_power_control`)
 - No change to HVAC holds or the EV charger (red's holds stay engaged; green's restored state stays)
 
-**Dehumidifier policy:** Green, yellow, and red turn the dehumidifier off immediately, outside the HVAC/Leaf rate limit. White turns it on when it may be off. After a restart the plug state is unknown, so the first white level turns it on. A white level that follows an already-restored dehumidifier sends no command, so a manual "off" is not repeatedly overridden. Deferred HVAC/Leaf actions never restore the dehumidifier.
+**Dehumidifier policy:** Green, yellow, and red turn the dehumidifier off immediately, outside the HVAC/EV rate limit. White turns it on when it may be off. After a restart the plug state is unknown, so the first white level turns it on. A white level that follows an already-restored dehumidifier sends no command, so a manual "off" is not repeatedly overridden. Deferred HVAC/EV actions never restore the dehumidifier.
 
 ```mermaid
 sequenceDiagram
@@ -298,7 +298,7 @@ sequenceDiagram
     Battery->>EM: Battery = 65% (green)
     EM->>LS: currentEnergyLevel = green
     LS->>HVAC: Disable hold mode<br/>(resume schedule)
-    LS->>NonHVAC: Leaf charger on<br/>Dehumidifier stays off
+    LS->>NonHVAC: EV charger on<br/>Dehumidifier stays off
 
     Note over Battery: Energy becomes abundant
 
@@ -306,7 +306,7 @@ sequenceDiagram
     LS->>NonHVAC: Restore dehumidifier
 ```
 
-The wide yellow band (15-59%) absorbs normal arbitrage cycling without engaging load shed. HVAC and the Leaf charger are only shed when battery actually crosses the 15% floor into red. The dehumidifier is shed at every level below white.
+The wide yellow band (15-59%) absorbs normal arbitrage cycling without engaging load shed. HVAC and the EV charger are only shed when battery actually crosses the 15% floor into red. The dehumidifier is shed at every level below white.
 
 ## Controlled Entities
 
@@ -316,7 +316,7 @@ The wide yellow band (15-59%) absorbs normal arbitrage cycling without engaging 
 | `switch.primary_suite_thermostat_hold` | Thermostat | Primary suite hold mode |
 | `climate.most_of_house_thermostat` | Thermostat | Main zone climate control |
 | `climate.primary_suite_thermostat` | Thermostat | Primary suite climate control |
-| `switch.leaf_charger` | EV Charger | Nissan Leaf charger plug |
+| `ev_charger.switch` (optional, from `configs/ev_charger_config.yaml`) | EV Charger | EV charger plug; step skipped when not configured |
 | `switch.barn_dehumidifier_power_control` | Dehumidifier | Barn dehumidifier (Shelly Plug US Gen4, WiFi) |
 
 ## Temperature Range

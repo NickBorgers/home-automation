@@ -51,7 +51,7 @@ func TestThermalBattery_ActivatesOnWhiteEnergyLevel(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -116,7 +116,7 @@ func TestThermalBattery_GreenDipEntersHysteresis_CoolMode(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.lastAction = time.Now().Add(-2 * time.Hour) // Avoid rate limiting
 	// Long hysteresis so the timer doesn't fire during the test
 	ls.SetThermalBatteryHysteresisDurationForTesting(1 * time.Hour)
@@ -184,7 +184,7 @@ func TestThermalBattery_GreenDipEntersHysteresis_HeatCoolMode_WideBand(t *testin
 	// engages because indoor temp sits inside that wider band.
 	env := setupHeatCoolEnvWithForecast(t, "", 45.0, 25.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatteryHysteresisDurationForTesting(1 * time.Hour)
 	err := ls.Start()
 	require.NoError(t, err)
@@ -231,7 +231,7 @@ func TestThermalBattery_HysteresisExpiry_ReleasesHoldsWithoutRevert(t *testing.T
 	t.Parallel()
 	env := setupHeatCoolEnvWithForecast(t, "", 45.0, 25.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	// Very short hysteresis so the timer fires during the test
 	ls.SetThermalBatteryHysteresisDurationForTesting(50 * time.Millisecond)
 	err := ls.Start()
@@ -285,7 +285,7 @@ func TestThermalBattery_WhiteRecoveryDuringHysteresis_ResumesPreheat(t *testing.
 	t.Parallel()
 	env := setupHeatCoolEnvWithForecast(t, "", 45.0, 25.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatteryHysteresisDurationForTesting(1 * time.Hour)
 	err := ls.Start()
 	require.NoError(t, err)
@@ -330,7 +330,7 @@ func TestThermalBattery_YellowDropDuringHysteresis_ImmediateRevert(t *testing.T)
 	t.Parallel()
 	env := setupHeatCoolEnvWithForecast(t, "", 45.0, 25.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.lastAction = time.Now().Add(-2 * time.Hour)
 	ls.SetThermalBatteryHysteresisDurationForTesting(1 * time.Hour)
 	err := ls.Start()
@@ -390,7 +390,7 @@ func TestThermalBattery_StartClearsStaleHolds(t *testing.T) {
 	})
 	require.NoError(t, env.StateMgr.SyncFromHA())
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatteryHoldRevertDelayForTesting(0)
 	snapshot := env.MockHA.ServiceCallCount()
 
@@ -426,7 +426,7 @@ func TestThermalBattery_DeactivatesOnRedEnergyLevel(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.lastAction = time.Now().Add(-2 * time.Hour)
 	err := ls.Start()
 	require.NoError(t, err)
@@ -457,7 +457,7 @@ func TestThermalBattery_SkipsWhenNoOneHome(t *testing.T) {
 	err := env.StateMgr.SetBool("isAnyoneHome", false)
 	require.NoError(t, err)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err = ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -491,7 +491,7 @@ func TestThermalBattery_SkipsWhenEveryoneAsleep(t *testing.T) {
 	err := env.StateMgr.SetBool("isEveryoneAsleep", true)
 	require.NoError(t, err)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err = ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -513,7 +513,7 @@ func TestThermalBattery_DeactivatesWhenEveryoneLeaves(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -546,7 +546,7 @@ func TestThermalBattery_DeactivatesWhenEveryoneFallsAsleep(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -590,7 +590,7 @@ func TestThermalBattery_HeatingMode(t *testing.T) {
 	err = env.StateMgr.SyncFromHA()
 	require.NoError(t, err)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err = ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -681,7 +681,7 @@ func TestThermalBattery_HeatCoolMode_ColdForecast(t *testing.T) {
 	// Low 25°F < skipLow (69-20=49), so direction = "up" (pre-heat)
 	env := setupHeatCoolEnvWithForecast(t, "", 45.0, 25.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -719,7 +719,7 @@ func TestThermalBattery_HeatCoolMode_HotForecast(t *testing.T) {
 	// High 95°F > skipHigh (72+20=92), so direction = "down" (pre-cool)
 	env := setupHeatCoolEnvWithForecast(t, "", 95.0, 70.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -757,7 +757,7 @@ func TestThermalBattery_HeatCoolMode_MildForecast_SkipsInSkipZone(t *testing.T) 
 	// Both high (75) <= 92 and low (55) >= 49 → should skip
 	env := setupHeatCoolEnvWithForecast(t, "", 75.0, 55.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -786,7 +786,7 @@ func TestThermalBattery_HeatCoolMode_ForecastUnavailable_FallsBackToOutdoor(t *t
 	// No forecast configured, but outdoor temp sensor is available → uses fallback
 	env := setupHeatCoolEnv(t, "35.0") // No forecast, outdoor temp = 35°F (cold)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -805,7 +805,7 @@ func TestThermalBattery_HeatCoolMode_BothUnavailable(t *testing.T) {
 	// No forecast AND no outdoor temp sensor → should skip
 	env := setupHeatCoolEnv(t, "") // No forecast, no outdoor temp
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -828,7 +828,7 @@ func TestThermalBattery_HeatCoolMode_DeactivationRestoresOriginal(t *testing.T) 
 	// reverting; yellow/red are the hard-deactivation triggers.)
 	env := setupHeatCoolEnvWithForecast(t, "", 45.0, 25.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.lastAction = time.Now().Add(-2 * time.Hour)
 	err := ls.Start()
 	require.NoError(t, err)
@@ -868,7 +868,7 @@ func TestThermalBattery_NtfyNotificationOnActivation(t *testing.T) {
 	env := setupHeatCoolEnvWithForecast(t, "", 45.0, 25.0)
 
 	mockAlerter := &alert.MockAlerter{}
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, mockAlerter)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, mockAlerter, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -898,7 +898,7 @@ func TestThermalBattery_NtfyNotificationOnActivation_HourlyPath(t *testing.T) {
 	env := setupHeatCoolEnvWithHourlyForecast(t, 37.0, stressTime, 6.0) // 6 kWh < threshold → activates
 
 	mockAlerter := &alert.MockAlerter{}
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, mockAlerter)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, mockAlerter, testEVCharger)
 	ls.SetThermalBatterySolarTailThresholdForTesting(15.0)
 	require.NoError(t, ls.Start())
 	defer ls.Stop()
@@ -924,7 +924,7 @@ func TestThermalBattery_SkipsWhenThermostatOff(t *testing.T) {
 	// Override: set one thermostat to off
 	env.MockHA.SetState(climateHouse, "off", map[string]interface{}{})
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -944,7 +944,7 @@ func TestThermalBattery_ReadOnlyMode(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, true, nil, nil) // readOnly=true
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, true, nil, nil, testEVCharger) // readOnly=true
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -970,7 +970,7 @@ func TestThermalBattery_DoesNotActivateDuringLoadShedding(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.lastAction = time.Now().Add(-2 * time.Hour)
 	ls.SetThermalBatteryHoldRevertDelayForTesting(0)
 	err := ls.Start()
@@ -1004,7 +1004,7 @@ func TestThermalBattery_IdempotentActivation(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -1035,7 +1035,7 @@ func TestThermalBattery_YellowDeactivatesThermalBattery(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	err := ls.Start()
 	require.NoError(t, err)
 	defer ls.Stop()
@@ -1062,7 +1062,7 @@ func TestThermalBattery_SteppingCompletesFullOffset(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatteryPollIntervalForTesting(10 * time.Millisecond)
 
 	// Use a WaitGroup to synchronize on step 2 completion
@@ -1144,7 +1144,7 @@ func TestThermalBattery_DeactivationMidStep(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	// Use a very long poll interval so step 2 never fires
 	ls.SetThermalBatteryPollIntervalForTesting(1 * time.Hour)
 	ls.lastAction = time.Now().Add(-2 * time.Hour)
@@ -1202,7 +1202,7 @@ func TestThermalBattery_SteppingCancelledByPresenceChange(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	// Use long poll so step 2 won't fire on its own
 	ls.SetThermalBatteryPollIntervalForTesting(1 * time.Hour)
 
@@ -1241,7 +1241,7 @@ func TestThermalBattery_ActivationClearsHoldsSetAfterStart(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatteryHoldRevertDelayForTesting(0)
 	err := ls.Start()
 	require.NoError(t, err)
@@ -1293,7 +1293,7 @@ func TestThermalBattery_HeatCoolSteppingCompletesFullOffset(t *testing.T) {
 	// Cold forecast: high 45°F, low 25°F → direction "up" → heat_cool band shifts up
 	env := setupHeatCoolEnvWithForecast(t, "", 45.0, 25.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatteryPollIntervalForTesting(10 * time.Millisecond)
 
 	var wg sync.WaitGroup
@@ -1361,7 +1361,7 @@ func TestThermalBattery_SafetyTimeoutForcesStepAdvancement(t *testing.T) {
 	t.Parallel()
 	env := setupThermalBatteryEnv(t)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatteryPollIntervalForTesting(10 * time.Millisecond)
 	// Set a very short safety timeout so it triggers quickly in tests
 	ls.SetThermalBatteryMaxStepWaitForTesting(20 * time.Millisecond)
@@ -1492,7 +1492,7 @@ func TestThermalBattery_SolarTail_DeferredWhenRemainingAboveThreshold(t *testing
 	stressTime := time.Now().Add(8 * time.Hour)
 	env := setupHeatCoolEnvWithHourlyForecast(t, 37.0, stressTime, 35.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatterySolarTailThresholdForTesting(15.0)
 	require.NoError(t, ls.Start())
 	defer ls.Stop()
@@ -1530,7 +1530,7 @@ func TestThermalBattery_SolarTail_ActivatesWhenRemainingBelowThreshold(t *testin
 	stressTime := time.Now().Add(8 * time.Hour)
 	env := setupHeatCoolEnvWithHourlyForecast(t, 50.0, stressTime, 6.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatterySolarTailThresholdForTesting(15.0)
 	require.NoError(t, ls.Start())
 	defer ls.Stop()
@@ -1554,7 +1554,7 @@ func TestThermalBattery_SolarTail_LegacyFreeEnergyFlagDoesNotBypassTail(t *testi
 	env := setupHeatCoolEnvWithHourlyForecast(t, 37.0, stressTime, 35.0)
 	require.NoError(t, env.StateMgr.SetBool("isFreeEnergyAvailable", true))
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatterySolarTailThresholdForTesting(15.0)
 	require.NoError(t, ls.Start())
 	defer ls.Stop()
@@ -1588,7 +1588,7 @@ func TestThermalBattery_SolarTail_SkipsWhenNoStress(t *testing.T) {
 	require.NoError(t, env.StateMgr.SetNumber("remainingSolarGeneration", 5.0))
 	require.NoError(t, env.StateMgr.SyncFromHA())
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	require.NoError(t, ls.Start())
 	defer ls.Stop()
 
@@ -1606,7 +1606,7 @@ func TestThermalBattery_SolarTail_DeferredClearedOnEnergyDrop(t *testing.T) {
 	stressTime := time.Now().Add(8 * time.Hour)
 	env := setupHeatCoolEnvWithHourlyForecast(t, 37.0, stressTime, 35.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatterySolarTailThresholdForTesting(15.0)
 	ls.lastAction = time.Now().Add(-2 * time.Hour) // avoid rate limiting
 	require.NoError(t, ls.Start())
@@ -1633,7 +1633,7 @@ func TestThermalBattery_SolarTail_DeferredClearedWhenNoOneHome(t *testing.T) {
 	stressTime := time.Now().Add(8 * time.Hour)
 	env := setupHeatCoolEnvWithHourlyForecast(t, 37.0, stressTime, 35.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatterySolarTailThresholdForTesting(15.0)
 	require.NoError(t, ls.Start())
 	defer ls.Stop()
@@ -1662,7 +1662,7 @@ func TestThermalBattery_SolarTail_DeferredTimerActivatesWhenSolarTailReached(t *
 	stressTime := time.Now().Add(4 * time.Hour)
 	env := setupHeatCoolEnvWithHourlyForecast(t, 37.0, stressTime, 35.0)
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	ls.SetThermalBatterySolarTailThresholdForTesting(15.0)
 	ls.SetThermalBatteryDeferredRecheckIntervalForTesting(recheckInterval)
 	require.NoError(t, ls.Start())
@@ -1693,7 +1693,7 @@ func TestThermalBattery_SolarTail_FallsBackToDailyWhenHourlyUnavailable(t *testi
 	// Solar-tail gate only applies on the hourly path.
 	env := setupHeatCoolEnvWithForecast(t, "", 45.0, 25.0) // daily forecast only
 
-	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil)
+	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	require.NoError(t, ls.Start())
 	defer ls.Stop()
 
