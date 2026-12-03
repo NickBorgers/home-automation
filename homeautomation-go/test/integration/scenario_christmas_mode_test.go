@@ -199,6 +199,7 @@ func TestScenario_UserStory_ChristmasModeUsesChristmasScenes(t *testing.T) {
 	den := lightingManager.GetShadowState().Outputs.Rooms["Example Den"]
 	assert.Equal(t, "scene.example_den_evening_christmas", den.SceneEntityID)
 
+	t.Log("AND: The lux hold is released")
 	server.SetState("input_boolean.lux_hold_example_lounge", "off", nil)
 	client.WaitForHandlers()
 
