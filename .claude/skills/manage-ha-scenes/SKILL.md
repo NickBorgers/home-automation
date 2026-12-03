@@ -119,10 +119,15 @@ CLIP v2 API can do both. It needs `HUE_BRIDGE_IP` and `HUE_APP_KEY` in `homeauto
 To get a key, press the link button on the bridge. Then, within 30 seconds, send:
 
 ```bash
-curl -sk -X POST "https://$HUE_BRIDGE_IP/api" -d '{"devicetype":"home_automation#cli","generateclientkey":true}'
+curl -sk -X POST "https://$HUE_BRIDGE_IP/api" \
+  -H "Content-Type: application/json" \
+  -d '{"devicetype":"home_automation#cli","generateclientkey":true}'
 ```
 
-The key is `success.username` in the reply. Save it to `.env`. Do not print it.
+(`-k` skips TLS verification; the bridge uses a self-signed certificate on a trusted local network.)
+
+The key is `success.username` in the reply. Save it to `.env`. Do not print it — it grants full
+bridge control, including editing and deleting any scene or light.
 
 Read scenes, rooms, zones and lights:
 
