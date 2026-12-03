@@ -122,6 +122,18 @@ func TestProductionConfig_PantryFollowsKitchenConditions(t *testing.T) {
 	assert.Empty(t, kitchen.LuxControl.AccentSceneGroup, "the kitchen has no accent lights")
 }
 
+func TestProductionConfig_LivingAccentSceneIDs(t *testing.T) {
+	t.Parallel()
+	cfg := loadProductionConfig(t)
+	living := findRoom(cfg, "Living")
+	require.NotNil(t, living)
+	assert.Equal(t, "Living Accent", living.LuxControl.AccentSceneGroup)
+	for _, phase := range []string{"morning", "day", "sunset", "dusk", "winddown", "night"} {
+		got := "scene." + toSnakeCase(living.LuxControl.AccentSceneGroup+" "+phase)
+		assert.Equal(t, "scene.living_accent_"+phase, got)
+	}
+}
+
 // newProductionRoomFixture builds a manager from the production config at noon with 7,500 outdoor lux.
 func newProductionRoomFixture(t *testing.T) (*Manager, *testutil.Env, *clock.MockClock) {
 	t.Helper()

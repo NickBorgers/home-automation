@@ -215,7 +215,7 @@ rooms:
     lux_control:
       mode: log_only            # log_only | active
       cans: light.living_cans
-      accent_scene_group: Main Living Accent
+      accent_scene_group: Living Accent
       daylight_factor: 0.02     # measured during calibration
       lux_scale: 1.0
       calibration:              # lux at working height, cans only, at night
@@ -311,7 +311,7 @@ The cans stay in their Hue rooms. A Hue light belongs to one room but can sit in
 
 | Room | Hue groups | Hue work |
 |------|------------|----------|
-| Living | Room = 4 cans + TV. Zones `Living Cans` and `Main Living Accent` (couch, floor gradient, kids hall, TV). | Create six scenes on the `Main Living Accent` zone: `morning`, `day`, `sunset`, `dusk`, `winddown`, `night`. This gives `scene.main_living_accent_<phase>`. |
+| Living | Room = 4 cans + TV. Zones `Living Cans` and `Living Accent` (couch, floor gradient, kids hall, TV). | Create six scenes on the `Living Accent` zone: `morning`, `day`, `sunset`, `dusk`, `winddown`, `night`. This gives `scene.living_accent_<phase>`. |
 | Kitchen | Room = 7 cans only. Under-cabinet is a separate Home Assistant light. | None. The plugin stops recalling `scene.kitchen_<phase>` and no longer recalls `scene.kitchen_under_cabinet_<phase>`. The six under-cabinet scenes stay in Home Assistant, unused. The strip follows the cans. |
 | Pantry | 6 cans (`light.pantry`). No scenes are used. The under-cabinet strip follows the cans. | None. The room entry has no `accent_scene_group` and no `hass_area_id`. Turn-off targets `light.pantry` (and the strip) directly. |
 | Mud | 2 cans (`light.mud`). No scenes, no strip. | None. Same as the Pantry. Turn-off targets `light.mud` directly. |
