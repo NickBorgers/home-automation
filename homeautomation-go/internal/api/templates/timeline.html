@@ -920,11 +920,11 @@
                         });
                     }
                     // Lighting: Holiday lights
-                    else if (entry.msg === 'Activating holiday lights') {
+                    else if (entry.msg === 'Holiday lights turned on' || entry.msg === 'Holiday lights turned off') {
                         events.push({
                             timestamp,
                             variable: 'lighting:holiday',
-                            newValue: 'activated',
+                            newValue: entry.msg === 'Holiday lights turned on' ? 'on' : 'off',
                             type: 'lighting',
                             raw: entry
                         });

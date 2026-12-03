@@ -57,7 +57,7 @@ All 51 state variables currently implemented in the Go application, organized by
 | lightingReset | input_boolean.lighting_reset | Manual lighting reset trigger. Re-applies scenes for the current day phase (HomeKit "Lighting Reset" button). A reset left on while the app was down runs at startup | - |
 | audioReset | input_boolean.audio_reset | Manual audio reset trigger. Stops music and re-resolves it for the current mode (HomeKit "Audio Reset" button). A reset left on while the app was down runs at startup | - |
 | isFrontOfHousePersonPresent | input_boolean.front_of_house_person_present | Front porch presence | - |
-| isChristmasMode | input_boolean.christmas | Durable Christmas mode, set by a person (HomeKit). No plugin writes it. Lighting prefers `scene.<id>_christmas` variants while it is on; the christmas plugin turns on `holiday_light` lights when it turns on | - |
+| isChristmasMode | input_boolean.christmas | Durable Christmas mode, set by a person (HomeKit). No plugin writes it. Lighting prefers `scene.<id>_christmas` variants while it is on, and turns `holiday_light` lights on with their room; the christmas plugin turns them all off when it turns off | - |
 | isBrightMode | input_boolean.bright | Durable Bright mode, set by a person (HomeKit). No plugin writes it. While it is on, lighting recalls `scene.<group>_bright` in rooms whose conditions say "on" (falling back to the phase or Christmas scene when there is none) and drives lux-controlled cans to 100% | - |
 | isDarkOutside | input_boolean.dark_outside | Smoothed outdoor illuminance is below 30 lux; remains unchanged until above 80 lux. Falls back to dusk, winddown, or night day phases when unavailable. | ComputedOutput |
 

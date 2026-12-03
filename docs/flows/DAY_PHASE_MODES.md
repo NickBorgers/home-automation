@@ -223,6 +223,41 @@ Bright scene serves every phase.
 - Lighting shadow state shows `isBrightMode` in its inputs, the recalled entity in
   `rooms.<room>.sceneEntityId`, and `targetSource: bright_mode` in `luxControl.<room>`.
 
+### Holiday Lights Follow Their Room
+
+Holiday lights turn off when the other lights in their room turn off. A holiday light is a light
+with the Home Assistant label `holiday_light`, on the entity or on its device. Its room is the
+configured room whose `hass_area_id` equals the light's area: the entity's own area, or its
+device's area when the entity has none.
+
+| Event | What happens to holiday lights | Owner |
+|-------|-------------------------------|-------|
+| A room turns on while the mode is on | The holiday lights in the room's area turn on | lighting |
+| A room turns off (any off condition, mode on or off) | The holiday lights in the room's area turn off | lighting |
+| The mode turns on | Holiday lights in rooms that are on turn on. Holiday lights whose area matches no room, or that have no area, turn on | lighting |
+| The mode turns off | Every `holiday_light` light turns off | christmas |
+| Global reset | Mode on: same as the mode turning on. Mode off: every holiday light turns off | lighting (on), christmas (off) |
+
+- Rooms that are off, skipped (for example while the TV plays) or held after a manual change
+  keep their holiday lights as they are when the mode turns on. A room that turns on while the
+  mode is off leaves its holiday lights off.
+- A room that Bright mode re-applies is still on, so its holiday lights stay on while Christmas
+  mode is on.
+- A turn-off by area already reaches the holiday lights in that area. A turn-off by entity
+  (`turn_off_entity_id`, or the entity list used while another plugin holds a light) adds the
+  area's holiday lights to the list by name.
+- Turn-ons name each light by entity ID. A Home Assistant target with both `area_id` and
+  `label_id` reaches the union of the two, not the lights that match both.
+- If several rooms share one area, a holiday light in that area turns on when any of them turns
+  on and turns off when any of them turns off.
+- The lighting plugin reads the entity and device registries and keeps them for 5 minutes. It
+  reads them again whenever the mode changes. A light labelled while the mode is on is picked up
+  within 5 minutes, or at once if the mode is turned off and on. A label on an area (not on the
+  light or its device) is not used to find a light's room; the mode-off turn-off still reaches it.
+- The lighting shadow state records each action in `holidayLights.<room>`. Holiday lights that
+  belong to no room are under `holidayLights["(no room)"]`. The christmas plugin records its
+  turn-off in `lastActionType`.
+
 ### Lighting Scene Characteristics
 
 | Day Phase | Typical Scene Characteristics |

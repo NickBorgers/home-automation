@@ -212,9 +212,7 @@ func NewSexModeShadowState() *SexModeShadowState {
 
 // NewChristmasShadowState creates a new christmas shadow state.
 func NewChristmasShadowState() *ChristmasShadowState {
-	return newActionShadowState("christmas", ChristmasOutputs{
-		LightsActivated: 0,
-	})
+	return newActionShadowState("christmas", ChristmasOutputs{})
 }
 
 // NewEnergyShadowState creates a new energy shadow state.
@@ -353,6 +351,20 @@ type LightingOutputs struct {
 	ColorTracking  ColorTrackingState   `json:"colorTracking,omitempty"`
 	// LuxControl holds the latest lux-target decision for each lux-controlled room.
 	LuxControl map[string]LuxControlState `json:"luxControl,omitempty"`
+	// HolidayLights holds the latest holiday light action per room, keyed by Hue group.
+	// The key HolidayLightsNoRoom holds the action on holiday lights that belong to no room.
+	HolidayLights map[string]HolidayLightsAction `json:"holidayLights,omitempty"`
+}
+
+// HolidayLightsNoRoom is the HolidayLights key for holiday lights whose area matches no room.
+const HolidayLightsNoRoom = "(no room)"
+
+// HolidayLightsAction is one holiday light action of the lighting plugin.
+type HolidayLightsAction struct {
+	Action string    `json:"action"` // "turn_on" or "turn_off"
+	Lights []string  `json:"lights,omitempty"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
 }
 
 // TrackedLightColor is one HA light color represented in the form used by light.turn_on.
@@ -845,11 +857,12 @@ type SexModeOutputs struct {
 // Christmas Plugin Output Types
 // ============================================================================
 
-// ChristmasOutputs tracks the state of christmas outputs
+// ChristmasOutputs tracks the christmas plugin's last action. The plugin only turns
+// holiday lights off when Christmas mode turns off; the lighting plugin turns them on.
 type ChristmasOutputs struct {
-	LastActivationTime time.Time `json:"lastActivationTime,omitempty"`
-	LightsActivated    int       `json:"lightsActivated"`
-	LastActionReason   string    `json:"lastActionReason,omitempty"`
+	LastActionTime   time.Time `json:"lastActionTime,omitempty"`
+	LastActionType   string    `json:"lastActionType,omitempty"`
+	LastActionReason string    `json:"lastActionReason,omitempty"`
 }
 
 // ============================================================================

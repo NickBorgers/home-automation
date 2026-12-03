@@ -234,6 +234,20 @@ func (lt *LightingTracker) RecordLuxControl(roomName string, s LuxControlState) 
 	lt.State().Metadata.LastUpdated = s.UpdatedAt
 }
 
+// RecordHolidayLights stores the latest holiday light action for a room (or HolidayLightsNoRoom).
+func (lt *LightingTracker) RecordHolidayLights(key string, a HolidayLightsAction) {
+	lt.Lock()
+	defer lt.Unlock()
+
+	if lt.State().Outputs.HolidayLights == nil {
+		lt.State().Outputs.HolidayLights = make(map[string]HolidayLightsAction)
+	}
+	a.At = time.Now()
+	a.Lights = append([]string(nil), a.Lights...)
+	lt.State().Outputs.HolidayLights[key] = a
+	lt.State().Metadata.LastUpdated = a.At
+}
+
 // UpdateDarkOutside records the latest shared darkness decision.
 func (lt *LightingTracker) UpdateDarkOutside(s DarkOutsideState) {
 	lt.Lock()
@@ -296,6 +310,13 @@ func (lt *LightingTracker) GetState() *LightingShadowState {
 		stateCopy.Outputs.LuxControl = make(map[string]LuxControlState, len(s.Outputs.LuxControl))
 		for k, v := range s.Outputs.LuxControl {
 			stateCopy.Outputs.LuxControl[k] = v
+		}
+	}
+	if len(s.Outputs.HolidayLights) > 0 {
+		stateCopy.Outputs.HolidayLights = make(map[string]HolidayLightsAction, len(s.Outputs.HolidayLights))
+		for k, v := range s.Outputs.HolidayLights {
+			v.Lights = append([]string(nil), v.Lights...)
+			stateCopy.Outputs.HolidayLights[k] = v
 		}
 	}
 
@@ -1335,14 +1356,14 @@ func NewChristmasTracker() *ChristmasTracker {
 	}
 }
 
-// RecordActivation records a christmas lights activation
-func (ct *ChristmasTracker) RecordActivation(lightsActivated int, reason string) {
+// RecordAction records an action of the christmas plugin
+func (ct *ChristmasTracker) RecordAction(actionType, reason string) {
 	ct.Lock()
 	defer ct.Unlock()
 
 	now := time.Now()
-	ct.State().Outputs.LastActivationTime = now
-	ct.State().Outputs.LightsActivated = lightsActivated
+	ct.State().Outputs.LastActionTime = now
+	ct.State().Outputs.LastActionType = actionType
 	ct.State().Outputs.LastActionReason = reason
 	ct.State().Metadata.LastUpdated = now
 }

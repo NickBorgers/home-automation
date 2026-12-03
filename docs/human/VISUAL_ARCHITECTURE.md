@@ -1098,7 +1098,7 @@ graph LR
     AnyoneHomeAndAwake --> Lighting
     TVPlaying --> Lighting
     HaveGuests --> Lighting
-    ChristmasMode -->|prefer scene _christmas variants| Lighting
+    ChristmasMode -->|prefer scene _christmas variants; holiday lights follow their room| Lighting
     BrightMode -->|scene _bright, lux cans 100%| Lighting
     NickOffice --> Lighting
     Kitchen -->|Lux Override| Lighting
@@ -1170,7 +1170,7 @@ graph LR
     AssistantHere --> RoomPresencePlugin
     RoomPresencePlugin --> Kitchen
 
-    ChristmasMode -->|turns on: holiday_light lights| ChristmasPlugin
+    ChristmasMode -->|turns off: all holiday_light lights| ChristmasPlugin
 
     HumiditySensors --> EnvironmentalPlugin
     WeatherStationHumidity -->|Outdoor Reference| EnvironmentalPlugin

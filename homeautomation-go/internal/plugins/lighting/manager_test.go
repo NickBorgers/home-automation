@@ -12,6 +12,7 @@ import (
 	"homeautomation/pkg/testutil"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // createTestConfig creates a test hue configuration using the new conditions format
@@ -355,6 +356,64 @@ func TestTurnOffRoomRespectsLightHolds(t *testing.T) {
 			if tt.expectedCalls > 0 {
 				assert.Equal(t, tt.expected, calls[0].Data["entity_id"])
 				assert.NotContains(t, calls[0].Data, "area_id")
+			}
+		})
+	}
+}
+
+// TestTurnOffRoomIncludesHolidayLights checks that every turn-off path reaches the holiday lights in
+// the room's area: by area, by turn_off_entity_id, and after a light hold switches area_id to entity_id.
+func TestTurnOffRoomIncludesHolidayLights(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		turnOffID string
+		held      []string
+		wantArea  bool
+		wantIDs   []string
+	}{
+		{name: "by area", wantArea: true},
+		{name: "by entity", turnOffID: "light.example_group",
+			wantIDs: []string{"light.example_group", "light.example_tree"}},
+		{name: "by entity with the group held", turnOffID: "light.example_group", held: []string{"light.example_group"},
+			wantIDs: []string{"light.example_tree"}},
+		{name: "by area with another light held", held: []string{"light.example_lamp"},
+			wantIDs: []string{"light.example_tree"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			env := testutil.NewEnv(t)
+			holiday := []string{ha.HolidayLightLabel}
+			env.MockHA.SetEntityRegistry([]*ha.EntityRegistryEntry{
+				{EntityID: "light.example_tree", AreaID: "example_area", Labels: holiday},
+				{EntityID: "light.example_lamp", AreaID: "example_area"},
+				{EntityID: "light.example_elsewhere", AreaID: "other_area", Labels: holiday},
+			})
+			manager := NewManager(context.Background(), env.MockHA, env.StateMgr, &HueConfig{}, env.Logger, false, nil)
+			holds := lighthold.NewHub()
+			for _, entityID := range tt.held {
+				holds.Hold(entityID, "example-plugin", time.Now().Add(time.Minute))
+			}
+			manager.SetLightHolds(holds)
+			room := &RoomConfig{HueGroup: "Example Room", HASSAreaID: "example_area", TurnOffEntityID: tt.turnOffID}
+
+			manager.turnOffRoom(context.Background(), room, "test")
+
+			calls := env.MockHA.GetServiceCalls()
+			require.Len(t, calls, 1)
+			if tt.wantArea {
+				assert.Equal(t, "example_area", calls[0].Data["area_id"])
+				return
+			}
+			assert.NotContains(t, calls[0].Data, "area_id")
+			ids, _ := calls[0].Data["entity_id"].([]string)
+			for _, want := range tt.wantIDs {
+				assert.Contains(t, ids, want)
+			}
+			assert.NotContains(t, ids, "light.example_elsewhere", "a holiday light in another area must not turn off")
+			for _, h := range tt.held {
+				assert.NotContains(t, ids, h, "a held light must stay on")
 			}
 		})
 	}

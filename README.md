@@ -45,7 +45,7 @@ The system is organized into plugins, each handling a specific automation domain
 | **Load Shedding** | Adjusts thermostat setpoints based on energy availability |
 | **Sleep Hygiene** | Manages wake-up sequences, bedtime reminders, and sleep music fade-out |
 | **Security** | Handles door locks, garage automation, and arrival notifications |
-| **Christmas** | Turns on holiday lights when Christmas mode turns on; lighting then prefers `_christmas` scene variants |
+| **Christmas** | Turns every holiday light off when Christmas mode turns off. While the mode is on, lighting prefers `_christmas` scene variants and turns holiday lights on and off with their room |
 | **Tesla** | Reads vehicle and charge state from the Tesla Fleet API, and signs vehicle commands |
 | **Reset** | Coordinates system-wide state resets |
 

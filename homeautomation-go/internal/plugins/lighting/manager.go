@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,6 +87,7 @@ type Manager struct {
 	lastAppliedColor *shadowstate.TrackedLightColor
 	areaCacheMu      sync.Mutex
 	areaEntities     map[string][]string
+	holidayLights    map[string]string // holiday light entity ID -> its area ("" for none)
 	areaCacheUpdated time.Time
 }
 
@@ -439,6 +441,8 @@ func (m *Manager) handleSleepStateChange(key string, oldValue, newValue interfac
 // the Christmas variants appear (or go away) without waiting for the next day phase.
 // Only rooms whose conditions say "on" are re-applied. Rooms that are off, skipped
 // (for example while the TV plays) or have no matching condition are left alone.
+// When the mode turns on, holiday lights in rooms that are on, and holiday lights in
+// no configured room, turn on. The christmas plugin turns them all off when it turns off.
 func (m *Manager) handleChristmasModeChange(key string, oldValue, newValue interface{}) {
 	// Shadow state inputs are automatically captured by SubscriptionHelper before this handler runs
 
@@ -446,12 +450,19 @@ func (m *Manager) handleChristmasModeChange(key string, oldValue, newValue inter
 		zap.Any("old", oldValue),
 		zap.Any("new", newValue))
 
+	// Re-read the registry so a light labelled since the last read is included.
+	m.invalidateAreaCache()
+	if newValue == true {
+		m.turnOnUnmatchedHolidayLights(key)
+	}
+
 	dayPhase, err := m.stateManager.GetString("dayPhase")
 	if err != nil {
 		m.logger.Error("Failed to get dayPhase", zap.Error(err))
 		return
 	}
 
+	// Re-applying a room that is on also turns on its holiday lights while the mode is on.
 	for i := range m.config.Rooms {
 		room := &m.config.Rooms[i]
 		if action, _ := m.evaluateConditions(room); action != "on" {
@@ -701,6 +712,7 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			zap.String("day_phase", dayPhase),
 			zap.String("matched_condition", matchedVar))
 		m.activateScene(roomCtx, room, dayPhase, trigger)
+		m.turnOnRoomHolidayLights(roomCtx, room, trigger)
 		m.setLastRoomAction(room.HueGroup, "on")
 		if luxManaged(room) {
 			m.luxEvaluate(room, trigger)
@@ -1254,6 +1266,15 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 		}
 		serviceData["entity_id"] = entities
 	}
+	// An area turn-off already reaches the holiday lights in the area. A turn-off by entity
+	// does not, so name them. Holiday lights go off with the other lights in their room.
+	var holidayOff []string
+	if _, usesArea := serviceData["area_id"]; !usesArea && room.HASSAreaID != "" {
+		holidayOff = m.holidayLightsInArea(room.HASSAreaID)
+		if len(holidayOff) > 0 {
+			serviceData["entity_id"] = append(entityIDList(serviceData["entity_id"]), holidayOff...)
+		}
+	}
 
 	reason := "Turned off room"
 	held := map[string][]string(nil)
@@ -1285,7 +1306,7 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 		if err != nil {
 			m.logger.Warn("Could not resolve room area while light holds are active; turning off explicit entities only",
 				zap.String("room", room.HueGroup), zap.String("area_id", room.HASSAreaID), zap.Error(err))
-			entities = explicitTurnOffEntities(room)
+			entities = entityIDList(serviceData["entity_id"])
 		}
 		entities, split := m.splitGroupsAround(room, entities, held)
 		kept := make(map[string][]string)
@@ -1343,6 +1364,7 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 
 	m.logger.Info("Room turned off successfully",
 		zap.String("room", room.HueGroup))
+	m.recordHolidayLightsOff(room, holidayOff, serviceData)
 
 	if len(nightLights) > 0 {
 		reason += m.turnOnAwayNightLight(ctx, room)
@@ -1443,41 +1465,183 @@ const areaEntityCacheTTL = 5 * time.Minute
 
 func (m *Manager) turnOffEntities(room *RoomConfig, serviceData map[string]interface{}) ([]string, error) {
 	if _, usesArea := serviceData["area_id"]; !usesArea {
-		return explicitTurnOffEntities(room), nil
+		return entityIDList(serviceData["entity_id"]), nil
 	}
 	m.areaCacheMu.Lock()
 	defer m.areaCacheMu.Unlock()
-	if m.areaCacheUpdated.IsZero() || m.clock.Since(m.areaCacheUpdated) >= areaEntityCacheTTL {
-		entities, err := m.haClient.GetEntityRegistry()
-		if err != nil {
-			return nil, fmt.Errorf("get entity registry: %w", err)
-		}
-		devices, err := m.haClient.GetDevices()
-		if err != nil {
-			return nil, fmt.Errorf("get device registry: %w", err)
-		}
-		deviceAreas := make(map[string]string, len(devices))
-		for _, device := range devices {
-			deviceAreas[device.ID] = device.AreaID
-		}
-		m.areaEntities = make(map[string][]string)
-		for _, entity := range entities {
-			if !strings.HasPrefix(entity.EntityID, "light.") || entity.DisabledBy != "" {
-				continue
-			}
-			areaID := entity.AreaID
-			if areaID == "" {
-				areaID = deviceAreas[entity.DeviceID]
-			}
-			if areaID != "" {
-				m.areaEntities[areaID] = append(m.areaEntities[areaID], entity.EntityID)
-			}
-		}
-		m.areaCacheUpdated = m.clock.Now()
+	if err := m.refreshAreaCacheLocked(); err != nil {
+		return nil, err
 	}
 	result := append([]string(nil), m.areaEntities[room.HASSAreaID]...)
 	result = append(result, explicitTurnOffEntities(room)...)
 	return result, nil
+}
+
+// refreshAreaCacheLocked re-reads the entity and device registries when the cache is older than
+// areaEntityCacheTTL. It maps each enabled light to its area (the entity's own area, else its
+// device's area) and finds the holiday lights (holiday_light label on the entity or its device).
+// Caller must hold areaCacheMu.
+func (m *Manager) refreshAreaCacheLocked() error {
+	if !m.areaCacheUpdated.IsZero() && m.clock.Since(m.areaCacheUpdated) < areaEntityCacheTTL {
+		return nil
+	}
+	entities, err := m.haClient.GetEntityRegistry()
+	if err != nil {
+		return fmt.Errorf("get entity registry: %w", err)
+	}
+	devices, err := m.haClient.GetDevices()
+	if err != nil {
+		return fmt.Errorf("get device registry: %w", err)
+	}
+	deviceByID := make(map[string]*ha.Device, len(devices))
+	for _, device := range devices {
+		deviceByID[device.ID] = device
+	}
+	m.areaEntities = make(map[string][]string)
+	m.holidayLights = make(map[string]string)
+	for _, entity := range entities {
+		if !strings.HasPrefix(entity.EntityID, "light.") || entity.DisabledBy != "" {
+			continue
+		}
+		device := deviceByID[entity.DeviceID]
+		areaID := entity.AreaID
+		if areaID == "" && device != nil {
+			areaID = device.AreaID
+		}
+		if areaID != "" {
+			m.areaEntities[areaID] = append(m.areaEntities[areaID], entity.EntityID)
+		}
+		if hasLabel(entity.Labels, ha.HolidayLightLabel) ||
+			(device != nil && hasLabel(device.Labels, ha.HolidayLightLabel)) {
+			m.holidayLights[entity.EntityID] = areaID
+		}
+	}
+	m.areaCacheUpdated = m.clock.Now()
+	return nil
+}
+
+// invalidateAreaCache makes the next lookup re-read the registries.
+func (m *Manager) invalidateAreaCache() {
+	m.areaCacheMu.Lock()
+	defer m.areaCacheMu.Unlock()
+	m.areaCacheUpdated = time.Time{}
+}
+
+func hasLabel(labels []string, label string) bool {
+	for _, l := range labels {
+		if l == label {
+			return true
+		}
+	}
+	return false
+}
+
+// holidayLightsWhere returns the holiday lights whose area satisfies match, sorted. A registry
+// failure is logged and returns nil, so the caller acts as if there were no holiday lights.
+func (m *Manager) holidayLightsWhere(match func(areaID string) bool) []string {
+	m.areaCacheMu.Lock()
+	defer m.areaCacheMu.Unlock()
+	if err := m.refreshAreaCacheLocked(); err != nil {
+		m.logger.Warn("Could not read the registries to find holiday lights", zap.Error(err))
+		return nil
+	}
+	var lights []string
+	for entityID, areaID := range m.holidayLights {
+		if match(areaID) {
+			lights = append(lights, entityID)
+		}
+	}
+	sort.Strings(lights)
+	return lights
+}
+
+// holidayLightsInArea returns the holiday lights in the Home Assistant area.
+func (m *Manager) holidayLightsInArea(areaID string) []string {
+	return m.holidayLightsWhere(func(a string) bool { return a == areaID })
+}
+
+// turnOnRoomHolidayLights turns on the holiday lights in the room's area while Christmas mode is on.
+func (m *Manager) turnOnRoomHolidayLights(ctx context.Context, room *RoomConfig, trigger string) {
+	if room.HASSAreaID == "" {
+		return
+	}
+	if on, err := m.stateManager.GetBool("isChristmasMode"); err != nil || !on {
+		return
+	}
+	m.turnOnHolidayLights(ctx, room.HueGroup, m.holidayLightsInArea(room.HASSAreaID),
+		fmt.Sprintf("room turned on while Christmas mode is on (trigger=%s)", trigger))
+}
+
+// turnOnUnmatchedHolidayLights turns on the holiday lights whose area matches no configured room,
+// including those with no area. Holiday lights in a room's area follow that room instead.
+func (m *Manager) turnOnUnmatchedHolidayLights(trigger string) {
+	roomAreas := make(map[string]bool, len(m.config.Rooms))
+	for _, room := range m.config.Rooms {
+		if room.HASSAreaID != "" {
+			roomAreas[room.HASSAreaID] = true
+		}
+	}
+	lights := m.holidayLightsWhere(func(a string) bool { return !roomAreas[a] })
+	m.turnOnHolidayLights(m.ctx, shadowstate.HolidayLightsNoRoom, lights,
+		fmt.Sprintf("Christmas mode is on; these holiday lights belong to no room (trigger=%s)", trigger))
+}
+
+// turnOnHolidayLights sends light.turn_on for the lights by entity ID and records it under key.
+// It names the lights explicitly: a target with both area_id and label_id is a union in Home
+// Assistant, not an intersection.
+func (m *Manager) turnOnHolidayLights(ctx context.Context, key string, lights []string, reason string) {
+	if len(lights) == 0 {
+		return
+	}
+	if m.readOnly {
+		m.logger.Info("READ-ONLY: Would turn on holiday lights", zap.String("room", key),
+			zap.Strings("lights", lights), zap.String("reason", reason))
+		m.shadowTracker.RecordHolidayLights(key, shadowstate.HolidayLightsAction{
+			Action: "turn_on", Lights: lights, Reason: "Would turn on: " + reason})
+		return
+	}
+	if err := m.haClient.CallService(ctx, "light", "turn_on", map[string]interface{}{"entity_id": lights}); err != nil {
+		if ctx.Err() != nil {
+			m.logger.Info("Holiday light turn-on superseded by newer evaluation", zap.String("room", key))
+			return
+		}
+		m.logger.Error("Failed to turn on holiday lights", zap.String("room", key),
+			zap.Strings("lights", lights), zap.Error(err))
+		return
+	}
+	m.logger.Info("Holiday lights turned on", zap.String("room", key), zap.Strings("lights", lights),
+		zap.String("reason", reason))
+	m.shadowTracker.RecordHolidayLights(key, shadowstate.HolidayLightsAction{
+		Action: "turn_on", Lights: lights, Reason: reason})
+}
+
+// recordHolidayLightsOff records in shadow state how a room turn-off reached the room's holiday
+// lights: by name (holidayOff) or through the area target.
+func (m *Manager) recordHolidayLightsOff(room *RoomConfig, holidayOff []string, serviceData map[string]interface{}) {
+	if room.HASSAreaID == "" {
+		return
+	}
+	if _, usesArea := serviceData["area_id"]; usesArea {
+		m.shadowTracker.RecordHolidayLights(room.HueGroup, shadowstate.HolidayLightsAction{
+			Action: "turn_off",
+			Reason: "room turned off by area " + room.HASSAreaID + ", which includes its holiday lights"})
+		return
+	}
+	if len(holidayOff) > 0 {
+		m.shadowTracker.RecordHolidayLights(room.HueGroup, shadowstate.HolidayLightsAction{
+			Action: "turn_off", Lights: holidayOff, Reason: "room turned off"})
+	}
+}
+
+// entityIDList returns a service call's entity_id value (a string or a list) as a new list.
+func entityIDList(v interface{}) []string {
+	switch x := v.(type) {
+	case string:
+		return []string{x}
+	case []string:
+		return append([]string(nil), x...)
+	}
+	return nil
 }
 
 func explicitTurnOffEntities(room *RoomConfig) []string {
@@ -1542,8 +1706,12 @@ func (m *Manager) Reset() error {
 	// lux command, so scenes and the next lux tick apply fresh values.
 	m.clearAllLuxHolds("reset")
 
-	// Re-apply scenes for all rooms (like the comment says: "like reset in Node-RED")
+	// Re-apply scenes for all rooms (like the comment says: "like reset in Node-RED").
+	// Rooms that are on turn their holiday lights on while Christmas mode is on.
 	m.activateScenesForAllRooms(dayPhase, "reset")
+	if on, err := m.stateManager.GetBool("isChristmasMode"); err == nil && on {
+		m.turnOnUnmatchedHolidayLights("reset")
+	}
 
 	m.logger.Info("Successfully reset Lighting Control")
 	return nil

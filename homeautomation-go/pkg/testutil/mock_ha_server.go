@@ -122,6 +122,7 @@ type CallServiceRequest struct {
 	Domain      string                 `json:"domain"`
 	Service     string                 `json:"service"`
 	ServiceData map[string]interface{} `json:"service_data,omitempty"`
+	Target      map[string]interface{} `json:"target,omitempty"`
 }
 
 // GetStatesRequest represents a get_states request
@@ -660,6 +661,7 @@ func (s *MockHAServer) handleCallService(wrapper *connWrapper, msg json.RawMessa
 		Domain:      req.Domain,
 		Service:     req.Service,
 		ServiceData: req.ServiceData,
+		Target:      req.Target,
 	})
 	s.callsMu.Unlock()
 

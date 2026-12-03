@@ -9,275 +9,105 @@ import (
 	"go.uber.org/zap"
 )
 
-// TestChristmasManager_ActivationTurnsOnHolidayLights tests that activating christmas turns on holiday lights
-func TestChristmasManager_ActivationTurnsOnHolidayLights(t *testing.T) {
-	t.Parallel(
-	// Setup
-	)
+// isHolidayLabelTurnOff reports whether call is light.turn_off targeting the holiday_light label.
+func isHolidayLabelTurnOff(call ha.ServiceCall) bool {
+	return call.Domain == "light" && call.Service == "turn_off" && call.Target != nil &&
+		len(call.Target.LabelID) == 1 && call.Target.LabelID[0] == HolidayLightLabelID
+}
 
+func startManager(t *testing.T, initial string, readOnly bool) (*ha.MockClient, *Manager) {
+	t.Helper()
 	mockHA := ha.NewMockClient()
-	mockHA.SetState("input_boolean.christmas", "off", nil)
+	mockHA.SetState("input_boolean.christmas", initial, nil)
 	mockHA.Connect()
-
-	logger := zap.NewNop()
-
-	// Create christmas manager (not read-only)
-	manager := NewManager(context.Background(), mockHA, logger, false, nil)
+	manager := NewManager(context.Background(), mockHA, zap.NewNop(), readOnly, nil)
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start christmas manager: %v", err)
 	}
-	defer manager.Stop()
+	t.Cleanup(manager.Stop)
+	return mockHA, manager
+}
 
-	// Snapshot service call count before action
-	snapshot := mockHA.ServiceCallCount()
-
-	// Simulate christmas being turned on
-	mockHA.SimulateStateChange("input_boolean.christmas", "on")
-
-	// Verify holiday lights were turned on with label via Target
-	calls := mockHA.GetServiceCallsSince(snapshot)
-	foundLightCall := false
-	for _, call := range calls {
-		if call.Domain == "light" && call.Service == "turn_on" {
-			if call.Target != nil && len(call.Target.LabelID) > 0 && call.Target.LabelID[0] == HolidayLightLabelID {
-				foundLightCall = true
-				break
-			}
-		}
+// TestChristmasManager_ModeChanges checks the plugin's only action: turning every holiday light
+// off when the mode turns off. Turning the mode on is the lighting plugin's job, and the plugin
+// never writes input_boolean.christmas.
+func TestChristmasManager_ModeChanges(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		from, to     string
+		readOnly     bool
+		wantTurnOffs int
+	}{
+		{name: "mode on makes no call", from: "off", to: "on"},
+		{name: "mode off turns holiday lights off", from: "on", to: "off", wantTurnOffs: 1},
+		{name: "read-only mode off makes no call", from: "on", to: "off", readOnly: true},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			mockHA, _ := startManager(t, tt.from, tt.readOnly)
+			snapshot := mockHA.ServiceCallCount()
 
-	if !foundLightCall {
-		t.Errorf("Expected light.turn_on with target label_id '%s' to be called, but it was not. Calls: %+v", HolidayLightLabelID, calls)
+			mockHA.SimulateStateChange("input_boolean.christmas", tt.to)
+
+			calls := mockHA.GetServiceCallsSince(snapshot)
+			turnOffs := 0
+			for _, call := range calls {
+				if isHolidayLabelTurnOff(call) {
+					turnOffs++
+				}
+			}
+			if turnOffs != tt.wantTurnOffs || len(calls) != tt.wantTurnOffs {
+				t.Errorf("want %d holiday label turn-off(s) and no other calls, got %+v", tt.wantTurnOffs, calls)
+			}
+		})
 	}
 }
 
-// TestChristmasManager_ActivationKeepsToggleOn tests that christmas mode stays on after activation
-func TestChristmasManager_ActivationKeepsToggleOn(t *testing.T) {
-	t.Parallel(
-	// Setup
-	)
-
-	mockHA := ha.NewMockClient()
-	mockHA.SetState("input_boolean.christmas", "off", nil)
-	mockHA.Connect()
-
-	logger := zap.NewNop()
-
-	// Create christmas manager (not read-only)
-	manager := NewManager(context.Background(), mockHA, logger, false, nil)
-	if err := manager.Start(); err != nil {
-		t.Fatalf("Failed to start christmas manager: %v", err)
-	}
-	defer manager.Stop()
-
-	// Snapshot service call count before action
-	snapshot := mockHA.ServiceCallCount()
-
-	// Simulate christmas being turned on
-	mockHA.SimulateStateChange("input_boolean.christmas", "on")
-
-	// Christmas mode is durable: the plugin must not turn input_boolean.christmas off
-	calls := mockHA.GetServiceCallsSince(snapshot)
-	foundTurnOff := false
-	for _, call := range calls {
-		if call.Domain == "input_boolean" && call.Service == "turn_off" {
-			if entityID, ok := call.Data["entity_id"].(string); ok && entityID == "input_boolean.christmas" {
-				foundTurnOff = true
-				break
-			}
-		}
+// TestChristmasManager_ShadowState checks that the turn-off is recorded in shadow state.
+func TestChristmasManager_ShadowState(t *testing.T) {
+	t.Parallel()
+	mockHA, manager := startManager(t, "on", false)
+	if got := manager.GetShadowState().Outputs.LastActionType; got != "" {
+		t.Errorf("Expected no action before the mode changes, got %q", got)
 	}
 
-	if foundTurnOff {
-		t.Errorf("input_boolean.christmas must stay on, but the plugin turned it off. Calls: %+v", calls)
-	}
-}
-
-// TestChristmasManager_OffDoesNothing tests that turning off christmas does nothing
-func TestChristmasManager_OffDoesNothing(t *testing.T) {
-	t.Parallel(
-	// Setup
-	)
-
-	mockHA := ha.NewMockClient()
-	mockHA.SetState("input_boolean.christmas", "on", nil)
-	mockHA.Connect()
-
-	logger := zap.NewNop()
-
-	// Create christmas manager (not read-only)
-	manager := NewManager(context.Background(), mockHA, logger, false, nil)
-	if err := manager.Start(); err != nil {
-		t.Fatalf("Failed to start christmas manager: %v", err)
-	}
-	defer manager.Stop()
-
-	// Snapshot service call count before action
-	snapshot := mockHA.ServiceCallCount()
-
-	// Simulate christmas being turned off
 	mockHA.SimulateStateChange("input_boolean.christmas", "off")
 
-	// Verify no service calls were made
-	calls := mockHA.GetServiceCallsSince(snapshot)
-	if len(calls) > 0 {
-		t.Errorf("Expected no service calls when christmas is turned off, got %d calls: %+v", len(calls), calls)
+	out := manager.GetShadowState().Outputs
+	if out.LastActionType != "turn_off_holiday_lights" {
+		t.Errorf("Expected LastActionType turn_off_holiday_lights, got %q", out.LastActionType)
+	}
+	if out.LastActionTime.IsZero() || out.LastActionReason == "" {
+		t.Errorf("Expected LastActionTime and LastActionReason to be set, got %+v", out)
 	}
 }
 
-// TestChristmasManager_ReadOnlyMode tests that read-only mode prevents service calls
-func TestChristmasManager_ReadOnlyMode(t *testing.T) {
-	t.Parallel(
-	// Setup
-	)
-
-	mockHA := ha.NewMockClient()
-	mockHA.SetState("input_boolean.christmas", "off", nil)
-	mockHA.Connect()
-
-	logger := zap.NewNop()
-
-	// Create christmas manager in read-only mode
-	manager := NewManager(context.Background(), mockHA, logger, true, nil)
-	if err := manager.Start(); err != nil {
-		t.Fatalf("Failed to start christmas manager: %v", err)
-	}
-	defer manager.Stop()
-
-	// Snapshot service call count before action
-	snapshot := mockHA.ServiceCallCount()
-
-	// Activate christmas
-	mockHA.SimulateStateChange("input_boolean.christmas", "on")
-
-	// Verify no service calls were made (all should be read-only)
-	calls := mockHA.GetServiceCallsSince(snapshot)
-	if len(calls) > 0 {
-		t.Errorf("Expected no service calls in read-only mode, got %d calls: %+v", len(calls), calls)
-	}
-}
-
-// TestChristmasManager_ShadowState tests that shadow state is properly tracked
-func TestChristmasManager_ShadowState(t *testing.T) {
-	t.Parallel(
-	// Setup
-	)
-
-	mockHA := ha.NewMockClient()
-	mockHA.SetState("input_boolean.christmas", "off", nil)
-	mockHA.Connect()
-
-	logger := zap.NewNop()
-
-	// Create christmas manager
-	manager := NewManager(context.Background(), mockHA, logger, false, nil)
-	if err := manager.Start(); err != nil {
-		t.Fatalf("Failed to start christmas manager: %v", err)
-	}
-	defer manager.Stop()
-
-	// Get initial shadow state
-	shadowState := manager.GetShadowState()
-	if shadowState.Outputs.LightsActivated != 0 {
-		t.Errorf("Expected initial LightsActivated to be 0, got %d", shadowState.Outputs.LightsActivated)
-	}
-
-	// Activate christmas
-	mockHA.SimulateStateChange("input_boolean.christmas", "on")
-
-	// Get shadow state after activation
-	shadowState = manager.GetShadowState()
-	if shadowState.Outputs.LightsActivated != 1 {
-		t.Errorf("Expected LightsActivated to be 1 after activation, got %d", shadowState.Outputs.LightsActivated)
-	}
-	if shadowState.Outputs.LastActivationTime.IsZero() {
-		t.Errorf("Expected LastActivationTime to be set after activation")
-	}
-	if shadowState.Outputs.LastActionReason == "" {
-		t.Errorf("Expected LastActionReason to be set after activation")
-	}
-}
-
-// TestChristmasManager_Reset tests the Reset function
+// TestChristmasManager_Reset checks that a reset turns holiday lights off only while the mode is off.
 func TestChristmasManager_Reset(t *testing.T) {
-	t.Parallel(
-	// Setup
-	)
-
-	mockHA := ha.NewMockClient()
-	// Christmas is ON in HA
-	mockHA.SetState("input_boolean.christmas", "on", nil)
-	mockHA.Connect()
-
-	logger := zap.NewNop()
-
-	// Create christmas manager
-	manager := NewManager(context.Background(), mockHA, logger, false, nil)
-	if err := manager.Start(); err != nil {
-		t.Fatalf("Failed to start christmas manager: %v", err)
+	t.Parallel()
+	tests := []struct {
+		mode         string
+		wantTurnOffs int
+	}{
+		{mode: "on", wantTurnOffs: 0},
+		{mode: "off", wantTurnOffs: 1},
 	}
-	defer manager.Stop()
+	for _, tt := range tests {
+		t.Run("mode "+tt.mode, func(t *testing.T) {
+			t.Parallel()
+			mockHA, manager := startManager(t, tt.mode, false)
+			snapshot := mockHA.ServiceCallCount()
 
-	// Snapshot service call count before reset
-	snapshot := mockHA.ServiceCallCount()
-
-	// Reset should detect the HA state and activate
-	if err := manager.Reset(); err != nil {
-		t.Fatalf("Reset failed: %v", err)
-	}
-
-	// Verify only the holiday lights were turned on; the mode itself stays on
-	calls := mockHA.GetServiceCallsSince(snapshot)
-	if len(calls) != 1 {
-		t.Errorf("Expected exactly 1 service call after reset (light.turn_on), got %d: %+v", len(calls), calls)
-	}
-
-	// Verify light was turned on via target label_id
-	foundLightCall := false
-	for _, call := range calls {
-		if call.Domain == "light" && call.Service == "turn_on" {
-			if call.Target != nil && len(call.Target.LabelID) > 0 && call.Target.LabelID[0] == HolidayLightLabelID {
-				foundLightCall = true
-				break
+			if err := manager.Reset(); err != nil {
+				t.Fatalf("Reset failed: %v", err)
 			}
-		}
-	}
-	if !foundLightCall {
-		t.Errorf("Expected light.turn_on with target label_id to be called during reset")
-	}
-}
 
-// TestChristmasManager_ResetWhenOff tests the Reset function when christmas is off
-func TestChristmasManager_ResetWhenOff(t *testing.T) {
-	t.Parallel(
-	// Setup
-	)
-
-	mockHA := ha.NewMockClient()
-	// Christmas is OFF in HA
-	mockHA.SetState("input_boolean.christmas", "off", nil)
-	mockHA.Connect()
-
-	logger := zap.NewNop()
-
-	// Create christmas manager
-	manager := NewManager(context.Background(), mockHA, logger, false, nil)
-	if err := manager.Start(); err != nil {
-		t.Fatalf("Failed to start christmas manager: %v", err)
-	}
-	defer manager.Stop()
-
-	// Snapshot service call count before reset
-	snapshot := mockHA.ServiceCallCount()
-
-	// Reset should not trigger any actions
-	if err := manager.Reset(); err != nil {
-		t.Fatalf("Reset failed: %v", err)
-	}
-
-	// Verify no services were called
-	calls := mockHA.GetServiceCallsSince(snapshot)
-	if len(calls) > 0 {
-		t.Errorf("Expected no service calls when christmas is off, got %d calls: %+v", len(calls), calls)
+			calls := mockHA.GetServiceCallsSince(snapshot)
+			if len(calls) != tt.wantTurnOffs || (tt.wantTurnOffs == 1 && !isHolidayLabelTurnOff(calls[0])) {
+				t.Errorf("want %d holiday label turn-off(s) and no other calls, got %+v", tt.wantTurnOffs, calls)
+			}
+		})
 	}
 }

@@ -11,7 +11,7 @@ import (
 func init() {
 	plugin.Register(plugin.PluginInfo{
 		Name:        "christmas",
-		Description: "Activates holiday lights when Christmas mode (input_boolean.christmas) turns on",
+		Description: "Turns holiday lights off when Christmas mode (input_boolean.christmas) turns off",
 		Priority:    plugin.PriorityDefault,
 		Order:       70, // After sexmode (65)
 		Factory:     createPlugin,
