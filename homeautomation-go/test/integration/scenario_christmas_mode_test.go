@@ -7,6 +7,7 @@ import (
 
 	"homeautomation/internal/plugins/christmas"
 	"homeautomation/internal/plugins/lighting"
+	"homeautomation/internal/shadowstate"
 	"homeautomation/internal/testlogger"
 
 	"github.com/stretchr/testify/assert"
@@ -243,4 +244,247 @@ func containsAll(ids []string, want ...string) bool {
 		}
 	}
 	return true
+}
+
+// ============================================================================
+// Holiday lights follow their room
+//
+// User story: "While Christmas mode is on, the holiday lights in a room come on
+// with the room and go off with the other lights in that room. Holiday lights
+// that belong to no room come on with the mode. When I turn the mode off, every
+// holiday light goes off."
+//
+// INVARIANTS:
+// - A holiday light is a light with the Home Assistant label holiday_light (on the
+//   entity or on its device). Its room is the configured room whose hass_area_id
+//   equals the light's area (the entity's area, else its device's area).
+// - A room that turns off turns its holiday lights off, also when the room turns
+//   off by entity (turn_off_entity_id) instead of by area.
+// - A room that turns on while the mode is on turns its holiday lights on.
+// - Turning the mode on never turns on a holiday light in a room that is off.
+// - Turning the mode off turns every holiday light off.
+// - While the mode is off, a room turning on leaves its holiday lights off.
+//
+// All names are made-up examples.
+// ============================================================================
+
+// holidayLightsTestConfig returns three made-up rooms:
+//   - Example Parlor: on while guests are over, turns off by area
+//   - Example Suite: same conditions, turns off by entity (turn_off_entity_id)
+//   - Example Attic: always off while someone is home
+func holidayLightsTestConfig() *lighting.HueConfig {
+	guests := []lighting.LightingCondition{
+		{Action: "off", Variable: "isHaveGuests", Value: false},
+		{Action: "on", Variable: "isAnyoneHome", Value: true},
+	}
+	return &lighting.HueConfig{
+		Rooms: []lighting.RoomConfig{
+			{HueGroup: "Example Parlor", HASSAreaID: "example_parlor", Conditions: guests},
+			{HueGroup: "Example Suite", HASSAreaID: "example_suite", TurnOffEntityID: "light.example_suite_group",
+				Conditions: guests},
+			{HueGroup: "Example Attic", HASSAreaID: "example_attic", Conditions: []lighting.LightingCondition{
+				{Action: "off", Variable: "isAnyoneHome", Value: true},
+			}},
+		},
+	}
+}
+
+// lightCallCovers reports whether a light service call reaches entityID, which sits in areaID.
+// holiday says whether the light carries the holiday_light label, so a label target reaches it.
+func lightCallCovers(c ServiceCall, entityID, areaID string, holiday bool) bool {
+	has := func(v interface{}, want string) bool {
+		switch x := v.(type) {
+		case string:
+			return x == want
+		case []interface{}:
+			for _, e := range x {
+				if e == want {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, m := range []map[string]interface{}{c.ServiceData, c.Target} {
+		if m == nil {
+			continue
+		}
+		if has(m["entity_id"], entityID) || (areaID != "" && has(m["area_id"], areaID)) {
+			return true
+		}
+		if holiday && has(m["label_id"], christmas.HolidayLightLabelID) {
+			return true
+		}
+	}
+	return false
+}
+
+// lightCallsCovering returns the light.<service> calls since snapshot that reach the light.
+func lightCallsCovering(server *MockHAServer, snapshot int, service, entityID, areaID string,
+	holiday bool) []ServiceCall {
+	var out []ServiceCall
+	for _, c := range filterServiceCalls(server.GetServiceCallsSince(snapshot), "light", service) {
+		if lightCallCovers(c, entityID, areaID, holiday) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestScenario_UserStory_HolidayLightsFollowTheirRoom(t *testing.T) {
+	t.Parallel()
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	holiday := []interface{}{christmas.HolidayLightLabelID}
+	server.SetRegistries([]map[string]interface{}{
+		{"entity_id": "light.example_parlor_tree", "area_id": "example_parlor", "labels": holiday},
+		{"entity_id": "light.example_parlor_lamp", "area_id": "example_parlor", "labels": []interface{}{}},
+		// Label on the device, area from the device.
+		{"entity_id": "light.example_window_candles", "device_id": "dev_candles", "labels": []interface{}{}},
+		// Label on the entity, area from the device.
+		{"entity_id": "light.example_suite_garland", "device_id": "dev_garland", "labels": holiday},
+		{"entity_id": "light.example_suite_group", "area_id": "example_suite", "labels": []interface{}{}},
+		{"entity_id": "light.example_attic_star", "area_id": "example_attic", "labels": holiday},
+		// An area that no configured room uses, and a light with no area at all.
+		{"entity_id": "light.example_porch_wreath", "area_id": "example_porch", "labels": holiday},
+		{"entity_id": "light.example_loose_string", "labels": holiday},
+	}, []map[string]interface{}{
+		{"id": "dev_candles", "area_id": "example_parlor", "labels": holiday},
+		{"id": "dev_garland", "area_id": "example_suite", "labels": []interface{}{}},
+	})
+	for _, id := range []string{"scene.example_parlor_evening", "scene.example_suite_evening",
+		"scene.example_attic_evening"} {
+		server.SetState(id, "2026-01-01T00:00:00+00:00", map[string]interface{}{})
+	}
+
+	type light struct{ entity, area string }
+	parlorTree := light{"light.example_parlor_tree", "example_parlor"}
+	candles := light{"light.example_window_candles", "example_parlor"}
+	garland := light{"light.example_suite_garland", "example_suite"}
+	atticStar := light{"light.example_attic_star", "example_attic"}
+	porch := light{"light.example_porch_wreath", "example_porch"}
+	loose := light{"light.example_loose_string", ""}
+	roomLights := []light{parlorTree, candles, garland}
+	turnedOn := func(snapshot int, l light) bool {
+		return len(lightCallsCovering(server, snapshot, "turn_on", l.entity, l.area, true)) > 0
+	}
+	turnedOff := func(snapshot int, l light) bool {
+		return len(lightCallsCovering(server, snapshot, "turn_off", l.entity, l.area, true)) > 0
+	}
+	allTurned := func(snapshot int, check func(int, light) bool, lights ...light) func() bool {
+		return func() bool {
+			for _, l := range lights {
+				if !check(snapshot, l) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+
+	t.Log("GIVEN: Someone is home with guests, Christmas mode is off, afternoon")
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_boolean.have_guests", "on", nil)
+	server.SetState("input_boolean.christmas", "off", nil)
+	server.SetState("input_text.day_phase", "afternoon", nil)
+	require.NoError(t, stateManager.SyncFromHA())
+
+	logger := testlogger.New()
+	christmasManager := christmas.NewManager(context.Background(), client, logger, false, nil)
+	require.NoError(t, christmasManager.Start())
+	defer christmasManager.Stop()
+	lightingManager := lighting.NewManager(context.Background(), client, stateManager,
+		holidayLightsTestConfig(), logger, false, nil)
+	require.NoError(t, lightingManager.Start())
+	defer lightingManager.Stop()
+
+	t.Log("WHEN: Evening starts while the mode is off")
+	snapshot := server.ServiceCallCount()
+	server.SetState("input_text.day_phase", "evening", nil)
+	waitForCondition(t, func() bool {
+		return containsAll(sceneCallsSince(server, snapshot), "scene.example_parlor_evening",
+			"scene.example_suite_evening")
+	}, "rooms should turn on for the evening")
+	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
+	t.Log("THEN: Rooms turn on but their holiday lights stay off")
+	for _, l := range roomLights {
+		assert.False(t, turnedOn(snapshot, l), "%s must not turn on while the mode is off", l.entity)
+	}
+
+	t.Log("WHEN: Christmas mode is turned on")
+	snapshot = server.ServiceCallCount()
+	server.SetState("input_boolean.christmas", "on", nil)
+	t.Log("THEN: Holiday lights in rooms that are on, and holiday lights in no room, turn on")
+	waitForCondition(t, allTurned(snapshot, turnedOn, parlorTree, candles, garland, porch, loose),
+		"holiday lights in on rooms and in no room should turn on with the mode")
+	waitForServiceCallQuiescenceSince(t, server, snapshot, 300*time.Millisecond)
+	assert.False(t, turnedOn(snapshot, atticStar), "a holiday light in a room that is off must stay off")
+	assert.Empty(t, lightCallsCovering(server, snapshot, "turn_on", "light.example_parlor_lamp", "example_parlor",
+		false), "a light without the holiday label must not be turned on")
+	t.Log("THEN: Lighting shadow state records which holiday lights turned on, per room")
+	holidayShadow := lightingManager.GetShadowState().Outputs.HolidayLights
+	assert.Equal(t, []string{parlorTree.entity, candles.entity}, holidayShadow["Example Parlor"].Lights)
+	assert.Equal(t, []string{loose.entity, porch.entity}, holidayShadow[shadowstate.HolidayLightsNoRoom].Lights)
+
+	t.Log("WHEN: The guests leave, so the parlor and suite turn off")
+	snapshot = server.ServiceCallCount()
+	server.SetState("input_boolean.have_guests", "off", nil)
+	t.Log("THEN: Their holiday lights turn off with them")
+	waitForCondition(t, allTurned(snapshot, turnedOff, roomLights...),
+		"holiday lights should turn off with their room, by area or by entity")
+	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
+	for _, l := range roomLights {
+		assert.False(t, turnedOn(snapshot, l), "%s must not turn on while its room turns off", l.entity)
+	}
+
+	t.Log("WHEN: The guests come back while the mode is still on")
+	snapshot = server.ServiceCallCount()
+	server.SetState("input_boolean.have_guests", "on", nil)
+	t.Log("THEN: The holiday lights turn on again with their rooms")
+	waitForCondition(t, allTurned(snapshot, turnedOn, roomLights...),
+		"holiday lights should turn on with their room while the mode is on")
+	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
+	assert.False(t, turnedOn(snapshot, atticStar), "the attic stays off, so its holiday light stays off")
+
+	t.Log("WHEN: Bright mode turns on while the mode is on and the rooms are on")
+	snapshot = server.ServiceCallCount()
+	server.SetState("input_boolean.bright", "on", nil)
+	t.Log("THEN: Re-applied rooms are still on, so their holiday lights stay on and none turn off")
+	waitForCondition(t, allTurned(snapshot, turnedOn, roomLights...),
+		"Bright mode re-applies rooms that are on, and their holiday lights stay on")
+	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
+	for _, l := range append(append([]light{}, roomLights...), porch, loose) {
+		assert.False(t, turnedOff(snapshot, l), "%s must not turn off when Bright mode turns on", l.entity)
+	}
+	assert.False(t, turnedOn(snapshot, atticStar), "Bright mode never turns on a room that is off")
+	server.SetState("input_boolean.bright", "off", nil)
+	client.WaitForHandlers()
+	waitForServiceCallQuiescenceSince(t, server, server.ServiceCallCount(), 200*time.Millisecond)
+
+	t.Log("WHEN: Christmas mode is turned off")
+	snapshot = server.ServiceCallCount()
+	server.SetState("input_boolean.christmas", "off", nil)
+	t.Log("THEN: Every holiday light turns off")
+	waitForCondition(t, allTurned(snapshot, turnedOff, parlorTree, candles, garland, atticStar, porch, loose),
+		"every holiday light should turn off with the mode")
+	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
+	for _, l := range roomLights {
+		assert.False(t, turnedOn(snapshot, l), "%s must not turn on when the mode turns off", l.entity)
+	}
+
+	t.Log("WHEN: The rooms turn off and on again while the mode is off")
+	snapshot = server.ServiceCallCount()
+	server.SetState("input_boolean.have_guests", "off", nil)
+	client.WaitForHandlers()
+	server.SetState("input_boolean.have_guests", "on", nil)
+	waitForCondition(t, func() bool {
+		return containsAll(sceneCallsSince(server, snapshot), "scene.example_parlor_evening",
+			"scene.example_suite_evening")
+	}, "rooms should turn on again")
+	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
+	t.Log("THEN: The holiday lights stay off")
+	for _, l := range roomLights {
+		assert.False(t, turnedOn(snapshot, l), "%s must stay off while the mode is off", l.entity)
+	}
 }

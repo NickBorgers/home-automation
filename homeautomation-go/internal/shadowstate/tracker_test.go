@@ -2034,22 +2034,22 @@ func TestChristmasTrackerSnapshotInputsForAction(t *testing.T) {
 	}
 }
 
-func TestChristmasTrackerRecordActivation(t *testing.T) {
+func TestChristmasTrackerRecordAction(t *testing.T) {
 	t.Parallel()
 	ct := NewChristmasTracker()
 
-	ct.RecordActivation(5, "Evening time, someone is home")
+	ct.RecordAction("turn_off_holiday_lights", "Christmas mode turned off")
 
 	state := ct.GetState()
 
-	if state.Outputs.LightsActivated != 5 {
-		t.Errorf("Expected LightsActivated 5, got %d", state.Outputs.LightsActivated)
+	if state.Outputs.LastActionType != "turn_off_holiday_lights" {
+		t.Errorf("Expected LastActionType 'turn_off_holiday_lights', got %s", state.Outputs.LastActionType)
 	}
-	if state.Outputs.LastActionReason != "Evening time, someone is home" {
-		t.Errorf("Expected LastActionReason 'Evening time, someone is home', got %s", state.Outputs.LastActionReason)
+	if state.Outputs.LastActionReason != "Christmas mode turned off" {
+		t.Errorf("Expected LastActionReason 'Christmas mode turned off', got %s", state.Outputs.LastActionReason)
 	}
-	if state.Outputs.LastActivationTime.IsZero() {
-		t.Error("Expected LastActivationTime to be set")
+	if state.Outputs.LastActionTime.IsZero() {
+		t.Error("Expected LastActionTime to be set")
 	}
 }
 
@@ -2085,7 +2085,7 @@ func TestChristmasTrackerConcurrentAccess(t *testing.T) {
 			for j := 0; j < 20; j++ {
 				ct.UpdateCurrentInputs(map[string]interface{}{"count": i*20 + j})
 				ct.SnapshotInputsForAction()
-				ct.RecordActivation(i+1, "test reason")
+				ct.RecordAction("test", "test reason")
 			}
 		}(i)
 	}

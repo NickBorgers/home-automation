@@ -8,6 +8,8 @@ type ServiceCall struct {
 	Domain      string
 	Service     string
 	ServiceData map[string]interface{}
+	// Target is the call's target (entity_id, area_id, label_id), if it had one.
+	Target map[string]interface{}
 }
 
 // FilterServiceCalls filters service calls by domain and service

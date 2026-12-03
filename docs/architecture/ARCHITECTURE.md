@@ -449,7 +449,8 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 ### 11. Christmas Plugin ✅
 
 **Responsibilities:**
-- Turn on lights labeled `holiday_light` when Christmas mode (`input_boolean.christmas`, `isChristmasMode`) turns on
+- Turn off every light labeled `holiday_light` when Christmas mode (`input_boolean.christmas`, `isChristmasMode`) turns off, and on a global reset while the mode is off
+- The lighting plugin turns holiday lights on: with their room while the mode is on, and those in no room when the mode turns on. Holiday lights also turn off with their room (see "Holiday Lights Follow Their Room" in `docs/flows/DAY_PHASE_MODES.md`)
 - Leave the mode alone: it is a durable toggle that a person sets. The plugin never writes it.
 - The lighting plugin reads `isChristmasMode` to prefer `scene.<id>_christmas` variants (see `docs/flows/DAY_PHASE_MODES.md`)
 

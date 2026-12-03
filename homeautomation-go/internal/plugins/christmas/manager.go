@@ -11,10 +11,12 @@ import (
 )
 
 // HolidayLightLabelID is the Home Assistant label ID (slug) for holiday lights
-const HolidayLightLabelID = "holiday_light"
+const HolidayLightLabelID = ha.HolidayLightLabel
 
-// Manager turns on holiday lights when Christmas mode (input_boolean.christmas) turns on.
-// It never writes input_boolean.christmas: the mode belongs to the person who sets it.
+// Manager turns every holiday light off when Christmas mode (input_boolean.christmas)
+// turns off. The lighting plugin owns turning holiday lights on, because it knows
+// which rooms are on. This plugin never writes input_boolean.christmas: the mode
+// belongs to the person who sets it.
 type Manager struct {
 	ctx           context.Context
 	haClient      ha.HAClient
@@ -85,58 +87,40 @@ func (m *Manager) handleChristmasChange(entity string, oldState, newState *ha.St
 		zap.String("old", oldStateStr),
 		zap.String("new", newState.State))
 
-	if newState.State == "on" {
-		m.handleChristmasOn()
+	// Only a change into "off" acts; an attribute-only update while off does not.
+	if newState.State == "off" && oldStateStr != "off" {
+		m.turnOffHolidayLights("Christmas mode turned off")
 	}
-	// Turning the mode off does not turn the holiday lights off.
+	// Turning the mode on is handled by the lighting plugin, which turns on the
+	// holiday lights in rooms that are on and the ones that belong to no room.
 }
 
-// handleChristmasOn activates holiday lights. input_boolean.christmas is a durable
-// mode (isChristmasMode), so it stays on; the lighting plugin reads it to pick
-// Christmas scene variants.
-func (m *Manager) handleChristmasOn() {
+// turnOffHolidayLights turns off every light with the holiday_light label.
+// A label target reaches lights labelled on the entity, the device or the area.
+func (m *Manager) turnOffHolidayLights(reason string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.logger.Info("Activating holiday lights")
-
-	// Snapshot inputs for the action
 	m.shadowTracker.SnapshotInputsForAction()
 
-	lightsActivated := m.activateHolidayLights()
-
-	// Record action in shadow state
-	m.shadowTracker.RecordActivation(lightsActivated, "Holiday lights activated via input_boolean.christmas")
-}
-
-// activateHolidayLights turns on all lights with the "holiday_light" label
-func (m *Manager) activateHolidayLights() int {
-	m.logger.Info("Turning on lights with holiday_light label")
-
 	if m.readOnly {
-		m.logger.Info("READ-ONLY: Would turn on lights with label",
-			zap.String("label_id", HolidayLightLabelID))
-		return 0
+		m.logger.Info("READ-ONLY: Would turn off lights with label",
+			zap.String("label_id", HolidayLightLabelID), zap.String("reason", reason))
+		m.shadowTracker.RecordAction("turn_off_holiday_lights", "Would turn off holiday lights: "+reason)
+		return
 	}
 
-	// Call light.turn_on service with target containing label_id
-	target := &ha.ServiceTarget{
-		LabelID: []string{HolidayLightLabelID},
-	}
-	err := m.haClient.CallServiceWithTarget(m.ctx, "light", "turn_on", target, nil)
-	if err != nil {
-		m.logger.Error("Failed to turn on holiday lights",
-			zap.String("label_id", HolidayLightLabelID),
-			zap.Error(err))
-		return 0
+	target := &ha.ServiceTarget{LabelID: []string{HolidayLightLabelID}}
+	if err := m.haClient.CallServiceWithTarget(m.ctx, "light", "turn_off", target, nil); err != nil {
+		m.logger.Error("Failed to turn off holiday lights",
+			zap.String("label_id", HolidayLightLabelID), zap.Error(err))
+		m.shadowTracker.RecordAction("turn_off_holiday_lights_failed", reason+": "+err.Error())
+		return
 	}
 
-	m.logger.Info("Holiday lights turned on",
-		zap.String("label_id", HolidayLightLabelID))
-
-	// We don't have an easy way to count how many lights were activated
-	// Just return 1 to indicate success
-	return 1
+	m.logger.Info("Holiday lights turned off",
+		zap.String("label_id", HolidayLightLabelID), zap.String("reason", reason))
+	m.shadowTracker.RecordAction("turn_off_holiday_lights", "Turned off holiday lights: "+reason)
 }
 
 // GetShadowState returns the current shadow state
@@ -144,22 +128,22 @@ func (m *Manager) GetShadowState() *shadowstate.ChristmasShadowState {
 	return m.shadowTracker.GetState()
 }
 
-// Reset re-evaluates christmas state (checks if it should be active)
+// Reset re-applies the mode-off rule: while Christmas mode is off, every holiday
+// light is turned off. While it is on, the lighting plugin's own Reset turns on
+// the holiday lights in rooms that are on, so this plugin does nothing.
 func (m *Manager) Reset() error {
 	m.logger.Info("Resetting Christmas - checking current state")
 
-	// Get current christmas state from HA
 	state, err := m.haClient.GetState("input_boolean.christmas")
 	if err != nil {
 		m.logger.Error("Failed to get input_boolean.christmas state", zap.Error(err))
 		return err
 	}
 
-	if state.State == "on" {
-		m.logger.Info("Christmas is on, activating holiday lights")
-		m.handleChristmasOn()
+	if state.State == "off" {
+		m.turnOffHolidayLights("reset while Christmas mode is off")
 	} else {
-		m.logger.Info("Christmas is off, no action needed")
+		m.logger.Info("Christmas mode is on; the lighting plugin handles holiday lights")
 	}
 
 	m.logger.Info("Successfully reset Christmas")

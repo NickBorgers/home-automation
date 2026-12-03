@@ -22,6 +22,9 @@ const (
 	// - Higher absolute thresholds (75% warning, 80% critical vs 55%/65% for conditioned)
 	// - Alert suppression when humidity tracks close to outdoor levels
 	UnconditionedLabel = "unconditioned"
+
+	// HolidayLightLabel marks holiday lights. The label can sit on the light entity or on its device.
+	HolidayLightLabel = "holiday_light"
 )
 
 // DeviceLabelChecker provides centralized device label checking functionality.
