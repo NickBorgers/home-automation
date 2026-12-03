@@ -55,6 +55,9 @@ const (
 	// tell how old its level is. So until this window ends, a reading within the fade's range is
 	// not evidence of a person (luxFadeExplains).
 	luxLateReportWindow = 3 * time.Minute
+	// brightKelvin is the cans' color temperature in Bright mode. It matches the Bright Hue
+	// scenes (mirek 370, about 2700 K), so the cans and the accent group's Bright scene agree.
+	brightKelvin = 2700
 )
 
 // luxCommand is the last command sent (or, in log_only/READ_ONLY mode, that would be sent) to a room's cans.
@@ -76,6 +79,9 @@ type luxCommand struct {
 	cctFloorPct     float64
 	cctCeilingPct   float64
 	estimatedKelvin int
+	// bright is set on a command sent in Bright mode (full brightness). The first command after
+	// Bright mode ends is not slew limited, so the room returns to the curve in one fade.
+	bright bool
 	// resent is set on a command that re-sends the previous command's targets, because a reading
 	// the previous fade could explain stayed off its path (resendLuxCommand). It is sent once: a
 	// mismatch after it holds the room.
@@ -522,6 +528,15 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		finish(fmt.Sprintf("room not on (conditions say %q)%s", action, note))
 		return
 	}
+	// Bright mode: the cans go to full brightness at the Bright scenes' color temperature.
+	bright := m.brightModeOn()
+	if bright {
+		rec.TargetSource = "bright_mode"
+		if lc.HasColorTemp() {
+			kelvin = brightKelvin
+		}
+		rec.TargetKelvin = kelvin
+	}
 
 	m.luxMu.Lock()
 	prev := st.cmd
@@ -536,16 +551,20 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		}
 	}
 
-	wantOn := shouldBeOn(lc.Calibration, rec.NeededLux, prev != nil && prev.on)
-	cmd := &luxCommand{at: now, transition: luxTransition, on: wantOn, kelvin: kelvin}
+	wantOn := bright || shouldBeOn(lc.Calibration, rec.NeededLux, prev != nil && prev.on)
+	cmd := &luxCommand{at: now, transition: luxTransition, on: wantOn, kelvin: kelvin, bright: bright}
 	if prev != nil && prev.on {
 		cmd.fromOn = true
 		cmd.fromPct, cmd.fromKelvin = prev.levelAt(now)
 	}
 	if wantOn {
 		cmd.pct = math.Max(1, math.Min(100, math.Round(luxToBrightness(lc.Calibration, rec.NeededLux))))
+		if bright {
+			cmd.pct = 100
+		}
 		rec.GoalBrightnessPct = cmd.pct
-		if prev != nil && prev.on {
+		// Entering or leaving Bright mode is a person's choice, so it is not slew limited.
+		if prev != nil && prev.on && !bright && !prev.bright {
 			// A presence boost going up is not slew limited: a person who walks in expects the room to
 			// respond in one fade. Every other change, including the drop after the room empties, is.
 			if rec.TargetSource != "presence_override" || cmd.pct < prev.pct {

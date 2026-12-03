@@ -293,6 +293,7 @@ func (s *MockHAServer) InitializeStates() {
 		"early_wake_active",             // Common areas awake while a bedroom sleeps
 		"front_of_house_person_present", // Person detection at front of house
 		"christmas",                     // Christmas mode (isChristmasMode)
+		"bright",                        // Bright mode (isBrightMode)
 	}
 
 	for _, name := range boolEntities {

@@ -183,6 +183,11 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("failed to subscribe to isChristmasMode: %w", err)
 	}
 
+	// Subscribe to Bright mode: rooms that are on switch to their Bright scenes and back
+	if err := m.subHelper.SubscribeToState("isBrightMode", m.handleBrightModeChange); err != nil {
+		return fmt.Errorf("failed to subscribe to isBrightMode: %w", err)
+	}
+
 	// Subscribe to the manual lighting reset trigger (input_boolean.lighting_reset, exposed to HomeKit)
 	if err := m.subHelper.SubscribeToState("lightingReset", m.handleLightingResetChange); err != nil {
 		return fmt.Errorf("failed to subscribe to lightingReset: %w", err)
@@ -459,6 +464,34 @@ func (m *Manager) handleChristmasModeChange(key string, oldValue, newValue inter
 	}
 }
 
+// handleBrightModeChange re-applies scenes when Bright mode turns on or off. Like a
+// Christmas mode change, it only touches rooms whose conditions say "on": Bright never
+// turns on a room that should be off, and rooms that are skipped or held keep their lights.
+func (m *Manager) handleBrightModeChange(key string, oldValue, newValue interface{}) {
+	// Shadow state inputs are automatically captured by SubscriptionHelper before this handler runs
+
+	m.logger.Info("Bright mode changed, re-applying scenes in rooms that are on",
+		zap.Any("old", oldValue),
+		zap.Any("new", newValue))
+
+	dayPhase, err := m.stateManager.GetString("dayPhase")
+	if err != nil {
+		m.logger.Error("Failed to get dayPhase", zap.Error(err))
+		return
+	}
+
+	for i := range m.config.Rooms {
+		room := &m.config.Rooms[i]
+		if action, _ := m.evaluateConditions(room); action != "on" {
+			m.logger.Debug("Bright mode change: room not on, leaving it alone",
+				zap.String("room", room.HueGroup),
+				zap.String("action", action))
+			continue
+		}
+		m.evaluateAndActivateRoom(room, dayPhase, key)
+	}
+}
+
 // collectConditionVariables collects all unique variables from room conditions
 // These are variables like isNickOfficeOccupied, isKitchenOccupied that need subscriptions
 func (m *Manager) collectConditionVariables() []string {
@@ -475,6 +508,7 @@ func (m *Manager) collectConditionVariables() []string {
 		"isMasterAsleep":   true,
 		"isHaveGuests":     true,
 		"isChristmasMode":  true,
+		"isBrightMode":     true,
 	}
 
 	for _, room := range m.config.Rooms {
@@ -822,8 +856,7 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 			return
 		}
 	}
-	sceneName := sceneGroup + " " + dayPhase
-	sceneEntityID := m.resolveSceneEntity("scene." + toSnakeCase(sceneName))
+	sceneEntityID, bright := m.sceneEntityFor(sceneGroup, dayPhase)
 
 	// Home Assistant accepts a service call for a missing entity without an error,
 	// so check the entity exists before calling and before claiming success.
@@ -906,7 +939,8 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 	// not accept Hue dynamic options; use hue.activate_scene for those phases.
 	// The dynamic phase fires asynchronously via a timer callback so this
 	// function does not block.
-	if room.HasDynamics {
+	// A Bright scene is static, so it skips the dynamic two-step recall.
+	if room.HasDynamics && !bright {
 		staticData := copyServiceData(serviceData)
 		staticData["dynamic"] = false
 		if err := m.haClient.CallService(ctx, "hue", "activate_scene", staticData); err != nil {
@@ -1021,6 +1055,32 @@ func (m *Manager) resolveSceneEntity(entityID string) string {
 	return variant
 }
 
+// brightSceneSuffix names a group's Bright scene: a Hue scene "Bright" in a group
+// appears as scene.<group>_bright. It has no day phase in its name.
+const brightSceneSuffix = "_bright"
+
+// sceneEntityFor returns the scene entity to recall for a scene group (a room, an accent
+// group or a companion) in dayPhase. While isBrightMode is on and scene.<group>_bright
+// exists (its state is known and not "unavailable"), it returns that scene and true.
+// Otherwise it returns the phase scene, or its Christmas variant (resolveSceneEntity).
+func (m *Manager) sceneEntityFor(group, dayPhase string) (string, bool) {
+	if m.brightModeOn() {
+		brightID := "scene." + toSnakeCase(group) + brightSceneSuffix
+		if st, err := m.haClient.GetState(brightID); err == nil && st != nil && st.State != "unavailable" {
+			return brightID, true
+		}
+		m.logger.Debug("No Bright scene; using the phase scene", zap.String("group", group),
+			zap.String("bright_scene", brightID))
+	}
+	return m.resolveSceneEntity("scene." + toSnakeCase(group+" "+dayPhase)), false
+}
+
+// brightModeOn reports whether isBrightMode is on. A failed read counts as off.
+func (m *Manager) brightModeOn() bool {
+	on, err := m.stateManager.GetBool("isBrightMode")
+	return err == nil && on
+}
+
 // sceneProblem returns a reason the scene entity cannot be activated, or "" if
 // it can. It reports a missing entity or one whose state is "unavailable".
 // If the lookup itself fails (for example Home Assistant is unreachable), it
@@ -1064,7 +1124,7 @@ func (m *Manager) activateCompanionScenes(ctx context.Context, room *RoomConfig,
 	transition interface{}) []string {
 	var activated []string
 	for _, base := range room.CompanionScenes {
-		entityID := m.resolveSceneEntity("scene." + toSnakeCase(base+" "+dayPhase))
+		entityID, _ := m.sceneEntityFor(base, dayPhase)
 
 		if problem := m.sceneProblem(entityID); problem != "" {
 			if m.readOnly {

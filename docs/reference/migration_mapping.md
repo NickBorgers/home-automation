@@ -6,10 +6,10 @@ This document maps Node Red global state variables to their Home Assistant entit
 
 ## Migration Summary
 
-- **Total state variables in Go implementation**: 50
-- **Synced with Home Assistant**: 46
+- **Total state variables in Go implementation**: 51
+- **Synced with Home Assistant**: 47
 - **Local-only (memory only)**: 4
-- **Booleans**: 35
+- **Booleans**: 36
 - **Numbers**: 3
 - **Text/String**: 8
 - **JSON (local-only)**: 1
@@ -18,9 +18,9 @@ This document maps Node Red global state variables to their Home Assistant entit
 
 ## Complete State Variable Reference
 
-All 50 state variables currently implemented in the Go application, organized by type.
+All 51 state variables currently implemented in the Go application, organized by type.
 
-### Boolean Variables (35)
+### Boolean Variables (36)
 
 | Variable | Home Assistant Entity | Description | Flags |
 |----------|----------------------|-------------|-------|
@@ -58,6 +58,7 @@ All 50 state variables currently implemented in the Go application, organized by
 | audioReset | input_boolean.audio_reset | Manual audio reset trigger. Stops music and re-resolves it for the current mode (HomeKit "Audio Reset" button). A reset left on while the app was down runs at startup | - |
 | isFrontOfHousePersonPresent | input_boolean.front_of_house_person_present | Front porch presence | - |
 | isChristmasMode | input_boolean.christmas | Durable Christmas mode, set by a person (HomeKit). No plugin writes it. Lighting prefers `scene.<id>_christmas` variants while it is on; the christmas plugin turns on `holiday_light` lights when it turns on | - |
+| isBrightMode | input_boolean.bright | Durable Bright mode, set by a person (HomeKit). No plugin writes it. While it is on, lighting recalls `scene.<group>_bright` in rooms whose conditions say "on" (falling back to the phase or Christmas scene when there is none) and drives lux-controlled cans to 100% | - |
 | isDarkOutside | input_boolean.dark_outside | Smoothed outdoor illuminance is below 30 lux; remains unchanged until above 80 lux. Falls back to dusk, winddown, or night day phases when unavailable. | ComputedOutput |
 
 ### Numeric Variables (3)

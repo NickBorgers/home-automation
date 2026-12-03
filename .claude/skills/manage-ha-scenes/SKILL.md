@@ -19,6 +19,8 @@ so a companion is how one phase activates two scenes.
 While `isChristmasMode` (`input_boolean.christmas`) is on, each of these IDs is first tried with a
 `_christmas` suffix (Hue scene `<Phase> Christmas` -> `scene.kitchen_morning_christmas`); the scene's
 existence is the opt-in, so deleting it returns that room and phase to the normal scene.
+While `isBrightMode` (`input_boolean.bright`) is on, `scene.{snake_case(group)}_bright` (Hue scene `Bright`, no
+phase) wins over both when it exists; for a lux room, put it in the `accent_scene_group`, not the cans' room.
 
 Scene names must match these IDs exactly. A mismatch fails quietly: the wrong scene runs, or none does.
 

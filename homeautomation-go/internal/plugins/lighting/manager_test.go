@@ -488,8 +488,8 @@ func TestLightingManager_Stop(t *testing.T) {
 	err := manager.Start()
 	assert.NoError(t, err)
 
-	// Verify subscriptions were created (9 state subscriptions, including lightingReset and isChristmasMode)
-	assert.Equal(t, 9, len(manager.subHelper.GetStateSubscriptions()), "Should have 9 state subscriptions")
+	// Verify subscriptions were created (10 state subscriptions, including lightingReset, isChristmasMode and isBrightMode)
+	assert.Equal(t, 10, len(manager.subHelper.GetStateSubscriptions()), "Should have 10 state subscriptions")
 
 	// Stop manager
 	manager.Stop()

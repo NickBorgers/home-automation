@@ -305,6 +305,7 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - Respond to sun events (sunrise, sunset, dusk)
 - Protect special modes (manual override holds planned, not yet implemented)
 - Prefer `_christmas` scene variants while `isChristmasMode` is on
+- Recall `scene.<group>_bright` and drive lux cans to 100% while `isBrightMode` is on
 
 **Key Automations:**
 - **Sun Event Scenes**: On sun event change → Activate appropriate scene

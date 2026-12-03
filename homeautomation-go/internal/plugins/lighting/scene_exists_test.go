@@ -210,3 +210,66 @@ func TestResolveSceneEntity_ChristmasVariant(t *testing.T) {
 		})
 	}
 }
+
+func TestSceneEntityFor_BrightScene(t *testing.T) {
+	t.Parallel()
+
+	const ts = "2026-01-01T00:00:00+00:00"
+	tests := []struct {
+		name        string
+		bright      bool
+		christmas   bool
+		brightState string // "" means scene.example_den_bright does not exist
+		failLookup  bool
+		want        string
+		wantBright  bool
+	}{
+		{"mode off ignores Bright scene", false, false, ts, false, "scene.example_den_dusk", false},
+		{"mode on uses Bright scene", true, false, ts, false, "scene.example_den_bright", true},
+		{"Bright wins over Christmas", true, true, ts, false, "scene.example_den_bright", true},
+		{"no Bright scene keeps phase scene", true, false, "", false, "scene.example_den_dusk", false},
+		{"no Bright scene keeps Christmas variant", true, true, "", false, "scene.example_den_dusk_christmas", false},
+		{"unavailable Bright scene", true, false, "unavailable", false, "scene.example_den_dusk", false},
+		{"failed lookup", true, false, ts, true, "scene.example_den_dusk", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			env := testutil.NewEnv(t)
+			env.MockHA.SetState("scene.example_den_dusk_christmas", ts, nil)
+			if tt.brightState != "" {
+				env.MockHA.SetState("scene.example_den_bright", tt.brightState, nil)
+			}
+			require.NoError(t, env.StateMgr.SetBool("isBrightMode", tt.bright))
+			require.NoError(t, env.StateMgr.SetBool("isChristmasMode", tt.christmas))
+			var client ha.HAClient = env.MockHA
+			if tt.failLookup {
+				client = &lookupFailingClient{env.MockHA}
+			}
+			manager, _ := newObservedManager(t, client, env, false)
+
+			got, gotBright := manager.sceneEntityFor("Example Den", "dusk")
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantBright, gotBright)
+		})
+	}
+}
+
+func TestActivateScene_BrightSceneSkipsDynamicRecall(t *testing.T) {
+	t.Parallel()
+	env := testutil.NewEnv(t)
+	env.MockHA.SetState("scene.example_den_dusk", "2026-01-01T00:00:00+00:00", nil)
+	env.MockHA.SetState("scene.example_den_bright", "2026-01-01T00:00:00+00:00", nil)
+	require.NoError(t, env.StateMgr.SetBool("isBrightMode", true))
+	manager, _ := newObservedManager(t, env.MockHA, env, false)
+
+	room := &RoomConfig{HueGroup: "Example Den", HasDynamics: true}
+	before := len(env.MockHA.GetServiceCalls()) // SetBool above wrote input_boolean.bright
+	manager.activateScene(context.Background(), room, "dusk", "isBrightMode")
+
+	calls := env.MockHA.GetServiceCalls()[before:]
+	require.Len(t, calls, 1)
+	assert.Equal(t, "scene", calls[0].Domain, "a Bright scene is static: plain scene.turn_on, no hue.activate_scene")
+	assert.Equal(t, "turn_on", calls[0].Service)
+	assert.Equal(t, "scene.example_den_bright", calls[0].Data["entity_id"])
+}
