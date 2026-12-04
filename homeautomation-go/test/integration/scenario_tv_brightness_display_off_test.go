@@ -195,7 +195,7 @@ func TestScenario_UserStory_ZeroDuringDisplayTransitionDoesNotCreateAManualHold(
 	require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 57))
 	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 66))
 	require.Eventually(t, func() bool {
-		return fake.brightness() == 38
+		return fake.brightness() == 35
 	}, stateWaitTimeout, statePollInterval, "normal calculated brightness should resume")
 	server.SetState(tv.TVRemoteEntity, "standby", nil)
 	client.WaitForHandlers()

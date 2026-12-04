@@ -43,32 +43,34 @@ func (f *fakePicture) SetBrightness(_ context.Context, v int) error {
 	return nil
 }
 
-func TestBrightnessFraction(t *testing.T) {
+func TestBraviaBrightnessFraction(t *testing.T) {
 	tests := []struct {
-		lux  float64
+		pct  float64
 		want float64
 	}{
-		{0.5, 0},
-		{BrightnessDarkLux, 0},
-		{20, 0.508},
-		{BrightnessBrightLux, 1},
-		{1000, 1},
+		{-1, 0},
+		{20, 0},
+		{BraviaDarkHueSyncPct, 0},
+		{50, 0.514},
+		{100, 1},
+		{120, 1},
 	}
 	for _, tt := range tests {
-		t.Run(fmt.Sprint(tt.lux), func(t *testing.T) {
-			assert.InDelta(t, tt.want, brightnessFraction(tt.lux), 0.001)
+		t.Run(fmt.Sprint(tt.pct), func(t *testing.T) {
+			assert.InDelta(t, tt.want, braviaBrightnessFraction(tt.pct), 0.001)
 		})
 	}
 }
 
 // newBrightnessManager returns a manager with the TV on, a target lux, and a sync box reading.
-func newBrightnessManager(t *testing.T, readOnly bool, lux float64, pic PictureClient) (*Manager, *ha.MockClient) {
+func newBrightnessManager(
+	t *testing.T, readOnly bool, lux, pct float64, pic PictureClient,
+) (*Manager, *ha.MockClient) {
 	t.Helper()
 	mockHA := ha.NewMockClient()
 	stateMgr := state.NewManager(mockHA, zap.NewNop(), false)
 	require.NoError(t, stateMgr.SetNumber("tvRoomTargetLux", lux))
-	require.NoError(t, stateMgr.SetNumber("tvRoomBrightnessPct",
-		20+brightnessFraction(lux)*(100-20)))
+	require.NoError(t, stateMgr.SetNumber("tvRoomBrightnessPct", pct))
 	mockHA.SetState(SyncBoxBrightnessEntity, "46", nil)
 	mockHA.SetState(SyncBoxLightSyncEntity, "on", nil)
 	m := NewManager(context.Background(), mockHA, stateMgr, zap.NewNop(), readOnly, nil)
@@ -117,6 +119,7 @@ func TestApplyBrightness(t *testing.T) {
 		readOnly      bool
 		tvOff         bool
 		lux           float64
+		pct           float64
 		pic           *fakePicture
 		syncErr       error
 		wantDecision  string
@@ -126,51 +129,51 @@ func TestApplyBrightness(t *testing.T) {
 		wantSyncCalls int
 	}{
 		{
-			name: "day target sets both", lux: 150,
+			name: "day target sets both", lux: 150, pct: 100,
 			pic:          &fakePicture{setting: bravia.Setting{Current: 25, Max: 50}},
 			wantDecision: "applied", wantTV: "set 50", wantSync: "set 100",
 			wantTVSets: []int{50}, wantSyncCalls: 1,
 		},
 		{
-			name: "no Bravia credentials: sync box only", lux: 2.5,
+			name: "no Bravia credentials: sync box only", lux: 2.5, pct: 20,
 			wantDecision: "applied", wantTV: "not configured (BRAVIA_IP or BRAVIA_PSK unset)", wantSync: "set 20",
 			wantSyncCalls: 1,
 		},
 		{
-			name: "read-only sends nothing", readOnly: true, lux: 150,
+			name: "read-only sends nothing", readOnly: true, lux: 150, pct: 100,
 			pic:          &fakePicture{setting: bravia.Setting{Current: 25, Max: 50}},
 			wantDecision: "applied", wantTV: "would set 50 (read-only)", wantSync: "would set 100 (read-only)",
 		},
 		{
-			name: "screen still starting", lux: 150,
+			name: "screen still starting", lux: 150, pct: 100,
 			pic:          &fakePicture{getErr: fmt.Errorf("wrapped: %w", bravia.ErrTurnedOff)},
 			wantDecision: "applied", wantTV: "TV screen not ready", wantSync: "set 100", wantSyncCalls: 1,
 		},
 		{
-			name: "brightness read EOF", lux: 150,
+			name: "brightness read EOF", lux: 150, pct: 100,
 			pic:          &fakePicture{getErr: io.EOF},
 			wantDecision: "applied", wantTV: "read failed: EOF", wantSync: "set 100", wantSyncCalls: 1,
 		},
 		{
-			name: "TV set fails", lux: 150,
+			name: "TV set fails", lux: 150, pct: 100,
 			pic:          &fakePicture{setting: bravia.Setting{Current: 25, Max: 50}, setErr: errors.New("boom")},
 			wantDecision: "applied", wantTV: "send failed: boom", wantSync: "set 100", wantSyncCalls: 1,
 		},
 		{
-			name: "display off at write time", lux: 150,
+			name: "display off at write time", lux: 150, pct: 100,
 			pic:          &fakePicture{setting: bravia.Setting{Current: 25, Max: 50}, setErr: fmt.Errorf("wrapped: %w", bravia.ErrTurnedOff)},
 			wantDecision: "applied", wantTV: "TV screen not ready", wantSync: "set 100", wantSyncCalls: 1,
 		},
 		{
-			name: "sync box set fails", lux: 150, syncErr: errors.New("nope"),
+			name: "sync box set fails", lux: 150, pct: 100, syncErr: errors.New("nope"),
 			wantDecision: "applied", wantTV: "not configured (BRAVIA_IP or BRAVIA_PSK unset)", wantSync: "send failed: nope",
 		},
 		{
-			name: "already at goal", lux: 20,
-			pic:          &fakePicture{setting: bravia.Setting{Current: 25, Max: 50}},
-			wantDecision: "applied", wantTV: "no change", wantSync: "set 61", wantSyncCalls: 1,
+			name: "already at goal", lux: 20, pct: 50,
+			pic:          &fakePicture{setting: bravia.Setting{Current: 26, Max: 50}},
+			wantDecision: "applied", wantTV: "no change", wantSync: "set 50", wantSyncCalls: 1,
 		},
-		{name: "TV off", tvOff: true, lux: 150, wantDecision: "TV off"},
+		{name: "TV off", tvOff: true, lux: 150, pct: 100, wantDecision: "TV off"},
 		{name: "no target yet", lux: 0, wantDecision: "no target lux yet"},
 	}
 	for _, tt := range tests {
@@ -179,7 +182,7 @@ func TestApplyBrightness(t *testing.T) {
 			if tt.pic != nil {
 				pic = tt.pic
 			}
-			m, mockHA := newBrightnessManager(t, tt.readOnly, tt.lux, pic)
+			m, mockHA := newBrightnessManager(t, tt.readOnly, tt.lux, tt.pct, pic)
 			if tt.syncErr != nil {
 				mockHA.SetServiceError("number", "set_value", tt.syncErr)
 			}
@@ -205,7 +208,7 @@ func TestBrightnessOnPowerOn_StaleGoroutineDoesNotClearHold(t *testing.T) {
 	// WHEN: an off transition clears the session and a new on transition launches G2.
 	// THEN: G1 must exit without touching the fresh state; G2 applies the target.
 	pic := &fakePicture{setting: bravia.Setting{Current: 25, Max: 50}}
-	m, _ := newBrightnessManager(t, false, 150, pic)
+	m, _ := newBrightnessManager(t, false, 150, 100, pic)
 
 	// Use a channel-controlled sleep so we can order goroutine wakeups precisely. The two
 	// goroutines may reach sleep in either order, so each power-on uses a distinct delay and
@@ -275,7 +278,7 @@ func TestBrightnessOnPowerOn_StaleGoroutineDoesNotClearHold(t *testing.T) {
 
 func TestApplyBrightness_ManualChangeHoldsUntilPowerOff(t *testing.T) {
 	pic := &fakePicture{setting: bravia.Setting{Current: 25, Max: 50}}
-	m, mockHA := newBrightnessManager(t, false, 150, pic)
+	m, mockHA := newBrightnessManager(t, false, 150, 100, pic)
 	m.SetBrightnessPowerOnDelay(0)
 
 	m.applyBrightness("first")

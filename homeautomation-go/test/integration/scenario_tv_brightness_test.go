@@ -167,16 +167,64 @@ func TestScenario_UserStory_ActiveHueSyncUsesTheTVRoomBrightnessCurve(t *testing
 	require.Equal(t, 1, syncBoxBrightnessWrites(server))
 }
 
-// TestScenario_UserStory_TVAndHueBacklightFollowRoomTargetLux:
+// TestScenario_UserStory_BraviaDarkEndMatchesHueBacklight:
+// "As the Hue backlight reaches its low wind-down setting, I want the TV panel at its
+// darkest setting instead of treating the two devices' percentages as equivalent."
+//
+// INVARIANTS:
+//   - Hue Sync 24% or below maps to Bravia 0.
+//   - Intermediate brightness uses the calibrated non-linear mapping.
+//   - Repeating the same calculated output does not write the Bravia again.
+func TestScenario_UserStory_BraviaDarkEndMatchesHueBacklight(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	// GIVEN: a verified TV session starts at the bright endpoint.
+	t.Log("GIVEN: TV and Hue Sync are active at the bright endpoint")
+	server.SetState(tv.TVRemoteEntity, "off", nil)
+	server.SetState(tv.SyncBoxLightSyncEntity, "on", nil)
+	server.SetState(tv.SyncBoxBrightnessEntity, "100", map[string]interface{}{"min": 1.0, "max": 100.0})
+	require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 150))
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 100))
+	fake := &fakeBraviaTV{current: 25}
+	tvMgr := tv.NewManager(context.Background(), client, stateManager, testlogger.New(), false, nil)
+	tvMgr.SetPictureClient(fake)
+	tvMgr.SetBrightnessPowerOnDelay(0)
+	require.NoError(t, tvMgr.Start())
+	defer tvMgr.Stop()
+	server.SetState(tv.TVRemoteEntity, "on", nil)
+	client.WaitForHandlers()
+	require.Eventually(t, func() bool { return fake.brightness() == 50 }, 2*time.Second, 10*time.Millisecond)
+
+	// WHEN: wind-down reaches an intermediate Hue output.
+	t.Log("WHEN: T+1m Hue Sync reaches a 50% intermediate output")
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50))
+	require.Eventually(t, func() bool { return fake.brightness() == 26 }, 2*time.Second, 10*time.Millisecond)
+
+	// WHEN: the logged sequence reaches the low Hue Sync range.
+	t.Log("WHEN: T+2m Hue Sync reaches 24%, then T+3m reaches 20%")
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 24))
+	require.Eventually(t, func() bool { return fake.brightness() == 0 }, 2*time.Second, 10*time.Millisecond)
+	writesAtDarkEnd := fake.writeCount()
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 20))
+	time.Sleep(100 * time.Millisecond) // Polling cannot prove that an identical write did not happen.
+
+	// THEN: the panel stays at 0 without another identical command.
+	t.Log("THEN: Bravia remains at 0 and receives no repeated write")
+	require.Zero(t, fake.brightness())
+	require.Equal(t, writesAtDarkEnd, fake.writeCount())
+}
+
+// TestScenario_UserStory_TVAndHueBacklightFollowRoomCurve:
 // "As the evening gets darker, I want the TV and its Hue backlight to dim with the room,
 // so the screen never glares in a dark room. When I pick a brightness with the remote or the
 // Hue app, it should stay until I turn the TV off."
 //
 // INVARIANTS:
-//   - TV and sync box brightness follow the Living room's target lux while the TV is on,
+//   - TV and sync box brightness follow the Living room's calibrated curve while the TV is on,
 //     even while the room is in `skip` because Hue Sync owns the lights.
 //   - A manual change holds that device until the TV turns off and on again.
-func TestScenario_UserStory_TVAndHueBacklightFollowRoomTargetLux(t *testing.T) {
+func TestScenario_UserStory_TVAndHueBacklightFollowRoomCurve(t *testing.T) {
 	server, client, stateManager, baseCleanup := setupTest(t)
 	defer baseCleanup()
 
@@ -249,9 +297,9 @@ func TestScenario_UserStory_TVAndHueBacklightFollowRoomTargetLux(t *testing.T) {
 	t.Log("WHEN: T+1h, target lux falls to 20")
 	mockClock.AdvanceAndProcess(time.Hour)
 
-	// THEN: the TV follows its log mapping; Hue Sync gets the calibrated curve percentage directly.
-	t.Log("THEN: TV dims to 25 and sync box follows the curve at 20%")
-	require.Eventually(t, func() bool { return fake.brightness() == 25 && syncBoxBrightness(server) == 20 },
+	// THEN: the low Hue output maps to the separately calibrated Bravia dark endpoint.
+	t.Log("THEN: TV reaches 0 while sync box follows the curve at 20%")
+	require.Eventually(t, func() bool { return fake.brightness() == 0 && syncBoxBrightness(server) == 20 },
 		2*time.Second, 10*time.Millisecond, "evening: TV=%d sync=%d", fake.brightness(), syncBoxBrightness(server))
 
 	// WHEN: someone picks brighter settings by hand.
