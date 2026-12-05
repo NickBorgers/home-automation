@@ -21,7 +21,7 @@ func createTestConfig() *EnergyConfig {
 			EnergyStates    []EnergyState         `yaml:"energy_states"`
 		}{
 			IndicatorLights: IndicatorLightsConfig{
-				FriendlyNamePattern: "Radar",
+				EntityIDPattern: "rgb",
 			},
 			EnergyStates: []EnergyState{
 				{
@@ -478,7 +478,7 @@ func TestIndicatorLightsDiscovery(t *testing.T) {
 	env := testutil.NewEnv(t)
 	config := createTestConfig()
 
-	// Set up mock states for light entities - some with "Radar" in friendly_name
+	// Set up mock states for light entities - some with "rgb" in entity_id
 	env.MockHA.SetState("light.apollo_bedroom_rgb", "on", map[string]interface{}{
 		"friendly_name": "Apollo Bedroom Radar Light",
 	})
@@ -507,13 +507,30 @@ func TestIndicatorLightsDiscovery(t *testing.T) {
 	assert.Contains(t, manager.indicatorLightEntities, "light.apollo_kitchen_rgb")
 }
 
+func TestIndicatorLightsDiscovery_DeprecatedConfigKeyMatchesEntityID(t *testing.T) {
+	t.Parallel()
+	env := testutil.NewEnv(t)
+	config := createTestConfig()
+	config.Energy.IndicatorLights.EntityIDPattern = ""
+	config.Energy.IndicatorLights.FriendlyNamePattern = "radar"
+
+	env.MockHA.SetState("light.example_radar_rgb", "on", map[string]interface{}{})
+	env.MockHA.Connect()
+
+	manager := NewManager(context.Background(), env.MockHA, env.StateMgr, config, env.Logger, false, nil, nil)
+	assert.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	assert.Equal(t, []string{"light.example_radar_rgb"}, manager.indicatorLightEntities)
+}
+
 // TestIndicatorLightsDiscovery_InvalidPattern verifies that an invalid regex in
-// FriendlyNamePattern config doesn't crash the system — it degrades gracefully.
+// EntityIDPattern config doesn't crash the system — it degrades gracefully.
 func TestIndicatorLightsDiscovery_InvalidPattern(t *testing.T) {
 	t.Parallel()
 	env := testutil.NewEnv(t)
 	config := createTestConfig()
-	config.Energy.IndicatorLights.FriendlyNamePattern = "[invalid" // unclosed bracket
+	config.Energy.IndicatorLights.EntityIDPattern = "[invalid" // unclosed bracket
 
 	env.MockHA.SetState("light.apollo_bedroom_rgb", "on", map[string]interface{}{
 		"friendly_name": "Apollo Bedroom Radar Light",
@@ -632,15 +649,16 @@ func TestIndicatorLightsDiscoveryCaseInsensitive(t *testing.T) {
 	t.Parallel()
 	env := testutil.NewEnv(t)
 	config := createTestConfig()
+	config.Energy.IndicatorLights.EntityIDPattern = "radar"
 
 	// Set up mock light entities with different casing of "Radar"
-	env.MockHA.SetState("light.apollo_lower_case", "on", map[string]interface{}{
+	env.MockHA.SetState("light.apollo_radar_lower_case", "on", map[string]interface{}{
 		"friendly_name": "Apollo radar sensor", // lowercase "radar"
 	})
-	env.MockHA.SetState("light.apollo_upper_case", "on", map[string]interface{}{
+	env.MockHA.SetState("light.apollo_RADAR_upper_case", "on", map[string]interface{}{
 		"friendly_name": "Apollo RADAR sensor", // uppercase "RADAR"
 	})
-	env.MockHA.SetState("light.apollo_mixed_case", "on", map[string]interface{}{
+	env.MockHA.SetState("light.apollo_RaDaR_mixed_case", "on", map[string]interface{}{
 		"friendly_name": "Apollo RaDaR sensor", // mixed case
 	})
 	env.MockHA.SetState("light.no_match", "on", map[string]interface{}{
@@ -657,9 +675,9 @@ func TestIndicatorLightsDiscoveryCaseInsensitive(t *testing.T) {
 
 	// Verify all case variations were discovered (case-insensitive matching)
 	assert.Len(t, manager.indicatorLightEntities, 3)
-	assert.Contains(t, manager.indicatorLightEntities, "light.apollo_lower_case")
-	assert.Contains(t, manager.indicatorLightEntities, "light.apollo_upper_case")
-	assert.Contains(t, manager.indicatorLightEntities, "light.apollo_mixed_case")
+	assert.Contains(t, manager.indicatorLightEntities, "light.apollo_radar_lower_case")
+	assert.Contains(t, manager.indicatorLightEntities, "light.apollo_RADAR_upper_case")
+	assert.Contains(t, manager.indicatorLightEntities, "light.apollo_RaDaR_mixed_case")
 }
 
 func TestIndicatorLightsDiscoveryCustomPattern(t *testing.T) {
@@ -668,7 +686,7 @@ func TestIndicatorLightsDiscoveryCustomPattern(t *testing.T) {
 	config := createTestConfig()
 
 	// Set a custom regex pattern
-	config.Energy.IndicatorLights.FriendlyNamePattern = "^Apollo.*RGB$"
+	config.Energy.IndicatorLights.EntityIDPattern = `^light\.apollo.*rgb$`
 
 	env.MockHA.SetState("light.apollo_bedroom_rgb", "on", map[string]interface{}{
 		"friendly_name": "Apollo Bedroom RGB", // matches pattern
