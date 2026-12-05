@@ -4,7 +4,7 @@
 
 ## Summary
 
-The TV picture brightness and the Hue Sync box brightness follow the Living room's target lux. The target is the same lux curve the ceiling cans use ([LUX_LIGHTING.md](LUX_LIGHTING.md)). In the day both are bright. Through the evening both dim with the room.
+The TV picture brightness and the Hue Sync box brightness follow the Living room's calibrated curve ([LUX_LIGHTING.md](LUX_LIGHTING.md)). In the day both are bright. Through the evening both dim with the room, using distinct mappings for their different light output.
 
 This replaces the Node-RED flow, which set the TV to one of three fixed levels at day phase changes.
 
@@ -16,18 +16,18 @@ flowchart LR
     Curve -->|calibration after ambient light| Pct[tvRoomBrightnessPct]
     Lux --> TVPlugin[TV plugin]
     Pct --> TVPlugin
-    TVPlugin -->|TV on?| Map[Map lux to TV brightness<br/>log scale]
-    Map -->|REST, X-Auth-PSK| TV[Bravia TV<br/>brightness 0-50]
-    Map -->|number.set_value| Sync[number.sync_box_brightness<br/>1-100]
+    TVPlugin -->|TV on?| Map[Separate device mappings]
+    Map -->|calibrated log mapping; REST| TV[Bravia picture<br/>brightness 0-50]
+    Map -->|room percentage; number.set_value| Sync[Hue Sync output<br/>brightness 1-100]
 ```
 
 1. The lighting plugin computes the Living target lux every minute. This includes `lux_scale` and the guest boost. It publishes the value as the local-only variable `tvRoomTargetLux`. It does this even while the room is in `skip` because Hue Sync owns the lights.
-2. The TV plugin maps the target to a share between 0 and 1, on a log scale. 2.5 lux or less gives 0. 150 lux or more gives 1.
-3. The TV gets `min + share × (max − min)`, using the range the TV reports. On the A80K that is 0 at night and 50 by day. The A80K picture is still easy to see at 0.
+2. The TV plugin maps the calibrated Hue Sync output to a separate Bravia share. Hue Sync 24% or below pairs with Bravia 0; Hue Sync 100% pairs with the Bravia maximum. Between those endpoints it interpolates logarithmically, because equal numeric percentages do not represent equal emitted light.
+3. The TV gets `min + share × (max − min)`, using the range the TV reports. On the A80K that is 0 at the dark endpoint and 50 at the bright endpoint. The A80K picture is still easy to see at 0.
 4. The lighting plugin converts needed lux (target minus estimated daylight) through the Living cans' calibration curve. It publishes that 0–100 output as `tvRoomBrightnessPct` even while Hue Sync causes the room to be skipped.
 5. While `switch.sync_box_light_sync` is on, the sync box gets the same percentage, rounded to the nearest integer and clamped to its 1–100 range. Lighting owns this calculated value; the TV plugin only translates and sends it.
 
-The TV and sync box mappings intentionally differ: the TV retains its log-scale picture mapping, while Hue Sync follows the active room curve percentage directly. For example, a calculated curve output of `34.5%` becomes Hue Sync brightness `35%`.
+The TV and sync box mappings intentionally differ. Hue Sync follows the active room curve percentage directly. Bravia uses paired visual endpoints and logarithmic interpolation; for example, Hue Sync 50% maps to about 26 on a Bravia range of 0–50, while 24% maps to 0. The 24% endpoint is the visual dark-end criterion: the Hue backlight remains visible and Bravia 0 is the intended match. It is not a claim that Hue Sync percentage is a lux measurement: Home Assistant exposes the Sync Box control value, not a separate behind-TV lamp or measured lamp output.
 
 The plugin acts only while the TV is on (`media_player.sony_xr_65a80k`). It changes Hue Sync brightness only while light sync is active and never toggles light sync as part of a brightness update. It reads each device first and sends only changed values. The TV changes in steps of 1. The sync box changes in steps of at least 2.
 
@@ -66,10 +66,9 @@ The constants are in `homeautomation-go/internal/plugins/tv/brightness.go`:
 
 | Constant | Value | Meaning |
 |----------|------:|---------|
-| `BrightnessDarkLux` | 2.5 | Target at or below which both devices are at their dimmest |
-| `BrightnessBrightLux` | 150 | Target at or above which both devices are at their brightest |
-| `TVBrightnessDarkFraction` | 0 | TV's dimmest setting, as a share of its range. Set by eye on 2026-11-16 |
-The two lux ends affect only the TV picture. Hue Sync uses the Living calibration curve directly.
+| `BraviaDarkHueSyncPct` | 24 | Visually matched dark endpoint: Hue Sync output at or below 24% pairs with Bravia 0 |
+
+Hue Sync uses the Living calibration curve directly. Bravia clamps below the dark endpoint and above 100%, then uses logarithmic interpolation between those paired endpoints. Future lamp-output or lux measurements can replace these visual criteria without assuming percentage equivalence.
 
 ## Shadow state
 

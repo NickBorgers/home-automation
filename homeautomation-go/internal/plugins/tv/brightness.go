@@ -16,22 +16,16 @@ import (
 	"go.uber.org/zap"
 )
 
-// TV and Hue Sync box brightness follow the TV room's target lux (see docs/flows/TV_BRIGHTNESS.md).
-// The lighting plugin publishes that target as tvRoomTargetLux. Both devices map it to their own
-// range on a log scale, because the eye sees brightness roughly logarithmically.
+// TV and Hue Sync box brightness follow the TV room's calibrated Hue output (see
+// docs/flows/TV_BRIGHTNESS.md). The numeric percentages are not equivalent: Hue Sync receives the
+// room percentage directly, while Bravia uses a separately calibrated perceptual mapping.
 const (
 	// SyncBoxBrightnessEntity is the Hue Sync box brightness (1-100).
 	SyncBoxBrightnessEntity = "number.sync_box_brightness"
 
-	// BrightnessDarkLux and BrightnessBrightLux span the Living room target (curve × lux_scale 0.5):
-	// 2.5 lux at night, 150 lux by day. At or below the dark end both devices are at their dimmest.
-	BrightnessDarkLux   = 2.5
-	BrightnessBrightLux = 150.0
-
-	// TVBrightnessDarkFraction is the TV's dimmest setting, as a share of the range the TV reports
-	// (0-50 on the A80K). Tuned by eye 2026-11-16: brightness 0 looks right in the dark room,
-	// because the A80K is not dark at 0.
-	TVBrightnessDarkFraction = 0.0
+	// BraviaDarkHueSyncPct is the visually calibrated dark endpoint: Hue Sync at 24% is paired
+	// with Bravia brightness 0. Bravia still emits visible panel light at 0, while Hue at 0% does not.
+	BraviaDarkHueSyncPct = 24.0
 
 	// syncBoxMinStep is the smallest sync box change worth a command, in percentage points.
 	syncBoxMinStep = 2
@@ -192,20 +186,26 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 		rec.Decision = "no target lux yet"
 		return
 	}
-	frac := brightnessFraction(lux)
+	pct, err := m.stateManager.GetNumber("tvRoomBrightnessPct")
+	if err != nil {
+		rec.Decision = "no curve brightness yet"
+		return
+	}
+	frac := braviaBrightnessFraction(pct)
 	rec.TargetLux, rec.Fraction = lux, frac
 	rec.Decision = "applied"
 	rec.SyncBox = m.applySyncBoxBrightness()
 	rec.TV = m.applyTVBrightness(frac)
 }
 
-// brightnessFraction places lux on a log scale between the dark and bright ends: 0 at or below
-// BrightnessDarkLux, 1 at or above BrightnessBrightLux.
-func brightnessFraction(lux float64) float64 {
-	if lux <= BrightnessDarkLux {
+// braviaBrightnessFraction maps the actual Hue Sync control output to the Bravia range. The
+// endpoints are paired visual criteria; logarithmic interpolation keeps intermediate steps
+// perceptual rather than assuming equal device percentages represent equal emitted light.
+func braviaBrightnessFraction(hueSyncPct float64) float64 {
+	if hueSyncPct <= BraviaDarkHueSyncPct {
 		return 0
 	}
-	f := math.Log(lux/BrightnessDarkLux) / math.Log(BrightnessBrightLux/BrightnessDarkLux)
+	f := math.Log(hueSyncPct/BraviaDarkHueSyncPct) / math.Log(100/BraviaDarkHueSyncPct)
 	return math.Min(1, f)
 }
 
@@ -277,8 +277,7 @@ func (m *Manager) applyTVBrightness(frac float64) shadowstate.DeviceBrightnessSt
 		out.Decision = "read failed: " + err.Error()
 		return out
 	}
-	share := TVBrightnessDarkFraction + (1-TVBrightnessDarkFraction)*frac
-	out.Goal = s.Min + int(math.Round(share*float64(s.Max-s.Min)))
+	out.Goal = s.Min + int(math.Round(frac*float64(s.Max-s.Min)))
 	out.Current = s.Current
 	goal := out.Goal
 	if dev.last != nil && s.Current != *dev.last && !m.readOnly {
@@ -373,7 +372,7 @@ func (m *Manager) decideAndSend(dev *deviceBrightness, out shadowstate.DeviceBri
 	goal := out.Goal
 	dev.last = &goal
 	out.Decision = fmt.Sprintf("set %d", goal)
-	m.logger.Info("Set brightness from room target lux",
+	m.logger.Info("Set brightness from calibrated room curve",
 		zap.String("device", name), zap.Int("from", cur), zap.Int("to", goal))
 	return out
 }

@@ -408,16 +408,16 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 **Responsibilities:**
 - Detect when TV or Apple TV is playing
 - Control soundbar input selection
-- Adjust TV and Hue Sync box brightness to follow TV room lux
+- Adjust TV and Hue Sync box brightness to follow the calibrated TV room curve
 - Manage sync box state
 
 **Key Automations:**
 - **Playback Detection**: Monitor Apple TV state → Update `isAppleTVPlaying` and `isTVPlaying`
 - **TV Panel Kill Switch**: The Sony panel going `off` forces `isTVPlaying=false` and light sync off. The plugin ignores a panel `off` when the Apple TV is the active input and began playing *after* the panel last changed (HA `last_changed` times). That order means the Bravia integration is frozen. The Integration Watchdog then reloads it
 - **TV State Tracking**: Sync box sensors → Determine `isTVOn`
-- **Brightness Adjustment**: `tvRoomTargetLux` → Set TV picture and Hue Sync box brightness on a log scale
+- **Brightness Adjustment**: `tvRoomBrightnessPct` → Set Hue Sync box brightness directly; Bravia uses a separately calibrated dark-end mapping
 
-**Events Consumed:** `ha.media_player.apple_tv.changed`, `ha.sensor.hue_sync.changed`, `state.tvRoomTargetLux.changed`
+**Events Consumed:** `ha.media_player.apple_tv.changed`, `ha.sensor.hue_sync.changed`, `state.tvRoomBrightnessPct.changed`
 
 ### 9. Day Phase Plugin ✅
 
