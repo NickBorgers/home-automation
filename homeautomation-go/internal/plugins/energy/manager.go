@@ -438,6 +438,9 @@ func (m *Manager) discoverIndicatorLights() {
 	pattern := m.config.Energy.IndicatorLights.EntityIDPattern
 	if pattern == "" {
 		pattern = m.config.Energy.IndicatorLights.FriendlyNamePattern
+		if pattern != "" {
+			m.logger.Warn("indicator_lights.friendly_name_pattern is deprecated; value is now matched against entity IDs, not friendly_name attributes")
+		}
 	}
 	if pattern == "" {
 		pattern = "radar"

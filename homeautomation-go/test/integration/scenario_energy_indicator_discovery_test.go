@@ -17,6 +17,7 @@ import (
 // INVARIANT: Indicator discovery depends on the stable entity ID, never the
 // optional friendly_name display attribute.
 func TestScenario_EnergyIndicatorDiscoverySurvivesDisplayNameChanges(t *testing.T) {
+	t.Parallel()
 	server, client, manager, cleanup := setupTest(t)
 	defer cleanup()
 
