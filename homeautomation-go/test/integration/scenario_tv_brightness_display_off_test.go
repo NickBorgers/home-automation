@@ -164,13 +164,16 @@ func TestScenario_UserStory_ZeroDuringDisplayTransitionDoesNotCreateAManualHold(
 	t.Log("GIVEN: unverified on snapshot; controller has set brightness 50 (session verified later via observed power cycle)")
 	server.SetState(tv.TVRemoteEntity, "on", nil)
 	server.SetState(tv.SyncBoxSoftwarePowerEntity, "off", nil)
+	// Publish both targets before the manager starts. The start-up power-on apply runs on its own
+	// goroutine (delay 0 here). If only the lux were set, it could read the default curve value 0
+	// and write brightness 0 first, so the test would see two writes instead of one.
+	require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 150))
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 100))
 	mgr := tv.NewManager(context.Background(), client, stateManager, zap.NewNop(), false, nil)
 	mgr.SetPictureClient(bravia.NewClient(tvServer.URL, "test-psk"))
 	mgr.SetBrightnessPowerOnDelay(0)
 	require.NoError(t, mgr.Start())
 	defer mgr.Stop()
-	require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 150))
-	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 100))
 	require.Eventually(t, func() bool {
 		writes, _ := fake.counts()
 		return writes == 1
