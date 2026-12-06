@@ -402,6 +402,7 @@ type FollowerState struct {
 	CCTFloorPct     float64 `json:"cctFloorPct,omitempty"`     // lowest brightness that reaches TargetKelvin
 	CCTCeilingPct   float64 `json:"cctCeilingPct,omitempty"`   // highest brightness not cooler than TargetKelvin
 	EstimatedKelvin int     `json:"estimatedKelvin,omitempty"` // strip color temperature at Pct, from the curve
+	Kelvin          int     `json:"kelvin,omitempty"`          // commanded color temperature (send_kelvin only)
 }
 
 // LuxControlState records the last lux-control tick for one room.

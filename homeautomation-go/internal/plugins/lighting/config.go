@@ -78,7 +78,7 @@ type LuxControlConfig struct {
 	ColorTemp        *bool                `yaml:"color_temp"`         // false for brightness-only lights (omitted means true)
 	Calibrated       bool                 `yaml:"calibrated"`         // true once calibration values were measured
 	Calibration      []CalibrationPoint   `yaml:"calibration"`        // cans-only lux at night, by brightness
-	FollowerLights   []LuxFollower        `yaml:"follower_lights"`    // brightness-only lights that follow the cans' brightness
+	FollowerLights   []LuxFollower        `yaml:"follower_lights"`    // lights that follow the cans' brightness
 	PresenceOverride *LuxPresenceOverride `yaml:"presence_override"`  // optional occupied-room target override
 	// TVRoom publishes this room's target lux and calibrated brightness percentage, so the TV plugin
 	// can set the TV and Hue Sync box brightness. At most one room may set it.
@@ -98,9 +98,9 @@ var validDayPhases = map[string]bool{
 	"morning": true, "day": true, "sunset": true, "dusk": true, "winddown": true, "night": true,
 }
 
-// LuxFollower is a brightness-only light (an under-cabinet strip) that follows the room's cans.
-// Each time the cans get a brightness, the follower gets clamp(floor_pct + gain * cans_pct, 1, 100),
-// with no color temperature. It is off whenever the cans are off.
+// LuxFollower is a light (an under-cabinet strip, a lamp) that follows the room's cans. Each time the
+// cans get a brightness, the follower gets clamp(floor_pct + gain * cans_pct, 1, 100). It gets no color
+// temperature unless send_kelvin is set. It is off whenever the cans are off.
 type LuxFollower struct {
 	Entity   string  `yaml:"entity"`    // light entity id
 	FloorPct float64 `yaml:"floor_pct"` // brightness when the cans are at 0%, 0-100
@@ -109,6 +109,9 @@ type LuxFollower struct {
 	// dimmer than the brightness that gives the cans' color temperature, and never brighter: a
 	// brighter dim-to-warm strip is a cooler one. Nil means brightness only.
 	CCTCurve []StripCCTPoint `yaml:"cct_curve"`
+	// SendKelvin also sends the lux curve's color temperature with each brightness, for a follower
+	// with adjustable white. It works even when the cans are brightness-only (color_temp: false).
+	SendKelvin bool `yaml:"send_kelvin"`
 }
 
 // StripCCTPoint is one measured point of a dim-to-warm strip: the color temperature it shows at
@@ -270,6 +273,9 @@ func (c *HueConfig) validateLux() error {
 			seen[f.Entity] = true
 			if f.FloorPct < 0 || f.FloorPct > 100 || f.Gain < 0 || f.Gain > 2 {
 				return fmt.Errorf("room %q: follower %q needs floor_pct 0-100 and gain 0-2", r.HueGroup, f.Entity)
+			}
+			if f.SendKelvin && len(f.CCTCurve) > 0 {
+				return fmt.Errorf("room %q: follower %q cannot set both send_kelvin and cct_curve", r.HueGroup, f.Entity)
 			}
 			if len(f.CCTCurve) == 1 {
 				return fmt.Errorf("room %q: follower %q cct_curve needs at least 2 points", r.HueGroup, f.Entity)

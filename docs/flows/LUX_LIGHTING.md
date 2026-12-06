@@ -31,7 +31,7 @@ Each room splits its lights into three roles.
 |------|---------------|----------|
 | Cans (ambient) | Lux target. White light only, brightness and kelvin. | `light.living_cans`, `light.kitchen_cans`, `light.pantry`, `light.mud`, `light.entryway_chandelier`, `light.sitting_chandelier` (brightness only) |
 | Accent | Per-phase Hue scene, as today | `light.living_accent` (TV, window wall) |
-| Task (follower) | Follows the cans: `floor_pct + gain * cans %`, brightness only | `light.kitchen_main_lights` (Kitchen Under Cabinet), `light.pantry_under_cabinet` |
+| Task (follower) | Follows the cans: `floor_pct + gain * cans %`, brightness only unless `send_kelvin` | `light.kitchen_main_lights` (Kitchen Under Cabinet), `light.pantry_under_cabinet` |
 | Task (scene) | Companion scene, as today. No room uses it now. | none |
 
 Controlled rooms: **Living** (`light.living_cans`), **Kitchen** (`light.kitchen_cans`, 7 cans) and **Pantry** (`light.pantry`, 6 cans) and **Mud** (`light.mud`, 2 cans). **Entryway** (`light.entryway_chandelier`) and **Sitting Chandelier** (`light.sitting_chandelier`) are Lutron Diva dimmers: brightness only, no color temperature. Next: Sitting, N Office.
@@ -241,7 +241,7 @@ or non-numeric, dusk, winddown, and night are dark and the other day phases are 
 | `outdoorLux`, `daylightEstimate` | Smoothed outdoor reading, and the room estimate |
 | `neededLux`, `brightnessPct`, `goalBrightnessPct` | What the cans must supply, the brightness last commanded (after the slew limit), and the brightness the target asks for |
 | `held`, `heldSince`, `heldReason` | Manual override state |
-| `followers` | Per follower light: `pct` (last commanded percent, 0 = off). Also `cansPct` (cans brightness the strip was computed from). For a strip with a `cct_curve`: `targetKelvin` (the cans' commanded Kelvin), `cctFloorPct` (lowest brightness that reaches it), `cctCeilingPct` (highest brightness not cooler than it) and `estimatedKelvin` (the strip's Kelvin at `pct`, from the curve) |
+| `followers` | Per follower light: `pct` (last commanded percent, 0 = off). Also `cansPct` (cans brightness the strip was computed from). For a follower with `send_kelvin`: `kelvin` (the commanded Kelvin). For a strip with a `cct_curve`: `targetKelvin` (the cans' commanded Kelvin), `cctFloorPct` (lowest brightness that reaches it), `cctCeilingPct` (highest brightness not cooler than it) and `estimatedKelvin` (the strip's Kelvin at `pct`, from the curve) |
 | `decision` | Why the last tick did or did not send a command |
 
 ## Calibration (once per room)
@@ -286,6 +286,38 @@ Indoor sensors, when they come back, read light at the ceiling or wall, not at t
 
 The Kitchen strip is dim-to-warm: its color temperature falls as it dims. Its `cct_curve` records how.
 
+**Follower color temperature (`send_kelvin`).** A follower with adjustable white, such as a white-ambiance
+bulb in a lamp, may set `send_kelvin: true`. It then gets `color_temp_kelvin` with every brightness:
+
+- With cans that take color temperature, it gets the cans' commanded Kelvin (after the slew limit).
+- With brightness-only cans (`color_temp: false`), it gets the curve's Kelvin, which the cans never get.
+  In Bright mode it gets the Bright scenes' Kelvin (2700 K), the same as color cans would.
+- A follower without it stays brightness-only. Such a bulb keeps whatever color temperature a scene or a
+  person last left it at, so set `send_kelvin` on every follower that can take a Kelvin.
+- The minimum-step rule covers Kelvin too: a change of at least the cans' minimum Kelvin step re-sends the
+  follower, even when its brightness has not moved.
+- `send_kelvin` and `cct_curve` cannot both be set. A `cct_curve` strip is brightness-only and gets its
+  color from its brightness.
+- Manual-change detection compares the follower's color temperature, as for color cans (see below).
+
+Example (made-up names): a room whose ceiling light is a brightness-only dimmer, with two lamps that follow it
+at the same percent.
+
+```yaml
+lux_control:
+  cans: light.example_chandelier
+  color_temp: false
+  follower_lights:
+    - entity: light.example_lamp_left
+      floor_pct: 0
+      gain: 1.0
+      send_kelvin: true
+    - entity: light.example_lamp_right
+      floor_pct: 0
+      gain: 1.0
+      send_kelvin: true
+```
+
 **Strip color-temperature curve (`cct_curve`).** A follower may list `cct_curve`: points of brightness and the Kelvin the strip shows there. The plugin treats the cans' commanded Kelvin as the strip's target. It computes the lowest strip brightness that reaches that Kelvin (`cctFloorPct`) and the highest brightness that is not cooler than it (`cctCeilingPct`), by linear interpolation. The strip gets the `floor_pct + gain * cans_pct` value, held between those two. So the strip is never dimmer than its color needs, and never brighter, because a brighter dim-to-warm strip is a cooler one. Between the warmest and coolest points the floor and the ceiling are the same, so the color decides the strip's brightness. At or below the warmest point the brightness curve decides, up to that point's brightness.
 
 - The strip is brightness-only. The plugin never sends it a Kelvin.
@@ -305,7 +337,7 @@ Kitchen strip curve, measured by eye on 2026-11-08 (issue #1263). Method: the pl
 
 Limits: 4000 K was reached only at 100%, so a true 4000 K may need more. Nothing below 3000 K was measured. No repeat run, no increasing-versus-decreasing check (hysteresis), and no check along the strip. A first 3750 K reading (224) was replaced by 242 when Nick judged it closer. The 3500 K point was not rechecked. This curve replaces the earlier estimate of about 3200 K at 60%: the curve gives about 3100 K at 60%. The Pantry strip has a fixed color, so the warmth reason does not apply to it. It copies the Kitchen mapping by user choice, because the user said it is roughly as bright as the Kitchen strip. It was not measured.
 
-A manual change to a strip holds its whole room, the same as a manual change to the cans. A strip is part of its room: the Kitchen under-cabinet strip follows the Kitchen. The cans and the strip are both left alone until the hold clears. The strip's rule for what counts as manual matches brightness-only lights: kelvin is ignored. During a running fade, a report on the fade path or within the brightness range of overlapping fades is the plugin's own change, not a manual change.
+A manual change to a strip holds its whole room, the same as a manual change to the cans. A strip is part of its room: the Kitchen under-cabinet strip follows the Kitchen. The cans and the strip are both left alone until the hold clears. The strip's rule for what counts as manual matches brightness-only lights: kelvin is ignored. A follower with `send_kelvin` is the exception: the plugin sends it a Kelvin, so its rule matches color cans. A report whose color temperature is off the commanded fade path holds the room, and a report of the plugin's own Kelvin does not. While a follower turns on from dark, its starting color temperature is unknown, so color is not compared until that fade ends. During a running fade, a report on the fade path or within the brightness range (and, for `send_kelvin`, the Kelvin range) of overlapping fades is the plugin's own change, not a manual change.
 
 The cans stay in their Hue rooms. A Hue light belongs to one room but can sit in many zones, so the plugin drives cans and accents through separate zones.
 

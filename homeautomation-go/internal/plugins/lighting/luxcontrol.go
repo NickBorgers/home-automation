@@ -72,8 +72,13 @@ type luxCommand struct {
 	fromOn     bool
 	fromPct    float64
 	fromKelvin int
+	// followerKelvin is set on a cans command: the color temperature a send_kelvin follower gets.
+	// It is the cans' kelvin, or for brightness-only cans the curve's (Bright mode's) color
+	// temperature, which the cans themselves never get.
+	followerKelvin int
 	// Follower commands only: the cans values the strip was computed from, and the strip's
-	// estimated color temperature from its cct_curve (0 without a curve).
+	// estimated color temperature from its cct_curve (0 without a curve). A send_kelvin follower's
+	// command carries its color temperature in kelvin.
 	cansPct         float64
 	cansKelvin      int
 	cctFloorPct     float64
@@ -305,8 +310,9 @@ func (m *Manager) startLux() error {
 			return fmt.Errorf("failed to subscribe to %s: %w", r.LuxControl.Cans, err)
 		}
 		for _, f := range r.LuxControl.FollowerLights {
+			sendKelvin := f.SendKelvin
 			if err := m.subHelper.SubscribeToEntity(f.Entity, func(_ string, _, newState *ha.State) {
-				m.handleFollowerChange(r, newState)
+				m.handleFollowerChange(r, newState, sendKelvin)
 			}); err != nil {
 				return fmt.Errorf("failed to subscribe to %s: %w", f.Entity, err)
 			}
@@ -468,6 +474,7 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	rec.TargetLux = target.Lux * scale
 	rec.TargetSource = "lux_curve"
 	kelvin := target.Kelvin
+	curveKelvin := target.Kelvin // what send_kelvin followers get, even beside brightness-only cans
 	if !lc.HasColorTemp() {
 		kelvin = 0 // brightness-only light: no kelvin is sent, compared or recorded
 	}
@@ -532,6 +539,7 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	bright := m.brightModeOn()
 	if bright {
 		rec.TargetSource = "bright_mode"
+		curveKelvin = brightKelvin
 		if lc.HasColorTemp() {
 			kelvin = brightKelvin
 		}
@@ -575,6 +583,10 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 			}
 		}
 		rec.BrightnessPct = cmd.pct
+	}
+	cmd.followerKelvin = cmd.kelvin
+	if cmd.followerKelvin == 0 {
+		cmd.followerKelvin = curveKelvin
 	}
 	// A rise of less than the minimum step is a color-only change (or rounding noise) and keeps
 	// the long transition.
@@ -1052,7 +1064,8 @@ func luxFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived ti
 func (m *Manager) resendLuxCommand(room *RoomConfig, st *luxRoomState, s *ha.State, reason string, now time.Time) {
 	cmd := st.cmd
 	resend := &luxCommand{at: now, transition: maxReturnHomeTransition * time.Second, on: true,
-		pct: cmd.pct, kelvin: cmd.kelvin, fromOn: true, fromPct: cmd.pct, resent: true}
+		pct: cmd.pct, kelvin: cmd.kelvin, followerKelvin: cmd.followerKelvin, fromOn: true, fromPct: cmd.pct,
+		resent: true}
 	if b, ok := numberAttr(s.Attributes, "brightness"); ok {
 		resend.fromPct = b / 255 * 100
 	}
@@ -1170,8 +1183,9 @@ func withinRange(v float64, ends []float64, tolerance float64) bool {
 
 // handleFollowerChange is handleCansChange for a follower light: a report that is not on the
 // path of what the plugin last sent it holds the whole room, the moment it arrives. A strip is
-// part of its room. Followers are brightness-only, so color temperature is never compared.
-func (m *Manager) handleFollowerChange(room *RoomConfig, newState *ha.State) {
+// part of its room. Color temperature is compared only for a send_kelvin follower (sendKelvin),
+// the only kind the plugin sends one, so its own color is not mistaken for a person's change.
+func (m *Manager) handleFollowerChange(room *RoomConfig, newState *ha.State, sendKelvin bool) {
 	if newState == nil || m.readOnly || !luxActive(room) {
 		return
 	}
@@ -1187,13 +1201,13 @@ func (m *Manager) handleFollowerChange(room *RoomConfig, newState *ha.State) {
 		m.luxMu.Unlock()
 		return
 	}
-	reason := manualChangeReason(last, newState, false, now)
+	reason := manualChangeReason(last, newState, sendKelvin, now)
 	if reason == "" {
 		m.luxMu.Unlock()
 		return
 	}
 	if newState.State == "on" && !luxFadeSettled(last, now) &&
-		withinRunningFades(last, st.previousFollowers[newState.EntityID], newState, false) {
+		withinRunningFades(last, st.previousFollowers[newState.EntityID], newState, sendKelvin) {
 		m.luxMu.Unlock()
 		return
 	}
@@ -1209,8 +1223,9 @@ func (m *Manager) handleFollowerChange(room *RoomConfig, newState *ha.State) {
 
 // luxDriveFollowers sets each follower light from the cans command: floor + gain * cans percent,
 // raised to the brightness its cct_curve needs for the cans' color temperature and capped at the
-// brightest setting that is not cooler than it, or off when the cans are off. The minimum-step rule
-// compares against the follower's own last command, so a strip is not told to move on every tick.
+// brightest setting that is not cooler than it, or off when the cans are off. A send_kelvin follower
+// also gets the cans command's followerKelvin. The minimum-step rules compare against the follower's
+// own last command, so a strip is not told to move on every tick.
 // In log_only and READ_ONLY mode the command is recorded and not sent.
 func (m *Manager) luxDriveFollowers(room *RoomConfig, st *luxRoomState, cans *luxCommand) {
 	send := luxActive(room) && !m.readOnly
@@ -1223,6 +1238,9 @@ func (m *Manager) luxDriveFollowers(room *RoomConfig, st *luxRoomState, cans *lu
 			next.cctCeilingPct = f.cctCeilingPct(cans.kelvin)
 			next.pct = math.Min(math.Round(next.cctCeilingPct), math.Max(next.pct, math.Round(next.cctFloorPct)))
 			next.estimatedKelvin = f.estimateKelvin(next.pct)
+			if f.SendKelvin {
+				next.kelvin = cans.followerKelvin
+			}
 		}
 		m.luxMu.Lock()
 		prev := st.followers[f.Entity]
@@ -1233,12 +1251,16 @@ func (m *Manager) luxDriveFollowers(room *RoomConfig, st *luxRoomState, cans *lu
 			}
 		} else if prev.on {
 			next.fromOn = true
-			next.fromPct, _ = prev.levelAt(cans.at)
+			next.fromPct, next.fromKelvin = prev.levelAt(cans.at)
+			if next.kelvin == 0 {
+				next.fromKelvin = 0
+			}
 		}
 		if !next.fromOn {
 			next.transition = maxReturnHomeTransition * time.Second // a dark strip lights up quickly
 		}
-		if prev != nil && prev.on == next.on && (!next.on || math.Abs(prev.pct-next.pct) < minBrightnessDelta) {
+		if prev != nil && prev.on == next.on &&
+			(!next.on || (math.Abs(prev.pct-next.pct) < minBrightnessDelta && abs(prev.kelvin-next.kelvin) < minKelvinDelta)) {
 			continue
 		}
 		// Record before sending: some lights report the new level while the service call is still
@@ -1278,7 +1300,8 @@ func (m *Manager) luxLightLevel(entity string) (float64, bool) {
 	return 100, true
 }
 
-// sendFollowerCommand sends a follower light a light.turn_on (brightness only) or light.turn_off.
+// sendFollowerCommand sends a follower light a light.turn_on (brightness, and color temperature for a
+// send_kelvin follower) or light.turn_off.
 func (m *Manager) sendFollowerCommand(room *RoomConfig, entity string, cmd *luxCommand) error {
 	data := map[string]interface{}{
 		"entity_id":  entity,
@@ -1288,6 +1311,9 @@ func (m *Manager) sendFollowerCommand(room *RoomConfig, entity string, cmd *luxC
 	if cmd.on {
 		service = "turn_on"
 		data["brightness_pct"] = int(cmd.pct)
+		if cmd.kelvin != 0 {
+			data["color_temp_kelvin"] = cmd.kelvin
+		}
 	}
 	m.logger.Info("Lux control sending follower command",
 		zap.String("room", room.HueGroup),
@@ -1324,6 +1350,7 @@ func (m *Manager) followerStates(room *RoomConfig) map[string]shadowstate.Follow
 				fs.CCTCeilingPct = c.cctCeilingPct
 			}
 			fs.EstimatedKelvin = c.estimatedKelvin
+			fs.Kelvin = c.kelvin
 		}
 		out[f.Entity] = fs
 	}
