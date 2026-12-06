@@ -3,6 +3,7 @@ package lighting
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -117,8 +118,13 @@ func (c *luxCommand) levelAt(t time.Time) (float64, int) {
 
 // luxRoomState is the per-room control state.
 type luxRoomState struct {
-	cmd               *luxCommand
-	previous          *luxCommand            // prior command, retained until its last delayed report can arrive
+	cmd      *luxCommand
+	previous *luxCommand // prior command, retained until its last delayed report can arrive
+	// earlier lists the commands sent before cmd, newest first, while each one's late-report window
+	// is open (luxLateReportEnd). previous is the first of them until its window ends. A
+	// slew-limited ramp sends a new fade every tick, and a bridge can report any of them minutes
+	// late, so a hold check compares a reading with all of them (luxFadeExplains).
+	earlier           []*luxCommand
 	followers         map[string]*luxCommand // last command per follower light
 	previousFollowers map[string]*luxCommand // prior command per follower, for overlapping fade reports
 	// held is the room's manual hold. A hand change to the cans or to a follower strip sets it.
@@ -134,6 +140,24 @@ type luxRoomState struct {
 	// (luxFadeExplains). For a light group that lists its members, the check uses each member's
 	// own report time instead.
 	lastReportAt time.Time
+}
+
+// pushLuxCommand makes cmd the latest command. The command it replaces becomes previous and the
+// first of earlier. Every command whose late-report window has ended at now leaves earlier.
+// Caller must hold luxMu.
+func (st *luxRoomState) pushLuxCommand(cmd *luxCommand, now time.Time) {
+	earlier := make([]*luxCommand, 0, len(st.earlier)+1)
+	if st.cmd != nil {
+		earlier = append(earlier, st.cmd)
+	}
+	earlier = append(earlier, st.earlier...)
+	kept := earlier[:0]
+	for _, c := range earlier {
+		if now.Before(luxLateReportEnd(c)) {
+			kept = append(kept, c)
+		}
+	}
+	st.previous, st.cmd, st.earlier = st.cmd, cmd, kept
 }
 
 // luxHoldCheck is a pending confirmation of a possible manual change to the cans.
@@ -620,9 +644,8 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		finish("checking a possible manual change, lights left alone" + note)
 		return
 	}
-	oldCmd, oldPrevious := st.cmd, st.previous
-	st.previous = st.cmd
-	st.cmd = cmd
+	oldCmd, oldPrevious, oldEarlier := st.cmd, st.previous, st.earlier
+	st.pushLuxCommand(cmd, now)
 	m.luxMu.Unlock()
 
 	if !luxActive(room) || m.readOnly {
@@ -634,7 +657,7 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	if err := m.sendLuxCommand(room, cmd); err != nil {
 		m.luxMu.Lock()
 		if st.cmd == cmd { // nothing replaced it meanwhile
-			st.cmd, st.previous = oldCmd, oldPrevious
+			st.cmd, st.previous, st.earlier = oldCmd, oldPrevious, oldEarlier
 		}
 		m.luxMu.Unlock()
 		finish("send failed: " + err.Error() + note)
@@ -798,6 +821,7 @@ func (m *Manager) handleCansChange(room *RoomConfig, newState *ha.State) {
 		}
 		st.cmd = stabilizing
 		st.previous = nil
+		st.earlier = nil
 	}
 	m.luxMu.Unlock()
 	m.logger.Info("Uncorrelated cans change detected; holding room",
@@ -1037,9 +1061,11 @@ func luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, no
 
 // luxFadeExplains reports whether an off-path reading of the cans, whose report arrived at the
 // given time, could be a late report of the plugin's own fade. It could when the light is on, lies
-// within the range the running fades pass through (withinRunningFades), and the report arrived
-// before the late-report window ended. A report from before the latest command cannot describe
-// that command's result, so it is explained too. Arrival time is used only to close the window:
+// within the range the fades pass through (lateReportFades), and the report arrived before the
+// late-report window ended. The range covers every earlier fade whose own late-report window was
+// still open when the report arrived, so a late report of an earlier step of a slew-limited ramp
+// is explained. A report from before the latest command cannot describe that command's result, so
+// it is explained too. Arrival time is used only to close the window:
 // within it, a late report can show any level the fade passed through, so a recent arrival does
 // not make a reading fresh. A light that reads off is never explained: a check is only started
 // for a light that reads on, and a person may turn it off while the check waits.
@@ -1052,7 +1078,23 @@ func luxFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived ti
 		return true
 	}
 	return arrived.Before(luxLateReportEnd(st.cmd)) &&
-		withinRunningFades(st.cmd, st.previous, s, room.LuxControl.HasColorTemp())
+		withinFades(lateReportFades(st, arrived), s, room.LuxControl.HasColorTemp())
+}
+
+// lateReportFades returns the fades a report that arrived at the given time could describe: the
+// running fades (runningFades), and every earlier fade whose late-report window was still open
+// when the report arrived. The latest command is first. An earlier command with no transition
+// (such as the state adopted after a restart) is left out: the light passed through no levels on
+// the way to it, and the next fade starts from its level.
+// Caller must hold luxMu.
+func lateReportFades(st *luxRoomState, arrived time.Time) []*luxCommand {
+	cmds := runningFades(st.cmd, st.previous)
+	for _, c := range st.earlier {
+		if c.transition > 0 && arrived.Before(luxLateReportEnd(c)) && !slices.Contains(cmds, c) {
+			cmds = append(cmds, c)
+		}
+	}
+	return cmds
 }
 
 // resendLuxCommand sends the current command's targets once more, stamped now with a short
@@ -1074,7 +1116,7 @@ func (m *Manager) resendLuxCommand(room *RoomConfig, st *luxRoomState, s *ha.Sta
 	}
 	// Recorded before the send, as for a stabilizing command, so the reports it causes are
 	// compared with it.
-	st.previous, st.cmd = cmd, resend
+	st.pushLuxCommand(resend, now)
 	m.luxMu.Unlock()
 	m.logger.Info("Cans still off the fade path after the late-report window; sending the command again instead of holding",
 		zap.String("room", room.HueGroup),
@@ -1119,21 +1161,32 @@ func luxFadeSettled(cmd *luxCommand, now time.Time) bool {
 	return !now.Before(cmd.at.Add(cmd.transition + luxFadeSettleMargin))
 }
 
-// withinRunningFades reports whether a report lies within the range of brightness, and of color
-// temperature, that the running fades pass through, with the normal tolerance. The range runs
-// from each fade's start to its target. It covers the latest command, and the previous one when
-// the latest was sent before the previous fade ended, since overlapping fades blend on the light.
-// When the current command's starting color temperature is unknown (the light was off when it
-// began), the color it passed through is unknown too, so color does not narrow the range. A
-// previous command's unknown starting temperature is simply excluded from the range endpoints.
-// A report outside the range is far off any fade, so it is not a light lagging a fade or a late
-// report of it.
-// Caller must hold luxMu.
-func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) bool {
+// runningFades returns the latest command, and the previous one when the latest was sent before
+// the previous fade ended, since overlapping fades blend on the light.
+func runningFades(cmd, previous *luxCommand) []*luxCommand {
 	cmds := []*luxCommand{cmd}
 	if p := previous; p != nil && cmd.at.Before(p.at.Add(p.transition)) {
 		cmds = append(cmds, p)
 	}
+	return cmds
+}
+
+// withinRunningFades reports whether a report lies within the range of brightness, and of color
+// temperature, that the running fades (runningFades) pass through, with the normal tolerance.
+// Caller must hold luxMu.
+func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) bool {
+	return withinFades(runningFades(cmd, previous), s, colorTemp)
+}
+
+// withinFades reports whether a report lies within the range of brightness, and of color
+// temperature, that the given fades pass through, with the normal tolerance. The range runs from
+// each fade's start to its target. The latest command comes first. When its starting color
+// temperature is unknown (the light was off when it began), the color it passed through is
+// unknown too, so color does not narrow the range. An earlier command's unknown starting
+// temperature is simply excluded from the range endpoints. A report outside the range is far off
+// every fade, so it is not a light lagging a fade or a late report of one.
+func withinFades(cmds []*luxCommand, s *ha.State, colorTemp bool) bool {
+	cmd := cmds[0]
 	if b, ok := numberAttr(s.Attributes, "brightness"); ok {
 		var ends []float64
 		for _, c := range cmds {
@@ -1450,6 +1503,7 @@ func (m *Manager) clearLuxHold(room *RoomConfig, reason string) {
 	st.cancelHoldCheck()
 	st.cmd = nil
 	st.previous = nil
+	st.earlier = nil
 	st.followers = map[string]*luxCommand{}
 	st.previousFollowers = map[string]*luxCommand{}
 	m.luxMu.Unlock()
@@ -1480,6 +1534,7 @@ func (m *Manager) forgetLuxCommand(room *RoomConfig) {
 	st.cancelHoldCheck()
 	st.cmd = nil
 	st.previous = nil
+	st.earlier = nil
 	st.followers = map[string]*luxCommand{}
 	st.previousFollowers = map[string]*luxCommand{}
 }
@@ -1496,6 +1551,7 @@ func (m *Manager) noteLuxRoomOff(room *RoomConfig) {
 	st.cancelHoldCheck()
 	st.cmd = &luxCommand{at: m.clock.Now(), on: false, transition: 0}
 	st.previous = nil
+	st.earlier = nil
 	for _, f := range room.LuxControl.FollowerLights {
 		st.followers[f.Entity] = &luxCommand{at: m.clock.Now(), on: false, transition: 0}
 	}
