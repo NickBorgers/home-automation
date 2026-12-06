@@ -282,6 +282,7 @@ func (m *Manager) updateNextTransition(currentPhase dayphaselib.DayPhase) {
 	// when the system timezone differs from the configured timezone (e.g., Docker in UTC)
 	now := m.clock.Now().In(m.timezone)
 	sunTimes := m.calculator.GetSunTimes()
+	schedule, scheduleErr := m.configLoader.GetTodaysScheduleInTimezone(m.timezone)
 
 	var nextTime time.Time
 	var nextPhase string
@@ -316,23 +317,32 @@ func (m *Manager) updateNextTransition(currentPhase dayphaselib.DayPhase) {
 		}
 
 	case dayphaselib.DayPhaseSunset:
-		// Next: dusk at dusk
-		if t, ok := sunTimes["dusk"]; ok && t.After(now) {
+		// Next: dusk at the configured boundary, or astronomical dusk without a schedule
+		if scheduleErr == nil && schedule != nil {
+			if schedule.Dusk.After(now) {
+				nextTime = schedule.Dusk
+				nextPhase = string(dayphaselib.DayPhaseDusk)
+			}
+		} else if t, ok := sunTimes["dusk"]; ok && t.After(now) {
 			nextTime = t
 			nextPhase = string(dayphaselib.DayPhaseDusk)
 		}
 
 	case dayphaselib.DayPhaseDusk:
-		// Next: winddown (or night) at astronomical night
-		if t, ok := sunTimes["night"]; ok && t.After(now) {
+		// Next: winddown at the configured boundary, or astronomical night without a schedule
+		if scheduleErr == nil && schedule != nil {
+			if schedule.Winddown.After(now) {
+				nextTime = schedule.Winddown
+				nextPhase = string(dayphaselib.DayPhaseWinddown)
+			}
+		} else if t, ok := sunTimes["night"]; ok && t.After(now) {
 			nextTime = t
 			nextPhase = string(dayphaselib.DayPhaseWinddown)
 		}
 
 	case dayphaselib.DayPhaseWinddown:
 		// Next: night at scheduled night time (using configured timezone)
-		schedule, err := m.configLoader.GetTodaysScheduleInTimezone(m.timezone)
-		if err == nil && schedule != nil && schedule.Night.After(now) {
+		if scheduleErr == nil && schedule != nil && schedule.Night.After(now) {
 			nextTime = schedule.Night
 			nextPhase = string(dayphaselib.DayPhaseNight)
 		} else {

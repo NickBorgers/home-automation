@@ -168,6 +168,44 @@ func TestScenario_48Hour_EasternTimezone(t *testing.T) {
 	}
 }
 
+func TestScenario_DayPhaseNextTransitionUsesScheduleOverrides(t *testing.T) {
+	t.Parallel()
+
+	chicago, err := time.LoadLocation("America/Chicago")
+	require.NoError(t, err)
+
+	// GIVEN: Astronomical dusk and night have passed, but the configured dusk boundary has not.
+	startTime := time.Date(2025, 1, 18, 19, 29, 0, 0, chicago)
+	_, manager, mockClock, _, cleanup := setupDayPhaseSimulation(t, chicago, startTime)
+	defer cleanup()
+
+	shadow := manager.GetShadowState()
+	require.Equal(t, "sunset", shadow.Outputs.DayPhase)
+	// INVARIANT: nextTransition must use the same boundary that CalculateDayPhase uses.
+	require.Equal(t, "dusk", shadow.Outputs.NextTransitionPhase)
+	require.Equal(t, time.Date(2025, 1, 18, 19, 30, 0, 0, chicago), shadow.Outputs.NextTransitionTime)
+
+	// WHEN: The configured dusk boundary passes.
+	mockClock.Advance(2 * time.Minute)
+	require.NoError(t, manager.Reset())
+
+	// THEN: Dusk begins and the next transition is the configured winddown boundary.
+	shadow = manager.GetShadowState()
+	require.Equal(t, "dusk", shadow.Outputs.DayPhase)
+	require.Equal(t, "winddown", shadow.Outputs.NextTransitionPhase)
+	require.Equal(t, time.Date(2025, 1, 18, 22, 45, 0, 0, chicago), shadow.Outputs.NextTransitionTime)
+
+	// WHEN: The configured winddown boundary passes.
+	mockClock.Advance(3*time.Hour + 15*time.Minute)
+	require.NoError(t, manager.Reset())
+
+	// THEN: Winddown begins and the configured night boundary remains the next transition.
+	shadow = manager.GetShadowState()
+	require.Equal(t, "winddown", shadow.Outputs.DayPhase)
+	require.Equal(t, "night", shadow.Outputs.NextTransitionPhase)
+	require.Equal(t, time.Date(2025, 1, 18, 23, 45, 0, 0, chicago), shadow.Outputs.NextTransitionTime)
+}
+
 // TestScenario_48Hour_PacificTimezone tests dayphase transitions over 48 hours in PT
 func TestScenario_48Hour_PacificTimezone(t *testing.T) {
 	t.Parallel()

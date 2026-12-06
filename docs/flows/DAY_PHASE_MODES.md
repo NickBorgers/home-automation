@@ -345,6 +345,7 @@ next day's schedule takes over, so a later time can miss its only check.
 - Before `dusk` time: Stay at sunset phase (even if astronomical dusk/night has occurred)
 - After `dusk`, before `winddown`: Stay at dusk phase (even if astronomical night has occurred)
 - After `winddown`, before `night`: Transition to winddown phase
+- The reported next transition uses these same schedule boundaries for dusk, winddown, and night
 - After `night`: Force night phase
 
 > **Wake-up behavior**: The primary wake trigger is the Eight Sleep Pod alarm. The `begin_backup_wake` and `backup_wake_time` values are **fallback only** and activate only when the Eight Sleep integration is unavailable (sensor shows `"unavailable"`). This ensures reliable wake-up even during Internet outages.
