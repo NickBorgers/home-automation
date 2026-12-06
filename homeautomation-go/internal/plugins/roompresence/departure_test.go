@@ -202,7 +202,7 @@ func TestManager_HomeFlagOffRemovesDeparture(t *testing.T) {
 	mockHA.SimulateStateChange(homeFlag, "unavailable")
 	mockHA.SimulateStateChange(homeFlag, "off")
 	mockHA.SimulateStateChange(homeFlag, "on")
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // no change is expected; give a wrong one time to happen
 	assert.True(t, m.Occupied("porch"), "a flag that drops out and comes back is not a departure")
 	mockHA.SimulateStateChange(homeFlag, "off")
 	require.Eventually(t, func() bool { return !m.Occupied("porch") }, time.Second, 10*time.Millisecond)
