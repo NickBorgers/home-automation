@@ -126,6 +126,7 @@ func (s *Scheduler) persistRunState() {
 		value = string(b)
 		if len(value) > 255 {
 			s.logger.Error("Vacuum durable run state exceeds the helper limit", zap.Int("length", len(value)))
+			s.runStateValue = value // suppress repeat logs on subsequent ticks
 			return
 		}
 	} else if s.runStateValue == "" {

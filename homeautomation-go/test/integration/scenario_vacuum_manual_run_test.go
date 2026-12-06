@@ -43,7 +43,7 @@ func TestScenario_Vacuum_ExternalRunWithActiveSegments(t *testing.T) {
 	require.NotNil(t, v.out().Run)
 	assert.Equal(t, "external", v.out().Run.Origin)
 	assert.ElementsMatch(t, []string{"kitchen", "hall"}, v.out().Run.Targets)
-	assert.Contains(t, manualRunJSON(t, v), `"ownership":"external"`)
+	assert.Contains(t, manualRunJSON(t, v), `"accounting":"segment_evidence"`)
 }
 
 func TestScenario_Vacuum_ExternalZoneRunWithoutSegmentEvidenceIsUncertain(t *testing.T) {

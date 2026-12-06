@@ -1377,8 +1377,7 @@ type VacuumSkip struct {
 // VacuumRun is a run the scheduler started or saw.
 type VacuumRun struct {
 	// Origin is scheduler, external, or adopted. Adopted means startup evidence could not establish ownership.
-	Origin    string `json:"origin"`
-	Ownership string `json:"ownership"`
+	Origin string `json:"origin"`
 	// Accounting is segment_evidence when active segments establish the targets, or uncertain otherwise.
 	Accounting string   `json:"accounting"`
 	Treatment  string   `json:"treatment,omitempty"`

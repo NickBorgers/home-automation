@@ -934,10 +934,10 @@ func (s *Scheduler) trackRun(now time.Time, st *valetudo.State) {
 	s.steerFan(r, st, room, posOK)
 }
 
-// resumeRun tracks a run the robot is in the middle of that this process did not start, such as after a
-// restart. The scheduler is the only thing that drives the robot, so the run is its own. Its targets are the
-// rooms whose segments the robot's map marks active, as a nearest-neighbour tour from the robot's room. Its
-// treatment follows the robot's operation mode. The caller holds tickMu.
+// resumeRun tracks a run the robot is in the middle of that this process did not start. It may be an
+// external run (observed after idle) or an adopted run (found at startup with no durable record). Its targets
+// are the rooms whose segments the robot's map marks active, as a nearest-neighbour tour from the robot's
+// room. Its treatment follows the robot's operation mode. The caller holds tickMu.
 func (s *Scheduler) resumeRun(now time.Time, st *valetudo.State, room string, posOK bool) {
 	segments := s.activeSegments()
 	var items []PlanItem
@@ -959,7 +959,6 @@ func (s *Scheduler) resumeRun(now time.Time, st *valetudo.State, room string, po
 		origin = originExternal
 	}
 	r := newRun(origin, modeTreatment(st), targets, now, st)
-	r.accounting = "segment_evidence"
 	if len(targets) == 0 {
 		r.accounting = "uncertain"
 	}
@@ -1637,7 +1636,7 @@ func runView(r *run) *shadowstate.VacuumRun {
 		return nil
 	}
 	v := &shadowstate.VacuumRun{
-		Origin: r.origin, Ownership: r.origin, Accounting: r.accounting, Treatment: string(r.treatment),
+		Origin: r.origin, Accounting: r.accounting, Treatment: string(r.treatment),
 		Targets: append([]string(nil), r.targets...),
 		Visited: append([]string{}, r.visited...), Inferred: append([]string{}, r.inferred...),
 		Done: append([]string{}, r.done...), Current: r.current, Pending: r.pending, StartedAt: r.startedAt,

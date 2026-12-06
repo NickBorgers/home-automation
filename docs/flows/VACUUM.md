@@ -90,8 +90,9 @@ without walls.
 |--------|---------|
 | `input_text.vacuum_fence_saved` | The owner's virtual restrictions while scheduler walls are on the robot. Empty otherwise. Do not edit it. |
 
-The scheduler also stores compact in-progress run accounting in a text helper with maximum length 255.
-Without it, a run found at startup is still adopted, but its prior ownership and evidence are unknown.
+The scheduler also stores compact in-progress run accounting in `input_text.vacuum_run_state`. Create it
+as a text helper with maximum length 255. Without it, a run found at startup is still adopted, but its prior
+ownership and evidence are unknown.
 
 | Helper | Meaning |
 |--------|---------|
