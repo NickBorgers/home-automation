@@ -8,6 +8,7 @@ import (
 
 	"homeautomation/internal/clock"
 	"homeautomation/internal/plugins/lighting"
+	"homeautomation/internal/state"
 	"homeautomation/internal/testlogger"
 
 	"github.com/stretchr/testify/require"
@@ -25,9 +26,10 @@ const (
 )
 
 type kelvinFollowerFixture struct {
-	server  *MockHAServer
-	clock   *clock.MockClock
-	manager *lighting.Manager
+	server       *MockHAServer
+	clock        *clock.MockClock
+	manager      *lighting.Manager
+	stateManager *state.Manager
 }
 
 // startKelvinFollowerRoom starts a lux-controlled room with brightness-only cans, a follower that
@@ -86,7 +88,7 @@ func startKelvinFollowerRoom(t *testing.T, brightMode bool) *kelvinFollowerFixtu
 	})
 	require.NoError(t, manager.Start())
 	t.Cleanup(manager.Stop)
-	return &kelvinFollowerFixture{server: server, clock: mockClock, manager: manager}
+	return &kelvinFollowerFixture{server: server, clock: mockClock, manager: manager, stateManager: stateManager}
 }
 
 // turnOnFor waits for the first light.turn_on to each entity and returns the calls by entity.
@@ -181,7 +183,7 @@ func TestScenario_LuxFollowerWithSendKelvinHoldsOnlyOnAHandColorChange(t *testin
 	f.server.SetState(kelvinFollowerLamp, "on", map[string]interface{}{
 		"brightness": brightness, "color_mode": "color_temp", "color_temp_kelvin": float64(kelvinFollowerCurveK),
 	})
-	time.Sleep(200 * time.Millisecond)
+	waitForProcessing(t, f.stateManager)
 
 	t.Log("THEN: the room is not held")
 	require.False(t, f.holdStored(), "the plugin's own Kelvin is not a manual change")
