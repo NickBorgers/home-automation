@@ -89,7 +89,7 @@ func TestScenario_Vacuum_RestartMidRunCreditsRemainingRoom(t *testing.T) {
 	t.Log("THEN: the run in progress is tracked as the scheduler's own, with the hall as its target")
 	run := v.out().Run
 	require.NotNil(t, run, "the run in progress is tracked")
-	assert.Equal(t, "resumed", run.Origin)
+	assert.Equal(t, "scheduler", run.Origin)
 	assert.Equal(t, "full", run.Treatment)
 	assert.Equal(t, []string{"hall", "kitchen"}, run.Targets,
 		"the job's active segments are rebuilt from the robot map")

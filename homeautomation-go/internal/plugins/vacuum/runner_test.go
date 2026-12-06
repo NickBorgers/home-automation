@@ -654,7 +654,7 @@ func TestSchedulerTracksResumedRunWithoutTargets(t *testing.T) {
 			e.advance(30 * time.Second)
 			run := e.sched().Run
 			require.NotNil(t, run)
-			assert.Equal(t, "resumed", run.Origin)
+			assert.Equal(t, "external", run.Origin)
 			assert.Equal(t, "", run.Current, "without targets, a room counts only after the dwell time")
 
 			for i := 0; i < 5; i++ {
@@ -696,7 +696,7 @@ func TestSchedulerResumedRunTakesActiveSegmentsAsTargets(t *testing.T) {
 
 	run := e.sched().Run
 	require.NotNil(t, run)
-	assert.Equal(t, "resumed", run.Origin)
+	assert.Equal(t, "external", run.Origin)
 	assert.Equal(t, "full", run.Treatment)
 	assert.Equal(t, []string{"kitchen", "office"}, run.Targets, "a tour from the robot's room")
 	assert.Equal(t, "", run.Current, "the pantry is not a target")

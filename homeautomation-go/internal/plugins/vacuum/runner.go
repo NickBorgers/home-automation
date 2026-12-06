@@ -31,11 +31,11 @@ type Robot interface {
 	SetRestrictions(ctx context.Context, r valetudo.Restrictions) error
 }
 
-// Run origins. The scheduler is the only thing that drives the robot, so every run is its own. originResumed is
-// a run this process found in progress, such as after a restart in the middle of a run.
+// Run origins distinguish jobs started here from jobs observed outside the scheduler.
 const (
 	originScheduler = "scheduler"
-	originResumed   = "resumed"
+	originExternal  = "external"
+	originAdopted   = "adopted"
 )
 
 // Run outcomes.
@@ -118,6 +118,8 @@ type Scheduler struct {
 	retryReason     string
 	retryAfter      time.Time
 	occupancyRetry  bool
+	observedIdle    bool
+	runStateValue   string
 	retryTrigger    string
 	retryOutcome    string
 	retrySkipReason string
@@ -368,6 +370,7 @@ func (s *Scheduler) tick(woke bool) {
 	s.tickMu.Lock()
 	defer s.tickMu.Unlock()
 	now := s.timeProvider.Now()
+	defer s.persistRunState()
 	s.warnings = map[string]string{}
 	defer s.forgetClearedWarnings()
 
@@ -742,10 +745,11 @@ func (s *Scheduler) startFailed(now time.Time, err error) {
 
 // run is a run being tracked.
 type run struct {
-	origin    string
-	treatment Treatment // "" for a resumed run that clears nothing, such as mop only
-	targets   []string  // in order; nil for a resumed run whose targets the robot did not report
-	startedAt time.Time
+	origin     string
+	accounting string
+	treatment  Treatment // "" for a resumed run that clears nothing, such as mop only
+	targets    []string  // in order; nil for a resumed run whose targets the robot did not report
+	startedAt  time.Time
 	// leftDock is true once the robot was seen anywhere but docked. Until then "docked" means "not started yet".
 	leftDock bool
 	// endPolls counts polls in a row that show the run ended.
@@ -757,6 +761,7 @@ type run struct {
 	// partialRoom is the room a resumed run's robot was in when the run was found. Its battery drop was seen
 	// only in part, so no cost sample is learned for it.
 	partialRoom string
+	resumed     bool
 
 	startBattery, lastBattery int
 	haveBattery               bool
@@ -812,7 +817,8 @@ type run struct {
 
 func newRun(origin string, t Treatment, targets []string, now time.Time, st *valetudo.State) *run {
 	r := &run{
-		origin: origin, treatment: t, targets: append([]string(nil), targets...), startedAt: now,
+		origin: origin, accounting: "segment_evidence", treatment: t,
+		targets: append([]string(nil), targets...), startedAt: now,
 		doneSet: map[string]bool{}, visitedSet: map[string]bool{}, inferredSet: map[string]bool{},
 		confirmableSet: map[string]bool{},
 		roomDrop:       map[string]float64{},
@@ -860,6 +866,7 @@ func (r *run) remaining() []string {
 // trackRun starts, follows and ends runs. The caller holds tickMu.
 func (s *Scheduler) trackRun(now time.Time, st *valetudo.State) {
 	if s.run == nil && st.Status != valetudo.StatusCleaning {
+		s.observedIdle = true
 		s.robotRoom = ""
 		return
 	}
@@ -947,7 +954,16 @@ func (s *Scheduler) resumeRun(now time.Time, st *valetudo.State, room string, po
 	for _, it := range nearestNeighbour(s.graph, start, items) {
 		targets = append(targets, it.Room)
 	}
-	r := newRun(originResumed, modeTreatment(st), targets, now, st)
+	origin := originAdopted
+	if s.observedIdle {
+		origin = originExternal
+	}
+	r := newRun(origin, modeTreatment(st), targets, now, st)
+	r.accounting = "segment_evidence"
+	if len(targets) == 0 {
+		r.accounting = "uncertain"
+	}
+	s.restoreRunState(r, targets)
 	if posOK {
 		r.partialRoom = room
 	}
@@ -963,7 +979,7 @@ func (s *Scheduler) resumeRun(now time.Time, st *valetudo.State, room string, po
 			"room visit is diagnostic only without active-segment evidence", fields...)
 		return
 	}
-	s.logger.Info("Vacuum run in progress found; tracking it as the scheduler's own", fields...)
+	s.logger.Info("Vacuum external run found; tracking its reported targets", fields...)
 }
 
 // activeSegments reads the segment ids the robot's map marks active for the job in progress. It is empty when
@@ -1240,7 +1256,7 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 		switch {
 		case len(r.targets) > 0 && !r.positionSeen:
 			s.finishWithoutPosition()
-		case r.positionSeen && len(r.done) > 0 && r.origin != originResumed:
+		case r.positionSeen && len(r.done) > 0 && r.origin == originScheduler && !r.resumed:
 			trip := r.totalDrop
 			for _, room := range r.done {
 				trip -= r.sampled[room]
@@ -1621,7 +1637,8 @@ func runView(r *run) *shadowstate.VacuumRun {
 		return nil
 	}
 	v := &shadowstate.VacuumRun{
-		Origin: r.origin, Treatment: string(r.treatment), Targets: append([]string(nil), r.targets...),
+		Origin: r.origin, Ownership: r.origin, Accounting: r.accounting, Treatment: string(r.treatment),
+		Targets: append([]string(nil), r.targets...),
 		Visited: append([]string{}, r.visited...), Inferred: append([]string{}, r.inferred...),
 		Done: append([]string{}, r.done...), Current: r.current, Pending: r.pending, StartedAt: r.startedAt,
 		Outcome:      r.outcome,

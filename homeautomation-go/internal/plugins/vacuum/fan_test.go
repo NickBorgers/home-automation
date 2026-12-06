@@ -318,7 +318,7 @@ func TestQuietTravelResumedRunAndLogOnlySendNoFan(t *testing.T) {
 			e.step(room, 90)
 		}
 		require.NotNil(t, e.sched().Run)
-		assert.Equal(t, "resumed", e.sched().Run.Origin)
+		assert.Equal(t, "external", e.sched().Run.Origin)
 		assert.False(t, e.sched().Run.QuietTravel)
 		assert.Equal(t, 30*time.Second, e.interval())
 		assert.Empty(t, e.robot.Commands())
