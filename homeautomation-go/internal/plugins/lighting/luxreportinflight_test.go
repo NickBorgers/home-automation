@@ -48,7 +48,7 @@ func TestLux_ReportDuringServiceCallIsNotManual(t *testing.T) {
 				attrs := map[string]interface{}{"brightness": numberData(data["brightness_pct"]) / 100 * 255}
 				switch entity {
 				case want.strip:
-					m.handleFollowerChange(room, &ha.State{EntityID: entity, State: "on", Attributes: attrs})
+					m.handleFollowerChange(room, &ha.State{EntityID: entity, State: "on", Attributes: attrs}, false)
 				case want.cans:
 					if k, ok := data["color_temp_kelvin"]; ok {
 						attrs["color_temp_kelvin"] = numberData(k)

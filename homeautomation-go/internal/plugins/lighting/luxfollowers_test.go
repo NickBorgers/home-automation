@@ -143,7 +143,7 @@ func TestLuxFollowers_GoOffWhenTheRoomTurnsOff(t *testing.T) {
 				require.Len(t, callsTo(env.MockHA, "turn_off", want.cans), 1)
 			}
 			// The strip going dark afterwards is the plugin's own doing, not a manual change.
-			m.handleFollowerChange(room, &ha.State{EntityID: want.strip, State: "off"})
+			m.handleFollowerChange(room, &ha.State{EntityID: want.strip, State: "off"}, false)
 			assert.False(t, m.luxHeld(room))
 		})
 	}
@@ -192,20 +192,20 @@ func TestLuxFollowers_ManualChangeHoldsTheRoom(t *testing.T) {
 			// plugin's own change.
 			clk.Advance(2 * time.Second)
 			m.handleFollowerChange(room, &ha.State{EntityID: want.strip, State: "on",
-				Attributes: map[string]interface{}{"brightness": 0.3 * sent / 100 * 255}})
+				Attributes: map[string]interface{}{"brightness": 0.3 * sent / 100 * 255}}, false)
 			m.luxEvaluate(room, "test")
 			assert.False(t, held(), "mid-transition report on the fade path is the plugin's own change")
 
 			clk.Advance(2 * time.Minute)
 			// The commanded brightness, with a stray kelvin: brightness-only, so not manual.
 			m.handleFollowerChange(room, &ha.State{EntityID: want.strip, State: "on",
-				Attributes: map[string]interface{}{"brightness": sent / 100 * 255, "color_temp_kelvin": 6500.0}})
+				Attributes: map[string]interface{}{"brightness": sent / 100 * 255, "color_temp_kelvin": 6500.0}}, false)
 			m.luxEvaluate(room, "test")
 			assert.False(t, held())
 
 			// A different brightness is manual. It holds the whole room.
 			m.handleFollowerChange(room, &ha.State{EntityID: want.strip, State: "on",
-				Attributes: map[string]interface{}{"brightness": 51.0}})
+				Attributes: map[string]interface{}{"brightness": 51.0}}, false)
 			assert.True(t, m.luxHeld(room), "a strip change holds its room")
 			m.luxEvaluate(room, "test")
 			assert.True(t, held(), "shadow state shows the room held")
@@ -235,7 +235,7 @@ func TestLuxFollowers_StripTurnedOffByHandHoldsTheRoom(t *testing.T) {
 	room := findRoom(m.config, "Pantry")
 	m.evaluateAndActivateRoom(room, "day", "isKitchenOccupied")
 	clk.Advance(2 * time.Minute)
-	m.handleFollowerChange(room, &ha.State{EntityID: "light.pantry_under_cabinet", State: "off"})
+	m.handleFollowerChange(room, &ha.State{EntityID: "light.pantry_under_cabinet", State: "off"}, false)
 	assert.True(t, m.luxHeld(room))
 	m.luxEvaluate(room, "test")
 	assert.True(t, m.GetShadowState().Outputs.LuxControl["Pantry"].Held)

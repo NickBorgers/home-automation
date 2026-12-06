@@ -203,7 +203,7 @@ func TestStripCCT_ManualStripChangeHoldsTheRoom(t *testing.T) {
 	m.evaluateAndActivateRoom(room, "day", "isKitchenOccupied")
 	clk.Advance(2 * time.Minute)
 	m.handleFollowerChange(room, &ha.State{EntityID: "light.kitchen_main_lights", State: "on",
-		Attributes: map[string]interface{}{"brightness": 30.0}})
+		Attributes: map[string]interface{}{"brightness": 30.0}}, false)
 	assert.True(t, m.luxHeld(room))
 	m.luxEvaluate(room, "test")
 	assert.True(t, m.GetShadowState().Outputs.LuxControl["Kitchen"].Held)
