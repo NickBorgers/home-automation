@@ -1,7 +1,8 @@
 ---
 energy:
   indicator_lights:
-    friendly_name_pattern: "Radar"  # Matches Apollo MTR sensors
+    # Match stable entity IDs; display names can change when entities are renamed.
+    entity_id_pattern: "radar"  # Example: light.example_radar_rgb
     adaptive_brightness:
       enabled: true
       lux_sensor_pattern: "ltr390_light"  # Matches Apollo MSR-2 light sensors

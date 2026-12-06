@@ -105,7 +105,7 @@ Energy state is displayed on RGB indicator lights (Apollo MTR-2 sensors):
 ```mermaid
 flowchart TD
     subgraph Discovery["Light Discovery"]
-        findLights["Find lights matching<br/>'Radar' pattern"]
+        findLights["Find lights matching<br/>entity_id pattern"]
         findLux["Find associated<br/>lux sensors"]
     end
 

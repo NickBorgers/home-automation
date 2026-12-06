@@ -78,8 +78,12 @@ type BaselineCalibrationConfig struct {
 
 // IndicatorLightsConfig represents the configuration for energy indicator lights
 type IndicatorLightsConfig struct {
-	// FriendlyNamePattern is a regex to match entities by friendly_name attribute
-	// Default: "Radar" (matches Apollo MTR sensors which have "Radar" in their names)
+	// EntityIDPattern is a regex to match stable entity IDs.
+	// Default: "radar" (matches Apollo indicator light entity IDs).
+	EntityIDPattern string `yaml:"entity_id_pattern"`
+
+	// FriendlyNamePattern is the deprecated configuration key retained for compatibility.
+	// Its value is matched against entity IDs, not friendly_name attributes.
 	FriendlyNamePattern string `yaml:"friendly_name_pattern"`
 
 	// AdaptiveBrightness configures lux-based brightness adjustment
