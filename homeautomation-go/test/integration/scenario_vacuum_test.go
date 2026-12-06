@@ -172,21 +172,28 @@ const vacuumRoomsConfig = `    rooms:
       porch:   {segment_id: "6", full: 24h}
 `
 
+// vacuumSleepersConfig is the scenario's sleepers: section, unless the extra config starts with its own.
+const vacuumSleepersConfig = `    sleepers:
+      - {state: isMasterAsleep, rooms: [bedroom]}
+`
+
 // loadVacuumSchedulerConfig loads the scenario config. Extra config that starts with "    rooms:" replaces
-// the default rooms.
+// the default rooms; extra config that starts with "    sleepers:" replaces the default sleepers.
 func loadVacuumSchedulerConfig(t *testing.T, url, extra string) *vacuum.SchedulerConfig {
 	t.Helper()
 	rooms := vacuumRoomsConfig
 	if strings.HasPrefix(extra, "    rooms:") {
 		rooms = ""
 	}
+	sleepers := vacuumSleepersConfig
+	if strings.HasPrefix(extra, "    sleepers:") {
+		sleepers = ""
+	}
 	text := `vacuum:
   scheduler:
     mode: active
     valetudo_url: "` + url + `"
-    sleepers:
-      - {state: isMasterAsleep, rooms: [bedroom]}
-` + rooms + extra
+` + sleepers + rooms + extra
 	path := filepath.Join(t.TempDir(), "vacuum_config.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
 	cfg, err := vacuum.LoadConfig(path)
