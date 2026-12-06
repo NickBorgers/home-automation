@@ -42,8 +42,18 @@ func TestComputedState_IsAnyoneHomeAndAwake_InitialComputation(t *testing.T) {
 		isAnyoneHome    string
 		isAnyoneAsleep  string
 		isAssistantHere string
-		expected        bool
+		// everyoneAsleep overrides input_boolean.everyone_asleep; empty means same as isAnyoneAsleep.
+		everyoneAsleep string
+		expected       bool
 	}{
+		{
+			name:            "guest asleep, master awake -> true (house sleeps only when everyone is asleep)",
+			isAnyoneHome:    "on",
+			isAnyoneAsleep:  "on",
+			isAssistantHere: "off",
+			everyoneAsleep:  "off",
+			expected:        true,
+		},
 		{
 			name:            "someone home and awake -> true",
 			isAnyoneHome:    "on",
@@ -102,7 +112,11 @@ func TestComputedState_IsAnyoneHomeAndAwake_InitialComputation(t *testing.T) {
 			mockClient := ha.NewMockClient()
 			mockClient.SetState("input_boolean.anyone_home", tc.isAnyoneHome, map[string]interface{}{})
 			mockClient.SetState("input_boolean.anyone_asleep", tc.isAnyoneAsleep, map[string]interface{}{})
-			mockClient.SetState("input_boolean.everyone_asleep", tc.isAnyoneAsleep, map[string]interface{}{})
+			everyone := tc.everyoneAsleep
+			if everyone == "" {
+				everyone = tc.isAnyoneAsleep
+			}
+			mockClient.SetState("input_boolean.everyone_asleep", everyone, map[string]interface{}{})
 			mockClient.SetState("input_boolean.assistant_here", tc.isAssistantHere, map[string]interface{}{})
 			mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 			mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})

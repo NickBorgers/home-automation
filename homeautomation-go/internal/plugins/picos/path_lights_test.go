@@ -313,3 +313,22 @@ func TestGuestPath_KelvinOnlyForLightsThatTakeIt(t *testing.T) {
 		}
 	}
 }
+
+func TestTakesColorTemp(t *testing.T) {
+	tests := []struct {
+		name  string
+		attrs map[string]interface{}
+		want  bool
+	}{
+		{"no modes reported", map[string]interface{}{}, true},
+		{"empty modes list", map[string]interface{}{"supported_color_modes": []interface{}{}}, true},
+		{"brightness only", map[string]interface{}{"supported_color_modes": []interface{}{"brightness"}}, false},
+		{"color temp", map[string]interface{}{"supported_color_modes": []interface{}{"color_temp", "xy"}}, true},
+		{"string slice", map[string]interface{}{"supported_color_modes": []string{"brightness"}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, takesColorTemp(tt.attrs))
+		})
+	}
+}

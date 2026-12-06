@@ -451,6 +451,9 @@ func takesColorTemp(attrs map[string]interface{}) bool {
 	default:
 		return true
 	}
+	if len(modes) == 0 {
+		return true // no modes reported: keep the kelvin
+	}
 	return slices.Contains(modes, "color_temp")
 }
 
