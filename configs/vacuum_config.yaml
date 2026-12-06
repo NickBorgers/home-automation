@@ -89,6 +89,11 @@ vacuum:
     # How often the robot is polled while it travels with quiet travel on.
     travel_track_interval: "5s"
 
+    # Manual/external and scheduler-owned run accounting survives restarts in
+    # input_text.vacuum_run_state (text, max length 255). Without the helper,
+    # startup still adopts an active run conservatively, but prior evidence
+    # and ownership cannot be restored.
+
     # Fencing: before a run starts, put a Valetudo virtual wall across every
     # door into a room the robot must not enter, and take the walls away when
     # the run ends. The owner's own walls and zones are kept and put back.

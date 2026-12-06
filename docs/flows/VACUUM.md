@@ -95,6 +95,14 @@ without walls.
 |--------|---------|
 | `input_text.vacuum_fence_saved` | The owner's virtual restrictions while scheduler walls are on the robot. Empty otherwise. Do not edit it. |
 
+The scheduler also stores compact in-progress run accounting in `input_text.vacuum_run_state`. Create it
+as a text helper with maximum length 255. Without it, a run found at startup is still adopted, but its prior
+ownership and evidence are unknown.
+
+| Helper | Meaning |
+|--------|---------|
+| `input_text.vacuum_run_state` | Origin, targets, and observed evidence for the active run. Empty between runs. Do not edit it. |
+
 Another helper records that the mop dock is out of clean water (see [Out of water](#out-of-water)). Create it
 as a toggle helper. Without it, the scheduler keeps the state in memory only, and a restart forgets it.
 
@@ -397,32 +405,36 @@ flowchart TD
     F -. tank still empty .-> E
 ```
 
-### Runs found in progress
+### Manual runs and runs found in progress
 
-The scheduler is the only thing that drives the robot. When it sees the robot cleaning with no run tracked,
-such as after the app restarts in the middle of a run, the run is its own. It is tracked with origin
-`resumed`, and the usual rules apply to it: tracking, the live occupancy-aware routing, stalls and the
-end-of-run rule.
+When the robot starts cleaning while the service has already observed it idle, the run has origin `external`.
+At startup, a matching durable record restores its `scheduler`, `external`, or `adopted` origin and its prior
+evidence. Without a matching record, ownership is `adopted` and accounting stays uncertain. All origins use
+the same live occupancy routing, stall detection, and end-of-run rules.
 
 ```mermaid
 flowchart TD
     A[Robot cleaning,<br/>no run tracked] --> B[Read the robot map]
     B --> C{Segments marked active?}
     C -- yes --> D[Targets: their rooms,<br/>a tour from the robot's room]
-    C -- no --> E[No targets:<br/>visits are diagnostic only]
-    D --> F{Robot in a target?}
+    C -- no --> E[No targets:<br/>accounting uncertain,<br/>visits diagnostic only]
+    D --> J{Durable targets match?}
+    E --> J
+    J -- yes --> K[Restore origin and prior evidence]
+    J -- no --> L[Origin adopted;<br/>do not restore evidence]
+    K --> F{Robot in a target?}
+    L --> F
     F -- yes --> H[That room counts at once]
-    F -- no --> G[Track as the scheduler's run]
+    F -- no --> G[Track the run]
     H --> G
-    E --> G
 ```
 
 - **Targets.** Valetudo's map marks the segments of the job in progress `active`. The targets are the
   configured rooms of those segments, ordered as a nearest-neighbour tour from the robot's room. A room the
-  scheduler inferred before the restart may still be marked active. The restarted process conservatively
-  rebuilds evidence from what it can observe.
+  scheduler inferred before the restart may still be marked active. Durable evidence is restored only when
+  its target set and treatment agree with the current robot evidence; a conflict is adopted as uncertain.
 - **The room being cleaned.** When the robot is in a target, that room is the first of the tour and counts at
-  once as visited/current. It is confirmed only if the resumed segment run later completes.
+  once as visited/current. It is confirmed only if the segment run later completes.
 - **Treatment.** The robot's operation mode decides what the run clears: `vacuum_and_mop` clears both
   taints, `vacuum` clears the vacuum taint, and `mop` clears nothing.
 - **Costs.** No cost sample is learned for the room the robot was in when the run was found, and no trip
