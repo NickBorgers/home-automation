@@ -22,7 +22,8 @@ type CapturedMessage struct {
 
 // StateTopic is the replay log topic for a Home Assistant state change. Its payload is a JSON
 // StateChange. A capture script writes one for each sensor change it sees: bed, presence, door, exit,
-// approach and entry sensors.
+// approach, entry and outside door sensors, and the home flags behind isNickHome, isCarolineHome and
+// isAssistantHere.
 const StateTopic = "ha/state"
 
 // StateChange is the payload of a StateTopic message.
@@ -154,6 +155,9 @@ func Replay(cfg *Config, msgs []CapturedMessage, exp *ReplayExpectations) ([]str
 				continue
 			}
 			tr.SensorChanged(now, sc.EntityID, sc.From, sc.To)
+			if isHomeFlag(sc.EntityID) {
+				tr.HomeFlagChanged(now, sc.EntityID, sc.From, sc.To)
+			}
 		}
 	}
 	// Checkpoints after the last message: advance far enough that the tick loop checks each of them.
