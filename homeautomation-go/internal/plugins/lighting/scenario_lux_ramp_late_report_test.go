@@ -92,7 +92,9 @@ func TestLux_EarlierFadeStopsExplainingAfterItsLateReportWindow(t *testing.T) {
 
 	// WHEN: the late-report window of the first fade has ended, then a member reports 90%
 	f.manager.luxMu.Lock()
-	first := f.manager.luxRoom(f.room.HueGroup).earlier[1]
+	earlier := f.manager.luxRoom(f.room.HueGroup).earlier
+	require.Len(t, earlier, 2, "three-fade ramp should leave two entries in earlier")
+	first := earlier[1]
 	f.manager.luxMu.Unlock()
 	f.advanceTo(t2, luxLateReportEnd(first).Sub(t2)+time.Second)
 	f.memberReport(t2, luxLateReportEnd(first).Sub(t2)+time.Second, groupMembers[6], 90, groupMembers)
