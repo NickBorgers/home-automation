@@ -764,6 +764,27 @@ func (s *MockHAServer) handleCallService(wrapper *connWrapper, msg json.RawMessa
 	wrapper.writeMu.Unlock()
 }
 
+// FireEvent sends an event of any type other than state_changed to every connection, as Home
+// Assistant does for subscribe_events. Example: a lutron_caseta_button_event from a Pico press.
+func (s *MockHAServer) FireEvent(eventType string, data map[string]interface{}) {
+	dataJSON, _ := json.Marshal(data)
+	msg := Message{
+		Type:  "event",
+		Event: &Event{EventType: eventType, Data: dataJSON, Origin: "LOCAL", TimeFired: time.Now()},
+	}
+
+	s.connsMu.Lock()
+	wrappers := make([]*connWrapper, len(s.connections))
+	copy(wrappers, s.connections)
+	s.connsMu.Unlock()
+
+	for _, wrapper := range wrappers {
+		wrapper.writeMu.Lock()
+		wrapper.conn.WriteJSON(msg)
+		wrapper.writeMu.Unlock()
+	}
+}
+
 // broadcastStateChange broadcasts a state change event to all connections
 func (s *MockHAServer) broadcastStateChange(entityID string, oldState, newState *EntityState) {
 	eventData := StateChangedEvent{

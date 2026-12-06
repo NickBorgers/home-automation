@@ -182,6 +182,31 @@ func TestScenario_EarlyWake_DashboardToggleWakesHouse(t *testing.T) {
 		"turning on early wake by hand must wake the house")
 }
 
+// A guest gets up before the hosts and turns on the kitchen lights at the wall switch.
+func TestScenario_EarlyWake_GuestUpFirstKitchenSwitchWakesHouse(t *testing.T) {
+	t.Parallel()
+	env, cleanup := setupEarlyWakeTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: 6 a.m., guests staying, the guest and the hosts all asleep")
+	env.server.SetState("input_boolean.have_guests", "on", nil)
+	env.server.SetState("input_boolean.guest_asleep", "on", nil)
+	waitForBoolState(t, env.stateManager, "isEveryoneAsleep", true)
+	waitForBoolState(t, env.stateManager, "isAnyoneHomeAndAwake", false)
+
+	t.Log("WHEN: the guest turns on the kitchen lights at the wall switch (no user, no automation)")
+	env.server.SetStateWithContext("light.kitchen_main_lights", "on", map[string]interface{}{},
+		&StateContext{ID: "ctx-wall-switch"})
+
+	t.Log("THEN: early wake starts and the common areas wake, while the bedroom stays asleep")
+	waitForBoolState(t, env.stateManager, "isEarlyWakeActive", true,
+		"a guest's wall switch turn-on must start early wake")
+	waitForBoolState(t, env.stateManager, "isAnyoneHomeAndAwake", true)
+	assert.True(t, mustGetBool(t, env.stateManager, "isMasterAsleep"), "the bedroom keeps sleeping")
+	assert.True(t, mustGetBool(t, env.stateManager, "isGuestAsleep"),
+		"the guest flag is untouched, so the Soundbar stays muted")
+}
+
 func TestScenario_EarlyWake_KitchenLightFromDashboardWakesHouse(t *testing.T) {
 	t.Parallel()
 	env, cleanup := setupEarlyWakeTest(t)

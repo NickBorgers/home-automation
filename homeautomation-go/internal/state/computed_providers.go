@@ -163,7 +163,10 @@ func RegisterSleepProviders(registry *ComputedStateRegistry, callbacks *Computed
 
 // RegisterAnyoneHomeAndAwakeProvider registers the isAnyoneHomeAndAwake computed state.
 // Level 2 computed state:
-//   - isAnyoneHomeAndAwake = (isAnyoneHome AND NOT isAnyoneAsleep) OR isAssistantHere OR wakeSequenceLatch
+//   - isAnyoneHomeAndAwake = (isAnyoneHome AND NOT isEveryoneAsleep) OR isAssistantHere OR wakeSequenceLatch
+//
+// The house sleeps only when everyone is asleep: the master, and the guest if there is one.
+// A guest asleep while the master is up (or the reverse) leaves the house awake.
 //
 // This is a more complex computed state that includes:
 //   - Dependency on the debounced isAnyoneHome rather than the raw isAnyOwnerHome,
@@ -177,13 +180,13 @@ func RegisterSleepProviders(registry *ComputedStateRegistry, callbacks *Computed
 func RegisterAnyoneHomeAndAwakeProvider(registry *ComputedStateRegistry, latch *WakeSequenceLatch, callbacks *ComputedStateCallback) error {
 	if err := registry.Register(&ComputedStateProvider{
 		Name:         "isAnyoneHomeAndAwake",
-		Dependencies: []string{"isAnyoneHome", "isAnyoneAsleep", "isAssistantHere"},
+		Dependencies: []string{"isAnyoneHome", "isEveryoneAsleep", "isAssistantHere"},
 		ComputeFunc: func(ctx *ComputeContext) (interface{}, error) {
 			isAnyoneHome, err := ctx.GetBool("isAnyoneHome")
 			if err != nil {
 				return nil, err
 			}
-			isAnyoneAsleep, err := ctx.GetBool("isAnyoneAsleep")
+			isEveryoneAsleep, err := ctx.GetBool("isEveryoneAsleep")
 			if err != nil {
 				return nil, err
 			}
@@ -195,11 +198,11 @@ func RegisterAnyoneHomeAndAwakeProvider(registry *ComputedStateRegistry, latch *
 			// Get latch state
 			latchActive := latch.IsActive()
 
-			result := (isAnyoneHome && !isAnyoneAsleep) || isAssistantHere || latchActive
+			result := (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere || latchActive
 
 			ctx.Logger().Debug("Computed isAnyoneHomeAndAwake",
 				zap.Bool("isAnyoneHome", isAnyoneHome),
-				zap.Bool("isAnyoneAsleep", isAnyoneAsleep),
+				zap.Bool("isEveryoneAsleep", isEveryoneAsleep),
 				zap.Bool("isAssistantHere", isAssistantHere),
 				zap.Bool("wakeSequenceLatch", latchActive),
 				zap.Bool("result", result))

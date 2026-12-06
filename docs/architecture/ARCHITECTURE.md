@@ -757,7 +757,7 @@ The system includes a **ComputedStateRegistry** for managing derived state varia
 | `isAnyoneHome` | `isAnyOwnerHome OR isAssistantHere` (departure debounced 5 min) | isAnyOwnerHome, isAssistantHere |
 | `isAnyoneAsleep` | `isMasterAsleep OR isGuestAsleep` | isMasterAsleep, isGuestAsleep |
 | `isEveryoneAsleep` | `isMasterAsleep AND isGuestAsleep` | isMasterAsleep, isGuestAsleep |
-| `isAnyoneHomeAndAwake` | `(isAnyOwnerHome && !isAnyoneAsleep) \|\| isAssistantHere \|\| wakeSequenceLatch` | isAnyOwnerHome, isAnyoneAsleep, isAssistantHere, isWakeSequenceActive, isEarlyWakeActive |
+| `isAnyoneHomeAndAwake` | `(isAnyoneHome && !isEveryoneAsleep) \|\| isAssistantHere \|\| wakeSequenceLatch` (the house sleeps only when everyone, guest included, is asleep) | isAnyoneHome, isEveryoneAsleep, isAssistantHere, isWakeSequenceActive, isEarlyWakeActive |
 | `solarProductionEnergyLevel` | Solar level from thresholds | thisHourSolarGeneration, remainingSolarGeneration |
 | `currentEnergyLevel` | Combined battery + solar level | batteryEnergyLevel, solarProductionEnergyLevel |
 

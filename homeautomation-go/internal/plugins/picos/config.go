@@ -95,7 +95,8 @@ type PathLights struct {
 	// BrightnessPct is the brightness (1-100) the path lights turn on at.
 	BrightnessPct int `yaml:"brightness_pct"`
 
-	// Kelvin is the color temperature the path lights turn on at.
+	// Kelvin is the color temperature the path lights turn on at. A light whose
+	// supported_color_modes lack color_temp (a brightness-only dimmer) gets brightness only.
 	Kelvin int `yaml:"kelvin"`
 
 	// OffAfter turns the path lights off if no down-press does it first. Required.

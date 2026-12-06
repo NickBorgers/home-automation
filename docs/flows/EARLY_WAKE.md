@@ -113,7 +113,7 @@ sequenceDiagram
 ## Night paths do not wake the house
 
 The guest's Pico ("Hallway Between Bedrooms") has `path_lights`: an up-press while the house is asleep
-also turns on the two north living cans at 5% and 2200 K, if they are off. See
+also turns on the two north living cans and the guest bathroom light at 5% (2200 K where the light supports color temperature), if they are off. See
 [PICO_BUTTONS.md](./PICO_BUTTONS.md). Path lights are app commands and never set
 `isEarlyWakeActive`.
 
