@@ -17,7 +17,7 @@ func TestComputeRestrictionsQuietFor(t *testing.T) {
 	quiet := map[string][]string{"pantry": {"family", "lounge"}}
 
 	t.Run("a blocked area keeps the room from being cleaned, not from being entered", func(t *testing.T) {
-		r := ComputeRestrictions(g, map[string]bool{"lounge": true}, nil, quiet)
+		r := ComputeRestrictions(g, map[string]bool{"lounge": true}, nil, nil, quiet)
 		assert.Equal(t, "within earshot of area lounge, which is occupied or unknown", r.NoClean["pantry"])
 		assert.NotContains(t, r.NoEnter, "pantry")
 		assert.Equal(t, "area lounge is occupied or unknown", r.NoEnter["lounge"])
@@ -25,17 +25,17 @@ func TestComputeRestrictionsQuietFor(t *testing.T) {
 	})
 
 	t.Run("the first listed blocked area is named", func(t *testing.T) {
-		r := ComputeRestrictions(g, map[string]bool{"lounge": true, "family": true}, nil, quiet)
+		r := ComputeRestrictions(g, map[string]bool{"lounge": true, "family": true}, nil, nil, quiet)
 		assert.Equal(t, "within earshot of area family, which is occupied or unknown", r.NoClean["pantry"])
 	})
 
 	t.Run("clear areas leave the room alone", func(t *testing.T) {
-		r := ComputeRestrictions(g, map[string]bool{"kitchen": true}, nil, quiet)
+		r := ComputeRestrictions(g, map[string]bool{"kitchen": true}, nil, nil, quiet)
 		assert.NotContains(t, r.NoClean, "pantry")
 	})
 
 	t.Run("the room's own blocked area wins as the reason", func(t *testing.T) {
-		r := ComputeRestrictions(g, map[string]bool{"lounge": true, "pantry": true}, nil, quiet)
+		r := ComputeRestrictions(g, map[string]bool{"lounge": true, "pantry": true}, nil, nil, quiet)
 		assert.Equal(t, "area pantry is occupied or unknown", r.NoClean["pantry"])
 		assert.Equal(t, "area pantry is occupied or unknown", r.NoEnter["pantry"])
 	})
