@@ -34,5 +34,6 @@ room_presence:
   outputs:                    # only written in active mode
     isKitchenOccupied: [kitchen]
   output_off_delay: 0s        # optional; how long an output stays true after its areas empty. 0s = off
+  departure_window: 0s        # optional; a home flag turning off removes one token at an outside door. 0s = off
   zone_overrides:             # zone name -> area, <area>_to_<area>, or ignore
     hall_doormat: hall

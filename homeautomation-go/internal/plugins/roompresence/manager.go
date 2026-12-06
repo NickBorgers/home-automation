@@ -144,6 +144,25 @@ func (m *Manager) Start() error {
 			m.logger.Warn("Cannot subscribe to state variable", zap.String("key", key), zap.Error(err))
 		}
 	}
+	// The departure rule needs each home flag's own change from on to off, so it reads the entities.
+	if m.cfg.DepartureWindow > 0 {
+		for _, entity := range homeFlagEntities() {
+			entity := entity
+			err := m.subHelper.SubscribeToEntity(entity, func(_ string, oldState, newState *ha.State) {
+				if newState == nil {
+					return
+				}
+				from := ""
+				if oldState != nil {
+					from = oldState.State
+				}
+				m.apply(func(t *Tracker, now time.Time) { t.HomeFlagChanged(now, entity, from, newState.State) })
+			})
+			if err != nil {
+				m.logger.Warn("Cannot subscribe to home flag", zap.String("entity_id", entity), zap.Error(err))
+			}
+		}
+	}
 	for _, entity := range m.cfg.sensorEntities() {
 		entity := entity
 		err := m.subHelper.SubscribeToEntity(entity, func(_ string, oldState, newState *ha.State) {
@@ -200,7 +219,8 @@ func (m *Manager) Start() error {
 		zap.Bool("read_only", m.readOnly),
 		zap.Int("areas", len(m.cfg.Areas)),
 		zap.Int("outputs", len(m.cfg.Outputs)),
-		zap.Duration("output_off_delay", m.cfg.OutputOffDelay))
+		zap.Duration("output_off_delay", m.cfg.OutputOffDelay),
+		zap.Duration("departure_window", m.cfg.DepartureWindow))
 	return nil
 }
 
