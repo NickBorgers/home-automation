@@ -1376,11 +1376,12 @@ type VacuumSkip struct {
 
 // VacuumRun is a run the scheduler started or saw.
 type VacuumRun struct {
-	// Origin is "scheduler" for a run this process started and "resumed" for a run it found in progress, such
-	// as after a restart. Both are the scheduler's own runs.
-	Origin    string   `json:"origin"`
-	Treatment string   `json:"treatment,omitempty"`
-	Targets   []string `json:"targets,omitempty"`
+	// Origin is scheduler, external, or adopted. Adopted means startup evidence could not establish ownership.
+	Origin string `json:"origin"`
+	// Accounting is segment_evidence when active segments establish the targets, or uncertain otherwise.
+	Accounting string   `json:"accounting"`
+	Treatment  string   `json:"treatment,omitempty"`
+	Targets    []string `json:"targets,omitempty"`
 	// Visited means the robot reported cleaning while its mapped position was in the target room. It does not
 	// establish that the room was covered.
 	Visited []string `json:"visited"`
