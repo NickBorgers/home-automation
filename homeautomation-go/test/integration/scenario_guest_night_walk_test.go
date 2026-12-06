@@ -287,6 +287,9 @@ func TestScenario_GuestStay_HostsWakingWakesTheHouse(t *testing.T) {
 }
 
 // requireStaysTrue checks that a bool state is still true after the system had time to react.
+// The extra 200 ms sleep guards against a WebSocket event from SetStateWithContext still being
+// in transit when waitForProcessing returns — same rationale as requireStaysFalse in
+// scenario_early_wake_test.go.
 func requireStaysTrue(t *testing.T, manager *state.Manager, key, msg string) {
 	t.Helper()
 	waitForProcessing(t, manager)
