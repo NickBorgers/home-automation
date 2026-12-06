@@ -80,6 +80,14 @@ type Config struct {
 	// person walking up to the door. A person leaving is seen by both at the door, within a second or so.
 	ApproachLead time.Duration `yaml:"approach_lead"`
 
+	// DepartureWindow turns on the departure rule. When a person's home flag (isNickHome, isCarolineHome or
+	// isAssistantHere) turns from on to off, one person left, so one token goes: the token that reached an area
+	// with leads_outside first, within this long before the flag turned off. The token must be unheld, and in
+	// an area with outside_doors one of them must have moved after the token arrived, or at most exit_window
+	// before. Phone geofences report a departure minutes late, so this is minutes long. 0 (the default) turns
+	// the rule off.
+	DepartureWindow time.Duration `yaml:"departure_window"`
+
 	// Areas are the units of state, by name.
 	Areas map[string]*AreaConfig `yaml:"areas"`
 
@@ -302,6 +310,9 @@ func (c *Config) validate() error {
 	}
 	if c.OutputOffDelay < 0 {
 		errs = append(errs, "output_off_delay must not be negative")
+	}
+	if c.DepartureWindow < 0 {
+		errs = append(errs, "departure_window must not be negative")
 	}
 	for cam, areas := range c.Cameras {
 		for _, a := range areas {

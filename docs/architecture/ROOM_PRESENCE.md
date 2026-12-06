@@ -200,6 +200,8 @@ Other evidence also moves tokens:
   token. See "Secondary signals".
 - **An exit sensor** listed in the area's `exit_sensors` turns on: the person who just reached the outside
   door went out. See below.
+- **A home flag turns off** (`isNickHome`, `isCarolineHome` or `isAssistantHere`, with `departure_window` set):
+  one person left, so one token at an outside door goes. See "Departures".
 - **An arrival**: an approach sensor, then an exit sensor, then an entry sensor. Someone walked up to the
   door and came in, so the area gets a token. See "Coming in".
 - **An outside door** listed in the area's `outside_doors` moves while the area holds no token: someone came
@@ -293,7 +295,43 @@ exit is missed until the idle limit. `approach_sensors` and `entry_sensors` go t
 `exit_sensors`. An approach sensor cannot also be an exit or entry sensor of the same area.
 
 The number of people home never removes a token. Guests are not counted, and when the count is wrong the
-token removed can be the wrong person's. A token left by a missed exit expires under its area's idle limit.
+token removed can be the wrong person's. A token left by a missed exit expires under its area's idle limit,
+unless a home flag turning off counts that person out. See "Departures".
+
+#### Departures
+
+A person who drives away from inside a garage passes no exit sensor: the outdoor camera never sees a person
+on foot. Their token stays in the area with the garage door until its idle limit. A door contact or a garage's
+car sensor cannot say how many people left. A person's home flag can: when it turns from `on` to `off`, exactly
+one person left.
+
+With `departure_window` set (default 0s = off), each of `isNickHome`, `isCarolineHome` and `isAssistantHere`
+that turns from `on` to `off` removes at most one token. The candidates are tokens that:
+
+- are in an area with `leads_outside`,
+- no track holds, so nobody is seen standing there,
+- arrived in that area at most `departure_window` before the flag turned off. A phone geofence reports a
+  departure minutes after the person went out of the door, so the window is minutes long, such as 10m.
+- in an area with `outside_doors`: one of those doors moved after the token arrived, or at most `exit_window`
+  before. The person who left went through a door. A door that is open, `unavailable` or has not reported
+  counts as moved, as for an exit sensor. A token in an area whose doors stayed shut since it arrived is
+  someone still inside.
+
+Of the candidates, the token that arrived first goes, with the reason "went outside: <flag> turned off". The
+person who walks to the door first is the first to leave. Tokens are anonymous, so which of two people at the
+door goes does not matter, only that one does.
+
+- No candidate removes nothing. When the last person leaves, the nobody-home sweep empties the house.
+- Two people who leave together turn off two flags, and each removes one token. A second flag that finds no
+  candidate removes nothing.
+- Only a change from `on` to `off` counts. A flag that goes `unavailable` or `unknown`, or comes back from either,
+  is the integration losing contact. The plugin reads the flags' entities for this, since the state variables
+  read `unavailable` as false.
+- Guests have no flag. Their tokens still go the usual ways. The rule still runs while `isHaveGuests` is on: a
+  household member who leaves is still one person.
+- An exit sensor and a home flag can count the same person. If an exit sensor removed that person's token and
+  another candidate is still there when the flag turns off, that token goes too. A person who is still inside
+  gets a token back when a camera next sees them come out of the area.
 
 #### Outside doors
 
@@ -553,6 +591,7 @@ room_presence:
   outputs:                    # only written in active mode
     isKitchenOccupied: [kitchen]
   output_off_delay: 0s        # optional; 0s = off
+  departure_window: 0s        # optional; 0s = off
   zone_overrides:             # zone name -> area, <area>_to_<area>, or ignore
     hall_doormat: hall
 ```
@@ -569,6 +608,9 @@ room_presence:
   must be longer than `handoff_window`. See "Silent tracks" under [When a track ends](#when-a-track-ends).
 - `output_off_delay` (optional, default 0s = off) is how long an output must stay false before it turns from
   true to false. It must not be negative. See [Off delay](#off-delay).
+- `departure_window` (optional, default 0s = off) is how long before a home flag turns off a token may have
+  reached an outside door and still be the person who left. It must not be negative. See "Departures" under
+  [How a token goes away](#how-a-token-goes-away).
 - An area with no `idle_limit` never expires. Nobody-home and the people count still remove its tokens.
 - `nobody_home_delay` (default 5m) is how long `isAnyoneHome` must stay false before every token is removed.
   After that, while nobody is home and no guests are flagged, a token is removed once it is this old. See
@@ -616,7 +658,8 @@ One line per change. A token whose `lastSeen` only moves logs nothing.
   workspace-root `configs/` directory, and `TestDeploymentConfig` and `TestDeploymentReplays` check them. A log
   has one `{"t": <unix seconds>, "topic": ..., "payload": ...}` object per line. Expectations list
   checkpoints (`after` seconds, `occupied`, `empty`) and optionally `unknown_zones`. A log can also hold
-  Home Assistant state changes of bed, presence, door, exit, approach, entry and outside door sensors, with topic `ha/state` and payload
+  Home Assistant state changes of bed, presence, door, exit, approach, entry and outside door sensors, and of the
+  home flags behind `isNickHome`, `isCarolineHome` and `isAssistantHere`, with topic `ha/state` and payload
   `{"entity_id": ..., "from": ..., "to": ...}`.
 - **Rule tests.** Table-driven tests for each start, end and expiry rule.
 - **User stories**, in `test/integration/scenario_roompresence_test.go`, in the GIVEN/WHEN/THEN form. For
