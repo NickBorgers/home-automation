@@ -522,7 +522,8 @@ reads `isAnyoneHome` for clear confirmations
 [VACUUM.md](../flows/VACUUM.md)):
 - Tracks per-room "dirty" taints in Home Assistant helpers: due when the room's interval passes, or turned on by hand
 - Plans one run from rooms that are dirty, outside occupied or unknown areas (room presence, through the
-  `pkg/occupancy` hub), not a sleeper's room or its door neighbour, and that fit battery minus floor
+  `pkg/occupancy` hub), not a sleeper's room, its door neighbour or a room in that sleeper's `near` list, and
+  that fit battery minus floor
 - Starts a run only at or above the start minimum, after the same plan held for `stable_for`
 - Talks to the robot directly over the Valetudo REST API (`internal/valetudo`): presets, segment clean, pause, home,
   virtual walls
