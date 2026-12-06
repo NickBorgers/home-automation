@@ -187,10 +187,15 @@ func (m *Manager) SetupComputedState() error {
 			if wasLatched {
 				m.logger.Info("Wake sequence latch cleared",
 					zap.Bool("isAnyoneAsleep", newBool))
+				// The formula reads isEveryoneAsleep, not isAnyoneAsleep, so no other
+				// subscription recomputes on this edge. Recompute here so the cleared
+				// latch takes effect.
+				if err := m.recomputeAnyoneHomeAndAwake(); err != nil {
+					m.logger.Error("Failed to recompute isAnyoneHomeAndAwake",
+						zap.String("trigger", key),
+						zap.Error(err))
+				}
 			}
-			// Note: recomputeAnyoneHomeAndAwake is already triggered by the isAnyoneAsleep
-			// subscription above (lines 42-48), so we don't need to call it here again.
-			// The subscription handler at lines 42-48 handles the recompute.
 		}
 	})
 	if err != nil {

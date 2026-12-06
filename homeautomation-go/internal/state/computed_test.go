@@ -638,6 +638,39 @@ func TestComputedState_IsAnyoneHomeAndAwake_LatchOnlyOnRisingEdge(t *testing.T) 
 	assert.True(t, value, "isAnyoneHomeAndAwake should be TRUE after wake sequence rising edge (latch activated)")
 }
 
+// When the guest is the last to wake, the latch clears on the isAnyoneAsleep falling edge.
+// isAnyoneHomeAndAwake must be recomputed then, so it does not stay true in an empty house.
+func TestComputedState_IsAnyoneHomeAndAwake_LatchClearRecomputesWhenGuestWakesLast(t *testing.T) {
+	t.Parallel()
+	logger := testlogger.New()
+	mockClient := ha.NewMockClient()
+	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
+	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
+	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
+	mockClient.Connect()
+
+	manager := NewManager(mockClient, logger, false)
+	require.NoError(t, manager.SyncFromHA())
+	require.NoError(t, manager.SetupComputedState())
+
+	// GIVEN: the wake sequence latches, the master wakes, then everyone leaves while the guest sleeps
+	mockClient.SimulateStateChange("input_boolean.wake_sequence_active", "on")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.anyone_home", "off")
+	value, _ := manager.GetBool("isAnyoneHomeAndAwake")
+	assert.True(t, value, "the latch holds the house awake")
+
+	// WHEN: the guest wakes last, so isAnyoneAsleep falls and the latch clears
+	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+
+	// THEN: nobody is home, so the house is not awake
+	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
+	assert.False(t, value, "clearing the latch must recompute isAnyoneHomeAndAwake")
+}
+
 func TestComputedState_IsAnyoneHomeAndAwake_GuestAsleepKeepsLatchActive(t *testing.T) {
 	// The latch only clears when isAnyoneAsleep becomes false (everyone wakes up).
 	// If isGuestAsleep is true, isAnyoneAsleep stays true, so the latch remains
@@ -675,13 +708,11 @@ func TestComputedState_IsAnyoneHomeAndAwake_GuestAsleepKeepsLatchActive(t *testi
 	// from that moment, even with the guest asleep; the latch is what we check below.
 	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 
-	// Latch should STILL be active because isAnyoneAsleep is still true.
-	// The latch only clears when isAnyoneAsleep transitions from true to false.
-	// Formula: (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere || latch
-	//        = (true && !false) || false || true
-	//        = true
+	// The house is awake here on the formula alone: (true && !false) || false || latch = true.
+	// The latch stays set because isAnyoneAsleep is still true; the final assertion below,
+	// after the owner leaves, is what checks that the latch was cleared.
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
-	assert.True(t, value, "isAnyoneHomeAndAwake should STILL be TRUE - latch persists while guest asleep")
+	assert.True(t, value, "isAnyoneHomeAndAwake should be TRUE - the master is awake")
 
 	// Now guest also wakes up - isAnyoneAsleep becomes false, clearing the latch
 	mockClient.SimulateStateChange("input_boolean.guest_asleep", "off")
