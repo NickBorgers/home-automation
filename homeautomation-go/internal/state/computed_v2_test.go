@@ -273,8 +273,9 @@ func TestSetupComputedStateV2_WakeSequenceLatch(t *testing.T) {
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
 	assert.True(t, value, "isAnyoneHomeAndAwake should STILL be TRUE after wake sequence deactivates (latch held)")
 
-	// Everyone wakes up
+	// Everyone wakes up (anyone_asleep falling clears the latch; everyone_asleep feeds the formula)
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 
 	time.Sleep(50 * time.Millisecond)
 
@@ -383,7 +384,7 @@ func TestSetupComputedStateV2_DependencyGraph(t *testing.T) {
 	assert.Contains(t, graph["isEveryoneAsleep"], "isGuestAsleep")
 	assert.Contains(t, graph["isEveryoneAsleep"], "isHaveGuests")
 	assert.Contains(t, graph["isAnyoneHomeAndAwake"], "isAnyoneHome")
-	assert.Contains(t, graph["isAnyoneHomeAndAwake"], "isAnyoneAsleep")
+	assert.Contains(t, graph["isAnyoneHomeAndAwake"], "isEveryoneAsleep")
 	assert.Contains(t, graph["isAnyoneHomeAndAwake"], "isAssistantHere")
 }
 

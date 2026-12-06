@@ -17,6 +17,7 @@ func TestSetupComputedState(t *testing.T) {
 	mockClient := ha.NewMockClient()
 	mockClient.SetState("input_boolean.anyone_home", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -33,7 +34,7 @@ func TestSetupComputedState(t *testing.T) {
 
 func TestComputedState_IsAnyoneHomeAndAwake_InitialComputation(t *testing.T) {
 	t.Parallel()
-	// Formula: (isAnyoneHome && !isAnyoneAsleep) || isAssistantHere || wakeSequenceLatch
+	// Formula: (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere || wakeSequenceLatch
 	// isAnyoneHome is the debounced presence signal — this is the formula's
 	// home-presence input as of PR #1119.
 	testCases := []struct {
@@ -101,6 +102,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_InitialComputation(t *testing.T) {
 			mockClient := ha.NewMockClient()
 			mockClient.SetState("input_boolean.anyone_home", tc.isAnyoneHome, map[string]interface{}{})
 			mockClient.SetState("input_boolean.anyone_asleep", tc.isAnyoneAsleep, map[string]interface{}{})
+			mockClient.SetState("input_boolean.everyone_asleep", tc.isAnyoneAsleep, map[string]interface{}{})
 			mockClient.SetState("input_boolean.assistant_here", tc.isAssistantHere, map[string]interface{}{})
 			mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 			mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -128,6 +130,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_ReactsToIsAnyoneHomeChange(t *testin
 	// Start with nobody home and nobody asleep
 	mockClient.SetState("input_boolean.anyone_home", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -178,6 +181,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_StaysTrueDuringDepartureDebounce(t *
 	mockClient.SetState("input_boolean.any_owner_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -210,13 +214,14 @@ func TestComputedState_IsAnyoneHomeAndAwake_StaysTrueDuringDepartureDebounce(t *
 	assert.False(t, value, "isAnyoneHomeAndAwake should be false once isAnyoneHome debounce expires")
 }
 
-func TestComputedState_IsAnyoneHomeAndAwake_ReactsToIsAnyoneAsleepChange(t *testing.T) {
+func TestComputedState_IsAnyoneHomeAndAwake_ReactsToIsEveryoneAsleepChange(t *testing.T) {
 	t.Parallel()
 	logger := testlogger.New()
 	mockClient := ha.NewMockClient()
 	// Start with owner home and awake
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -236,6 +241,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_ReactsToIsAnyoneAsleepChange(t *test
 
 	// Someone falls asleep
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "on")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "on")
 
 	// Should now be false
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
@@ -243,6 +249,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_ReactsToIsAnyoneAsleepChange(t *test
 
 	// Everyone wakes up
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 
 	// Should be true again
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
@@ -255,6 +262,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_SyncsToHA(t *testing.T) {
 	mockClient := ha.NewMockClient()
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -296,6 +304,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_WorksInReadOnlyMode(t *testing.T) {
 	mockClient := ha.NewMockClient()
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -337,6 +346,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_SubscriberNotification(t *testing.T)
 	mockClient := ha.NewMockClient()
 	mockClient.SetState("input_boolean.anyone_home", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -371,15 +381,16 @@ func TestComputedState_IsAnyoneHomeAndAwake_SubscriberNotification(t *testing.T)
 func TestComputedState_IsAnyoneHomeAndAwake_AssistantArrivesWhileOwnerAsleep(t *testing.T) {
 	// This is the BUG FIX test case: Assistant arrives while owners are asleep
 	// Previously, isAnyoneHomeAndAwake would remain false because the formula was:
-	//   isAnyoneHome && !isAnyoneAsleep
+	//   isAnyoneHome && !isEveryoneAsleep
 	// Now the formula is:
-	//   (isAnyOwnerHome && !isAnyoneAsleep) || isAssistantHere
+	//   (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere
 	t.Parallel()
 	logger := testlogger.New()
 	mockClient := ha.NewMockClient()
 	// Owner is home and asleep
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -422,6 +433,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_LatchesOnWakeSequence(t *testing.T) 
 	// Owner is home and asleep, wake sequence not active
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -460,6 +472,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_LatchesOnEarlyWake(t *testing.T) {
 	mockClient := ha.NewMockClient()
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.early_wake_active", "off", map[string]interface{}{})
@@ -499,6 +512,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_EarlyWakeFallingEdge(t *testing.T) {
 			mockClient := ha.NewMockClient()
 			mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 			mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+			mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 			mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 			mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 			mockClient.SetState("input_boolean.early_wake_active", "off", map[string]interface{}{})
@@ -527,6 +541,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_EarlyWakeAlreadyOnAtStart(t *testing
 	mockClient := ha.NewMockClient()
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.early_wake_active", "on", map[string]interface{}{})
@@ -549,6 +564,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_LatchClearsOnWakeUp(t *testing.T) {
 	// Owner is home and asleep, wake sequence not active
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -571,6 +587,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_LatchClearsOnWakeUp(t *testing.T) {
 	mockClient.SimulateStateChange("input_boolean.master_asleep", "off")
 	// Also update isAnyoneAsleep to reflect that no one is asleep anymore
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 
 	// Should still be true (normal formula: owner home and awake)
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
@@ -593,6 +610,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_LatchOnlyOnRisingEdge(t *testing.T) 
 	// Owner is home and asleep, wake sequence ALREADY active
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "on", map[string]interface{}{}) // Already true!
@@ -630,6 +648,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_GuestAsleepKeepsLatchActive(t *testi
 	mockClient := ha.NewMockClient()
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -651,12 +670,15 @@ func TestComputedState_IsAnyoneHomeAndAwake_GuestAsleepKeepsLatchActive(t *testi
 
 	// Master wakes up, but guest is still asleep
 	mockClient.SimulateStateChange("input_boolean.master_asleep", "off")
-	// Note: isAnyoneAsleep stays true because guest is still asleep
+	// Note: isAnyoneAsleep stays true because guest is still asleep.
+	// isEveryoneAsleep falls (the master is up). Under the current rule the house is awake
+	// from that moment, even with the guest asleep; the latch is what we check below.
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 
 	// Latch should STILL be active because isAnyoneAsleep is still true.
 	// The latch only clears when isAnyoneAsleep transitions from true to false.
-	// Formula: (owner_home && !isAnyoneAsleep) || isAssistantHere || latch
-	//        = (true && !true) || false || true
+	// Formula: (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere || latch
+	//        = (true && !false) || false || true
 	//        = true
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
 	assert.True(t, value, "isAnyoneHomeAndAwake should STILL be TRUE - latch persists while guest asleep")
@@ -664,6 +686,7 @@ func TestComputedState_IsAnyoneHomeAndAwake_GuestAsleepKeepsLatchActive(t *testi
 	// Now guest also wakes up - isAnyoneAsleep becomes false, clearing the latch
 	mockClient.SimulateStateChange("input_boolean.guest_asleep", "off")
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 
 	// Now normal formula takes over: (true && !false) || false || false = true
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
@@ -701,6 +724,7 @@ func TestScenario_NickWakesUpCarolineSleepsIn(t *testing.T) {
 	// Initial state: Night time, both Nick and Caroline asleep
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -735,6 +759,7 @@ func TestScenario_NickWakesUpCarolineSleepsIn(t *testing.T) {
 	// Step 6: Nick finishes getting ready, marks himself as awake
 	mockClient.SimulateStateChange("input_boolean.master_asleep", "off")
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off") // Caroline also woke up
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 
 	// Step 7: Latch cleared, but normal formula now returns true (owner home and awake)
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
@@ -759,6 +784,7 @@ func TestScenario_AssistantArrivesDuringWakeSequence(t *testing.T) {
 
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -784,6 +810,7 @@ func TestScenario_AssistantArrivesDuringWakeSequence(t *testing.T) {
 	// Step 3: Nick wakes up, latch clears
 	mockClient.SimulateStateChange("input_boolean.master_asleep", "off")
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
 	assert.True(t, value, "Step 3: House awake (normal formula: owner awake + Assistant)")
 
@@ -795,6 +822,7 @@ func TestScenario_AssistantArrivesDuringWakeSequence(t *testing.T) {
 	// Step 5: Nick goes back to sleep (weird but possible)
 	mockClient.SimulateStateChange("input_boolean.master_asleep", "on")
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "on")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "on")
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
 	assert.False(t, value, "Step 5: House dark (everyone asleep, no Assistant, no latch)")
 }
@@ -821,6 +849,7 @@ func TestScenario_NickLeavesWhileLatchActive(t *testing.T) {
 
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -852,6 +881,7 @@ func TestScenario_NickLeavesWhileLatchActive(t *testing.T) {
 	// state, so Caroline waking up clears it
 	mockClient.SimulateStateChange("input_boolean.master_asleep", "off")
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
 	assert.True(t, value, "Step 4: House awake (Caroline awake, normal formula)")
 }
@@ -873,6 +903,7 @@ func TestScenario_NickLeavesEveryoneGone(t *testing.T) {
 
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -893,6 +924,7 @@ func TestScenario_NickLeavesEveryoneGone(t *testing.T) {
 	// Step 2: Both leave - first they wake up (clears latch)
 	mockClient.SimulateStateChange("input_boolean.master_asleep", "off")
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
 	assert.True(t, value, "Step 2a: House awake (latch cleared, but owner home and awake)")
 
@@ -912,6 +944,7 @@ func TestScenario_MultipleMornings(t *testing.T) {
 
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -933,6 +966,7 @@ func TestScenario_MultipleMornings(t *testing.T) {
 	// Wake up
 	mockClient.SimulateStateChange("input_boolean.master_asleep", "off")
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 	mockClient.SimulateStateChange("input_boolean.wake_sequence_active", "off")
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
 	assert.True(t, value, "Day 1: Awake via normal formula")
@@ -941,6 +975,7 @@ func TestScenario_MultipleMornings(t *testing.T) {
 	// Go to sleep
 	mockClient.SimulateStateChange("input_boolean.master_asleep", "on")
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "on")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "on")
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
 	assert.False(t, value, "Day 1 Night: Everyone asleep")
 
@@ -958,6 +993,7 @@ func TestScenario_MultipleMornings(t *testing.T) {
 	// Nick wakes up
 	mockClient.SimulateStateChange("input_boolean.master_asleep", "off")
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")
 	assert.True(t, value, "Day 2: Normal formula takes over")
 }
@@ -977,6 +1013,7 @@ func TestScenario_SystemRestartDuringWakeSequence(t *testing.T) {
 	// System starts with wake sequence already active (simulating restart)
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "on", map[string]interface{}{}) // Already on!
@@ -1008,7 +1045,7 @@ func TestScenario_Issue526_NoFlickerOnWakeUp(t *testing.T) {
 	// The issue was that isMasterAsleep changing would clear the latch immediately,
 	// but isAnyoneAsleep (derived from isMasterAsleep) hadn't propagated yet.
 	// So the formula would evaluate with stale isAnyoneAsleep=true:
-	//   (isAnyOwnerHome && !isAnyoneAsleep) || isAssistantHere || wakeSequenceLatch
+	//   (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere || wakeSequenceLatch
 	//   = (true && !true) || false || false = false  ← lights OFF
 	// Then when isAnyoneAsleep propagates to false, lights turn back ON.
 	//
@@ -1027,6 +1064,7 @@ func TestScenario_Issue526_NoFlickerOnWakeUp(t *testing.T) {
 	// Initial state: Owner home and asleep, wake sequence active (latch engaged)
 	mockClient.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	mockClient.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
 	mockClient.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 	mockClient.SetState("input_boolean.wake_sequence_active", "off", map[string]interface{}{})
@@ -1055,6 +1093,7 @@ func TestScenario_Issue526_NoFlickerOnWakeUp(t *testing.T) {
 
 	// Step 3: Now isAnyoneAsleep propagates to false
 	mockClient.SimulateStateChange("input_boolean.anyone_asleep", "off")
+	mockClient.SimulateStateChange("input_boolean.everyone_asleep", "off")
 
 	// Latch should now be cleared, but normal formula should yield true anyway
 	value, _ = manager.GetBool("isAnyoneHomeAndAwake")

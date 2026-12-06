@@ -260,7 +260,7 @@ defer stateTrackingManager.Stop()  // Stops first (registered first)
 - `isAnyoneHome` - Computed from presence states
 - `isAnyoneAsleep` - Computed from `isMasterAsleep || isGuestAsleep`
 - `isEveryoneAsleep` - Computed from sleep states
-- `isAnyoneHomeAndAwake` - Computed from `isAnyoneHome && !isAnyoneAsleep`
+- `isAnyoneHomeAndAwake` - Computed from `isAnyoneHome && !isEveryoneAsleep` (the house sleeps only when everyone is asleep)
 
 **Events Subscribed:**
 - `isNickHome`, `isCarolineHome`, `isAssistantHere`

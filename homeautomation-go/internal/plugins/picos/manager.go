@@ -402,11 +402,14 @@ func (m *Manager) lightPath(button Button) string {
 		if err != nil || st == nil || st.State != "off" {
 			continue // already on, unavailable, or unknown: leave it alone
 		}
-		if err := m.haClient.CallService(m.ctx, "light", "turn_on", map[string]interface{}{
-			"entity_id":         entityID,
-			"brightness_pct":    pl.BrightnessPct,
-			"color_temp_kelvin": pl.Kelvin,
-		}); err != nil {
+		data := map[string]interface{}{
+			"entity_id":      entityID,
+			"brightness_pct": pl.BrightnessPct,
+		}
+		if takesColorTemp(st.Attributes) {
+			data["color_temp_kelvin"] = pl.Kelvin
+		}
+		if err := m.haClient.CallService(m.ctx, "light", "turn_on", data); err != nil {
 			failed = append(failed, entityID)
 			m.logger.Error("Path light turn_on failed", zap.String("entity_id", entityID), zap.Error(err))
 			continue
@@ -429,6 +432,26 @@ func (m *Manager) lightPath(button Button) string {
 		zap.Int("kelvin", pl.Kelvin),
 		zap.Duration("off_after", pl.OffAfter))
 	return fmt.Sprintf("turned on %v, remembered %v", turnedOn, path.lights)
+}
+
+// takesColorTemp reports whether a light can take a color temperature. A light that reports its
+// supported_color_modes without color_temp (a brightness-only dimmer) cannot. A light that reports
+// no modes keeps the kelvin.
+func takesColorTemp(attrs map[string]interface{}) bool {
+	var modes []string
+	switch v := attrs["supported_color_modes"].(type) {
+	case []interface{}:
+		for _, x := range v {
+			if s, ok := x.(string); ok {
+				modes = append(modes, s)
+			}
+		}
+	case []string:
+		modes = v
+	default:
+		return true
+	}
+	return slices.Contains(modes, "color_temp")
 }
 
 // restartPathTimer replaces the button's off_after timer. Caller holds m.mu.

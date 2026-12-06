@@ -29,7 +29,7 @@ All 51 state variables currently implemented in the Go application, organized by
 | isAssistantHere | input_boolean.assistant_here | Assistant's presence status | - |
 | isAnyOwnerHome | input_boolean.any_owner_home | Whether any owner is home | ComputedOutput |
 | isAnyoneHome | input_boolean.anyone_home | Whether anyone is home | ComputedOutput |
-| isAnyoneHomeAndAwake | input_boolean.anyone_home_and_awake | Anyone home and not asleep | ComputedOutput |
+| isAnyoneHomeAndAwake | input_boolean.anyone_home_and_awake | Anyone home, and not everyone asleep | ComputedOutput |
 | isMasterAsleep | input_boolean.master_asleep | Master bedroom sleep status | - |
 | isGuestAsleep | input_boolean.guest_asleep | A guest is here and asleep. Always false when isHaveGuests is false | ComputedOutput |
 | isAnyoneAsleep | input_boolean.anyone_asleep | Whether anyone is asleep | ComputedOutput |

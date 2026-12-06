@@ -414,7 +414,7 @@ flowchart TD
 
     UpdateCache[Update State Manager Cache] --> RecomputeDerived{Triggers<br/>Computed State?}
 
-    RecomputeDerived -->|Yes| Recompute[Recompute Derived Variables<br/>isAnyoneHomeAndAwake =<br/>isAnyOwnerHome AND !isAnyoneAsleep OR isAssistantHere OR wakeSequenceLatch<br/>latch: isWakeSequenceActive or isEarlyWakeActive]
+    RecomputeDerived -->|Yes| Recompute[Recompute Derived Variables<br/>isAnyoneHomeAndAwake =<br/>isAnyoneHome AND !isEveryoneAsleep OR isAssistantHere OR wakeSequenceLatch<br/>latch: isWakeSequenceActive or isEarlyWakeActive]
     RecomputeDerived -->|No| NotifyPlugins
 
     Recompute --> SyncDerived[Sync Derived Value to HA]

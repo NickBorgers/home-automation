@@ -10,7 +10,9 @@ import (
 // subscriptions to automatically recompute them when dependencies change.
 //
 // Computed state variables are derived from other state variables:
-// - isAnyoneHomeAndAwake = (isAnyoneHome && !isAnyoneAsleep) || isAssistantHere || wakeSequenceLatch
+// - isAnyoneHomeAndAwake = (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere || wakeSequenceLatch
+//
+// The house sleeps only when everyone is asleep: the master, and the guest if there is one.
 //
 // Note: We derive from the *debounced* isAnyoneHome (= isAnyOwnerHome || isAssistantHere
 // with a 5-minute departure debounce) rather than the raw isAnyOwnerHome. The debounce
@@ -24,7 +26,7 @@ import (
 // Note: Assistant doesn't have a sleep state tracked, so their presence means someone
 // is home AND awake by definition. The formula accounts for this by including
 // isAssistantHere as an independent condition (and not relying solely on the
-// (isAnyoneHome && !isAnyoneAsleep) term, which would be false if the owner is asleep
+// (isAnyoneHome && !isEveryoneAsleep) term, which would be false if the owner is asleep
 // even when an assistant is present).
 //
 // Wake Sequence Latch:
@@ -74,7 +76,7 @@ func (m *Manager) SetupComputedState() error {
 		return err
 	}
 
-	_, err = m.Subscribe("isAnyoneAsleep", func(key string, oldValue, newValue interface{}) {
+	_, err = m.Subscribe("isEveryoneAsleep", func(key string, oldValue, newValue interface{}) {
 		if err := m.recomputeAnyoneHomeAndAwake(); err != nil {
 			m.logger.Error("Failed to recompute isAnyoneHomeAndAwake",
 				zap.String("trigger", key),
@@ -202,14 +204,18 @@ func (m *Manager) SetupComputedState() error {
 }
 
 // recomputeAnyoneHomeAndAwake computes isAnyoneHomeAndAwake from its dependencies.
-// Formula: isAnyoneHomeAndAwake = (isAnyoneHome && !isAnyoneAsleep) || isAssistantHere || wakeSequenceLatch
+// Formula: isAnyoneHomeAndAwake = (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere || wakeSequenceLatch
+//
+// The house sleeps only when everyone is asleep. With guests, a guest asleep while the
+// master is up (or the reverse) leaves the house awake. With no guests, isEveryoneAsleep
+// equals isMasterAsleep.
 //
 // Deriving from isAnyoneHome (debounced) means a transient GPS/WiFi presence dip
 // or a real owner departure won't immediately drop this flag — downstream
 // consumers (lighting off-sweep, sleep detection, etc.) wait out the 5-minute
 // debounce together rather than racing each other. The explicit isAssistantHere
 // term keeps the "assistant present while owner asleep" case correct, since
-// (isAnyoneHome && !isAnyoneAsleep) is false in that case.
+// (isAnyoneHome && !isEveryoneAsleep) is false in that case.
 //
 // The wakeSequenceLatch ensures that when Nick's alarm triggers, the rest of the
 // house wakes up (lights on) even though Caroline may still be asleep in the bedroom.
@@ -220,7 +226,7 @@ func (m *Manager) recomputeAnyoneHomeAndAwake() error {
 		return err
 	}
 
-	isAnyoneAsleep, err := m.GetBool("isAnyoneAsleep")
+	isEveryoneAsleep, err := m.GetBool("isEveryoneAsleep")
 	if err != nil {
 		return err
 	}
@@ -235,14 +241,14 @@ func (m *Manager) recomputeAnyoneHomeAndAwake() error {
 	wakeSequenceLatch := m.wakeSequenceLatch
 	m.cacheMu.RUnlock()
 
-	newValue := (isAnyoneHome && !isAnyoneAsleep) || isAssistantHere || wakeSequenceLatch
+	newValue := (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere || wakeSequenceLatch
 
 	// Get current value to check if it changed
 	currentValue, _ := m.GetBool("isAnyoneHomeAndAwake")
 	if currentValue != newValue {
 		m.logger.Debug("Recomputing isAnyoneHomeAndAwake",
 			zap.Bool("isAnyoneHome", isAnyoneHome),
-			zap.Bool("isAnyoneAsleep", isAnyoneAsleep),
+			zap.Bool("isEveryoneAsleep", isEveryoneAsleep),
 			zap.Bool("isAssistantHere", isAssistantHere),
 			zap.Bool("wakeSequenceLatch", wakeSequenceLatch),
 			zap.Bool("result", newValue))
@@ -265,7 +271,7 @@ func (m *Manager) recomputeAnyoneHomeAndAwake() error {
 // - isAnyoneHome = isAnyOwnerHome OR isAssistantHere
 // - isAnyoneAsleep = isMasterAsleep OR isGuestAsleep
 // - isEveryoneAsleep = isMasterAsleep AND (isGuestAsleep OR NOT isHaveGuests)
-// - isAnyoneHomeAndAwake = (isAnyOwnerHome && !isAnyoneAsleep) || isAssistantHere || wakeSequenceLatch
+// - isAnyoneHomeAndAwake = (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere || wakeSequenceLatch
 //
 // Note: This is distinct from SetupComputedState() which uses the legacy
 // approach. Both methods are supported during the migration period.

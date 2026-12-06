@@ -52,13 +52,13 @@ From 100%, down presses give 85, 70, 55, 40, and 25%. The next press turns the l
 ## Path lights
 
 The Hallway Between Bedrooms Pico is the guest's Pico by their door. Its `path_lights` block lights
-the walk to the living room without waking the house.
+the walk to the living room and the guest bathroom without waking the house.
 
 ```mermaid
 flowchart TD
     U[Up press stepped the back hall] --> A{isAnyoneHomeAndAwake?}
     A -- yes --> S[Skip path lights]
-    A -- no --> L[For each path light that is off:<br/>turn_on brightness_pct 5, color_temp_kelvin 2200<br/>remember it]
+    A -- no --> L[For each path light that is off:<br/>turn_on brightness_pct 5, color_temp_kelvin 2200<br/>no kelvin for a brightness-only light<br/>remember it]
     L --> T[Restart the off_after timer, 15 min]
     D[Down press turned the back hall off] --> O[Turn off the remembered path lights]
     T -- elapsed --> O
@@ -66,6 +66,9 @@ flowchart TD
 
 - Path lights are `light.hue_color_downlight_1` and `light.hue_color_downlight_3`, the two north
   living cans. Hue names both "Living Can NE"; one of them is really NW.
+- `light.kids_bathroom_main_lights` is also a path light. It is a brightness-only dimmer, so the
+  plugin reads its `supported_color_modes` and sends `brightness_pct` without `color_temp_kelvin`.
+  A light that reports no color modes still gets the kelvin.
 - A light that was already on is never touched, and never turned off by the plugin.
 - A down press that only dims the back hall leaves the path lights on.
 - Path lights are the app's own commands, so they never set `isEarlyWakeActive`.

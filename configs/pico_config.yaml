@@ -17,9 +17,10 @@
 #
 # path_lights (on a button): an up press while the house is asleep
 # (isAnyoneHomeAndAwake false) also turns on these lights at brightness_pct and
-# kelvin, but only the ones that are off. A down press that turns the target off
-# turns off the path lights this plugin turned on; off_after does it if nobody
-# presses. Lights that were already on are never touched. Path lights never wake
+# kelvin, but only the ones that are off. A light that reports supported_color_modes
+# without color_temp (a brightness-only dimmer) gets brightness only. A down press that
+# turns the target off turns off the path lights this plugin turned on; off_after does
+# it if nobody presses. Lights that were already on are never touched. Path lights never wake
 # the house.
 #
 # To add a Pico, press it and read /api/shadow/picos. lastEvent shows its deviceId, and
@@ -82,6 +83,8 @@ buttons:
       lights:
         - light.hue_color_downlight_1
         - light.hue_color_downlight_3
+        # The guest's bathroom. A brightness-only dimmer: it gets brightness but no kelvin.
+        - light.kids_bathroom_main_lights
       brightness_pct: 5
       kelvin: 2200
       off_after: 15m

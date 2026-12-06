@@ -23,8 +23,8 @@ import (
 //   - "At 3 a.m. I press the pantry Pico on my way to the nursery." The
 //     pantry target is not marked, so the house stays asleep.
 //   - "A guest presses the Pico by their door to walk to the bathroom." The
-//     back hall light comes on as before, and the two north living cans come
-//     on very dim and warm if they are off. The house stays asleep.
+//     back hall light comes on as before, and the two north living cans and the
+//     bathroom light come on very dim (and warm where supported) if they are off. The house stays asleep.
 //
 // INVARIANTS:
 //   - A press on a target without wakes_house never sets isEarlyWakeActive.
@@ -264,7 +264,8 @@ func TestLoadConfig_ShippedEarlyWakeSettings(t *testing.T) {
 	}
 	require.NotNil(t, guestDoor, "the Pico between the bedrooms must be configured")
 	require.NotNil(t, guestDoor.PathLights, "the Pico between the bedrooms lights the guest path")
-	assert.ElementsMatch(t, []string{northCanA, northCanB}, guestDoor.PathLights.Lights)
+	assert.ElementsMatch(t, []string{northCanA, northCanB, "light.kids_bathroom_main_lights"},
+		guestDoor.PathLights.Lights)
 	assert.Positive(t, guestDoor.PathLights.BrightnessPct)
 	assert.LessOrEqual(t, guestDoor.PathLights.BrightnessPct, 10, "guest path lights must be very dim")
 	assert.Positive(t, guestDoor.PathLights.OffAfter)

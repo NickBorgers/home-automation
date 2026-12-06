@@ -284,3 +284,32 @@ func TestConfigValidate_ReportsPathLightButton(t *testing.T) {
 	assert.Contains(t, err.Error(), guestDoorButton)
 	assert.Contains(t, err.Error(), "path_lights")
 }
+
+// A path light that cannot take a color temperature (a brightness-only dimmer) gets brightness only.
+// A light that reports color_temp, or reports no color modes, still gets the kelvin.
+func TestGuestPath_KelvinOnlyForLightsThatTakeIt(t *testing.T) {
+	const dimmerOnly = "light.test_brightness_only"
+	w := newWakeRig(t)
+	w.m.cfg.Buttons[3].PathLights.Lights = []string{northCanA, northCanB, dimmerOnly}
+	w.ha.SetState(northCanA, "off", map[string]interface{}{"supported_color_modes": []interface{}{"color_temp", "xy"}})
+	w.ha.SetState(dimmerOnly, "off", map[string]interface{}{"supported_color_modes": []interface{}{"brightness"}})
+	// northCanB stays off with empty attributes: kelvin is sent as before.
+	w.start()
+
+	w.press(guestDoorPico, "on")
+
+	for _, l := range []string{northCanA, northCanB, dimmerOnly} {
+		w.requireTurnedOn(l, pathBrightness)
+	}
+	for _, c := range w.ha.GetServiceCalls() {
+		if c.Domain != "light" || c.Service != "turn_on" {
+			continue
+		}
+		switch c.Data["entity_id"] {
+		case dimmerOnly:
+			assert.NotContains(t, c.Data, "color_temp_kelvin", "a brightness-only light takes no kelvin")
+		case northCanA, northCanB:
+			assert.Equal(t, pathKelvin, c.Data["color_temp_kelvin"], c.Data["entity_id"])
+		}
+	}
+}
