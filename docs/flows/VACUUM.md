@@ -42,6 +42,11 @@ Every rule must hold.
 2. The robot never cleans a sleeper's room or a room one door away from it. It may drive through a room next
    to a sleeper.
 
+   Some rooms are close enough to wake a sleeper but are more than one door away, for example a room across
+   a hall. A sleeper lists those rooms in `near`. The robot does not clean them while the sleeper is asleep,
+   but it may drive through them. The skip reason reads "near sleeper room guest_room". A `near` room that
+   is not in the house map stops the scheduler with a config error.
+
    The robot also never cleans a room while an area within its earshot is occupied or unknown. A room lists those
    areas in `quiet_for`, by house-map area name, for example a pantry behind a door from the living area. The
    robot may drive through such a room, so rooms beyond it are still cleaned. The skip reason reads
@@ -128,7 +133,7 @@ flowchart TD
     B -- no --> X[No run, reason recorded]
     B -- yes --> C{Dock room clear?}
     C -- no --> X
-    C -- yes --> D[no_enter: rooms in occupied or unknown areas + rooms open to them + sleeper rooms<br/>no_clean: no_enter + sleeper neighbours<br/>+ rooms whose quiet_for area is occupied or unknown]
+    C -- yes --> D[no_enter: rooms in occupied or unknown areas + rooms open to them + sleeper rooms<br/>no_clean: no_enter + sleeper neighbours + sleeper near rooms<br/>+ rooms whose quiet_for area is occupied or unknown]
     D --> E[Drop items in no_clean]
     E --> F[Drop items whose shortest way from the dock enters no_enter]
     F --> G[Best score sets the treatment<br/>full also clears its room's vacuum taint]
@@ -523,8 +528,8 @@ flowchart TD
   - A failed `start` is tried again on each poll until the wait is over. Then the run aborts.
 - A paused robot of an aborted run goes home once the way clears or the occupancy return bound expires. It does
   not resume the run. Shadow state exposes the deadline, reason, and `waiting`, `cleared`, `failed`, or `sent` outcome.
-- A remaining room enters `no_clean` when a sleeper falls asleep next door, or when an area in its `quiet_for`
-  fills. Either one makes the route unavailable, even while the robot is cleaning that room.
+- A remaining room enters `no_clean` when a sleeper falls asleep next door or lists it in `near`, or when an
+  area in its `quiet_for` fills. Either one makes the route unavailable, even while the robot is cleaning that room.
 - A robot the scheduler paused is waiting for its way home, whether it reports `paused` or `idle`. That run never
   ends by stall, and an `idle` robot does not end it either. Only `error` still ends it after `stall_timeout`.
 - A robot in a `no_enter` room has no available onward route at once, whether it went off the planned way or

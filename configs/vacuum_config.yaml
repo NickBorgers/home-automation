@@ -164,13 +164,16 @@ vacuum:
 
     # A sleeper's rooms and their door neighbours are not cleaned while the
     # state variable is on. require is an optional second state variable that
-    # must also be on.
+    # must also be on. near lists more rooms close enough to wake the sleeper,
+    # such as a room across a hall; they are not cleaned either, but may be
+    # driven through.
     sleepers:
       - state: "isMasterAsleep"
         rooms: ["bedroom"]
       - state: "isGuestAsleep"
         require: "isHaveGuests"
         rooms: ["guest_room"]
+        # near: ["study"]
 
     # Rooms to clean. full is how long after a full clean (vacuum and mop) the
     # room is dirty again. vacuum adds a vacuum-only taint with its own

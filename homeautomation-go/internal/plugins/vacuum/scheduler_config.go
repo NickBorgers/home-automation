@@ -193,6 +193,9 @@ type SleeperConfig struct {
 	Require string `yaml:"require"`
 	// Rooms are the sleeper's rooms. They and their door neighbours are not cleaned while State is on.
 	Rooms []string `yaml:"rooms"`
+	// Near lists more rooms close enough to wake the sleeper, beyond the rooms one door away, such as a room
+	// across a hall. They are not cleaned while State is on, but may be driven through.
+	Near []string `yaml:"near"`
 }
 
 // HoldCondition holds new runs while a boolean state variable has a value. It has the shape of the

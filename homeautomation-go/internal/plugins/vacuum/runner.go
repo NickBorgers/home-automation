@@ -236,6 +236,11 @@ func (s *Scheduler) configure() string {
 				return fmt.Sprintf("sleeper room %q (%s) is not a room in the house map", r, sl.State)
 			}
 		}
+		for _, r := range sl.Near {
+			if !s.graph.Has(r) {
+				return fmt.Sprintf("sleeper near room %q (%s) is not a room in the house map", r, sl.State)
+			}
+		}
 	}
 	areas := map[string]bool{}
 	for _, r := range s.graph.Rooms() {
@@ -451,10 +456,11 @@ func (s *Scheduler) sleeperVars() []string {
 	return out
 }
 
-// sleeperRooms lists the rooms of people asleep now. A variable that cannot be read counts as asleep, and
-// a require variable that cannot be read counts as on.
-func (s *Scheduler) sleeperRooms() []string {
-	var out []string
+// sleepers lists the rooms of people asleep now, and maps each room near one of them (SleeperConfig.Near) to
+// that sleeper's rooms. A variable that cannot be read counts as asleep, and a require variable that cannot
+// be read counts as on.
+func (s *Scheduler) sleepers() (rooms []string, near map[string]string) {
+	near = map[string]string{}
 	for _, sl := range s.cfg.Sleepers {
 		asleep, err := s.stateManager.GetBool(sl.State)
 		if err != nil {
@@ -470,10 +476,22 @@ func (s *Scheduler) sleeperRooms() []string {
 			asleep = req
 		}
 		if asleep {
-			out = append(out, sl.Rooms...)
+			rooms = append(rooms, sl.Rooms...)
+			for _, r := range sl.Near {
+				if _, ok := near[r]; !ok {
+					near[r] = strings.Join(sl.Rooms, ", ")
+				}
+			}
 		}
 	}
-	return out
+	return rooms, near
+}
+
+// restrictions applies the planner's room rules to the current sleepers and quiet_for rooms, with the given
+// areas blocked.
+func (s *Scheduler) restrictions(blockedAreas map[string]bool) Restrictions {
+	rooms, near := s.sleepers()
+	return ComputeRestrictions(s.graph, blockedAreas, rooms, near, s.quietFor())
 }
 
 func (s *Scheduler) segments() map[string]string {
@@ -498,12 +516,14 @@ func (s *Scheduler) quietFor() map[string][]string {
 // replan builds a plan and runs the start gate: the same plan must hold for StableFor before it starts.
 func (s *Scheduler) replan(now time.Time) {
 	st := s.robotState
+	sleeperRooms, sleeperNear := s.sleepers()
 	in := PlanInput{
 		Graph:        s.graph,
 		DockRoom:     s.dockRoom,
 		Segments:     s.segments(),
 		BlockedAreas: s.blockedAreas(),
-		SleeperRooms: s.sleeperRooms(),
+		SleeperRooms: sleeperRooms,
+		SleeperNear:  sleeperNear,
 		QuietFor:     s.quietFor(),
 		Hold:         s.holdReason(),
 		Battery:      st.Battery,
@@ -1361,7 +1381,7 @@ func (s *Scheduler) logRoomChange(r *run, st *valetudo.State, room string) {
 // while it returns at the end of the run.
 func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posOK bool) {
 	r := s.run
-	restr := ComputeRestrictions(s.graph, s.blockedAreas(), s.sleeperRooms(), s.quietFor())
+	restr := s.restrictions(s.blockedAreas())
 
 	// Where the robot is. Without a trusted position, assume the last room seen, else the dock.
 	at := room
@@ -1444,7 +1464,7 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 // waited for too. A sleeper's room, a battery at its floor, or a robot in a room it must not enter for
 // another reason cannot be waited for.
 func (s *Scheduler) routeWaitable(st *valetudo.State, at string) bool {
-	free := ComputeRestrictions(s.graph, nil, s.sleeperRooms(), s.quietFor())
+	free := s.restrictions(nil)
 	return s.routeUnavailableReason(st, free, at) == ""
 }
 
