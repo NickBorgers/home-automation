@@ -237,6 +237,9 @@ music:
       - player_name: "Primary Bed"
         base_volume: 6
         leave_muted_if: []
+      - player_name: "Primary Bath"
+        base_volume: 6
+        leave_muted_if: []
     playback_options:
       - uri: "https://tidal.com/browse/playlist/test_wakeup_playlist"
         media_type: tidal
