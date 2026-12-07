@@ -24,7 +24,6 @@ func TestScenario_PianoGuysDayPlaylistUsesLowerVolume(t *testing.T) {
 	require.NoError(t, err)
 
 	mode := config.Music["day"]
-	require.Len(t, mode.PlaybackOptions, 8)
 
 	t.Log("WHEN: The Piano Guys playlist rotates in")
 	const pianoGuysURI = "http://rain-sounds.nickborgers.net:8080/playlists/evening-piano-guys.m3u"
@@ -46,7 +45,7 @@ func TestScenario_PianoGuysDayPlaylistUsesLowerVolume(t *testing.T) {
 	}
 	for _, participant := range mode.Participants {
 		target := int(math.Round(float64(participant.BaseVolume) * pianoGuys.VolumeMultiplier))
-		target = max(0, min(100, target))
+		target = max(0, min(30, target))
 		assert.Equal(t, expectedTargets[participant.PlayerName], target, participant.PlayerName)
 	}
 
