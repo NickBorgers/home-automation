@@ -28,7 +28,15 @@ func TestScenario_BrainFocusEveningPlaylistUsesHigherVolume(t *testing.T) {
 	require.NotEmpty(t, mode.Participants)
 
 	t.Log("WHEN: the BRAIN & FOCUS INSTRUMENTALS playlist rotates in")
-	brainFocus := mode.PlaybackOptions[0]
+	const brainFocusURI = "https://tidal.com/browse/playlist/da8546c7-eb6e-49b3-bdcc-ed09966df03b"
+	var brainFocus music.PlaybackOption
+	for _, opt := range mode.PlaybackOptions {
+		if opt.URI == brainFocusURI {
+			brainFocus = opt
+			break
+		}
+	}
+	require.Equal(t, brainFocusURI, brainFocus.URI, "Brain Focus playlist must be present in evening mode")
 	assert.InDelta(t, 1.3, brainFocus.VolumeMultiplier, 0.001,
 		"THEN: its quiet mix has the intended modest increase")
 
@@ -36,7 +44,6 @@ func TestScenario_BrainFocusEveningPlaylistUsesHigherVolume(t *testing.T) {
 	for _, participant := range mode.Participants {
 		target := int(math.Round(float64(participant.BaseVolume) * brainFocus.VolumeMultiplier))
 		target = max(0, min(100, target))
-		assert.GreaterOrEqual(t, target, participant.BaseVolume, participant.PlayerName)
 		assert.InDelta(t, float64(participant.BaseVolume)*1.3, float64(target), 0.5, participant.PlayerName)
 	}
 
