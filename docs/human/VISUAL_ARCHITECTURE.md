@@ -1100,6 +1100,7 @@ graph LR
     HaveGuests --> Lighting
     ChristmasMode -->|prefer scene _christmas variants; holiday lights follow their room| Lighting
     BrightMode -->|scene _bright, lux cans 100%| Lighting
+    Lighting -->|exit on Reset| BrightMode
     NickOffice --> Lighting
     Kitchen -->|Lux Override| Lighting
     WeatherStationIlluminance -->|Outdoor Lux Reference| Lighting
