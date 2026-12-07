@@ -547,7 +547,8 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		rec.NeededLux = rec.TargetLux
 	}
 	if lc.TVRoom {
-		// Hue Sync gets the curve's calibrated, post-ambient percentage even while the cans are skipped.
+		// Hue Sync gets the cans' calibrated percentage (post-ambient normally; full boosted value when
+		// presence is on) even while the cans are skipped.
 		m.publishTVRoomBrightnessPct(luxToBrightness(lc.Calibration, rec.NeededLux))
 	}
 	note := ""
