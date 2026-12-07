@@ -220,6 +220,8 @@ Bright scene serves every phase.
 - When the mode changes, the plugin re-applies scenes at once in every room whose conditions say
   `on`. Rooms that are off, skipped (for example while the TV plays) or held after a manual
   change are left alone. Bright never turns a room on.
+- Lighting Reset turns Bright mode off before it clears holds and re-applies the current phase,
+  so the reset restores normal phase scenes and lux control. Reset is unchanged when Bright is off.
 - Lighting shadow state shows `isBrightMode` in its inputs, the recalled entity in
   `rooms.<room>.sceneEntityId`, and `targetSource: bright_mode` in `luxControl.<room>`.
 

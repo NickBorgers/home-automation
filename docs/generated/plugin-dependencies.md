@@ -118,6 +118,7 @@ graph LR
     energy --> isFreeEnergyAvailable
     energy --> remainingSolarGeneration
     energy --> thisHourSolarGeneration
+    lighting --> isBrightMode
     lighting --> isDarkOutside
     lighting --> lightingReset
     lighting --> tvRoomBrightnessPct
