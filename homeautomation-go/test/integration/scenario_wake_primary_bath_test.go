@@ -213,6 +213,7 @@ func TestScenario_PrimaryBathFollowsPrimaryBedAllDay(t *testing.T) {
 	t.Log("WHEN: Primary Bed and Primary Bath are compared in each household zone")
 	t.Log("THEN: Primary Bath is in every zone that has Primary Bed, with the same rules")
 	// Rain zones set their own volumes per room (Issue #1412), so only music zones compare volume.
+	// sex is a manually triggered override zone — Primary Bath is excluded intentionally.
 	zones := map[string]bool{"morning": true, "day": true, "evening": true, "winddown": true,
 		"sleep-prep": false, "sleep": false, "wakeup": true}
 	for zone, sameVolume := range zones {
