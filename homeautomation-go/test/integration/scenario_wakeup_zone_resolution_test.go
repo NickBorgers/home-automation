@@ -513,6 +513,56 @@ func TestScenario_WakeUp_StopsWhenWakeSequenceEnds(t *testing.T) {
 	t.Log("SUCCESS: Wakeup zone stopped and musicPlaybackType cleared when wake sequence ended")
 }
 
+func TestScenario_WakeUp_GroupsPrimarySuite(t *testing.T) {
+	t.Parallel()
+	env, cleanup := setupWakeupZoneResolutionTest(t)
+	defer cleanup()
+
+	// GIVEN: The wake sequence is active while the primary suite is asleep.
+	t.Log("GIVEN: the wake sequence is active while the primary suite is asleep")
+	env.server.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
+	env.server.SetState("input_boolean.master_asleep", "on", map[string]interface{}{})
+	env.server.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	env.server.SetState("input_boolean.wake_sequence_active", "on", map[string]interface{}{})
+	env.server.SetState("input_text.day_phase", "morning", map[string]interface{}{})
+	waitForProcessing(t, env.stateManager)
+	waitForCondition(t, func() bool {
+		for _, zone := range env.music.GetActiveZones() {
+			if zone.Name == "morning" {
+				return true
+			}
+		}
+		return false
+	}, "morning zone should be active before wakeup is explicitly started")
+	// WHEN: Wakeup music is explicitly started.
+	t.Log("WHEN: wakeup music is explicitly started")
+	env.server.SetState("input_text.music_playback_type", "wakeup", map[string]interface{}{})
+	waitForProcessing(t, env.stateManager)
+	waitForCondition(t, func() bool {
+		for _, zone := range env.music.GetActiveZones() {
+			if zone.Name == "wakeup" {
+				return true
+			}
+		}
+		return false
+	}, "wakeup zone should activate after explicit start")
+
+	// THEN: The wakeup playback group contains both primary-suite speakers.
+	t.Log("THEN: the wakeup playback group contains Primary Bed and Primary Bath")
+	for _, zone := range env.music.GetActiveZones() {
+		if zone.Name != "wakeup" {
+			continue
+		}
+		participantNames := make([]string, 0, len(zone.Participants))
+		for _, participant := range zone.Participants {
+			participantNames = append(participantNames, participant.PlayerName)
+		}
+		assert.ElementsMatch(t, []string{"Primary Bed", "Primary Bath"}, participantNames)
+		return
+	}
+	t.Fatal("wakeup zone was not active")
+}
+
 // ============================================================================
 // Test: Clearing musicPlaybackType does not stop auto-triggered zones
 // ============================================================================

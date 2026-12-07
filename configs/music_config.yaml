@@ -581,6 +581,9 @@ music:
       - player_name: "Primary Bed"
         base_volume: 5
         leave_muted_if: []
+      - player_name: "Primary Bath"
+        base_volume: 5
+        leave_muted_if: []
     playback_options:
       # Soft Soundtracks (Tidal) — gentle ambient/modern classical, replaces Spotify "Ambient Relaxation"
       - uri: >-
