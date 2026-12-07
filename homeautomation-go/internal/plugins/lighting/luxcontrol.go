@@ -504,6 +504,7 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	}
 	rec.TargetKelvin = kelvin
 	rec.CurvePoint = fmt.Sprintf("%s -> %s @ %.2f", target.From, target.To, target.Pos)
+	boosted := false
 	if p := lc.PresenceOverride; p != nil {
 		dayPhase, phaseErr := m.stateManager.GetString("dayPhase")
 		phaseMatches := false
@@ -515,10 +516,11 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		}
 		occupied, err := m.stateManager.GetBool(p.Variable)
 		if phaseErr == nil && err == nil && phaseMatches && occupied {
-			// Multiply the curve's cans brightness, then convert back to lux so daylight still counts.
+			// Multiply the curve's cans brightness. Daylight does not reduce the result: see below.
 			pct := luxToBrightness(lc.Calibration, rec.TargetLux) * p.BrightnessMultiplierPct / 100
 			rec.TargetLux = brightnessToLux(lc.Calibration, math.Min(100, pct))
 			rec.TargetSource = "presence_override"
+			boosted = true
 		}
 	}
 
@@ -538,8 +540,15 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	rec.OutdoorLux = outdoor
 	rec.DaylightEstimate = outdoor * lc.DaylightFactor
 	rec.NeededLux = rec.TargetLux - rec.DaylightEstimate
+	if boosted {
+		// While the presence boost is on, the cans give the whole boosted target themselves. On a
+		// bright day the daylight estimate cancelled most of the boost, so a person in the room saw
+		// little change and raised the cans by hand. DaylightEstimate is still recorded.
+		rec.NeededLux = rec.TargetLux
+	}
 	if lc.TVRoom {
-		// Hue Sync gets the curve's calibrated, post-ambient percentage even while the cans are skipped.
+		// Hue Sync gets the cans' calibrated percentage (post-ambient normally; full boosted value when
+		// presence is on) even while the cans are skipped.
 		m.publishTVRoomBrightnessPct(luxToBrightness(lc.Calibration, rec.NeededLux))
 	}
 	note := ""
