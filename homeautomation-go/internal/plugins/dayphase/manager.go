@@ -2,6 +2,7 @@ package dayphase
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	"homeautomation/internal/clock"
@@ -31,7 +32,8 @@ type Manager struct {
 	sunStopChan chan struct{}
 
 	// Lifecycle tracking
-	started bool
+	started  bool
+	updateMu sync.Mutex
 
 	// Subscriptions for cleanup
 	subscriptions []state.Subscription
@@ -155,6 +157,9 @@ func (m *Manager) periodicUpdate() {
 
 // updateSunEventAndDayPhase calculates and updates sunevent and dayPhase
 func (m *Manager) updateSunEventAndDayPhase() error {
+	m.updateMu.Lock()
+	defer m.updateMu.Unlock()
+
 	// Update shadow state inputs with current calculation context
 	m.updateShadowInputs()
 
