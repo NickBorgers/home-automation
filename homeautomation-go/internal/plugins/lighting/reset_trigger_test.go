@@ -16,6 +16,7 @@ func TestLightingReset_TriggerClearsBooleanAndReappliesScenes(t *testing.T) {
 	t.Parallel()
 	env := testutil.NewEnv(t)
 	env.StateMgr.SetString("dayPhase", "morning")
+	env.StateMgr.SetBool("isBrightMode", true)
 
 	manager := NewManager(context.Background(), env.MockHA, env.StateMgr, createTestConfig(), env.Logger, false, nil)
 	assert.NoError(t, manager.Start())
@@ -27,6 +28,10 @@ func TestLightingReset_TriggerClearsBooleanAndReappliesScenes(t *testing.T) {
 	val, err := env.StateMgr.GetBool("lightingReset")
 	assert.NoError(t, err)
 	assert.False(t, val, "lightingReset must be cleared after the handler runs")
+
+	bright, err := env.StateMgr.GetBool("isBrightMode")
+	assert.NoError(t, err)
+	assert.False(t, bright, "lightingReset must turn Bright mode off")
 
 	assert.Eventually(t, func() bool {
 		return len(env.MockHA.GetServiceCalls()) > before

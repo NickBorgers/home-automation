@@ -172,3 +172,65 @@ func TestScenario_UserStory_BrightModeUsesBrightScenes(t *testing.T) {
 		assert.NotContains(t, id, "_bright", "no Bright scene after the mode turns off")
 	}
 }
+
+func TestScenario_UserStory_LightingResetExitsBrightMode(t *testing.T) {
+	t.Parallel()
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	for _, id := range []string{
+		"scene.example_den_evening", "scene.example_den_bright",
+		"scene.example_den_lamp_evening", "scene.example_den_lamp_bright",
+	} {
+		server.SetState(id, "2026-01-01T00:00:00+00:00", map[string]interface{}{})
+	}
+
+	t.Log("GIVEN: Evening lighting is in Bright mode")
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_boolean.bright", "on", nil)
+	server.SetState("input_boolean.lighting_reset", "off", nil)
+	server.SetState("input_text.day_phase", "evening", nil)
+	require.NoError(t, stateManager.SyncFromHA())
+
+	lightingManager := lighting.NewManager(context.Background(), client, stateManager,
+		christmasTestConfig(), testlogger.New(), false, nil)
+	t0 := time.Now()
+	lightingManager.SetAnchorResolver(func(anchor string, _ time.Time) (time.Time, bool) {
+		switch anchor {
+		case "test.start":
+			return t0.Add(-time.Hour), true
+		case "test.end":
+			return t0.Add(time.Hour), true
+		}
+		return time.Time{}, false
+	})
+	require.NoError(t, lightingManager.Start())
+	defer lightingManager.Stop()
+	client.WaitForHandlers()
+
+	t.Log("WHEN: Lighting Reset is pressed while Bright mode is on")
+	snapshot := server.ServiceCallCount()
+	server.SetState("input_boolean.lighting_reset", "on", nil)
+
+	t.Log("THEN: Reset exits Bright mode before restoring normal phase scenes")
+	waitForBoolState(t, stateManager, "isBrightMode", false, "Lighting Reset should turn Bright mode off")
+	waitForCondition(t, func() bool {
+		return containsAll(sceneCallsSince(server, snapshot),
+			"scene.example_den_evening", "scene.example_den_lamp_evening")
+	}, "reset should restore the normal evening scenes")
+	waitForServiceCallQuiescenceSince(t, server, snapshot, 300*time.Millisecond)
+	for _, id := range sceneCallsSince(server, snapshot) {
+		assert.NotContains(t, id, "_bright", "reset must not re-apply a Bright scene")
+	}
+
+	t.Log("WHEN: Lighting Reset is pressed again while Bright mode is already off")
+	snapshot = server.ServiceCallCount()
+	server.SetState("input_boolean.lighting_reset", "on", nil)
+
+	t.Log("THEN: Reset remains idempotent and restores the same normal phase scenes")
+	waitForCondition(t, func() bool {
+		return containsAll(sceneCallsSince(server, snapshot),
+			"scene.example_den_evening", "scene.example_den_lamp_evening")
+	}, "reset with Bright mode off should still restore the normal evening scenes")
+	assert.False(t, mustGetBool(t, stateManager, "isBrightMode"))
+}

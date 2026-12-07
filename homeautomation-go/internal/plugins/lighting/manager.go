@@ -1700,9 +1700,16 @@ func (m *Manager) handleLightingResetChange(key string, oldValue, newValue inter
 	m.logger.Info("Manual lighting reset triggered via lightingReset state variable")
 
 	if m.readOnly {
+		m.logger.Info("READ-ONLY: Would turn isBrightMode boolean off")
 		m.logger.Info("READ-ONLY: Would turn lightingReset boolean off")
-	} else if err := m.stateManager.SetBool("lightingReset", false); err != nil {
-		m.logger.Error("Failed to turn lightingReset off", zap.Error(err))
+	} else {
+		if err := m.stateManager.SetBool("lightingReset", false); err != nil {
+			m.logger.Error("Failed to turn lightingReset off", zap.Error(err))
+		}
+		if err := m.stateManager.SetBool("isBrightMode", false); err != nil {
+			m.logger.Error("Failed to turn Bright mode off", zap.Error(err))
+			return
+		}
 	}
 
 	go func() {
