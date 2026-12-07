@@ -254,3 +254,34 @@ func TestLux_PresenceBoostRisesInOneFade(t *testing.T) {
 	assert.Equal(t, int(boostedPct-maxBrightnessStep), calls[0].Data["brightness_pct"])
 	t.Logf("empty %.0f%%, boosted %.0f%%", emptyPct, boostedPct)
 }
+
+// Story: "When I walk into the room on a sunny afternoon, the boost brightens the cans as much as it
+// does after dark." Daylight still lowers the curve's own level, but it does not cancel the boost.
+func TestLux_PresenceBoostIgnoresDaylight(t *testing.T) {
+	t.Parallel()
+	boostedGoal := func(outdoorLux string) (goalPct, daylight float64) {
+		f := newLuxFixture(t, LuxModeActive, false)
+		f.setOutdoor(outdoorLux)
+		f.room.LuxControl.LuxScale = 0.1
+		f.room.LuxControl.PresenceOverride = &LuxPresenceOverride{
+			Variable: "isKitchenOccupied", Phases: []string{"day"}, BrightnessMultiplierPct: 400,
+		}
+		require.NoError(t, f.env.StateMgr.SetString("dayPhase", "day"))
+		require.NoError(t, f.env.StateMgr.SetBool("isKitchenOccupied", true))
+		f.manager.luxTick()
+		st := f.manager.GetShadowState().Outputs.LuxControl["Living Room"]
+		require.Equal(t, "presence_override", st.TargetSource)
+		return st.GoalBrightnessPct, st.DaylightEstimate
+	}
+
+	t.Log("GIVEN: a room that boosts 4x while occupied, with someone in it")
+	t.Log("WHEN: the boost runs once after dark and once in bright daylight")
+	darkPct, _ := boostedGoal("0")
+	sunnyPct, daylight := boostedGoal("5000")
+
+	t.Log("THEN: the cans reach the same boosted level in both")
+	assert.Equal(t, darkPct, sunnyPct)
+	assert.Greater(t, sunnyPct, 50.0, "the boost is visible")
+	t.Log("AND: the daylight estimate is still recorded in shadow state")
+	assert.InDelta(t, 100, daylight, 0.001)
+}

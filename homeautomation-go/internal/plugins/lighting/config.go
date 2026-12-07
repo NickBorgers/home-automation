@@ -86,7 +86,8 @@ type LuxControlConfig struct {
 }
 
 // LuxPresenceOverride multiplies the curve's cans brightness by BrightnessMultiplierPct/100 while a
-// configured presence signal is true in one of the listed day phases. It never bypasses a manual hold.
+// configured presence signal is true in one of the listed day phases. Daylight does not reduce the
+// boosted level. It never bypasses a manual hold.
 type LuxPresenceOverride struct {
 	Variable                string   `yaml:"variable"`
 	Phases                  []string `yaml:"phases"`
