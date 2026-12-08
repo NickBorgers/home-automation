@@ -488,6 +488,9 @@ func (m *Manager) discoverWaterLeakSensors() error {
 	// Subscribe to each sensor
 	for entityID := range m.waterLeakSensors {
 		if err := m.subHelper.SubscribeToEntity(entityID, m.handleWaterLeakChange); err != nil {
+			m.mu.Lock()
+			delete(m.waterLeakSensors, entityID)
+			m.mu.Unlock()
 			m.logger.Warn("Failed to subscribe to water leak sensor",
 				zap.String("entity_id", entityID),
 				zap.Error(err))
