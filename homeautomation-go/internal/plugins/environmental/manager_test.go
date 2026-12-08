@@ -1,6 +1,7 @@
 package environmental
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,66 @@ import (
 
 	"go.uber.org/zap"
 )
+
+type failingEntitySubscriptionClient struct {
+	*ha.MockClient
+	entityID string
+}
+
+func (c *failingEntitySubscriptionClient) SubscribeStateChanges(
+	entityID string,
+	handler ha.StateChangeHandler,
+) (ha.Subscription, error) {
+	if entityID == c.entityID {
+		return nil, errors.New("subscription failed")
+	}
+	return c.MockClient.SubscribeStateChanges(entityID, handler)
+}
+
+func TestDiscoverFreezeWatchSensors_RemovesSensorWhenSubscriptionFails(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "sensor.example_freeze_watch_temperature"
+	mockHA := ha.NewMockClient()
+	mockHA.AddDevice(&ha.Device{ID: "freeze-device", Name: "Example Place", Labels: []string{ha.FreezeWatchLabel}})
+	mockHA.AddEntityRegistryEntry(&ha.EntityRegistryEntry{EntityID: entityID, DeviceID: "freeze-device"})
+	mockHA.SetState(entityID, "30", map[string]interface{}{
+		"device_class":        "temperature",
+		"unit_of_measurement": "°F",
+	})
+	client := &failingEntitySubscriptionClient{MockClient: mockHA, entityID: entityID}
+	logger := zap.NewNop()
+	manager := NewManager(client, state.NewManager(client, logger, false), logger, false, nil, &alert.MockAlerter{})
+
+	if err := manager.discoverFreezeWatchSensors(); err == nil {
+		t.Fatal("expected subscription error")
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if _, ok := manager.freezeSensors[entityID]; ok {
+		t.Fatal("sensor with failed subscription remained in freezeSensors")
+	}
+}
+
+func TestDiscoverWaterLeakSensors_RemovesSensorWhenSubscriptionFails(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "binary_sensor.example_water_leak"
+	mockHA := ha.NewMockClient()
+	mockHA.SetState(entityID, "off", map[string]interface{}{"device_class": "moisture"})
+	client := &failingEntitySubscriptionClient{MockClient: mockHA, entityID: entityID}
+	logger := zap.NewNop()
+	manager := NewManager(client, state.NewManager(client, logger, false), logger, false, nil, &alert.MockAlerter{})
+
+	if err := manager.discoverWaterLeakSensors(); err == nil {
+		t.Fatal("expected subscription error")
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if _, ok := manager.waterLeakSensors[entityID]; ok {
+		t.Fatal("sensor with failed subscription remained in waterLeakSensors")
+	}
+}
 
 // Test sensor entity IDs
 const (
