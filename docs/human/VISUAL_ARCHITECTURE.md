@@ -1032,6 +1032,7 @@ graph LR
         WeatherStationHumidity[sensor.weather_station_humidity]
         WeatherStationIlluminance[sensor.weather_station_illuminance]
         WaterLeakSensors["binary_sensor.* (device_class moisture, or water_leak when no device_class)"]
+        FreezeWatchSensors["sensor.* (device_class temperature, device labelled freeze_watch)"]
         BatteryStateSensors[sensor.*_battery]
         NodeStatusSensors[sensor.*_node_status]
         WaterFlowSensor[sensor.droplet_flow_rate]
@@ -1176,7 +1177,8 @@ graph LR
     HumiditySensors --> EnvironmentalPlugin
     WeatherStationHumidity -->|Outdoor Reference| EnvironmentalPlugin
     WaterLeakSensors --> EnvironmentalPlugin
-    EnvironmentalPlugin -.->|"Notifications (leak alerts repeat every 15 min while wet)"| Ntfy[ntfy.sh]
+    FreezeWatchSensors --> EnvironmentalPlugin
+    EnvironmentalPlugin -.->|"Notifications (leak alerts repeat every 15 min while wet; freeze alerts below 33°F repeat hourly until 36°F)"| Ntfy[ntfy.sh]
 
     BatteryStateSensors --> SensorHealthPlugin
     NodeStatusSensors --> SensorHealthPlugin

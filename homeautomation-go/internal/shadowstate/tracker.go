@@ -1495,6 +1495,31 @@ func (et *EnvironmentalTracker) RecordWaterLeakNotification(entityID, friendlyNa
 	et.State().Metadata.LastUpdated = time.Now()
 }
 
+// UpdateFreezeWatchSensors updates the list of freeze_watch temperature sensors
+func (et *EnvironmentalTracker) UpdateFreezeWatchSensors(sensors []FreezeWatchSensorData) {
+	et.Lock()
+	defer et.Unlock()
+
+	et.State().Outputs.FreezeWatchSensors = make([]FreezeWatchSensorData, len(sensors))
+	copy(et.State().Outputs.FreezeWatchSensors, sensors)
+	et.State().Outputs.LastUpdate = time.Now()
+	et.State().Metadata.LastUpdated = time.Now()
+}
+
+// RecordFreezeNotice records a freeze alert ("freeze") or recovery notice ("resolved")
+func (et *EnvironmentalTracker) RecordFreezeNotice(level, message string, location string) {
+	et.Lock()
+	defer et.Unlock()
+
+	et.State().Outputs.LastFreezeNotice = &NotificationRecord{
+		Level:           level,
+		Message:         message,
+		SensorLocations: []string{location},
+		Timestamp:       time.Now(),
+	}
+	et.State().Metadata.LastUpdated = time.Now()
+}
+
 // GetState returns the current shadow state (thread-safe copy)
 func (et *EnvironmentalTracker) GetState() *EnvironmentalShadowState {
 	et.RLock()
@@ -1510,6 +1535,7 @@ func (et *EnvironmentalTracker) GetState() *EnvironmentalShadowState {
 			HumiditySensors:      make([]HumiditySensorData, len(s.Outputs.HumiditySensors)),
 			WaterLeakSensors:     make([]WaterLeakSensorData, len(s.Outputs.WaterLeakSensors)),
 			ActiveWaterLeaks:     make([]WaterLeakAlert, len(s.Outputs.ActiveWaterLeaks)),
+			FreezeWatchSensors:   make([]FreezeWatchSensorData, len(s.Outputs.FreezeWatchSensors)),
 			AlertLevel:           s.Outputs.AlertLevel,
 			ConditionStartTime:   s.Outputs.ConditionStartTime,
 			IsSustained:          s.Outputs.IsSustained,
@@ -1523,6 +1549,7 @@ func (et *EnvironmentalTracker) GetState() *EnvironmentalShadowState {
 	copy(stateCopy.Outputs.HumiditySensors, s.Outputs.HumiditySensors)
 	copy(stateCopy.Outputs.WaterLeakSensors, s.Outputs.WaterLeakSensors)
 	copy(stateCopy.Outputs.ActiveWaterLeaks, s.Outputs.ActiveWaterLeaks)
+	copy(stateCopy.Outputs.FreezeWatchSensors, s.Outputs.FreezeWatchSensors)
 
 	if s.Outputs.LastNotification != nil {
 		notification := *s.Outputs.LastNotification
@@ -1539,6 +1566,11 @@ func (et *EnvironmentalTracker) GetState() *EnvironmentalShadowState {
 	if s.Outputs.LastWaterLeakNotice != nil {
 		waterLeakNotice := *s.Outputs.LastWaterLeakNotice
 		stateCopy.Outputs.LastWaterLeakNotice = &waterLeakNotice
+	}
+	if s.Outputs.LastFreezeNotice != nil {
+		freezeNotice := *s.Outputs.LastFreezeNotice
+		freezeNotice.SensorLocations = append([]string(nil), s.Outputs.LastFreezeNotice.SensorLocations...)
+		stateCopy.Outputs.LastFreezeNotice = &freezeNotice
 	}
 
 	return stateCopy

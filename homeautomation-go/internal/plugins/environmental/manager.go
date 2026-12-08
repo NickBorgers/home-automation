@@ -106,7 +106,10 @@ type Manager struct {
 	// Water leak sensors - keyed by entity_id
 	waterLeakSensors map[string]*WaterLeakSensor
 
-	// leakRepeatStopped is true after Stop(), so no repeat timer is armed again. Protected by mu.
+	// Temperature sensors on freeze_watch devices - keyed by entity_id
+	freezeSensors map[string]*FreezeWatchSensor
+
+	// leakRepeatStopped is true after Stop(), so no leak or freeze repeat timer is armed again. Protected by mu.
 	leakRepeatStopped bool
 
 	// Current alert level for humidity ("none", "warning", "critical")
@@ -149,6 +152,7 @@ func NewManager(haClient ha.HAClient, stateManager *state.Manager, logger *zap.L
 		subHelper:          shadowstate.NewSubscriptionHelper(haClient, stateManager, registry, shadowTracker, "environmental", namedLogger),
 		sensors:            make(map[string]*HumiditySensor),
 		waterLeakSensors:   make(map[string]*WaterLeakSensor),
+		freezeSensors:      make(map[string]*FreezeWatchSensor),
 		currentAlertLevel:  "none",
 		alertedSensorNames: make(map[string]bool),
 	}
@@ -219,6 +223,11 @@ func (m *Manager) Start() error {
 		m.logger.Info("Water leak sensors discovered", zap.Int("count", waterLeakCount))
 	}
 
+	// Discover temperature sensors on freeze_watch devices
+	if err := m.discoverFreezeWatchSensors(); err != nil {
+		m.logger.Warn("Failed to discover some freeze watch sensors", zap.Error(err))
+	}
+
 	// Initialize shadow state with current input values (after subscriptions registered)
 	m.subHelper.CaptureInitialInputs()
 
@@ -228,6 +237,9 @@ func (m *Manager) Start() error {
 
 	// Evaluate initial water leak state
 	m.evaluateWaterLeaks()
+
+	// Alert at once for any freeze_watch sensor that is already cold
+	m.evaluateFreezeWatchAtStartup()
 
 	m.logger.Info("Environmental Monitoring Manager started successfully")
 	return nil
@@ -501,6 +513,9 @@ func (m *Manager) Stop() {
 	m.leakRepeatStopped = true
 	for _, sensor := range m.waterLeakSensors {
 		cancelLeakRepeatLocked(sensor)
+	}
+	for _, sensor := range m.freezeSensors {
+		cancelFreezeRepeatLocked(sensor)
 	}
 	m.mu.Unlock()
 
