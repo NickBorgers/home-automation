@@ -60,3 +60,33 @@ func TestScenario_Environmental_FailedFreezeSubscriptionDoesNotAlertFromStartupS
 		t.Fatalf("expected no freeze alerts, got %d", len(calls))
 	}
 }
+
+func TestScenario_Environmental_FailedLeakSubscriptionDoesNotAlertFromStartupSnapshot(t *testing.T) {
+	t.Parallel()
+
+	const entityID = "binary_sensor.example_sink_water_leak"
+	mockHA := ha.NewMockClient()
+	mockHA.SetState(entityID, "on", map[string]interface{}{
+		"device_class":  "moisture",
+		"friendly_name": "Example Sink Water leak detected",
+	})
+	client := &failingFreezeSubscriptionClient{MockClient: mockHA, entityID: entityID}
+	mockAlerter := &alert.MockAlerter{}
+	logger := zap.NewNop()
+	stateManager := state.NewManager(client, logger, false)
+	manager := environmental.NewManagerWithClock(
+		client, stateManager, logger, false, nil, mockAlerter, clock.NewMockClock(time.Now()),
+	)
+
+	t.Log("GIVEN: a wet water-leak sensor whose state subscription fails during startup")
+	t.Log("WHEN: the environmental plugin starts and evaluates its initial sensor snapshots")
+	if err := manager.Start(); err != nil {
+		t.Fatalf("start environmental manager: %v", err)
+	}
+	defer manager.Stop()
+
+	t.Log("THEN: it must not alert from a snapshot that can never receive updates")
+	if calls := mockAlerter.Calls(); len(calls) != 0 {
+		t.Fatalf("expected no water-leak alerts, got %d", len(calls))
+	}
+}
