@@ -109,8 +109,8 @@ type Manager struct {
 	// Temperature sensors on freeze_watch devices - keyed by entity_id
 	freezeSensors map[string]*FreezeWatchSensor
 
-	// leakRepeatStopped is true after Stop(), so no leak or freeze repeat timer is armed again. Protected by mu.
-	leakRepeatStopped bool
+	// alertRepeatStopped is true after Stop(), so no leak or freeze repeat timer is armed again. Protected by mu.
+	alertRepeatStopped bool
 
 	// Current alert level for humidity ("none", "warning", "critical")
 	currentAlertLevel string
@@ -175,7 +175,7 @@ func (m *Manager) Start() error {
 	m.logger.Info("Starting Environmental Monitoring Manager")
 
 	m.mu.Lock()
-	m.leakRepeatStopped = false
+	m.alertRepeatStopped = false
 	m.mu.Unlock()
 
 	// Discover humidity sensors dynamically
@@ -510,7 +510,7 @@ func (m *Manager) Stop() {
 
 	// Cancel every repeat timer and keep them from being armed again
 	m.mu.Lock()
-	m.leakRepeatStopped = true
+	m.alertRepeatStopped = true
 	for _, sensor := range m.waterLeakSensors {
 		cancelLeakRepeatLocked(sensor)
 	}
@@ -709,7 +709,7 @@ func cancelLeakRepeatLocked(sensor *WaterLeakSensor) {
 // The caller must hold m.mu.
 func (m *Manager) armLeakRepeatLocked(sensor *WaterLeakSensor) {
 	cancelLeakRepeatLocked(sensor)
-	if m.leakRepeatStopped || sensor.State != "on" {
+	if m.alertRepeatStopped || sensor.State != "on" {
 		return
 	}
 	gen := sensor.repeatGen
@@ -723,7 +723,7 @@ func (m *Manager) armLeakRepeatLocked(sensor *WaterLeakSensor) {
 func (m *Manager) repeatWaterLeak(entityID string, gen uint64) {
 	m.mu.Lock()
 	sensor, ok := m.waterLeakSensors[entityID]
-	if !ok || m.leakRepeatStopped || sensor.repeatGen != gen || sensor.State != "on" {
+	if !ok || m.alertRepeatStopped || sensor.repeatGen != gen || sensor.State != "on" {
 		m.mu.Unlock()
 		return
 	}
@@ -1281,6 +1281,12 @@ func (m *Manager) Reset() {
 		sensor.State = "off"
 		sensor.NotificationSent = false
 		cancelLeakRepeatLocked(sensor)
+	}
+	for _, sensor := range m.freezeSensors {
+		cancelFreezeRepeatLocked(sensor)
+		sensor.Freezing = false
+		sensor.Valid = false
+		sensor.ValueF = 0
 	}
 	m.currentAlertLevel = "none"
 	m.outdoorHumidity = 0

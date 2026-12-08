@@ -209,7 +209,7 @@ func cancelFreezeRepeatLocked(s *FreezeWatchSensor) {
 // armFreezeRepeatLocked schedules the next repeat alert, replacing any earlier timer. The caller must hold m.mu.
 func (m *Manager) armFreezeRepeatLocked(s *FreezeWatchSensor) {
 	cancelFreezeRepeatLocked(s)
-	if m.leakRepeatStopped || !s.Freezing {
+	if m.alertRepeatStopped || !s.Freezing {
 		return
 	}
 	gen := s.repeatGen
@@ -225,7 +225,7 @@ func (m *Manager) armFreezeRepeatLocked(s *FreezeWatchSensor) {
 func (m *Manager) sendFreezeAlert(entityID string, repeat bool, expectedGen uint64) {
 	m.mu.Lock()
 	sensor, ok := m.freezeSensors[entityID]
-	if !ok || !sensor.Freezing || m.leakRepeatStopped || (expectedGen != 0 && sensor.repeatGen != expectedGen) {
+	if !ok || !sensor.Freezing || m.alertRepeatStopped || (expectedGen != 0 && sensor.repeatGen != expectedGen) {
 		m.mu.Unlock()
 		return
 	}
