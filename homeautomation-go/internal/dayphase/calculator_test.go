@@ -464,7 +464,7 @@ func TestCalculator_CalculateDayPhaseAllCases(t *testing.T) {
 			expected: DayPhaseSunset,
 		},
 		{
-			name:     "dusk override - sun says dusk but before scheduled dusk",
+			name:     "no dusk override - sun says dusk before the old schedule dusk time",
 			testTime: eveningTime, // Use evening time
 			setupSunTimes: func(c *Calculator, now time.Time) {
 				// Set sun times so sun event is dusk (past dusk, before night)
@@ -481,7 +481,7 @@ func TestCalculator_CalculateDayPhaseAllCases(t *testing.T) {
 					now.Add(1*time.Hour),                  // night (future)
 				)
 			},
-			// Schedule dusk is in the FUTURE - we should delay to sunset
+			// schedule.Dusk is in the future. It no longer delays dusk.
 			schedule: &config.ParsedSchedule{
 				BeginBackupWake: time.Date(2024, 1, 15, 5, 0, 0, 0, time.UTC),
 				BackupWakeTime:  time.Date(2024, 1, 15, 7, 0, 0, 0, time.UTC),
@@ -489,11 +489,11 @@ func TestCalculator_CalculateDayPhaseAllCases(t *testing.T) {
 				Winddown:        time.Date(2024, 1, 15, 21, 0, 0, 0, time.UTC),
 				Night:           time.Date(2024, 1, 15, 22, 0, 0, 0, time.UTC),
 			},
-			// At 7pm (evening), sun says dusk but schedule.Dusk is future -> delayed to sunset
-			expected: DayPhaseSunset,
+			// At 7pm (evening), sun says dusk -> dusk, whatever schedule.Dusk says
+			expected: DayPhaseDusk,
 		},
 		{
-			name:     "night override - sun says night but before scheduled dusk (evening)",
+			name:     "pre-dawn - sun says night before noon",
 			testTime: morningTime, // Use morning time for this pre-dawn scenario
 			setupSunTimes: func(c *Calculator, now time.Time) {
 				// Set sun times so sun event is night (astronomical night in evening)
@@ -510,8 +510,7 @@ func TestCalculator_CalculateDayPhaseAllCases(t *testing.T) {
 					now.Add(-1*time.Hour),                // night (past - sun says night)
 				)
 			},
-			// Schedule dusk is in the FUTURE - we should delay to sunset even though sun says night
-			// BUT only if it's evening (after noon). In the morning, return night.
+			// Before noon, sun event night means pre-dawn, so the phase is night.
 			schedule: &config.ParsedSchedule{
 				BeginBackupWake: time.Date(2024, 1, 15, 5, 0, 0, 0, time.UTC),
 				BackupWakeTime:  time.Date(2024, 1, 15, 7, 0, 0, 0, time.UTC),

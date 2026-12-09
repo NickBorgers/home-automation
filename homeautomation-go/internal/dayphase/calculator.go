@@ -235,9 +235,9 @@ func (c *Calculator) GetSunTimes() map[string]time.Time {
 // CalculateDayPhase determines the current day phase based on sun event and schedule
 // This implements the logic from Node-RED's Configuration tab
 //
-// Schedule overrides allow delaying transitions past astronomical times:
-// - schedule.Dusk: Don't transition to dusk/winddown until this time (even if sun has set)
-// - schedule.Night: Don't transition to night until this time
+// Morning, day, sunset and dusk follow the sun. The schedule sets the evening phases after that:
+// - schedule.Winddown: dusk lasts until this time, even after astronomical night
+// - schedule.Night: winddown lasts until this time
 func (c *Calculator) CalculateDayPhase(schedule *config.ParsedSchedule) DayPhase {
 	sunEvent := c.GetSunEvent()
 	now := c.clock.Now()
@@ -246,57 +246,28 @@ func (c *Calculator) CalculateDayPhase(schedule *config.ParsedSchedule) DayPhase
 		zap.String("sun_event", string(sunEvent)),
 		zap.Time("now", now))
 
-	// If schedule overrides are available, use them to delay transitions
-	// This prevents lights from getting too dim too early
+	// With a schedule, the schedule decides when the evening ends. The sun decides when it starts.
 	if schedule != nil {
 		// Convert now to the schedule's timezone for hour comparisons
 		// Schedule times have the correct timezone embedded (e.g., America/Chicago)
-		scheduleLocation := schedule.Dusk.Location()
+		scheduleLocation := schedule.Winddown.Location()
 		nowLocal := now.In(scheduleLocation)
 
 		c.logger.Debug("Schedule comparison",
 			zap.Time("now", now),
 			zap.Time("now_local", nowLocal),
 			zap.String("timezone", scheduleLocation.String()),
-			zap.Time("schedule_dusk", schedule.Dusk),
+			zap.Time("schedule_winddown", schedule.Winddown),
 			zap.Time("schedule_night", schedule.Night),
-			zap.Bool("before_dusk", now.Before(schedule.Dusk)),
+			zap.Bool("before_winddown", now.Before(schedule.Winddown)),
 			zap.Bool("before_night", now.Before(schedule.Night)))
-		// Early morning (before 6am local time) is always night, regardless of schedule
-		// This prevents returning sunset phase at 3am when schedule.Dusk is "20:00"
-		// (which would be "in the future" relative to 3am today)
+		// Early morning (before 6am local time) is always night, regardless of schedule.
+		// Today's schedule times are all in the future at 3am.
 		if nowLocal.Hour() < 6 {
 			return DayPhaseNight
 		}
 
-		// Before scheduled dusk time: stay at day/sunset regardless of sun
-		if now.Before(schedule.Dusk) {
-			switch sunEvent {
-			case SunEventMorning:
-				return DayPhaseMorning
-			case SunEventDay:
-				return DayPhaseDay
-			case SunEventSunset, SunEventDusk:
-				// Sun has set but we're before the configured dusk time
-				// Keep lights at sunset level (brighter than dusk)
-				return DayPhaseSunset
-			case SunEventNight:
-				// SunEventNight can occur in two contexts:
-				// 1. Pre-dawn morning (before sunrise) - should return Night
-				// 2. Post-sunset evening (after astronomical night) - should delay to Sunset
-				// Use noon as the boundary: if before noon, it's pre-dawn
-				if nowLocal.Hour() < 12 {
-					return DayPhaseNight
-				}
-				// Evening: delay transition to sunset per schedule
-				return DayPhaseSunset
-			default:
-				return DayPhaseDay
-			}
-		}
-
-		// After scheduled dusk, before scheduled winddown: stay at dusk phase
-		// This ensures dusk phase isn't skipped when astronomical night occurs before scheduled winddown
+		// Before scheduled winddown: follow the sun
 		if now.Before(schedule.Winddown) {
 			switch sunEvent {
 			case SunEventMorning:
@@ -305,8 +276,16 @@ func (c *Calculator) CalculateDayPhase(schedule *config.ParsedSchedule) DayPhase
 				return DayPhaseDay
 			case SunEventSunset:
 				return DayPhaseSunset
-			case SunEventDusk, SunEventNight:
-				// Even if astronomical night has occurred, stay at dusk until scheduled winddown
+			case SunEventDusk:
+				return DayPhaseDusk
+			case SunEventNight:
+				// SunEventNight can occur in two contexts:
+				// 1. Pre-dawn morning (before sunrise) - should return Night
+				// 2. Post-sunset evening (after astronomical night) - stay at dusk until winddown
+				// Use noon as the boundary: if before noon, it's pre-dawn
+				if nowLocal.Hour() < 12 {
+					return DayPhaseNight
+				}
 				return DayPhaseDusk
 			default:
 				return DayPhaseDay

@@ -168,42 +168,72 @@ func TestScenario_48Hour_EasternTimezone(t *testing.T) {
 	}
 }
 
-func TestScenario_DayPhaseNextTransitionUsesScheduleOverrides(t *testing.T) {
+// TestScenario_UserStory_DuskFollowsTheSunInWinter checks that the evening phases follow the sun.
+//
+// Story: "When the sun goes down, I want the house to move from sunset to dusk lighting. I do not
+// want sunset lighting dragged into the evening by a clock time."
+func TestScenario_UserStory_DuskFollowsTheSunInWinter(t *testing.T) {
 	t.Parallel()
 
 	chicago, err := time.LoadLocation("America/Chicago")
 	require.NoError(t, err)
 
-	// GIVEN: Astronomical dusk and night have passed, but the configured dusk boundary has not.
-	startTime := time.Date(2025, 1, 18, 19, 29, 0, 0, chicago)
+	// A winter weekday. Astronomical dusk comes long before the scheduled winddown.
+	startTime := time.Date(2026, 12, 8, 16, 0, 0, 0, chicago)
+
+	// Compute the sun times the plugin sees, with the same coordinates and clock.
+	sunClock := clock.NewMockClock(startTime)
+	sunCalc := dayphase.NewCalculator(32.85486, -97.50515, chicago, testlogger.New())
+	sunCalc.SetClock(sunClock)
+	require.NoError(t, sunCalc.UpdateSunTimes())
+	sun := sunCalc.GetSunTimes()
+	goldenHour, astroDusk, astroNight := sun["goldenHour"], sun["dusk"], sun["night"]
+	require.True(t, startTime.Before(goldenHour), "test must start before golden hour")
+
 	_, manager, mockClock, _, cleanup := setupDayPhaseSimulation(t, chicago, startTime)
 	defer cleanup()
 
+	phaseAt := func(at time.Time) string {
+		t.Helper()
+		mockClock.Advance(at.Sub(mockClock.Now()))
+		require.NoError(t, manager.Reset())
+		return manager.GetShadowState().Outputs.DayPhase
+	}
+
+	// GIVEN: It is daytime.
+	t.Log("GIVEN: Daytime on a winter weekday")
+	require.Equal(t, "day", manager.GetShadowState().Outputs.DayPhase)
+
+	// WHEN: Golden hour starts.
+	t.Log("WHEN: Golden hour starts")
+	// THEN: Sunset begins.
+	assert.Equal(t, "sunset", phaseAt(goldenHour.Add(time.Minute)))
+
+	// INVARIANT: The next transition the dashboard shows is the sun's dusk, not a clock time.
 	shadow := manager.GetShadowState()
-	require.Equal(t, "sunset", shadow.Outputs.DayPhase)
-	// INVARIANT: nextTransition must use the same boundary that CalculateDayPhase uses.
-	require.Equal(t, "dusk", shadow.Outputs.NextTransitionPhase)
-	require.Equal(t, time.Date(2025, 1, 18, 19, 30, 0, 0, chicago), shadow.Outputs.NextTransitionTime)
+	assert.Equal(t, "dusk", shadow.Outputs.NextTransitionPhase)
+	assert.True(t, shadow.Outputs.NextTransitionTime.Equal(astroDusk),
+		"next transition %s should be astronomical dusk %s", shadow.Outputs.NextTransitionTime, astroDusk)
 
-	// WHEN: The configured dusk boundary passes.
-	mockClock.Advance(2 * time.Minute)
-	require.NoError(t, manager.Reset())
+	// WHEN: The sun reaches civil dusk.
+	t.Log("WHEN: The sun reaches dusk")
+	// THEN: Dusk begins right away. Sunset lighting does not continue into the evening.
+	assert.Equal(t, "dusk", phaseAt(astroDusk.Add(time.Minute)))
 
-	// THEN: Dusk begins and the next transition is the configured winddown boundary.
+	// WHEN: Astronomical night arrives, still before the scheduled winddown.
+	t.Log("WHEN: Astronomical night arrives before winddown")
+	// THEN: The phase stays at dusk. Winddown waits for its scheduled time.
+	assert.Equal(t, "dusk", phaseAt(astroNight.Add(time.Minute)))
+	assert.Equal(t, "dusk", phaseAt(time.Date(2026, 12, 8, 21, 0, 0, 0, chicago)))
 	shadow = manager.GetShadowState()
-	require.Equal(t, "dusk", shadow.Outputs.DayPhase)
-	require.Equal(t, "winddown", shadow.Outputs.NextTransitionPhase)
-	require.Equal(t, time.Date(2025, 1, 18, 22, 45, 0, 0, chicago), shadow.Outputs.NextTransitionTime)
+	assert.Equal(t, "winddown", shadow.Outputs.NextTransitionPhase)
+	assert.True(t, shadow.Outputs.NextTransitionTime.Equal(time.Date(2026, 12, 8, 22, 30, 0, 0, chicago)))
 
-	// WHEN: The configured winddown boundary passes.
-	mockClock.Advance(3*time.Hour + 15*time.Minute)
-	require.NoError(t, manager.Reset())
-
-	// THEN: Winddown begins and the configured night boundary remains the next transition.
-	shadow = manager.GetShadowState()
-	require.Equal(t, "winddown", shadow.Outputs.DayPhase)
-	require.Equal(t, "night", shadow.Outputs.NextTransitionPhase)
-	require.Equal(t, time.Date(2025, 1, 18, 23, 45, 0, 0, chicago), shadow.Outputs.NextTransitionTime)
+	// WHEN: The scheduled winddown and night times pass.
+	t.Log("WHEN: Scheduled winddown, then scheduled night")
+	// THEN: Winddown and night follow the schedule.
+	assert.Equal(t, "winddown", phaseAt(time.Date(2026, 12, 8, 22, 31, 0, 0, chicago)))
+	assert.Equal(t, "night", phaseAt(time.Date(2026, 12, 8, 23, 16, 0, 0, chicago)))
 }
 
 // TestScenario_48Hour_PacificTimezone tests dayphase transitions over 48 hours in PT

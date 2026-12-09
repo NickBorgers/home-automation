@@ -276,7 +276,7 @@ sequenceDiagram
     R-->>S: position in lounge (driving through)
     R-->>S: position in kitchen (next target)
     R-->>S: still in kitchen after next_room_dwell
-    S->>S: study cleaning inferred; helper stays dirty
+    S->>S: study cleaning inferred, helper stays dirty
     R-->>S: status returning
     R-->>S: status docked
     S->>H: inferred rooms confirmed, taints off, cost samples
