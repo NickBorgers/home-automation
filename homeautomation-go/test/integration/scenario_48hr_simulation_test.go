@@ -187,7 +187,7 @@ func TestScenario_UserStory_DuskFollowsTheSunInWinter(t *testing.T) {
 	sunCalc.SetClock(sunClock)
 	require.NoError(t, sunCalc.UpdateSunTimes())
 	sun := sunCalc.GetSunTimes()
-	goldenHour, astroDusk, astroNight := sun["goldenHour"], sun["dusk"], sun["night"]
+	goldenHour, civilDusk, astroNight := sun["goldenHour"], sun["dusk"], sun["night"]
 	require.True(t, startTime.Before(goldenHour), "test must start before golden hour")
 
 	_, manager, mockClock, _, cleanup := setupDayPhaseSimulation(t, chicago, startTime)
@@ -212,13 +212,13 @@ func TestScenario_UserStory_DuskFollowsTheSunInWinter(t *testing.T) {
 	// INVARIANT: The next transition the dashboard shows is the sun's dusk, not a clock time.
 	shadow := manager.GetShadowState()
 	assert.Equal(t, "dusk", shadow.Outputs.NextTransitionPhase)
-	assert.True(t, shadow.Outputs.NextTransitionTime.Equal(astroDusk),
-		"next transition %s should be astronomical dusk %s", shadow.Outputs.NextTransitionTime, astroDusk)
+	assert.True(t, shadow.Outputs.NextTransitionTime.Equal(civilDusk),
+		"next transition %s should be civil dusk %s", shadow.Outputs.NextTransitionTime, civilDusk)
 
 	// WHEN: The sun reaches civil dusk.
 	t.Log("WHEN: The sun reaches dusk")
 	// THEN: Dusk begins right away. Sunset lighting does not continue into the evening.
-	assert.Equal(t, "dusk", phaseAt(astroDusk.Add(time.Minute)))
+	assert.Equal(t, "dusk", phaseAt(civilDusk.Add(time.Minute)))
 
 	// WHEN: Astronomical night arrives, still before the scheduled winddown.
 	t.Log("WHEN: Astronomical night arrives before winddown")
@@ -410,7 +410,7 @@ func TestScenario_ScheduleTransitions_Weekday(t *testing.T) {
 		minute   int
 		expected string
 	}{
-		{"Before dusk (19:55)", 19, 55, "sunset"}, // Before 20:00, sun is setting
+		{"After civil dusk (19:55)", 19, 55, "dusk"}, // Civil dusk is ~17:30 ET in January; by 19:55 we are in dusk
 		{"After scheduled dusk (20:05)", 20, 5, "dusk"},
 		{"Winddown time (22:20)", 22, 20, "winddown"},
 		{"After scheduled night (23:05)", 23, 5, "night"},

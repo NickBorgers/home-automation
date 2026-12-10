@@ -344,10 +344,10 @@ Each time is a clock time on that day's calendar date, so a time cannot be later
 next day's schedule takes over, so a later time can miss its only check.
 
 **Phase Transition Logic:**
-- Sunset and dusk follow the sun. Sunset starts at golden hour. Dusk starts at astronomical dusk.
+- Sunset and dusk follow the sun. Sunset starts at golden hour. Dusk starts at civil dusk (-6°).
 - Before `winddown`: Stay at dusk phase (even if astronomical night has occurred)
 - After `winddown`, before `night`: Transition to winddown phase
-- The reported next transition uses astronomical dusk for dusk, and the schedule for winddown and night
+- The reported next transition uses civil dusk for dusk, and the schedule for winddown and night
 - After `night`: Force night phase
 
 > **Wake-up behavior**: The primary wake trigger is the Eight Sleep Pod alarm. The `begin_backup_wake` and `backup_wake_time` values are **fallback only** and activate only when the Eight Sleep integration is unavailable (sensor shows `"unavailable"`). This ensures reliable wake-up even during Internet outages.
