@@ -67,7 +67,8 @@ If a device shows `IGNORED`, tell the user which device and why the code needs i
 **Ask before you change the live system.** Then remove only `monitoring_ignore`.
 
 `config/device_registry/update` **replaces** the whole label list. Send the other labels back too.
-Labels such as `indoor` and `unconditioned` control humidity alerts. Dropping them breaks those alerts.
+Labels such as `indoor` and `unconditioned` control humidity alerts, and `freeze_watch` controls freeze alerts.
+Dropping them breaks those alerts.
 
 ```bash
 node --env-file=$ENVF --experimental-websocket ../scripts/ha-ws.mjs \

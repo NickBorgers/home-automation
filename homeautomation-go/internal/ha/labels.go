@@ -23,6 +23,11 @@ const (
 	// - Alert suppression when humidity tracks close to outdoor levels
 	UnconditionedLabel = "unconditioned"
 
+	// FreezeWatchLabel marks a device whose temperature sensors guard water pipes. The environmental plugin
+	// sends an urgent alert when such a sensor reads below freezing. In Home Assistant, this corresponds to
+	// a label with display name "Freeze Watch".
+	FreezeWatchLabel = "freeze_watch"
+
 	// HolidayLightLabel marks holiday lights. The label can sit on the light entity or on its device.
 	HolidayLightLabel = "holiday_light"
 )

@@ -251,10 +251,11 @@ func NewSystemShadowState() *SystemShadowState {
 // NewEnvironmentalShadowState creates a new environmental shadow state.
 func NewEnvironmentalShadowState() *EnvironmentalShadowState {
 	return newReadOnlyShadowState("environmental", EnvironmentalOutputs{
-		HumiditySensors:  make([]HumiditySensorData, 0),
-		WaterLeakSensors: make([]WaterLeakSensorData, 0),
-		ActiveWaterLeaks: make([]WaterLeakAlert, 0),
-		AlertLevel:       "none",
+		HumiditySensors:    make([]HumiditySensorData, 0),
+		WaterLeakSensors:   make([]WaterLeakSensorData, 0),
+		ActiveWaterLeaks:   make([]WaterLeakAlert, 0),
+		FreezeWatchSensors: make([]FreezeWatchSensorData, 0),
+		AlertLevel:         "none",
 	})
 }
 
@@ -893,18 +894,20 @@ type ConnectionHealthMetrics struct {
 
 // EnvironmentalOutputs tracks computed environmental states and notification history
 type EnvironmentalOutputs struct {
-	HumiditySensors      []HumiditySensorData   `json:"humiditySensors"`                // All discovered humidity sensors
-	WaterLeakSensors     []WaterLeakSensorData  `json:"waterLeakSensors"`               // All discovered water leak sensors
-	ActiveWaterLeaks     []WaterLeakAlert       `json:"activeWaterLeaks,omitempty"`     // Active water leak alerts
-	AlertLevel           string                 `json:"alertLevel"`                     // Overall humidity level: "none", "warning", "critical"
-	ConditionStartTime   time.Time              `json:"conditionStartTime,omitempty"`   // When current condition started
-	IsSustained          bool                   `json:"isSustained"`                    // Whether condition is sustained (30+ min)
-	OutdoorHumidity      float64                `json:"outdoorHumidity"`                // Current outdoor reference humidity
-	OutdoorHumidityValid bool                   `json:"outdoorHumidityValid"`           // Whether outdoor reading is available
-	LastNotification     *NotificationRecord    `json:"lastNotification,omitempty"`     // Last alert notification sent
-	LastResolutionNotice *NotificationRecord    `json:"lastResolutionNotice,omitempty"` // Last resolution notification sent
-	LastWaterLeakNotice  *WaterLeakNotification `json:"lastWaterLeakNotice,omitempty"`  // Last water leak notification sent
-	LastUpdate           time.Time              `json:"lastUpdate"`
+	HumiditySensors      []HumiditySensorData    `json:"humiditySensors"`                // All discovered humidity sensors
+	WaterLeakSensors     []WaterLeakSensorData   `json:"waterLeakSensors"`               // All discovered water leak sensors
+	ActiveWaterLeaks     []WaterLeakAlert        `json:"activeWaterLeaks,omitempty"`     // Active water leak alerts
+	AlertLevel           string                  `json:"alertLevel"`                     // Overall humidity level: "none", "warning", "critical"
+	ConditionStartTime   time.Time               `json:"conditionStartTime,omitempty"`   // When current condition started
+	IsSustained          bool                    `json:"isSustained"`                    // Whether condition is sustained (30+ min)
+	OutdoorHumidity      float64                 `json:"outdoorHumidity"`                // Current outdoor reference humidity
+	OutdoorHumidityValid bool                    `json:"outdoorHumidityValid"`           // Whether outdoor reading is available
+	LastNotification     *NotificationRecord     `json:"lastNotification,omitempty"`     // Last alert notification sent
+	LastResolutionNotice *NotificationRecord     `json:"lastResolutionNotice,omitempty"` // Last resolution notification sent
+	LastWaterLeakNotice  *WaterLeakNotification  `json:"lastWaterLeakNotice,omitempty"`  // Last water leak notification sent
+	FreezeWatchSensors   []FreezeWatchSensorData `json:"freezeWatchSensors"`             // Temperature sensors on freeze_watch devices
+	LastFreezeNotice     *NotificationRecord     `json:"lastFreezeNotice,omitempty"`     // Last freeze alert or recovery notice sent
+	LastUpdate           time.Time               `json:"lastUpdate"`
 }
 
 // HumiditySensorData represents a single humidity sensor's state for shadow tracking
@@ -916,6 +919,17 @@ type HumiditySensorData struct {
 	IsUnconditioned bool    `json:"isUnconditioned"` // true = unconditioned space (barn, attic) with relaxed thresholds
 	Value           float64 `json:"value"`
 	Valid           bool    `json:"valid"`
+}
+
+// FreezeWatchSensorData represents a temperature sensor on a device labelled freeze_watch
+type FreezeWatchSensorData struct {
+	EntityID     string  `json:"entityId"`
+	FriendlyName string  `json:"friendlyName"`
+	DeviceID     string  `json:"deviceId,omitempty"`
+	Location     string  `json:"location"` // Place name used in alerts
+	ValueF       float64 `json:"valueF"`   // Last valid reading, in °F
+	Valid        bool    `json:"valid"`    // Whether a valid reading has arrived
+	Freezing     bool    `json:"freezing"` // true from a reading below the alert line until one at the clear line
 }
 
 // WaterLeakSensorData represents a discovered water leak sensor

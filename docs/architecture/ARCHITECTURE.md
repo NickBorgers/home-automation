@@ -838,7 +838,7 @@ homeautomation-go/
 │       ├── music/                   # ✅ Music Management plugin
 │       ├── sleephygiene/            # ✅ Sleep Hygiene plugin
 │       ├── tv/                      # ✅ TV Monitoring plugin
-│       ├── environmental/           # ✅ Environmental plugin (humidity, water leak; leak alerts repeat every 15 min while wet)
+│       ├── environmental/           # ✅ Environmental plugin (humidity, water leak, freeze watch; leak alerts repeat every 15 min while wet)
 │       ├── security/                # ✅ Security plugin
 │       ├── sensorhealth/            # ✅ Sensor Health plugin (battery, node status, temp lockup)
 │       ├── infrastructure/          # ✅ Infrastructure plugin (septic, thermostat monitoring)
@@ -882,7 +882,7 @@ homeautomation-go/
 - ✅ Music Management plugin
 - ✅ Sleep Hygiene plugin
 - ✅ TV Monitoring plugin
-- ✅ Environmental plugin (humidity, water leak; a wet leak sensor re-alerts every 15 minutes until it reads anything but "on")
+- ✅ Environmental plugin (humidity, water leak; a wet leak sensor re-alerts every 15 minutes until it reads anything but "on"; a temperature sensor on a device labelled `freeze_watch` sends an urgent alert below 33°F, repeats hourly, and sends a recovery notice at 36°F or above)
 - ✅ Security plugin
 - ✅ Sensor Health plugin (battery, node status, temp lockup)
 - ✅ Infrastructure plugin (septic system, thermostat monitoring)
