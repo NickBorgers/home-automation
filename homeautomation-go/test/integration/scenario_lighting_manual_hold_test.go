@@ -144,7 +144,7 @@ func TestScenario_Lighting_GroupMemberRetainingPreOffBrightnessDoesNotCreateManu
 
 	t.Log("AND: lux control turned the group off before commanding a lower target")
 	require.NoError(t, stateManager.SetBool("isAnyoneHome", false))
-	time.Sleep(100 * time.Millisecond)
+	waitForProcessing(t, stateManager)
 	server.SetState("light.example_can_1", "off", nil)
 	server.SetState("light.example_can_2", "off", nil)
 	server.SetState("light.example_mudroom", "off", map[string]interface{}{

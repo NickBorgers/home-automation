@@ -1061,7 +1061,7 @@ func luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, no
 			continue
 		}
 		offPath++
-		if !luxGroupMemberFadeExplains(room, st, s) {
+		if !luxGroupMemberFadeExplains(room, st, s, now) {
 			unexplained++
 		}
 	}
@@ -1070,12 +1070,13 @@ func luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, no
 
 // luxGroupMemberFadeExplains also accepts a member level retained from the group's preceding off
 // command. The normal wait-and-resend path verifies that it was reporting lag rather than a person.
+// arrived is the caller's clock.Now() so the time comparison uses the same clock as the command.
 // Caller must hold luxMu.
-func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State) bool {
+func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time) bool {
 	if luxFadeExplains(room, st, s, s.LastUpdated) {
 		return true
 	}
-	return s.LastUpdated.Before(luxLateReportEnd(st.cmd)) && st.cmd.on && !st.cmd.fromOn &&
+	return arrived.Before(luxLateReportEnd(st.cmd)) && st.cmd.on && !st.cmd.fromOn &&
 		st.previous != nil && !st.previous.on && st.previous.fromOn &&
 		withinFades([]*luxCommand{st.previous}, s, room.LuxControl.HasColorTemp())
 }
