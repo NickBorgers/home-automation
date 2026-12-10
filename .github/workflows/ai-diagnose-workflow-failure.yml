@@ -123,7 +123,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Pull CI image
-        run: docker pull "${CI_IMAGE}"
+        # A hung pull would otherwise wait for the 30-minute job timeout.
+        # See the "Pull CI image" step in .github/actions/run-ci-agent.
+        run: timeout --kill-after=30s 5m docker pull "${CI_IMAGE}"
 
       - name: Diagnose failure with AI assistant
         env:

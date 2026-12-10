@@ -74,11 +74,23 @@ runs:
       shell: bash
       run: |
         # ghcr.io sometimes times out (TLS handshake). Retry before failing.
+        #
+        # A full pull normally takes about a minute. A pull can also hang
+        # with no error: it stops after a layer's "Download complete" and
+        # waits until the job timeout. The time limit turns a hang into a
+        # failed attempt. Three attempts take at most about 17 minutes,
+        # which fits inside the 30-minute review jobs.
         for attempt in 1 2 3; do
-          if docker pull "${{ inputs.image }}"; then
+          if timeout --kill-after=30s 5m docker pull "${{ inputs.image }}"; then
             exit 0
+          else
+            status=$?
           fi
-          echo "docker pull failed (attempt $attempt/3)"
+          if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+            echo "docker pull did not finish within 5m (attempt $attempt/3)"
+          else
+            echo "docker pull failed (attempt $attempt/3)"
+          fi
           [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
         done
         exit 1
