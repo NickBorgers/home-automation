@@ -322,13 +322,8 @@ func (m *Manager) updateNextTransition(currentPhase dayphaselib.DayPhase) {
 		}
 
 	case dayphaselib.DayPhaseSunset:
-		// Next: dusk at the configured boundary, or astronomical dusk without a schedule
-		if scheduleErr == nil && schedule != nil {
-			if schedule.Dusk.After(now) {
-				nextTime = schedule.Dusk
-				nextPhase = string(dayphaselib.DayPhaseDusk)
-			}
-		} else if t, ok := sunTimes["dusk"]; ok && t.After(now) {
+		// Next: dusk at astronomical dusk
+		if t, ok := sunTimes["dusk"]; ok && t.After(now) {
 			nextTime = t
 			nextPhase = string(dayphaselib.DayPhaseDusk)
 		}

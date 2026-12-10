@@ -67,8 +67,8 @@ flowchart LR
     night["night<br/>(00:00-dawn)"]
     morning["morning<br/>(dawn-noon)"]
     day["day<br/>(noon-goldenHour)"]
-    sunset["sunset<br/>(goldenHour-schedule.dusk)"]
-    dusk["dusk<br/>(schedule.dusk-schedule.winddown)"]
+    sunset["sunset<br/>(goldenHour-dusk)"]
+    dusk["dusk<br/>(dusk-schedule.winddown)"]
     winddown["winddown<br/>(schedule.winddown-schedule.night)"]
 
     night --> morning
@@ -328,7 +328,7 @@ The schedule config (`configs/schedule_config.yaml`) defines when phase transiti
 
 | Field | Purpose | Sun–Thu | Fri–Sat |
 |-------|---------|---------|---------|
-| `dusk` | Override sunset→dusk transition | 19:30 | 19:30 |
+| `dusk` | Lux curve anchor `schedule.dusk` only. Does not change the day phase | 19:30 | 19:30 |
 | `winddown` | Override dusk→winddown transition | 22:30 | 22:45 |
 | `night` | Force night phase | 23:15 | 23:45 |
 | `stop_screens` | Reminder to stop screen time | 22:45 | 23:15 |
@@ -344,10 +344,10 @@ Each time is a clock time on that day's calendar date, so a time cannot be later
 next day's schedule takes over, so a later time can miss its only check.
 
 **Phase Transition Logic:**
-- Before `dusk` time: Stay at sunset phase (even if astronomical dusk/night has occurred)
-- After `dusk`, before `winddown`: Stay at dusk phase (even if astronomical night has occurred)
+- Sunset and dusk follow the sun. Sunset starts at golden hour. Dusk starts at civil dusk (-6°).
+- Before `winddown`: Stay at dusk phase (even if astronomical night has occurred)
 - After `winddown`, before `night`: Transition to winddown phase
-- The reported next transition uses these same schedule boundaries for dusk, winddown, and night
+- The reported next transition uses civil dusk for dusk, and the schedule for winddown and night
 - After `night`: Force night phase
 
 > **Wake-up behavior**: The primary wake trigger is the Eight Sleep Pod alarm. The `begin_backup_wake` and `backup_wake_time` values are **fallback only** and activate only when the Eight Sleep integration is unavailable (sensor shows `"unavailable"`). This ensures reliable wake-up even during Internet outages.
