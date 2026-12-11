@@ -1061,11 +1061,24 @@ func luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, no
 			continue
 		}
 		offPath++
-		if !luxFadeExplains(room, st, s, s.LastUpdated) {
+		if !luxGroupMemberFadeExplains(room, st, s, now) {
 			unexplained++
 		}
 	}
 	return offPath, unexplained
+}
+
+// luxGroupMemberFadeExplains also accepts a member level retained from the group's preceding off
+// command. The normal wait-and-resend path verifies that it was reporting lag rather than a person.
+// arrived is the caller's clock.Now() so the time comparison uses the same clock as the command.
+// Caller must hold luxMu.
+func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time) bool {
+	if luxFadeExplains(room, st, s, s.LastUpdated) {
+		return true
+	}
+	return arrived.Before(luxLateReportEnd(st.cmd)) && st.cmd.on && !st.cmd.fromOn &&
+		st.previous != nil && !st.previous.on && st.previous.fromOn &&
+		withinFades([]*luxCommand{st.previous}, s, room.LuxControl.HasColorTemp())
 }
 
 // luxFadeExplains reports whether an off-path reading of the cans, whose report arrived at the
@@ -1558,7 +1571,13 @@ func (m *Manager) noteLuxRoomOff(room *RoomConfig) {
 	defer m.luxMu.Unlock()
 	st := m.luxRoom(room.HueGroup)
 	st.cancelHoldCheck()
-	st.cmd = &luxCommand{at: m.clock.Now(), on: false, transition: 0}
+	now := m.clock.Now()
+	off := &luxCommand{at: now, on: false, transition: 0}
+	if st.cmd != nil && st.cmd.on {
+		off.fromOn = true
+		off.fromPct, off.fromKelvin = st.cmd.levelAt(now)
+	}
+	st.cmd = off
 	st.previous = nil
 	st.earlier = nil
 	for _, f := range room.LuxControl.FollowerLights {
