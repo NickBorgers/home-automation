@@ -522,7 +522,10 @@ flowchart TD
     M --> N[Start one new run]
 ```
 
-- When the way home is clear, an unavailable route aborts the run at once and sends the robot home, as before.
+- When the way home is clear, an unavailable route aborts the run at once and sends the robot home. An HTTP
+  acknowledgement is recorded separately from an observed `returning` or `docked` state. If the robot keeps
+  cleaning, the scheduler makes one timed retry and then pauses it; shadow state exposes the attempt count and
+  whether the command was `acknowledged`, `observed`, or `failed`.
 - When the way home is blocked too, the robot pauses and the run waits. The cause must be an occupied area
   only: a sleeper's room or the battery floor aborts at once. A room kept from cleaning because an area in its
   `quiet_for` is occupied counts as an occupied area, so the run waits for it too. A person who crosses the way
@@ -533,13 +536,15 @@ flowchart TD
   - If the route stays blocked past `route_blocked_wait`, the run aborts with the reason it had. A paused
     robot goes home when its way clears. If occupancy remains blocked or unknown until `blocked_return_after`
     (default 10 minutes from the pause), it makes a best-effort home attempt anyway. A failed command is retried;
-    a successful command is not repeated. Battery-floor and other non-occupancy constraints are not overridden.
+    an acknowledged command is not repeated once return is observed. Battery-floor and other non-occupancy
+    constraints are not overridden.
     The unfinished rooms stay dirty.
   - After the aborted run ends, unfinished rooms are reconsidered when occupancy changes. Shadow state records
     the retry trigger and whether it is waiting, debouncing, newly started or skipped, including the skip reason.
   - A failed `start` is tried again on each poll until the wait is over. Then the run aborts.
-- A paused robot of an aborted run goes home once the way clears or the occupancy return bound expires. It does
-  not resume the run. Shadow state exposes the deadline, reason, and `waiting`, `cleared`, `failed`, or `sent` outcome.
+- A robot already aborted or returning can encounter a newly blocked way home. The scheduler pauses it and starts
+  the same occupancy return bound at that point. It goes home once the way clears or the bound expires and does not
+  resume the run. Shadow state exposes the deadline, reason, and `waiting`, `cleared`, `failed`, or `sent` outcome.
 - A remaining room enters `no_clean` when a sleeper falls asleep next door or lists it in `near`, or when an
   area in its `quiet_for` fills. Either one makes the route unavailable, even while the robot is cleaning that room.
 - A robot the scheduler paused is waiting for its way home, whether it reports `paused` or `idle`. That run never
