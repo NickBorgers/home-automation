@@ -146,6 +146,48 @@ func TestSchedulerLateReturningStateConfirmsHomeCommand(t *testing.T) {
 	assert.Equal(t, "observed", e.sched().Run.HomeCommandOutcome)
 }
 
+// When a route blocks between retry attempts (pausing the robot) then clears after all retries are spent,
+// the scheduler must not loop forever. homeOutcome must become "failed" even when the robot is already
+// paused, so the outer acknowledged-check exits cleanly and the switch sends one more home command.
+func TestSchedulerRetryExhaustedWhileRouteBlockedThenClears(t *testing.T) {
+	e := newSchedEnv(t, ModeActive)
+	e.start()
+	e.startRun("kitchen", "lounge")
+	e.moveTo("lounge", 97)
+	e.advance(30 * time.Second)
+	e.robot.ClearCommands()
+
+	clearAreas(e.hub, "kitchen") // kitchen occupied → abort; pantry clear → way home open
+	e.s.TickForTest(true)
+	require.Equal(t, []string{cmdHome}, e.commandPaths())
+	e.robot.SetStatus("cleaning", "segment")
+
+	e.advance(homeObserveAfter) // retry fires; homeSentAt = now, homeAttempts = 2
+	require.Equal(t, []string{cmdHome, cmdHome}, e.commandPaths())
+	e.robot.SetStatus("cleaning", "segment")
+
+	// block the return route after the retry, before the observation window elapses
+	clearAreas(e.hub, "kitchen", "pantry")
+	e.s.TickForTest(true)
+	require.Equal(t, []string{cmdHome, cmdHome, cmdPause}, e.commandPaths())
+	require.True(t, e.sched().Run.Paused)
+	require.NotNil(t, e.sched().Run.BlockedReturnAt)
+
+	// homeObserveAfter elapses — route still blocked, outer acknowledged-check can't fire (needs clear=true)
+	e.advance(homeObserveAfter)
+	require.Equal(t, []string{cmdHome, cmdHome, cmdPause}, e.commandPaths(), "no command while still blocked")
+
+	// route clears: outer check fires (attempts ≥ max, paused=true) → homeOutcome becomes "failed" → return
+	clearAreas(e.hub, "kitchen")
+	e.s.TickForTest(true)
+	assert.Equal(t, "failed", e.sched().Run.HomeCommandOutcome)
+	require.Equal(t, []string{cmdHome, cmdHome, cmdPause}, e.commandPaths(), "no extra command on the failed-outcome tick")
+
+	// next tick: outer check skipped (outcome no longer "acknowledged"); switch sends one home command
+	e.s.TickForTest(true)
+	assert.Equal(t, []string{cmdHome, cmdHome, cmdPause, cmdHome}, e.commandPaths(), "home command after deadlock is resolved")
+}
+
 // The live check uses open regions too. The robot cleans the study, whose way home runs through the open
 // family-strip-den wing. A person in the family blocks the den as well, so the robot pauses in the study
 // instead of driving home past them.

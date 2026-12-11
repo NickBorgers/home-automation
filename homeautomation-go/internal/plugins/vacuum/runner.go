@@ -1442,8 +1442,8 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 			}
 			return
 		}
+		r.homeOutcome = "failed"
 		if !r.paused {
-			r.homeOutcome = "failed"
 			s.logger.Error("Vacuum home command was acknowledged but return was not observed; pausing",
 				zap.Int("attempts", r.homeAttempts), zap.String("status", st.Status))
 			if s.command(valetudo.ActionPause, "home command acknowledged but return not observed") == nil {
@@ -1501,9 +1501,10 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 		if s.command(valetudo.ActionPause, why) == nil {
 			r.paused, r.homeSent = true, false
 			if (waiting || goingHome) && r.blockedReturnAt.IsZero() && s.routeWaitable(st, at) {
-				r.waitSince = now
 				if goingHome {
 					r.waitSince = time.Time{}
+				} else {
+					r.waitSince = now
 				}
 				r.blockedReturnAt = now.Add(s.cfg.BlockedReturnAfter)
 				r.blockedReturnReason = why
