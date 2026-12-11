@@ -43,6 +43,34 @@ func TestSchedulerRechecksWayHomeAfterAbort(t *testing.T) {
 	assert.False(t, e.sched().Run.Paused)
 }
 
+func TestSchedulerStartsReturnBoundWhenUnknownBlocksAfterAbort(t *testing.T) {
+	e := newSchedEnv(t, ModeActive)
+	e.start()
+	e.startRun("kitchen", "lounge")
+	e.moveTo("lounge", 97)
+	e.advance(30 * time.Second)
+	e.robot.ClearCommands()
+
+	clearAreas(e.hub, "kitchen")
+	e.s.TickForTest(true)
+	require.Equal(t, []string{cmdHome}, e.commandPaths())
+	e.robot.SetStatus("cleaning", "segment")
+
+	areas := map[string]occupancy.Status{}
+	for _, area := range e.hub.Areas() {
+		areas[area] = occupancy.Status{}
+	}
+	areas["kitchen"] = occupancy.Status{Occupied: true}
+	areas["pantry"] = occupancy.Status{Unknown: true}
+	e.hub.Publish(areas)
+	e.s.TickForTest(true)
+
+	assert.Equal(t, []string{cmdHome, cmdPause}, e.commandPaths())
+	require.NotNil(t, e.sched().Run.BlockedReturnAt)
+	assert.Equal(t, "waiting", e.sched().Run.BlockedReturnOutcome)
+	assert.Contains(t, e.sched().Run.BlockedReturnReason, "occupied or unknown")
+}
+
 // At the normal end of a run the robot returns by itself. The way home is still checked.
 func TestSchedulerRechecksWayHomeOnNormalReturn(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
@@ -58,6 +86,8 @@ func TestSchedulerRechecksWayHomeOnNormalReturn(t *testing.T) {
 	e.s.TickForTest(true)
 	assert.Equal(t, []string{cmdPause}, e.commandPaths(), "a person in the pantry: stop before driving through")
 	assert.False(t, e.sched().Run.Aborted, "the rooms were finished; this is not an abort")
+	require.NotNil(t, e.sched().Run.BlockedReturnAt)
+	assert.Equal(t, "waiting", e.sched().Run.BlockedReturnOutcome)
 
 	e.advance(30 * time.Second)
 	assert.Len(t, e.robot.Commands(), 1, "still blocked")
@@ -72,6 +102,48 @@ func TestSchedulerRechecksWayHomeOnNormalReturn(t *testing.T) {
 	e.advance(30 * time.Second)
 	assert.Equal(t, "completed", e.sched().LastRun.Outcome)
 	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_kitchen"))
+}
+
+func TestSchedulerAcknowledgedHomeMustBeObserved(t *testing.T) {
+	e := newSchedEnv(t, ModeActive)
+	e.start()
+	e.startRun("kitchen", "lounge")
+	e.moveTo("lounge", 97)
+	e.advance(30 * time.Second)
+	e.robot.ClearCommands()
+
+	clearAreas(e.hub, "kitchen")
+	e.s.TickForTest(true)
+	require.Equal(t, []string{cmdHome}, e.commandPaths())
+	assert.Equal(t, "acknowledged", e.sched().Run.HomeCommandOutcome)
+	e.robot.SetStatus("cleaning", "segment") // the HTTP command was accepted, but the robot did not execute it
+
+	e.advance(homeObserveAfter)
+	assert.Equal(t, []string{cmdHome, cmdHome}, e.commandPaths(), "one state-confirmed retry is allowed")
+	e.robot.SetStatus("cleaning", "segment")
+	e.advance(homeObserveAfter)
+	assert.Equal(t, []string{cmdHome, cmdHome, cmdPause}, e.commandPaths())
+	assert.Equal(t, "failed", e.sched().Run.HomeCommandOutcome)
+
+	e.advance(5 * time.Minute)
+	assert.Equal(t, []string{cmdHome, cmdHome, cmdPause}, e.commandPaths(), "failed acknowledgements do not storm")
+}
+
+func TestSchedulerLateReturningStateConfirmsHomeCommand(t *testing.T) {
+	e := newSchedEnv(t, ModeActive)
+	e.start()
+	e.startRun("kitchen", "lounge")
+	e.moveTo("lounge", 97)
+	e.advance(30 * time.Second)
+	e.robot.ClearCommands()
+
+	clearAreas(e.hub, "kitchen")
+	e.s.TickForTest(true)
+	e.robot.SetStatus("returning", "none")
+	e.advance(homeObserveAfter)
+
+	assert.Equal(t, []string{cmdHome}, e.commandPaths())
+	assert.Equal(t, "observed", e.sched().Run.HomeCommandOutcome)
 }
 
 // The live check uses open regions too. The robot cleans the study, whose way home runs through the open

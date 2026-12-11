@@ -1421,6 +1421,10 @@ type VacuumRun struct {
 	AbortReason       string `json:"abortReason,omitempty"`
 	Paused            bool   `json:"paused"`
 	PositionAvailable bool   `json:"positionAvailable"`
+	// HomeCommandOutcome distinguishes HTTP acknowledgement from an observed returning/docked state or a
+	// bounded failure that caused the scheduler to pause the robot.
+	HomeCommandAttempts int    `json:"homeCommandAttempts,omitempty"`
+	HomeCommandOutcome  string `json:"homeCommandOutcome,omitempty"`
 	// BlockedReturnAt is the deadline for overriding an occupancy-blocked return route. Reason describes the
 	// occupancy restriction and Outcome is waiting, cleared, failed, or sent.
 	BlockedReturnAt      *time.Time `json:"blockedReturnAt,omitempty"`

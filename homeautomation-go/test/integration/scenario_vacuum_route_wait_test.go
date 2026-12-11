@@ -202,6 +202,48 @@ func TestScenario_Vacuum_PersistentBlockEventuallyReturnsHome(t *testing.T) {
 	assert.Equal(t, []string{"pause", "home"}, v.basicActions(), "home is not repeatedly issued")
 }
 
+// GIVEN an owned run aborts while its way home is clear, but the acknowledged home command has no observed effect
+// WHEN the still-cleaning robot later reaches a room whose return route is blocked by occupancy
+// THEN it is paused and the bounded-return policy starts from that late block
+func TestScenario_Vacuum_AcknowledgedHomeStillCleaningThenReturnBlocked(t *testing.T) {
+	v := setupVacuumScenarioWith(t, nil, nil, "    route_blocked_wait: 2m\n    blocked_return_after: 4m\n", nil)
+	v.markDirty("study", "bedroom")
+	v.startRun()
+	v.step("study", 97)
+	v.robot.ClearCommands()
+
+	t.Log("GIVEN: occupancy blocks the remaining work, but the way home is initially clear")
+	areas := map[string]occupancy.Status{}
+	for _, area := range v.hub.Areas() {
+		areas[area] = occupancy.Status{}
+	}
+	areas["bedroom"] = occupancy.Status{Occupied: true}
+	v.hub.Publish(areas)
+	v.tick()
+	require.Equal(t, []string{"home"}, v.basicActions())
+	assert.True(t, v.out().Run.Aborted)
+	v.robot.SetStatus("cleaning", "segment") // HTTP acknowledgement did not result in a return transition
+
+	t.Log("AND: the HTTP-successful home command is not reflected in robot state; it keeps cleaning into the blocked area")
+	areas["bedroom"] = occupancy.Status{}
+	areas["kitchen"] = occupancy.Status{Occupied: true}
+	v.hub.Publish(areas)
+	v.step("bedroom", 96)
+
+	t.Log("THEN: the robot is paused and the late return block gets its own bounded-return deadline")
+	require.Equal(t, []string{"home", "pause"}, v.basicActions())
+	require.NotNil(t, v.out().Run.BlockedReturnAt)
+	assert.Equal(t, "waiting", v.out().Run.BlockedReturnOutcome)
+	assert.Contains(t, v.out().Run.BlockedReturnReason, "occupied or unknown")
+
+	t.Log("AND: once the route clears before the deadline, another home command is allowed")
+	v.robot.SetStatus("paused", "resumable")
+	v.clearOccupancy()
+	v.advance(time.Minute)
+	assert.Equal(t, []string{"home", "pause", "home"}, v.basicActions())
+	assert.Equal(t, "sent", v.out().Run.BlockedReturnOutcome)
+}
+
 // GIVEN an occupancy block outlasts the wait and the robot returns home with unfinished dirty rooms
 // WHEN the blocked area becomes available after the aborted run has ended
 // THEN one new run starts after the short occupancy-retry stability window, without waiting for stable_for

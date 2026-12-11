@@ -67,6 +67,13 @@ const startGrace = 3 * time.Minute
 // with a washing dock goes back to the dock in the middle of a job to wash its mop, and to recharge.
 const endConfirmPolls = 2
 
+// homeObserveAfter is how long an acknowledged home command may remain unreflected in robot state before a retry.
+// homeMaxAttempts bounds retries before the scheduler pauses a robot that is still cleaning.
+const (
+	homeObserveAfter = 30 * time.Second
+	homeMaxAttempts  = 2
+)
+
 // dockDriftM is how far the dock may seem to move before the map frame is treated as changed. It matches
 // the deployment's tracing tool.
 const dockDriftM = 0.5
@@ -809,10 +816,13 @@ type run struct {
 	totalDrop     float64
 	positionSeen  bool
 
-	aborted     bool
-	abortReason string
-	paused      bool
-	homeSent    bool
+	aborted      bool
+	abortReason  string
+	paused       bool
+	homeSent     bool
+	homeSentAt   time.Time
+	homeAttempts int
+	homeOutcome  string
 	// waitSince is when the robot paused to wait for an occupied area to clear; zero when it is not waiting.
 	// While it waits the run is not aborted: a way that clears in time resumes the run. See routeBlockedWait.
 	waitSince time.Time
@@ -1416,15 +1426,41 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 	clear := ok && crossed == ""
 
 	goingHome := r.aborted || r.paused || st.Status == valetudo.StatusReturning
+	if r.homeAttempts > 0 && (st.Status == valetudo.StatusReturning || st.Status == valetudo.StatusDocked) {
+		r.homeOutcome = "observed"
+	}
+	if r.aborted && clear && r.homeOutcome == "acknowledged" && st.Status != valetudo.StatusError &&
+		!now.Before(r.homeSentAt.Add(homeObserveAfter)) {
+		if r.homeAttempts < homeMaxAttempts {
+			s.logger.Warn("Vacuum home command was acknowledged but return was not observed; retrying",
+				zap.Int("attempt", r.homeAttempts+1), zap.String("status", st.Status))
+			if s.commandHome("return not observed after acknowledged home command") == nil {
+				r.homeSent, r.paused = true, false
+				if !r.blockedReturnAt.IsZero() {
+					r.blockedReturnOutcome = "sent"
+				}
+			}
+			return
+		}
+		if !r.paused {
+			r.homeOutcome = "failed"
+			s.logger.Error("Vacuum home command was acknowledged but return was not observed; pausing",
+				zap.Int("attempts", r.homeAttempts), zap.String("status", st.Status))
+			if s.command(valetudo.ActionPause, "home command acknowledged but return not observed") == nil {
+				r.paused = true
+			}
+		}
+		return
+	}
 	if goingHome && !clear && !r.blockedReturnAt.IsZero() && now.Before(r.blockedReturnAt) {
 		r.blockedReturnOutcome = "waiting"
 	}
-	if goingHome && r.aborted && !clear && !r.blockedReturnAt.IsZero() && !now.Before(r.blockedReturnAt) &&
+	if goingHome && !clear && !r.blockedReturnAt.IsZero() && !now.Before(r.blockedReturnAt) &&
 		r.blockedReturnOutcome != "sent" && st.Status != valetudo.StatusError && s.routeWaitable(st, at) {
 		r.blockedReturnOutcome = "failed"
 		s.logger.Warn("Vacuum occupancy return bound reached; overriding blocked route",
 			zap.String("reason", r.blockedReturnReason), zap.Duration("waited", now.Sub(r.blockedReturnAt.Add(-s.cfg.BlockedReturnAfter))))
-		if s.command(valetudo.ActionHome, "occupancy return bound reached: "+r.blockedReturnReason) == nil {
+		if s.commandHome("occupancy return bound reached: "+r.blockedReturnReason) == nil {
 			r.homeSent, r.paused, r.blockedReturnOutcome = true, false, "sent"
 		}
 		return
@@ -1445,12 +1481,13 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 	}
 
 	switch {
-	case clear && (r.paused || (r.aborted && !r.homeSent)):
+	case clear && (r.paused || (r.aborted && !r.homeSent)) &&
+		(r.homeOutcome != "failed" || !r.blockedReturnAt.IsZero()):
 		why := r.abortReason
 		if r.paused {
 			why = "return path is clear again"
 		}
-		if s.command(valetudo.ActionHome, why) == nil {
+		if s.commandHome(why) == nil {
 			r.homeSent, r.paused = true, false
 			if !r.blockedReturnAt.IsZero() {
 				r.blockedReturnOutcome = "sent"
@@ -1463,14 +1500,28 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 		}
 		if s.command(valetudo.ActionPause, why) == nil {
 			r.paused, r.homeSent = true, false
-			if waiting {
+			if (waiting || goingHome) && r.blockedReturnAt.IsZero() && s.routeWaitable(st, at) {
 				r.waitSince = now
+				if goingHome {
+					r.waitSince = time.Time{}
+				}
 				r.blockedReturnAt = now.Add(s.cfg.BlockedReturnAfter)
-				r.blockedReturnReason = r.abortReason
+				r.blockedReturnReason = why
 				r.blockedReturnOutcome = "waiting"
 			}
 		}
 	}
+}
+
+func (s *Scheduler) commandHome(why string) error {
+	err := s.command(valetudo.ActionHome, why)
+	if err == nil {
+		r := s.run
+		r.homeSentAt = s.timeProvider.Now()
+		r.homeAttempts++
+		r.homeOutcome = "acknowledged"
+	}
+	return err
 }
 
 // routeWaitable says whether a route that is unavailable may be waited for. It may when only occupied areas
@@ -1664,6 +1715,7 @@ func runView(r *run) *shadowstate.VacuumRun {
 		EndReason:    r.endReason,
 		StartBattery: r.startBattery, Battery: r.lastBattery, Aborted: r.aborted, AbortReason: r.abortReason,
 		Paused: r.paused, PositionAvailable: r.positionSeen,
+		HomeCommandAttempts: r.homeAttempts, HomeCommandOutcome: r.homeOutcome,
 		QuietTravel: r.fan != nil && !r.fan.gaveUp, FanSpeed: r.fanSpeed,
 		FencedDoors: append([]string(nil), r.fenced...),
 	}
