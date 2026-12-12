@@ -431,9 +431,13 @@ camera handoff move a person's token into that room after the original track end
 When Frigate marks an object `false_positive`, the tracker drops it before any start or takeover rule. Shadow
 state records the outcome as `dropped: Frigate marked it a false positive`, which distinguishes explicit robot
 exclusion from an unconfirmed person track. Deployments should use a detector rule or mask backed by captured
-events to produce that specific signal. If upstream detection cannot distinguish a robot-only track, leaving
-it unconfirmed is safer than a location-based rule that can hide a real person. A false-positive track cannot
-take a sleeper's or another person's token.
+events to produce that specific signal. If upstream detection cannot distinguish a robot-only track, the
+outcome depends on where it starts. A track that starts in a plain room stays unconfirmed and acquires no
+token; unconfirmed tracks do not drive occupancy outputs. A track that starts in a boundary zone is confirmed
+immediately by rule 1 and moves a token from the adjacent area, the same as any person exiting that area —
+the robot and an exiting person look identical there, so location alone cannot guard that path. For
+boundary-zone robot tracks, upstream false-positive rejection is the only reliable protection. A
+false-positive track cannot take a sleeper's or another person's token.
 
 ### Camera failure
 

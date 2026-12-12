@@ -1359,3 +1359,19 @@ func TestVacuum_AreaDoesNotSuppressPersonTrack(t *testing.T) {
 	s.walk(0, "p", "cam_lounge", "lounge", "lounge_to_study")
 	s.occupied("study")
 }
+
+// A non-false-positive track that starts in a boundary zone is confirmed immediately (rule 1)
+// and moves the token from the adjacent area. This is the documented behavior: a robot exiting
+// an unseen area and a real person doing the same look identical, so robot location cannot guard
+// that path. Upstream false-positive rejection is the only reliable protection there.
+func TestVacuum_BoundaryZoneNonFalsePositiveMovesToken(t *testing.T) {
+	s := newScene(t)
+	s.tr.SetVacuumArea("hall")
+	s.seed(0, "bedroom") // sleeper's token is in the bedroom
+	// A non-false-positive track appears in the boundary zone between hall and bedroom.
+	// Rule 1 confirms it immediately: "came out of bedroom". The bedroom token moves to the hall.
+	s.event(120, "update", "r", "cam_hall", []string{"hall_to_bedroom"}, "hall_to_bedroom")
+	s.occupied("hall")
+	s.empty("bedroom")
+	assert.True(t, s.tr.active["r"].confirmed)
+}
