@@ -1295,10 +1295,14 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 			}
 		}
 	}
-	if (outcome == outcomeError || outcome == outcomeStalled || outcome == outcomeStopped) &&
-		len(r.remaining()) > 0 {
+	remaining := r.remaining()
+	if ((outcome == outcomeError || outcome == outcomeStalled || outcome == outcomeStopped) && len(remaining) > 0) ||
+		(outcome == outcomeAborted && len(remaining) > 1) {
 		// Reuse StallTimeout as the rotation cooldown: same scale of "robot had trouble" and already tunable.
-		s.retryTarget, s.retryReason, s.retryAfter = r.remaining()[0], reason, now.Add(s.cfg.StallTimeout)
+		s.retryTarget, s.retryReason, s.retryAfter = remaining[0], reason, now.Add(s.cfg.StallTimeout)
+		if outcome == outcomeAborted {
+			s.retryReason = r.abortReason
+		}
 		if s.retryReason == "" {
 			s.retryReason = "run ended with outcome " + outcome
 		}

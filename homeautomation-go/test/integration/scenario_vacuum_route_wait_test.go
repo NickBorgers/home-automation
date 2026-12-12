@@ -246,7 +246,8 @@ func TestScenario_Vacuum_AcknowledgedHomeStillCleaningThenReturnBlocked(t *testi
 
 // GIVEN an occupancy block outlasts the wait and the robot returns home with unfinished dirty rooms
 // WHEN the blocked area becomes available after the aborted run has ended
-// THEN one new run starts after the short occupancy-retry stability window, without waiting for stable_for
+// THEN one new run starts after the short occupancy-retry stability window, without waiting for stable_for,
+// and the room where progress stopped moves behind the other dirty room so repeated aborts cannot starve it
 func TestScenario_Vacuum_AbortedOccupancyRunRetriesWhenPathClears(t *testing.T) {
 	v := setupVacuumScenarioWith(t, nil, nil, "    route_blocked_wait: 1m\n"+
 		"    blocked_return_after: 2m\n    occupancy_retry_stable_for: 20s\n", nil)
@@ -283,7 +284,8 @@ func TestScenario_Vacuum_AbortedOccupancyRunRetriesWhenPathClears(t *testing.T) 
 	t.Log("THEN: unfinished work starts once, promptly, without waiting for the normal ten-minute gate")
 	v.advance(2 * time.Second)
 	require.NotNil(t, v.out().Run)
-	assert.Equal(t, []string{"study", "kitchen"}, v.out().Run.Targets)
+	assert.Equal(t, []string{"kitchen", "study"}, v.out().Run.Targets,
+		"the blocked run's first unfinished target rotates so later work gets a fair attempt")
 	assert.Len(t, v.segmentCleans(), 1)
 	assert.Equal(t, "occupancy_block_ended_run", v.out().RetryTrigger)
 	assert.Equal(t, "newly_started", v.out().RetryOutcome)
