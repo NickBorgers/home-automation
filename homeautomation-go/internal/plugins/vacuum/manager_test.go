@@ -266,8 +266,10 @@ func TestVacuum_ErrorClearsWhileSomeoneHome_AnnouncesClearTTS(t *testing.T) {
 	require.Len(t, calls, 2, "expected provisional and verified clear TTS")
 	assert.Equal(t, provisionalClearMessage, calls[0].Message)
 	assert.Equal(t, "You have satisfied Casper", calls[1].Message)
-	assert.Empty(t, calls[0].Speakers, "the clear confirmation uses the notifier's default_speakers")
+	assert.Empty(t, calls[0].Speakers, "provisional clear uses notifier's default_speakers")
 	assert.Equal(t, notify.UrgencyDeferable, calls[0].Urgency)
+	assert.Empty(t, calls[1].Speakers, "verified clear uses notifier's default_speakers")
+	assert.Equal(t, notify.UrgencyDeferable, calls[1].Urgency)
 }
 
 func TestVacuum_ErrorClearsWhileNobodyHome_NoClearTTS(t *testing.T) {
