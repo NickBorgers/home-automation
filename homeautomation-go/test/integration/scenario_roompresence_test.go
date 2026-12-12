@@ -61,6 +61,21 @@ func publishFrigate(t *testing.T, server *MockHAServer, typ, id, cam string, ent
 	require.Equal(t, 1, server.PublishMQTT("frigate/events", string(payload)))
 }
 
+func publishFrigateFalsePositive(t *testing.T, server *MockHAServer, id, cam string, entered []string,
+	current ...string,
+) {
+	t.Helper()
+	payload, err := json.Marshal(map[string]interface{}{
+		"type": "update",
+		"after": map[string]interface{}{
+			"id": id, "camera": cam, "label": "person",
+			"entered_zones": entered, "current_zones": current, "false_positive": true,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, server.PublishMQTT("frigate/events", string(payload)))
+}
+
 // GIVEN nobody is in the kitchen
 // WHEN I walk in from the hall and stand still at the counter until Frigate loses me
 // THEN isKitchenOccupied turns on and stays on
@@ -325,8 +340,7 @@ func setupRoomPresenceWithHub(t *testing.T) (*MockHAServer, *roompresence.Manage
 }
 
 // GIVEN the robot vacuum is cleaning the lounge, and nobody is in the lounge or the study
-// WHEN Frigate takes the robot for a person: a track appears from nowhere in the lounge and ends in the
-// study doorway
+// WHEN upstream detection identifies a robot-only track as a false positive in the study doorway
 // THEN nobody is put in the lounge or the study
 func TestScenario_RoomPresence_VacuumIsNotAPerson(t *testing.T) {
 	server, mgr, hub, cleanup := setupRoomPresenceWithHub(t)
@@ -335,11 +349,9 @@ func TestScenario_RoomPresence_VacuumIsNotAPerson(t *testing.T) {
 	t.Log("GIVEN: the robot vacuum is in the lounge")
 	hub.SetVacuum("lounge")
 
-	t.Log("WHEN: a track appears from nowhere in the lounge, drives around, and ends in the study doorway")
-	publishFrigate(t, server, "new", "robot", "cam_lounge", []string{}, "lounge")
-	publishFrigate(t, server, "update", "robot", "cam_lounge", []string{"lounge"}, "lounge")
-	publishFrigate(t, server, "update", "robot", "cam_lounge", []string{"lounge", "lounge_to_study"}, "lounge_to_study")
-	publishFrigate(t, server, "end", "robot", "cam_lounge", []string{"lounge", "lounge_to_study"}, "lounge_to_study")
+	t.Log("WHEN: upstream detection marks a robot-only doorway track as a false positive")
+	publishFrigateFalsePositive(t, server, "robot", "cam_lounge",
+		[]string{"lounge", "lounge_to_study"}, "lounge_to_study")
 
 	t.Log("THEN: the track is dropped, and no area holds a token")
 	require.Eventually(t, func() bool {
@@ -349,19 +361,18 @@ func TestScenario_RoomPresence_VacuumIsNotAPerson(t *testing.T) {
 	s := mgr.GetShadowState().Outputs
 	assert.Empty(t, s.Tokens, "the robot is not a person")
 	assert.False(t, s.RecentTracks[0].Confirmed)
-	assert.Contains(t, s.RecentTracks[0].Outcome, "robot vacuum")
+	assert.Equal(t, "dropped: Frigate marked it a false positive", s.RecentTracks[0].Outcome)
 	occ, known := hub.Occupied("study")
 	assert.True(t, known)
 	assert.False(t, occ)
 }
 
 // GIVEN the robot vacuum is cleaning the lounge, and a person stands in the kitchen
-// WHEN the person walks from the kitchen into the lounge, and the kitchen camera follows them
+// WHEN the kitchen track ends and the lounge camera picks the person up at the doorway
 // THEN the lounge is occupied, so the vacuum scheduler sees the person and stops the run
 //
-// The lounge camera's own track of the person starts where the robot is, so it is dropped as the robot
-// and takes over no token. The person is still seen because the track that already holds their token
-// follows them in.
+// INVARIANT: sharing a room with the robot does not make a person invisible. Camera handoff commonly
+// starts a new track, so this must not depend on the original camera continuing to follow the person.
 func TestScenario_RoomPresence_PersonWalksInWhereVacuumIs(t *testing.T) {
 	server, mgr, hub, cleanup := setupRoomPresenceWithHub(t)
 	defer cleanup()
@@ -371,9 +382,9 @@ func TestScenario_RoomPresence_PersonWalksInWhereVacuumIs(t *testing.T) {
 	require.Eventually(t, func() bool { return mgr.Occupied("kitchen") }, 5*time.Second, 10*time.Millisecond)
 	hub.SetVacuum("lounge")
 
-	t.Log("WHEN: the lounge camera picks the person up, and the kitchen camera follows them into the lounge")
-	publishFrigate(t, server, "update", "l", "cam_lounge", []string{"lounge"}, "lounge")
-	publishFrigate(t, server, "update", "k", "cam_kitchen", []string{"kitchen_to_hall", "kitchen", "lounge"}, "lounge")
+	t.Log("WHEN: the kitchen track ends and the lounge camera picks the person up at the doorway")
+	publishFrigate(t, server, "end", "k", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
+	publishFrigate(t, server, "update", "l", "cam_lounge", []string{"lounge", "lounge_to_kitchen"}, "lounge_to_kitchen")
 
 	t.Log("THEN: the person's token moves into the lounge")
 	require.Eventually(t, func() bool {
@@ -381,17 +392,14 @@ func TestScenario_RoomPresence_PersonWalksInWhereVacuumIs(t *testing.T) {
 		return occ && known
 	}, 5*time.Second, 10*time.Millisecond, "a person who walks in where the robot is must still be seen")
 	assert.False(t, mgr.Occupied("kitchen"))
-	require.Len(t, mgr.GetShadowState().Outputs.Tokens, 1, "the lounge camera's track adds no token")
+	require.Len(t, mgr.GetShadowState().Outputs.Tokens, 1, "the camera handoff keeps one token")
 }
 
 // GIVEN a person is asleep in the bedroom, and the robot vacuum is cleaning the hall outside it
-// WHEN Frigate takes the robot for a person: a track appears in the hall, then another starts in the
-// bedroom doorway
+// WHEN upstream detection identifies robot-only tracks in the hall and bedroom doorway as false positives
 // THEN the sleeper's token stays in the bedroom and the hall stays empty, so the vacuum run goes on
 //
-// INVARIANT: a track that the robot check would drop never takes over a person's token. Before the fix
-// the near-doorway rule moved the sleeper's token into the hall ("came back from bedroom"), and the
-// vacuum scheduler stopped its run because the hall looked occupied.
+// INVARIANT: a track explicitly rejected upstream never takes over a sleeper's token.
 func TestScenario_RoomPresence_VacuumDoesNotTakeOverSleepersToken(t *testing.T) {
 	server, mgr, hub, cleanup := setupRoomPresenceWithHub(t)
 	defer cleanup()
@@ -405,24 +413,20 @@ func TestScenario_RoomPresence_VacuumDoesNotTakeOverSleepersToken(t *testing.T) 
 	t.Log("AND: the robot vacuum is in the hall")
 	hub.SetVacuum("hall")
 
-	t.Log("WHEN: a track appears in the hall, next to the bedroom doorway, and drives around")
-	publishFrigate(t, server, "new", "robot1", "cam_hall", []string{})
-	publishFrigate(t, server, "update", "robot1", "cam_hall", []string{"hall"}, "hall")
-	publishFrigate(t, server, "end", "robot1", "cam_hall", []string{"hall"}, "hall")
+	t.Log("WHEN: upstream detection rejects a robot-only track in the hall")
+	publishFrigateFalsePositive(t, server, "robot1", "cam_hall", []string{"hall"}, "hall")
 
 	t.Log("AND: another track starts in the bedroom doorway and goes back into the hall")
-	publishFrigate(t, server, "new", "robot2", "cam_hall", []string{})
-	publishFrigate(t, server, "update", "robot2", "cam_hall", []string{"hall_to_bedroom"}, "hall_to_bedroom")
-	publishFrigate(t, server, "update", "robot2", "cam_hall", []string{"hall_to_bedroom", "hall"}, "hall")
-	publishFrigate(t, server, "end", "robot2", "cam_hall", []string{"hall_to_bedroom", "hall"}, "hall")
+	publishFrigateFalsePositive(t, server, "robot2", "cam_hall",
+		[]string{"hall_to_bedroom", "hall"}, "hall_to_bedroom")
 
-	t.Log("THEN: both tracks are dropped as the robot")
+	t.Log("THEN: both tracks are dropped as explicit false positives")
 	require.Eventually(t, func() bool { return len(mgr.GetShadowState().Outputs.RecentTracks) == 2 },
 		5*time.Second, 10*time.Millisecond)
 	s := mgr.GetShadowState().Outputs
 	for _, r := range s.RecentTracks {
-		assert.False(t, r.Confirmed, "track %s is the robot", r.ID)
-		assert.Equal(t, "dropped: the robot vacuum is in hall", r.Outcome, "track %s", r.ID)
+		assert.False(t, r.Confirmed, "track %s is a false positive", r.ID)
+		assert.Equal(t, "dropped: Frigate marked it a false positive", r.Outcome, "track %s", r.ID)
 	}
 
 	t.Log("AND: the sleeper's token has not moved, and the hall is empty")

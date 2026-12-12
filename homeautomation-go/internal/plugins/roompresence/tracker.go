@@ -86,10 +86,6 @@ type track struct {
 
 	// pendingTarget is a seen area the token moves to when no other camera picks the person up.
 	pendingTarget string
-
-	// vacuum is the robot vacuum's area when this unconfirmed track was taken for the robot. Such a track
-	// never gets a token.
-	vacuum string
 }
 
 // exitEdge is an exit sensor turning on.
@@ -164,8 +160,8 @@ type Tracker struct {
 	eventsHandled int
 	lastEventAt   time.Time
 
-	// vacuumArea is the area the robot vacuum is in, or "". People and the robot are never in the same
-	// area, so a track that appears from nowhere there is the robot.
+	// vacuumArea is diagnostic context only. Robot location must not suppress person tracks because a
+	// person and the vacuum can share an area.
 	vacuumArea string
 }
 
@@ -734,13 +730,6 @@ func (t *Tracker) startTrack(now time.Time, tr *track, first zoneInfo, obj Friga
 	tr.startArea = first.Area
 	tr.area = first.Area
 
-	// The robot check comes before every rule that takes over a token. A track the robot check drops must
-	// not move a person's token into the robot's area. It stays unconfirmed, and maybeConfirm drops it.
-	if t.atVacuum(tr, obj) != "" {
-		tr.rule = ruleUnconfirmed
-		return
-	}
-
 	if first.Kind == zoneBoundary {
 		// Rule 1: the person came out through the doorway.
 		if t.cfg.Areas[first.Beyond].Seen {
@@ -963,15 +952,7 @@ func (t *Tracker) followTrack(now time.Time, tr *track, obj FrigateObject) {
 
 // maybeConfirm turns an unconfirmed track into a token once it behaves like a real person.
 func (t *Tracker) maybeConfirm(now time.Time, tr *track, obj FrigateObject) {
-	if !tr.started || tr.vacuum != "" {
-		return
-	}
-	// startTrack runs the same check before its takeover rules, so a track that starts at the robot never
-	// takes a token. A track that took over a token before it reached the robot is confirmed and never
-	// gets here: a person whose camera follows them in where the robot is still moves their token.
-	if area := t.atVacuum(tr, obj); area != "" {
-		tr.vacuum = area
-		tr.outcome = vacuumOutcome(area)
+	if !tr.started {
 		return
 	}
 	reason := ""
@@ -1041,28 +1022,6 @@ func (t *Tracker) nearbyUnheldToken(area string) *token {
 	return best
 }
 
-// atVacuum is the robot vacuum's area when the track started there, is there now, or stands in a doorway
-// to it. Otherwise it is "".
-func (t *Tracker) atVacuum(tr *track, obj FrigateObject) string {
-	va := t.vacuumArea
-	if va == "" {
-		return ""
-	}
-	if tr.startArea == va || tr.area == va {
-		return va
-	}
-	for _, z := range obj.CurrentZones {
-		if zi := t.cfg.resolveZone(z); zi.Area == va || (zi.Kind == zoneBoundary && zi.Beyond == va) {
-			return va
-		}
-	}
-	return ""
-}
-
-func vacuumOutcome(area string) string {
-	return "dropped: the robot vacuum is in " + area
-}
-
 // refresh records that a camera sees a person in the track's area.
 func (t *Tracker) refresh(now time.Time, tr *track) {
 	if tr.area != "" && t.cfg.Areas[tr.area].Seen {
@@ -1080,9 +1039,6 @@ func (t *Tracker) endTrack(now time.Time, tr *track, obj FrigateObject) {
 
 	if !tr.confirmed {
 		tr.outcome = "dropped: never confirmed"
-		if tr.vacuum != "" {
-			tr.outcome = vacuumOutcome(tr.vacuum)
-		}
 		return
 	}
 	tok := t.tokens[tr.tokenID]
