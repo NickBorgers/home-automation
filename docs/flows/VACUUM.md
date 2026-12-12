@@ -175,6 +175,11 @@ A newly valid plan uses `occupancy_retry_stable_for` (default 30 seconds) instea
 planner still applies every occupancy, sleep, hold, battery, water, fence and robot guard. A changed or blocked
 plan resets or skips the retry, so event bursts do not send duplicate starts.
 
+When more than one room remains, the first unfinished room moves to the back of the next plan. This gives later
+eligible rooms a turn instead of repeatedly beginning with the same partial work. Every interrupted room remains
+dirty: entering a room or inferring cleaning is not enough to confirm coverage. A lone unfinished room keeps the
+prompt occupancy retry because there is no other work to favor.
+
 ### Hold while
 
 `scheduler.hold_while` lists conditions on boolean state variables, in the same shape as the music and lighting

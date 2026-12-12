@@ -1295,15 +1295,21 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 			}
 		}
 	}
-	if (outcome == outcomeError || outcome == outcomeStalled || outcome == outcomeStopped) &&
-		len(r.remaining()) > 0 {
+	remaining := r.remaining()
+	if ((outcome == outcomeError || outcome == outcomeStalled || outcome == outcomeStopped) && len(remaining) > 0) ||
+		(outcome == outcomeAborted && len(remaining) > 1) {
 		// Reuse StallTimeout as the rotation cooldown: same scale of "robot had trouble" and already tunable.
-		s.retryTarget, s.retryReason, s.retryAfter = r.remaining()[0], reason, now.Add(s.cfg.StallTimeout)
+		// For outcomeAborted the cooldown is not load-bearing (applyRetryGuard only uses retryAfter to gate
+		// lone-room deferral; multi-room plans rotate unconditionally), but it is harmless.
+		s.retryTarget, s.retryReason, s.retryAfter = remaining[0], reason, now.Add(s.cfg.StallTimeout)
+		if outcome == outcomeAborted {
+			s.retryReason = r.abortReason
+		}
 		if s.retryReason == "" {
 			s.retryReason = "run ended with outcome " + outcome
 		}
-		s.logger.Info("Vacuum failed target will rotate on the next plan", zap.String("room", s.retryTarget),
-			zap.String("failure_reason", s.retryReason), zap.Time("retry_after", s.retryAfter))
+		s.logger.Info("Vacuum unfinished target will rotate on the next plan", zap.String("room", s.retryTarget),
+			zap.String("reason", s.retryReason), zap.Time("retry_after", s.retryAfter))
 	}
 	r.current, r.pending = "", ""
 	r.endedAt, r.outcome, r.endReason = now, outcome, reason
