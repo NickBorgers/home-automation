@@ -509,8 +509,8 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - **Error Announcement**: On error sensor transition from "No error" to a real error → TTS on `notification.default_speakers`
 - **Unavailable Debounce**: Hold transient `"unavailable"` / `"unknown"` error
   sensor states for 60 seconds; discard them if Casper recovers inside the window
-- **Clear Confirmation**: On real error transition back to "No error" while
-  `isAnyoneHome=true` → TTS on `notification.default_speakers`
+- **Provisional Acknowledgment**: On real error transition back to "No error" while `isAnyoneHome=true` → immediate deferable TTS on `notification.default_speakers`; not queued if nobody home, suppressed asleep, or notification fails; not repeated on subsequent nominal updates
+- **Clear Confirmation**: After `confirmation_delay` with all `resolution_conditions` met → "You have satisfied Casper" TTS on `notification.default_speakers`
 - **Quiet Hours**: When `isMasterAsleep=true` *or* while Primary Bed participates in an active `sleep`/`sleep-prep` zone → notifier returns `ErrSuppressedAsleep`; vacuum records in shadow state and preserves repeat cadence
 - **Repeat Cadence**: Background ticker re-announces unresolved errors every `repeat_interval`
 - **Initial State**: On plugin start → if sensor already reports an error, announce immediately
