@@ -135,11 +135,15 @@ func TestScenario_AnnouncementSpeakers_VacuumErrorUsesSharedList(t *testing.T) {
 	t.Log("WHEN: the error clears")
 	server.SetState(vacuumErrorEntity, "No error", nil)
 
-	t.Log("THEN: the clear confirmation plays on the shared speaker list")
+	t.Log("THEN: the provisional and verified clear announcements play on the shared speaker list")
 	waitForServiceCallSince(t, server, snapshot, "media_player", "play_media")
-	calls = FilterServiceCalls(server.GetServiceCallsSince(snapshot), "media_player", "play_media")
-	require.Len(t, calls, 1)
-	assert.ElementsMatch(t, announcementSpeakers, toStringSlice(calls[0].ServiceData["entity_id"]))
+	require.Eventually(t, func() bool {
+		calls = FilterServiceCalls(server.GetServiceCallsSince(snapshot), "media_player", "play_media")
+		return len(calls) == 2
+	}, stateWaitTimeout, statePollInterval)
+	for _, call := range calls {
+		assert.ElementsMatch(t, announcementSpeakers, toStringSlice(call.ServiceData["entity_id"]))
+	}
 }
 
 func TestScenario_AnnouncementSpeakers_ArrivalUsesSharedList(t *testing.T) {

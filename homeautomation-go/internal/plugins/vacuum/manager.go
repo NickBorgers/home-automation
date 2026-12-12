@@ -37,6 +37,8 @@ const defaultRepeatCheckInterval = 1 * time.Minute
 // before treating unavailable/unknown as a real sensor state.
 const defaultUnavailableDebounceDelay = 1 * time.Minute
 
+const provisionalClearMessage = "Casper's error has cleared; checking whether everything is resolved"
+
 // Manager handles vacuum error announcements.
 type Manager struct {
 	ctx          context.Context
@@ -60,13 +62,14 @@ type Manager struct {
 	unavailableDebounceDelay time.Duration
 	unavailableDebounceClock clock.Clock
 
-	mu              sync.Mutex
-	currentError    string
-	lastAnnouncedAt time.Time
-	clearClock      clock.Clock
-	clearTimer      clock.Timer
-	clearGen        uint64
-	recoveryPending bool
+	mu                sync.Mutex
+	currentError      string
+	lastAnnouncedAt   time.Time
+	clearClock        clock.Clock
+	clearTimer        clock.Timer
+	clearGen          uint64
+	recoveryPending   bool
+	clearAcknowledged bool
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -201,6 +204,7 @@ func (m *Manager) Reset() error {
 	m.mu.Lock()
 	m.currentError = ""
 	m.lastAnnouncedAt = time.Time{}
+	m.clearAcknowledged = false
 	m.cancelRecoveryLocked()
 	m.mu.Unlock()
 	m.shadowTracker.SetCurrentError("")
@@ -229,10 +233,17 @@ func (m *Manager) handleErrorChange(entityID string, oldState, newState *ha.Stat
 	if value == m.cfg.Vacuum.NoErrorValue {
 		m.mu.Lock()
 		hadError := m.currentError != ""
+		acknowledge := hadError && !m.clearAcknowledged
+		if acknowledge {
+			m.clearAcknowledged = true
+		}
 		m.mu.Unlock()
 
 		if hadError {
 			m.logger.Info("Vacuum error nominal; verifying recovery", zap.String("entity", entityID))
+			if acknowledge {
+				m.maybeAnnounceProvisionalClear()
+			}
 			m.scheduleClearVerification()
 		}
 		return
@@ -240,6 +251,7 @@ func (m *Manager) handleErrorChange(entityID string, oldState, newState *ha.Stat
 
 	m.mu.Lock()
 	m.cancelRecoveryLocked()
+	m.clearAcknowledged = false
 	if value == m.currentError {
 		m.mu.Unlock()
 		return
@@ -253,6 +265,32 @@ func (m *Manager) handleErrorChange(entityID string, oldState, newState *ha.Stat
 		zap.String("error", value))
 
 	m.maybeAnnounce(value)
+}
+
+func (m *Manager) maybeAnnounceProvisionalClear() {
+	if m.stateManager == nil {
+		m.logger.Warn("state manager not configured, skipping provisional vacuum clear announcement")
+		return
+	}
+	anyoneHome, err := m.stateManager.GetBool("isAnyoneHome")
+	if err != nil || !anyoneHome {
+		m.logger.Info("Skipping provisional vacuum clear announcement because nobody is home")
+		return
+	}
+	if m.notifier == nil {
+		m.logger.Warn("notifier not configured, skipping provisional vacuum clear announcement")
+		return
+	}
+
+	err = m.notifier.Announce(m.ctx, provisionalClearMessage, notify.WithUrgency(notify.UrgencyDeferable))
+	switch {
+	case errors.Is(err, notify.ErrSuppressedAsleep):
+		m.logger.Info("Provisional vacuum clear TTS suppressed (sleep protected)")
+	case err != nil:
+		m.logger.Error("Failed to send provisional vacuum clear announcement", zap.Error(err))
+	default:
+		m.logger.Info("Provisional vacuum clear announcement sent")
+	}
 }
 
 func (m *Manager) cancelRecoveryLocked() {
