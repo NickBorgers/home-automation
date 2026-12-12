@@ -18,6 +18,13 @@ const (
 	labelSizePx = 10
 )
 
+// Light colours and marker size. review.html.tmpl uses the same values as --lamp and --lamp-edge.
+const (
+	lampFill     = "#f2b705"
+	lampEdge     = "#a87700"
+	lampMarkerPx = 9.0
+)
+
 // areaColors tint rooms. Each area gets the next color, in sorted area order.
 var areaColors = []string{
 	"#f4c7a1", "#a8d5ba", "#a9c8ec", "#f2e394", "#d7b4e8", "#f5a9a9",
@@ -117,12 +124,13 @@ func (m *Map) WriteSVG(w io.Writer) error {
 	for _, name := range sortedKeys(m.Lights) {
 		l := m.Lights[name]
 		for _, h := range l.Heads {
-			out(`<path d="%s" fill="#f2b705" fill-opacity="0.2" stroke="#c98f00" stroke-opacity="0.7"/>`+"\n",
-				wedgePath(l.At, h.HeadingDeg, l.BeamDeg, l.RangeM, px))
+			out(`<path d="%s" fill="%s" fill-opacity="0.2" stroke="%s" stroke-opacity="0.7"/>`+"\n",
+				wedgePath(l.At, h.HeadingDeg, l.BeamDeg, l.RangeM, px), lampFill, lampEdge)
 		}
 		x, y := px(l.At)
-		out(`<rect x="%.1f" y="%.1f" width="8" height="8" fill="#f2b705" stroke="#222222" transform="rotate(45 %.1f %.1f)">`+
-			`<title>%s</title></rect>`+"\n", x-4, y-4, x, y, esc(name))
+		half := lampMarkerPx / 2
+		out(`<rect x="%.1f" y="%.1f" width="%g" height="%g" fill="%s" stroke="#222222" transform="rotate(45 %.1f %.1f)">`+
+			`<title>%s</title></rect>`+"\n", x-half, y-half, lampMarkerPx, lampMarkerPx, lampFill, x, y, esc(name))
 	}
 	out("</g>\n")
 
@@ -157,7 +165,7 @@ func (m *Map) WriteSVG(w io.Writer) error {
 	}
 	for _, name := range sortedKeys(m.Lights) {
 		x, y := px(m.Lights[name].At)
-		out(`<text x="%.1f" y="%.1f" font-size="8" fill="#7a5600">%s</text>`+"\n", x, y+14, esc(name))
+		out(`<text x="%.1f" y="%.1f" font-size="8" fill="%s">%s</text>`+"\n", x, y+14, lampEdge, esc(name))
 	}
 	out("</g>\n")
 
