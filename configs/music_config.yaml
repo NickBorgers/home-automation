@@ -181,7 +181,7 @@ music:
       - uri: >-
           https://tidal.com/browse/playlist/d1316b44-e9c9-41bd-b1fb-732c8069295e
         media_type: tidal
-        volume_multiplier: 1.0
+        volume_multiplier: 0.9
       # Instrumental House Mix (Tidal: Chill Lounge Deluxe)
       - uri: >-
           https://tidal.com/browse/playlist/c845f9cc-2b59-4ff0-8536-2f69e94b99e9
