@@ -43,6 +43,9 @@ const (
 	// chargingPollInterval limits overshoot while charging. Each online poll
 	// costs two Fleet API requests, so idle cars retain the configured interval.
 	chargingPollInterval = time.Minute
+	// verifiedHoldSessionDrop is large enough to ignore normal SOC estimation
+	// drift while recognizing that a drive may have happened between reads.
+	verifiedHoldSessionDrop = 5
 
 	// commandVerificationDelay gives the car time to apply a command before a
 	// billed read-back verifies it.
@@ -156,8 +159,9 @@ type chargeMemory struct {
 	limit   int
 
 	// heldVerified is true once a poll saw the car stopped while the plan was
-	// to hold. Charging seen after that was started by a person.
+	// to hold. Charging seen after that at a similar SOC was started by a person.
 	heldVerified bool
+	heldBattery  int
 	// override is true while a person controls charging. reason says why.
 	override       bool
 	overrideReason string
@@ -259,6 +263,13 @@ func (m *Manager) controlCharging(ctx context.Context, vin string, atHome, hasLo
 	}
 
 	charging := cs.chargingState == "Charging" || cs.chargingState == "Starting"
+	discardedStaleHold := mem.heldVerified && charging &&
+		mem.heldBattery-cs.battery >= verifiedHoldSessionDrop
+	if discardedStaleHold {
+		mem.heldVerified = false
+		m.logger.Info("Tesla charging session is ambiguous after a substantial battery drop; discarding previous hold",
+			zap.Int("heldBatteryPercent", mem.heldBattery), zap.Int("batteryPercent", cs.battery))
+	}
 	if !mem.override {
 		switch {
 		case cs.limit > normalChargeLimitPercent:
@@ -283,7 +294,13 @@ func (m *Manager) controlCharging(ctx context.Context, vin string, atHome, hasLo
 	plan := planCharging(level, cs.battery, cs.limit, cs.maxAmps)
 
 	mem.record.Decision = plan.reason
+	if discardedStaleHold {
+		mem.record.Decision = "previous verified hold discarded after substantial battery drop; " + plan.reason
+	}
 	mem.heldVerified = plan.action == holdCharge && !charging
+	if mem.heldVerified {
+		mem.heldBattery = cs.battery
+	}
 	switch plan.action {
 	case holdCharge:
 		mem.record.PlannedAction = "hold charging"
