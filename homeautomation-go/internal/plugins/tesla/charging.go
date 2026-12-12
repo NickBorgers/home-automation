@@ -161,7 +161,7 @@ type chargeMemory struct {
 	// heldVerified is true once a poll saw the car stopped while the plan was
 	// to hold. Charging seen after that at a similar SOC was started by a person.
 	heldVerified bool
-	heldBattery  int
+	heldBattery  int // only valid when heldVerified is true
 	// override is true while a person controls charging. reason says why.
 	override       bool
 	overrideReason string
