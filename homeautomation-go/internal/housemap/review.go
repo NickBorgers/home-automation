@@ -61,6 +61,16 @@ type reviewCamera struct {
 	Class string
 }
 
+type reviewLight struct {
+	Name, Note string
+	Beams      []string
+	// X, Y is the mount. MX, MY is the top left of the 9 px marker square around it.
+	X, Y, MX, MY float64
+	Heads        []float64
+	Beam         float64
+	Range        float64
+}
+
 type reviewLabel struct {
 	Class, Text string
 	X, Y        float64
@@ -83,15 +93,16 @@ type reviewPage struct {
 	Doors                         []reviewDoor
 	Unplaced                      []reviewUnplaced
 	Cameras                       []reviewCamera
+	Lights                        []reviewLight
 	Labels                        []reviewLabel
 	Areas                         []reviewArea
 }
 
 // WriteReviewHTML writes a review page for the map: a north-up plan on a 5 m grid with side panels for
-// cameras, areas and doors. The page is one self-contained HTML fragment that starts with <title>, ready
+// cameras, lights, areas and doors. The page is one self-contained HTML fragment that starts with <title>, ready
 // to publish as an artifact. It loads only Google Fonts.
 func (m *Map) WriteReviewHTML(w io.Writer, opts ReviewOptions) error {
-	// The box holds every space, line and camera view, plus 2 m.
+	// The box holds every space, line, camera view and light beam, plus 2 m.
 	x0, y0 := math.Inf(1), math.Inf(1)
 	x1, y1 := math.Inf(-1), math.Inf(-1)
 	grow := func(p Point) {
@@ -110,6 +121,13 @@ func (m *Map) WriteReviewHTML(w io.Writer, opts ReviewOptions) error {
 	for _, c := range m.Cameras {
 		for _, p := range cameraWedge(c) {
 			grow(p)
+		}
+	}
+	for _, l := range m.Lights {
+		for _, h := range l.Heads {
+			for _, p := range wedgePoints(l.At, h.HeadingDeg, l.BeamDeg, l.RangeM) {
+				grow(p)
+			}
 		}
 	}
 	x0, y0, x1, y1 = x0-svgMargin, y0-svgMargin, x1+svgMargin, y1+svgMargin
@@ -205,15 +223,33 @@ func (m *Map) WriteReviewHTML(w io.Writer, opts ReviewOptions) error {
 		pg.Labels = append(pg.Labels, reviewLabel{Class: "cn " + class, Text: strings.ReplaceAll(name, "_", " "), X: x + 8, Y: y - 6})
 	}
 
+	for _, name := range sortedKeys(m.Lights) {
+		l := m.Lights[name]
+		x, y := sx(l.At[0]), sy(l.At[1])
+		rl := reviewLight{Name: name, Note: l.Note, X: x, Y: y, MX: x - 4.5, MY: y - 4.5, Beam: l.BeamDeg, Range: l.RangeM}
+		for _, h := range l.Heads {
+			rl.Beams = append(rl.Beams, pts(wedgePoints(l.At, h.HeadingDeg, l.BeamDeg, l.RangeM)))
+			rl.Heads = append(rl.Heads, h.HeadingDeg)
+		}
+		pg.Lights = append(pg.Lights, rl)
+		pg.Labels = append(pg.Labels, reviewLabel{Class: "ln lt", Text: strings.ReplaceAll(name, "_", " "), X: x + 8, Y: y + 14})
+	}
+
 	return reviewTmpl.Execute(w, pg)
 }
 
 // cameraWedge is the outline of a camera's view: the camera, then 17 points along the arc at its range.
 func cameraWedge(c *Camera) []Point {
-	wedge := []Point{c.At}
+	return wedgePoints(c.At, c.HeadingDeg, c.FovDeg, c.RangeM)
+}
+
+// wedgePoints is the outline of a pie slice: the tip, then 17 points along the arc at rangeM. heading is the
+// middle of the slice in degrees clockwise from north, width its angle in degrees.
+func wedgePoints(from Point, heading, width, rangeM float64) []Point {
+	wedge := []Point{from}
 	for i := 0; i <= 16; i++ {
-		r := (c.HeadingDeg - c.FovDeg/2 + c.FovDeg*float64(i)/16) * math.Pi / 180
-		wedge = append(wedge, Point{c.At[0] + c.RangeM*math.Sin(r), c.At[1] + c.RangeM*math.Cos(r)})
+		r := (heading - width/2 + width*float64(i)/16) * math.Pi / 180
+		wedge = append(wedge, Point{from[0] + rangeM*math.Sin(r), from[1] + rangeM*math.Cos(r)})
 	}
 	return wedge
 }

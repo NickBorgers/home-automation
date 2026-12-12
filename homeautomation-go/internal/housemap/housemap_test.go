@@ -32,6 +32,20 @@ func TestLoad_Example(t *testing.T) {
 	assert.Equal(t, 10.2, m.Cameras["porch_cam"].At.Y())
 	assert.True(t, m.Spaces["porch"].Building())
 	assert.False(t, m.Spaces["yard"].Building())
+
+	flood := m.Lights["porch_flood"]
+	require.NotNil(t, flood)
+	assert.Equal(t, Point{7.8, 10.2}, flood.At)
+	assert.Equal(t, []LightHead{{HeadingDeg: 330}, {HeadingDeg: 30}}, flood.Heads)
+	assert.Equal(t, 90.0, flood.BeamDeg)
+	assert.Equal(t, 10.0, flood.RangeM)
+	assert.Equal(t, []string{"light.example_porch_flood"}, flood.Entities)
+}
+
+func TestParse_LightsAreOptional(t *testing.T) {
+	m, err := Parse([]byte("house_map:\n  spaces: {y: {kind: yard, polygon: " + square + "}}\n"))
+	require.NoError(t, err)
+	assert.Empty(t, m.Lights)
 }
 
 func TestLoad_MissingFileIsNil(t *testing.T) {
@@ -98,6 +112,15 @@ func TestValidate_Rules(t *testing.T) {
 		{"heading 360", "cameras: {c: {fov_deg: 90, heading_deg: 360, range_m: 5}}", "heading_deg 360 must be"},
 		{"negative heading", "cameras: {c: {fov_deg: 90, heading_deg: -1, range_m: 5}}", "heading_deg -1 must be"},
 		{"zero range", "cameras: {c: {fov_deg: 90, heading_deg: 0}}", "range_m 0 must be positive"},
+		{"empty light", "lights: {l: }", `light "l": empty`},
+		{"light without heads", "lights: {l: {beam_deg: 90, range_m: 10}}", `light "l": needs at least 1 head`},
+		{"light head 360", "lights: {l: {heads: [{heading_deg: 10}, {heading_deg: 360}], beam_deg: 90, range_m: 10}}",
+			`light "l": head 2 heading_deg 360 must be`},
+		{"negative light head", "lights: {l: {heads: [{heading_deg: -5}], beam_deg: 90, range_m: 10}}",
+			`light "l": head 1 heading_deg -5 must be`},
+		{"zero beam", "lights: {l: {heads: [{heading_deg: 0}], range_m: 10}}", `light "l": beam_deg 0 must be`},
+		{"wide beam", "lights: {l: {heads: [{heading_deg: 0}], beam_deg: 400, range_m: 10}}", `light "l": beam_deg 400 must be`},
+		{"zero light range", "lights: {l: {heads: [{heading_deg: 0}], beam_deg: 90}}", `light "l": range_m 0 must be positive`},
 	}
 	base := "spaces: {r1: {kind: room, area: a1, polygon: " + square + "}, r2: {kind: room, area: a2, polygon: " +
 		square + "}, y1: {kind: yard, polygon: " + square + "}, y2: {kind: yard, polygon: " + square + "}}"

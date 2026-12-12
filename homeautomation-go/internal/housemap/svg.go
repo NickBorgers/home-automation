@@ -35,7 +35,8 @@ var kindColors = map[string]string{
 	KindOutbuilding: "#c9b79c",
 }
 
-// WriteSVG draws the map: spaces, doors, lines, cameras with their views, a north arrow and a 5 m scale bar.
+// WriteSVG draws the map: spaces, doors, lines, cameras with their views, lights with their beams, a north arrow
+// and a 5 m scale bar.
 // North is up.
 func (m *Map) WriteSVG(w io.Writer) error {
 	minX, minY, maxX, maxY := m.bounds()
@@ -107,8 +108,21 @@ func (m *Map) WriteSVG(w io.Writer) error {
 		}
 		cx, cy := px(c.At)
 		out(`<path d="%s" fill="%s" fill-opacity="0.15" stroke="%s" stroke-opacity="0.6"/>`+"\n",
-			wedgePath(c, px), color, color)
+			wedgePath(c.At, c.HeadingDeg, c.FovDeg, c.RangeM, px), color, color)
 		out(`<circle cx="%.1f" cy="%.1f" r="4" fill="%s"><title>%s</title></circle>`+"\n", cx, cy, color, esc(name))
+	}
+	out("</g>\n")
+
+	out(`<g id="lights">` + "\n")
+	for _, name := range sortedKeys(m.Lights) {
+		l := m.Lights[name]
+		for _, h := range l.Heads {
+			out(`<path d="%s" fill="#f2b705" fill-opacity="0.2" stroke="#c98f00" stroke-opacity="0.7"/>`+"\n",
+				wedgePath(l.At, h.HeadingDeg, l.BeamDeg, l.RangeM, px))
+		}
+		x, y := px(l.At)
+		out(`<rect x="%.1f" y="%.1f" width="8" height="8" fill="#f2b705" stroke="#222222" transform="rotate(45 %.1f %.1f)">`+
+			`<title>%s</title></rect>`+"\n", x-4, y-4, x, y, esc(name))
 	}
 	out("</g>\n")
 
@@ -141,6 +155,10 @@ func (m *Map) WriteSVG(w io.Writer) error {
 		x, y := px(m.Cameras[name].At)
 		out(`<text x="%.1f" y="%.1f" font-size="8" fill="#444444">%s</text>`+"\n", x, y-6, esc(name))
 	}
+	for _, name := range sortedKeys(m.Lights) {
+		x, y := px(m.Lights[name].At)
+		out(`<text x="%.1f" y="%.1f" font-size="8" fill="#7a5600">%s</text>`+"\n", x, y+14, esc(name))
+	}
 	out("</g>\n")
 
 	// North arrow, top right.
@@ -166,29 +184,30 @@ func spaceTitle(name string, s *Space) string {
 	return fmt.Sprintf("%s (%s)", name, s.Kind)
 }
 
-// wedgePath draws a camera's field of view as a pie slice, or a circle for a full view.
-func wedgePath(c *Camera, px func(Point) (float64, float64)) string {
+// wedgePath draws a camera's field of view or a light's beam as a pie slice, or a circle for a full turn.
+// heading is the middle of the slice in degrees clockwise from north, width its angle in degrees.
+func wedgePath(from Point, heading, width, rangeM float64, px func(Point) (float64, float64)) string {
 	at := func(bearing float64) (float64, float64) {
 		r := bearing * math.Pi / 180
-		return px(Point{c.At[0] + c.RangeM*math.Sin(r), c.At[1] + c.RangeM*math.Cos(r)})
+		return px(Point{from[0] + rangeM*math.Sin(r), from[1] + rangeM*math.Cos(r)})
 	}
-	cx, cy := px(c.At)
-	rad := c.RangeM * svgScale
-	if c.FovDeg >= 360 {
+	cx, cy := px(from)
+	rad := rangeM * svgScale
+	if width >= 360 {
 		return fmt.Sprintf("M %.1f %.1f m %.1f 0 a %.1f %.1f 0 1 0 %.1f 0 a %.1f %.1f 0 1 0 %.1f 0",
 			cx, cy, -rad, rad, rad, 2*rad, rad, rad, -2*rad)
 	}
-	x1, y1 := at(c.HeadingDeg - c.FovDeg/2)
-	x2, y2 := at(c.HeadingDeg + c.FovDeg/2)
+	x1, y1 := at(heading - width/2)
+	x2, y2 := at(heading + width/2)
 	large := 0
-	if c.FovDeg > 180 {
+	if width > 180 {
 		large = 1
 	}
 	// A larger bearing is clockwise on a north-up drawing, which is sweep 1 in SVG.
 	return fmt.Sprintf("M %.1f %.1f L %.1f %.1f A %.1f %.1f 0 %d 1 %.1f %.1f Z", cx, cy, x1, y1, rad, rad, large, x2, y2)
 }
 
-// bounds is the box around every point and camera view in the map.
+// bounds is the box around every point, camera view and light beam in the map.
 func (m *Map) bounds() (minX, minY, maxX, maxY float64) {
 	minX, minY = math.Inf(1), math.Inf(1)
 	maxX, maxY = math.Inf(-1), math.Inf(-1)
@@ -211,6 +230,13 @@ func (m *Map) bounds() (minX, minY, maxX, maxY float64) {
 		for b := 0.0; b < 360; b += 15 {
 			p := Point{c.At[0] + c.RangeM*math.Sin(b*math.Pi/180), c.At[1] + c.RangeM*math.Cos(b*math.Pi/180)}
 			if c.Covers(p) {
+				grow(p)
+			}
+		}
+	}
+	for _, l := range m.Lights {
+		for _, h := range l.Heads {
+			for _, p := range wedgePoints(l.At, h.HeadingDeg, l.BeamDeg, l.RangeM) {
 				grow(p)
 			}
 		}

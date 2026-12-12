@@ -100,3 +100,12 @@ house_map:
       range_m: 12
       entities: [binary_sensor.example_porch_person]
       note: "On the porch's north-east corner, facing out."
+
+  lights:
+    porch_flood:
+      at: [7.8, 10.2]
+      heads: [{heading_deg: 330}, {heading_deg: 30}]
+      beam_deg: 90
+      range_m: 10
+      entities: [light.example_porch_flood]
+      note: "Over the porch steps. Two heads light the front path."

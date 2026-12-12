@@ -38,6 +38,12 @@ func TestWriteSVG_ExampleIsWellFormed(t *testing.T) {
 	assert.Equal(t, len(m.Doors)+1, elements["line"], "doors, plus the scale bar")
 	assert.Equal(t, len(m.Lines), elements["polyline"])
 	assert.Equal(t, len(m.Cameras), elements["circle"])
+	assert.Equal(t, len(m.Lights)+1, elements["rect"], "one marker per light, plus the background")
+	heads := 0
+	for _, l := range m.Lights {
+		heads += len(l.Heads)
+	}
+	assert.Equal(t, len(m.Cameras)+heads+1, elements["path"], "camera views, one beam per light head, and the north arrow")
 }
 
 func TestWriteSVG_EscapesNamesAndDrawsFullCircles(t *testing.T) {
@@ -92,6 +98,12 @@ func TestWriteReviewHTML_Example(t *testing.T) {
 	assert.NotContains(t, page, "<code>lounge</code> <em>unseen</em>")
 	assert.Contains(t, page, "<code>hall_to_kitchen</code>")
 	assert.Contains(t, page, "6 doors and openings")
+	assert.Equal(t, 2, strings.Count(page, `<polygon class="beam lt"`), "one beam per head of the example light")
+	assert.Contains(t, page, `<rect class="lamp lt"`)
+	assert.Contains(t, page, "<title>porch_flood</title>")
+	assert.Contains(t, page, `id="t-lights"`, "a map with lights gets a switch to hide them")
+	assert.Contains(t, page, "<code>porch_flood</code>", "the light is in the lights table")
+	assert.Contains(t, page, "330°, 30°", "the table lists each head's direction")
 	assert.NotContains(t, page, "Still to place", "every example door is placed")
 
 	for _, url := range []string{"http://", "https://"} {
@@ -100,6 +112,36 @@ func TestWriteReviewHTML_Example(t *testing.T) {
 				"only Google Fonts may be loaded: %.40s", rest)
 		}
 	}
+}
+
+func TestWriteReviewHTML_NoLightsNoLightControls(t *testing.T) {
+	m := exampleMap(t)
+	m.Lights = nil
+	var buf bytes.Buffer
+	require.NoError(t, m.WriteReviewHTML(&buf, ReviewOptions{}))
+	page := buf.String()
+	assert.NotContains(t, page, `id="t-lights"`)
+	assert.NotContains(t, page, "<h2>Lights</h2>")
+	assert.NotContains(t, page, `class="beam`)
+}
+
+func TestWriteReviewHTML_LightBeamsGrowThePlan(t *testing.T) {
+	m := exampleMap(t)
+	var without bytes.Buffer
+	m.Lights = nil
+	require.NoError(t, m.WriteReviewHTML(&without, ReviewOptions{}))
+
+	m.Lights = map[string]*Light{"far": {At: Point{5, 5}, Heads: []LightHead{{HeadingDeg: 90}}, BeamDeg: 30, RangeM: 60}}
+	var with bytes.Buffer
+	require.NoError(t, m.WriteReviewHTML(&with, ReviewOptions{}))
+
+	viewBox := func(page string) string {
+		i := strings.Index(page, `viewBox="`)
+		require.GreaterOrEqual(t, i, 0)
+		rest := page[i+len(`viewBox="`):]
+		return rest[:strings.Index(rest, `"`)]
+	}
+	assert.NotEqual(t, viewBox(without.String()), viewBox(with.String()), "a long beam widens the plan")
 }
 
 func TestWriteReviewHTML_DrawsWallsApartFromFences(t *testing.T) {

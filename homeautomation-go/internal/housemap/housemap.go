@@ -90,6 +90,9 @@ type Map struct {
 
 	// Cameras, by name.
 	Cameras map[string]*Camera `yaml:"cameras"`
+
+	// Lights are outside lights that throw a beam, such as floodlights, by name.
+	Lights map[string]*Light `yaml:"lights"`
 }
 
 // Frame describes the coordinate frame.
@@ -190,6 +193,32 @@ type Camera struct {
 	Entities []string `yaml:"entities"`
 
 	Note string `yaml:"note"`
+}
+
+// Light is an outside light, such as a floodlight. It has one or more heads, and each head points its own way.
+type Light struct {
+	// At is where the light is mounted.
+	At Point `yaml:"at"`
+
+	// Heads are the lamps on the mount, at least one.
+	Heads []LightHead `yaml:"heads"`
+
+	// BeamDeg is how wide each head's beam is, in degrees.
+	BeamDeg float64 `yaml:"beam_deg"`
+
+	// RangeM is how far each head usefully lights, in metres.
+	RangeM float64 `yaml:"range_m"`
+
+	// Entities are the Home Assistant entities that switch the light.
+	Entities []string `yaml:"entities"`
+
+	Note string `yaml:"note"`
+}
+
+// LightHead is one lamp of a light.
+type LightHead struct {
+	// HeadingDeg is the middle of the beam, in degrees clockwise from north.
+	HeadingDeg float64 `yaml:"heading_deg"`
 }
 
 // ValidationError lists every problem in a map, sorted.
@@ -345,6 +374,28 @@ func (m *Map) Validate() error {
 		}
 		if c.RangeM <= 0 {
 			add("camera %q: range_m %g must be positive", name, c.RangeM)
+		}
+	}
+
+	for _, name := range sortedKeys(m.Lights) {
+		l := m.Lights[name]
+		if l == nil {
+			add("light %q: empty", name)
+			continue
+		}
+		if len(l.Heads) == 0 {
+			add("light %q: needs at least 1 head", name)
+		}
+		for i, h := range l.Heads {
+			if h.HeadingDeg < 0 || h.HeadingDeg >= 360 {
+				add("light %q: head %d heading_deg %g must be at least 0 and less than 360", name, i+1, h.HeadingDeg)
+			}
+		}
+		if l.BeamDeg <= 0 || l.BeamDeg > 360 {
+			add("light %q: beam_deg %g must be more than 0 and at most 360", name, l.BeamDeg)
+		}
+		if l.RangeM <= 0 {
+			add("light %q: range_m %g must be positive", name, l.RangeM)
 		}
 	}
 

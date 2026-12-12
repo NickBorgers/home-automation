@@ -7,6 +7,7 @@
    Layout: a drafting sheet. Plan on the left, the file's contents on the right; stacks on phones. */
 :root {
   --paper: #f3f5f2; --ink: #1f2a26; --muted: #5d6b65; --rule: #c9d2cc; --panel: #fbfcfa; --accent: #2f6f8f; --warn: #b5651d; --cam-in: #8a4a9c;
+  --lamp: #f2b705; --lamp-edge: #a87700;
   --fill-s: 38%; --fill-l: 80%; --grid: #dfe5e1;
   --o-yard: #dfe7cf; --o-lawn: #d3e4c4; --o-drive: #d9d6cf; --o-pave: #e8e2d6; --o-water: #bcd9e6; --o-wood: #e6cdb8; --o-bldg: #cfd3d6;
   --display: "Fraunces", Georgia, serif;
@@ -55,6 +56,11 @@ h1 { font-family: var(--display); font-weight: 600; font-size: 30px; line-height
 .cn { font: 600 10px var(--mono); fill: var(--accent); pointer-events: none; }
 .fence { fill: none; stroke: var(--ink); stroke-width: 2.5; stroke-dasharray: 2 4; }
 .hide-outcams .outdoor, .hide-incams .indoor { display: none; }
+.beam { fill: var(--lamp); fill-opacity: .2; stroke: var(--lamp-edge); stroke-opacity: .7; stroke-width: 1; }
+.lamp { fill: var(--lamp); stroke: var(--ink); stroke-width: 1.5; }
+.ln { font: 600 10px var(--mono); fill: var(--lamp-edge); pointer-events: none; }
+.sw-lamp { width: 9px; height: 9px; background: var(--lamp); border: 1px solid var(--ink); display: inline-block; transform: rotate(45deg); }
+.hide-lights .lt { display: none; }
 .opening { stroke: var(--paper); stroke-width: 6; stroke-linecap: butt; opacity: .9; }
 .rn { font: 600 11px var(--body); fill: var(--ink); text-anchor: middle; pointer-events: none; }
 .on { font: italic 400 11px var(--body); fill: var(--muted); text-anchor: middle; pointer-events: none; }
@@ -85,7 +91,7 @@ ul.plain { margin: 0; padding-left: 18px; } ul.plain li { margin: 3px 0; }
   <header>
     <span class="eyebrow">{{.Source}} · metres, north up</span>
     <h1>House Floor Plan</h1>
-    <p class="sub">Drawn from the map file itself. It has {{.NRooms}} rooms{{if .Valetudo}}, drawn from a vacuum map turned {{.Valetudo.RotationDeg}}° to north-up{{end}}. Thick dark lines are outside walls, explicitly defined in the map file. Blue bars are doors, orange bars are outside doors, and gaps in the outline are open-plan openings. Camera wedges show each camera's field of view and range: blue for outdoor cameras, purple for indoor cameras. Grid lines are 5 m apart.</p>
+    <p class="sub">Drawn from the map file itself. It has {{.NRooms}} rooms{{if .Valetudo}}, drawn from a vacuum map turned {{.Valetudo.RotationDeg}}° to north-up{{end}}. Thick dark lines are outside walls, explicitly defined in the map file. Blue bars are doors, orange bars are outside doors, and gaps in the outline are open-plan openings. Camera wedges show each camera's field of view and range: blue for outdoor cameras, purple for indoor cameras.{{if .Lights}} Amber diamonds are lights, with one amber wedge for each head's beam.{{end}} Grid lines are 5 m apart.</p>
   </header>
 
   <div class="grid2">
@@ -96,6 +102,9 @@ ul.plain { margin: 0; padding-left: 18px; } ul.plain li { margin: 3px 0; }
         <label><input type="checkbox" id="t-walls" checked> Outside walls</label>
         <label><input type="checkbox" id="t-outcams" checked> <span class="sw-cam outdoor"></span> Outdoor cameras</label>
         <label><input type="checkbox" id="t-incams" checked> <span class="sw-cam indoor"></span> Indoor cameras</label>
+        {{- if .Lights}}
+        <label><input type="checkbox" id="t-lights" checked> <span class="sw-lamp"></span> Lights</label>
+        {{- end}}
       </div>
       <svg id="plan" viewBox="0 0 {{printf "%.0f" .Width}} {{printf "%.0f" .Height}}" role="img" aria-label="House map, north up">
         <g>{{range .Grid}}<line class="grid" x1="{{f1 .X1}}" y1="{{f1 .Y1}}" x2="{{f1 .X2}}" y2="{{f1 .Y2}}"/>{{end}}</g>
@@ -105,6 +114,7 @@ ul.plain { margin: 0; padding-left: 18px; } ul.plain li { margin: 3px 0; }
         <g>{{range .Doors}}<line class="{{.Class}}" x1="{{f1 .X1}}" y1="{{f1 .Y1}}" x2="{{f1 .X2}}" y2="{{f1 .Y2}}"><title>{{.Name}}: {{printf "%.2f" .Width}} m</title></line>{{end}}</g>
         <g>{{range .Lines}}{{if ne .Kind "wall"}}<polyline class="fence" points="{{.Points}}"><title>{{.Name}}</title></polyline>{{end}}{{end}}</g>
         <g>{{range .Cameras}}<polygon class="fov {{.Class}}" points="{{.Wedge}}"><title>{{.Name}}: {{.Heading}}°, {{.Fov}}° wide, {{.Range}} m</title></polygon><circle class="cam {{.Class}}" cx="{{f1 .X}}" cy="{{f1 .Y}}" r="5"><title>{{.Name}}</title></circle>{{end}}</g>
+        <g>{{range .Lights}}{{$l := .}}{{range .Beams}}<polygon class="beam lt" points="{{.}}"><title>{{$l.Name}}: {{$l.Beam}}° beam, {{$l.Range}} m</title></polygon>{{end}}{{end}}{{range .Lights}}<rect class="lamp lt" x="{{f1 .MX}}" y="{{f1 .MY}}" width="9" height="9" transform="rotate(45 {{f1 .X}} {{f1 .Y}})"><title>{{.Name}}</title></rect>{{end}}</g>
         <g>{{range .Labels}}<text class="{{.Class}}" x="{{f1 .X}}" y="{{f1 .Y}}">{{.Text}}</text>{{end}}</g>
         <g class="compass" transform="translate({{f0 .NorthX}},26)"><path d="M0,-14 L8,8 L0,3 L-8,8 Z"/><text y="22">N</text></g>
         <g class="scale" transform="translate(20,{{f0 .ScaleY}})"><line x1="0" y1="0" x2="{{.ScaleBar}}" y2="0"/><line x1="0" y1="-5" x2="0" y2="5"/><line x1="{{.ScaleBar}}" y1="-5" x2="{{.ScaleBar}}" y2="5"/><text x="4" y="-6">5 m</text></g>
@@ -126,6 +136,15 @@ ul.plain { margin: 0; padding-left: 18px; } ul.plain li { margin: 3px 0; }
           <tbody>{{range .Cameras}}{{if .Outdoor}}<tr><td><code>{{.Name}}</code></td><td class="num">{{.Heading}}°</td><td>{{.Note}}</td></tr>{{end}}{{end}}</tbody>
         </table></div>
       </section>
+      {{- if .Lights}}
+      <section>
+        <h2>Lights</h2>
+        <div class="tbl"><table>
+          <thead><tr><th>Light</th><th>Heads face</th><th>Placement</th></tr></thead>
+          <tbody>{{range .Lights}}<tr><td><code>{{.Name}}</code></td><td class="num">{{range $i, $h := .Heads}}{{if $i}}, {{end}}{{$h}}°{{end}}</td><td>{{.Note}}</td></tr>{{end}}</tbody>
+        </table></div>
+      </section>
+      {{- end}}
       <section>
         <h2>Room presence areas</h2>
         <ul class="legend">{{range .Areas}}<li><span class="sw" style="--h:{{.Hue}}"></span><code>{{.Name}}</code>{{if .Unseen}} <em>unseen</em>{{end}}</li>{{end}}</ul>
@@ -146,9 +165,10 @@ ul.plain { margin: 0; padding-left: 18px; } ul.plain li { margin: 3px 0; }
   const plan = document.getElementById('plan');
   const bind = (id, cls) => {
     const el = document.getElementById(id);
+    if (!el) return;
     const apply = () => plan.classList.toggle(cls, !el.checked);
     el.addEventListener('change', apply); apply();
   };
-  bind('t-labels', 'hide-labels'); bind('t-out', 'hide-out'); bind('t-walls', 'hide-walls'); bind('t-outcams', 'hide-outcams'); bind('t-incams', 'hide-incams');
+  bind('t-labels', 'hide-labels'); bind('t-out', 'hide-out'); bind('t-walls', 'hide-walls'); bind('t-outcams', 'hide-outcams'); bind('t-incams', 'hide-incams'); bind('t-lights', 'hide-lights');
 })();
 </script>
