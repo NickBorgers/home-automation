@@ -25,7 +25,7 @@ The plugin never changes the charge limit. The car stops at whatever limit is se
 You can take charging back from the plugin in the Tesla app. Do one of these while the car is plugged in at home:
 
 - Start charging after the plugin stopped it.
-- Set the charge limit above 80%, the limit the household normally keeps.
+- Set the charge limit above the usual 80% policy limit.
 
 The plugin then leaves charging alone until the car is unplugged or leaves home. It sends no stop, start, or speed
 commands, and it does not wake the car. Shadow state shows `manualOverride: true` and the reason in `decision`.
@@ -36,6 +36,10 @@ Some actions do not count as an override:
   poll confirmed the car stopped.
 - Charging that was running when the app restarted. The plugin cannot tell who started it, so it stops it once. Start
   it again, and the override holds. A limit above 80% survives a restart, because the plugin reads it on every poll.
+- Charging after the battery has fallen at least five percentage points below the SOC where a prior hold was verified.
+  That drop makes the plug/drive session ambiguous: a drive may have happened while the car could not be read. The old
+  hold is discarded, normal reserve policy resumes, and shadow state records why. A transient offline or asleep response
+  alone does not discard the hold, so a same-session start still remains a manual override.
 
 A limit above 80% is still set when you plug in next time, so the override starts again. Set the limit back to 80%
 to return control to the plugin.
@@ -62,7 +66,9 @@ flowchart TD
     Plug -->|No| Leave
     Plug -->|Yes| Full{Charge<br/>complete?}
     Full -->|Yes| Leave
-    Full -->|No| Override{Limit above 80%, or<br/>started after a stop?}
+    Full -->|No| Session{Charging at least 5 points<br/>below verified hold SOC?}
+    Session -->|Yes| Floor
+    Session -->|No| Override{Limit above 80%, or<br/>started after a stop?}
     Override -->|Yes, until unplugged| Leave
     Override -->|No| Floor{Below 50%, or exactly<br/>50% with green/white?}
     Floor -->|Yes| Amps

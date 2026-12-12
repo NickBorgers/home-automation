@@ -588,7 +588,9 @@ scheduler also reads `house_map.yaml`.
   to resume charging a car last seen plugged in at home, or to look for an arrival when the last known battery is below 50%.
   Polls run at least every 5 minutes while the car is not known to be plugged in at home.
   A charge limit above 80%, or starting charging after the plugin stopped it, is a
-  manual override: the plugin leaves charging alone until the car is unplugged. See
+  manual override: the plugin leaves charging alone until the car is unplugged. If an
+  unread interval ends with charging at least five percentage points below the verified
+  hold SOC, the session is ambiguous and normal charging policy resumes. See
   [TESLA_ENERGY_CHARGING.md](../flows/TESLA_ENERGY_CHARGING.md)
 - **Other Commands On Request Only**: Apart from energy-level charging, the
   plugin issues no commands by itself. Charge limit, wake, and flash-lights are

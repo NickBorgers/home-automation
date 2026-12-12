@@ -354,6 +354,58 @@ func TestScenario_TeslaCharging_GreenAfterRestartWakesAndChargesSlowly(t *testin
 	assert.False(t, car.isCharging(), "yellow must not charge above the floor")
 }
 
+func TestScenario_TeslaCharging_MissedDriveDoesNotInheritVerifiedHold(t *testing.T) {
+	// GIVEN: yellow stops charging at the reserve floor and a follow-up poll
+	// verifies the hold. The configured idle poll cadence is one hour.
+	t.Log("GIVEN: charging is stopped and verified at 50% while energy is yellow")
+	car := newFakeCar(50)
+	car.set(func(c *fakeCar) { c.online, c.charging = true, true })
+	levels := &fakeLevels{level: "yellow"}
+	clock := &scenarioClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	m := startApp(car, levels, clock)
+	pollUntilQuiet(m, car)
+	require.False(t, car.isCharging())
+	require.Equal(t, time.Hour, m.nextPollInterval())
+
+	// WHEN: the car is unavailable throughout an unplugged drive, then returns
+	// charging at 35%. Offline/asleep responses alone must retain the latch;
+	// the large SOC drop on the next online read makes the session ambiguous.
+	t.Log("WHEN: an unobserved drive occurs and the next online reading is charging at 35%")
+	car.sleep()
+	clock.advance(24 * time.Hour)
+	m.Poll()
+	m.chargeMu.Lock()
+	assert.True(t, m.charge.heldVerified,
+		"INVARIANT: an offline response alone must not erase a legitimate same-session hold")
+	m.chargeMu.Unlock()
+	car.set(func(c *fakeCar) { c.online, c.battery, c.charging = true, 35, true })
+	m.Poll()
+
+	// THEN: reserve charging remains under policy control, is visible in shadow
+	// state, and uses the active charging poll cadence rather than the held one.
+	t.Log("THEN: stale hold is discarded and charging continues toward the reserve")
+	state := m.GetShadowState().Outputs.EnergyCharging
+	assert.False(t, state.ManualOverride,
+		"INVARIANT: a substantially lower SOC must not inherit a prior session's verified hold")
+	assert.True(t, car.isCharging())
+	assert.Contains(t, state.Decision, "previous verified hold discarded")
+	assert.Equal(t, chargingPollInterval, m.nextPollInterval())
+
+	// WHEN: charging reaches 50%, yellow must stop it and the verification poll
+	// must establish a new held session.
+	t.Log("WHEN: the recovered session reaches the 50% reserve")
+	car.set(func(c *fakeCar) { c.battery = 50 })
+	clock.advance(chargingPollInterval)
+	pollUntilQuiet(m, car)
+
+	// THEN: normal stop and verified-hold cadence have resumed.
+	t.Log("THEN: yellow stops and verifies charging at 50%")
+	state = m.GetShadowState().Outputs.EnergyCharging
+	assert.False(t, car.isCharging())
+	assert.Equal(t, "verified held", state.ReconciliationStatus)
+	assert.Equal(t, time.Hour, m.nextPollInterval())
+}
+
 // TestScenario_TeslaCharging_Nov14_PluggedInAllDayMissedFloorAndSolar replays
 // the report that started this work: "I came out to the car today and it was at
 // 37% in the evening after a day we generated a fair bit of power."
