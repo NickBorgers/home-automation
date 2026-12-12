@@ -41,27 +41,6 @@ import (
 // repoConfigDir is the repository's configs directory, relative to this package.
 const repoConfigDir = "../../../configs"
 
-// announcementSpeakers is the one shared list in configs/notification_config.yaml.
-var announcementSpeakers = []string{
-	"media_player.lounge",
-	"media_player.sitting",
-	"media_player.primary_bed",
-	"media_player.kids_bathroom",
-	"media_player.primary_bath",
-	"media_player.utility",
-	"media_player.kitchen",
-	"media_player.pantry",
-}
-
-func TestScenario_AnnouncementSpeakers_ConfigListsTheWholeHouse(t *testing.T) {
-	t.Parallel()
-	cfg, err := notify.LoadConfig(filepath.Join(repoConfigDir, "notification_config.yaml"))
-	require.NoError(t, err)
-	assert.ElementsMatch(t, announcementSpeakers, cfg.DefaultSpeakers,
-		"default_speakers must be the one whole-house announcement list")
-	assert.ElementsMatch(t, []string{"media_player.primary_bed", "media_player.primary_bath"}, cfg.BedroomSpeakers)
-}
-
 func TestScenario_AnnouncementSpeakers_EarlyWakeSkipsPrimarySuite(t *testing.T) {
 	t.Parallel()
 	server, client, manager, baseCleanup := setupTest(t)
@@ -129,7 +108,7 @@ func TestScenario_AnnouncementSpeakers_VacuumErrorUsesSharedList(t *testing.T) {
 	waitForServiceCallSince(t, server, snapshot, "media_player", "play_media")
 	calls := FilterServiceCalls(server.GetServiceCallsSince(snapshot), "media_player", "play_media")
 	require.Len(t, calls, 1)
-	assert.ElementsMatch(t, announcementSpeakers, toStringSlice(calls[0].ServiceData["entity_id"]))
+	assert.ElementsMatch(t, notifyCfg.DefaultSpeakers, toStringSlice(calls[0].ServiceData["entity_id"]))
 	snapshot = server.ServiceCallCount()
 
 	t.Log("WHEN: the error clears")
@@ -142,7 +121,7 @@ func TestScenario_AnnouncementSpeakers_VacuumErrorUsesSharedList(t *testing.T) {
 		return len(calls) == 2
 	}, stateWaitTimeout, statePollInterval)
 	for _, call := range calls {
-		assert.ElementsMatch(t, announcementSpeakers, toStringSlice(call.ServiceData["entity_id"]))
+		assert.ElementsMatch(t, notifyCfg.DefaultSpeakers, toStringSlice(call.ServiceData["entity_id"]))
 	}
 }
 
@@ -176,6 +155,6 @@ func TestScenario_AnnouncementSpeakers_ArrivalUsesSharedList(t *testing.T) {
 	waitForServiceCallSince(t, server, snapshot, "media_player", "play_media")
 	calls := FilterServiceCalls(server.GetServiceCallsSince(snapshot), "media_player", "play_media")
 	require.Len(t, calls, 1)
-	assert.ElementsMatch(t, announcementSpeakers, toStringSlice(calls[0].ServiceData["entity_id"]))
+	assert.ElementsMatch(t, notifyCfg.DefaultSpeakers, toStringSlice(calls[0].ServiceData["entity_id"]))
 	assert.Equal(t, []string{"Caroline is home"}, synth.Messages())
 }

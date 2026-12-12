@@ -19,14 +19,18 @@ ANTI-PATTERNS TO FLAG AS BLOCKING:
   original threshold was wrong (not just flaky).
 - Dead code path testing: if production config/code has removed a feature or code path,
   flag NEW tests that exercise the removed path instead of the current production path.
+- Config-value tests: a new or changed test that copies a value from configs/ into Go and asserts
+  it back (a volume, multiplier, URI, speaker list or entity id). Ask for its removal. A config-only
+  change needs no test (see "Config changes get no new test" in AGENTS.md).
 - time.Sleep in new test code: flag unless there is a comment explaining why polling/channels
   won't work. Check for existing helpers like waitForProcessing(), waitForServiceCallsToStabilize().
 
-Every behavior change needs a scenario test (see "Scenario Tests First" in AGENTS.md). Flag a
-behavior change without one as BLOCKING unless the PR description names an allowed exception.
-The only allowed exceptions are changes with no runtime behavior: docs, comments, CI and tooling,
-or a refactor that existing tests already cover. If the named exception does not fit the diff,
-flag it as BLOCKING too.
+Every code change that alters behavior needs a scenario test (see "Scenario Tests First" in
+AGENTS.md). Flag one without a scenario test as BLOCKING unless the PR description names an allowed
+exception. The allowed exceptions are config-only changes (values in configs/ only) and changes
+with no runtime behavior: docs, comments, CI and tooling, or a refactor that existing tests already
+cover. If the named exception does not fit the diff, flag it as BLOCKING too. Never ask for a test
+of a config-only change.
 Reference existing patterns in test/integration/scenario_*_test.go.
 
 For a bug fix, check the scenario test against the production logs, not the issue's story. Query Loki

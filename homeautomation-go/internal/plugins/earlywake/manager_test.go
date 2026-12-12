@@ -306,16 +306,7 @@ func TestLoadConfig_ShippedConfig(t *testing.T) {
 	cfg, err := LoadConfig(filepath.Join("..", "..", "..", "..", "configs", "early_wake_config.yaml"))
 	require.NoError(t, err)
 
-	assert.ElementsMatch(t, []string{
-		"light.living",
-		"light.living_accent",
-		"light.sitting",
-		"light.sitting_chandelier",
-		"light.kitchen_cans",
-		"light.kitchen_main_lights",
-		"light.breakfast_nook_island_can",
-		"light.breakfast_nook_pantry_can",
-	}, cfg.WakeLights)
+	assert.NotEmpty(t, cfg.WakeLights)
 	for _, l := range cfg.WakeLights {
 		assert.NotContains(t, l, "pantry_area", "the pantry is the night path and must not wake the house")
 	}

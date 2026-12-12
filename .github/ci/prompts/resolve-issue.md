@@ -31,9 +31,13 @@ IMPORTANT RULES:
 - If three similar lines work, don't extract a function.
 
 SCENARIO TESTS FIRST (see AGENTS.md):
-- Every change that alters behavior starts with a failing scenario test, for bug fixes and features alike
+- Every code change that alters behavior starts with a failing scenario test, for bug fixes and features alike
 - Scenario tests go in test/integration/scenario_*_test.go; run the new test and confirm it fails before changing code
-- Skip only for docs, comments, CI/tooling, or refactors covered by existing tests, and say which in the PR description
+- A config-only change (values in configs/ only) gets NO new test. Never write a test that asserts a config value
+  (a volume, multiplier, URI, speaker list or entity id), and never extend an existing test to pin values you did
+  not change. This holds even when the issue or comment asks for test coverage of the values.
+  Say "config-only change, no test" in the PR description.
+- Also skip for docs, comments, CI/tooling, or refactors covered by existing tests, and say which in the PR description
 - Tests should verify behavior from the user's perspective using GIVEN/WHEN/THEN
 - Document invariants: rules that should ALWAYS hold (e.g., 'isWakeSequenceActive=true blocks sleep music')
 - Test the full timeline, not just end states (T+0, T+2min, T+5min)

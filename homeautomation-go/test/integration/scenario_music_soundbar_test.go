@@ -11,7 +11,7 @@ import (
 )
 
 // TestScenario_MusicSoundbarFollowsKitchen verifies that the Soundbar is always
-// grouped with Kitchen while retaining its independent mute policy.
+// grouped with Kitchen, stays grouped when muted, and is left alone while the TV plays.
 func TestScenario_MusicSoundbarFollowsKitchen(t *testing.T) {
 	t.Log("GIVEN: the production music playback zones")
 	config, err := music.LoadConfig(filepath.Join("..", "..", "..", "configs", "music_config.yaml"))
@@ -26,11 +26,6 @@ func TestScenario_MusicSoundbarFollowsKitchen(t *testing.T) {
 				kitchenZones[zoneName] = true
 			case "Soundbar":
 				soundbarZones[zoneName] = true
-				assert.Equal(t, 10, participant.BaseVolume,
-					"Soundbar should retain its independently configured target volume in %s", zoneName)
-				assert.Equal(t, []music.MuteCondition{{Variable: "isGuestAsleep", Value: true}},
-					participant.LeaveMutedIf,
-					"Soundbar should use its own mute condition in %s", zoneName)
 				assert.Empty(t, participant.ExcludeIf,
 					"Soundbar must remain grouped when muted in %s", zoneName)
 			}
@@ -46,6 +41,4 @@ func TestScenario_MusicSoundbarFollowsKitchen(t *testing.T) {
 	t.Log("WHEN: Kitchen-containing zones and Soundbar-containing zones are compared")
 	t.Log("THEN: Soundbar is grouped in every Kitchen zone and nowhere else")
 	assert.Equal(t, kitchenZones, soundbarZones)
-	assert.False(t, soundbarZones["wakeup"])
-	assert.False(t, soundbarZones["sex"])
 }
