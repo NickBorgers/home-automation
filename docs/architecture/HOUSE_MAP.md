@@ -13,6 +13,8 @@ The house map is a flat 2D plan of a house, inside and out. It is one hand-edite
 - **Lines:** fences, outside walls and other lines that are not spaces. A line's kind is `fence` or `wall`.
   A `wall` is the house's outside wall. To close it, repeat the first point at the end.
 - **Cameras:** where each camera is, which way it faces, how wide it sees and how far.
+- **Lights:** optional. Outside lights that throw a beam, such as floodlights. Each light has a mount point and
+  one or more heads. Each head points its own way.
 
 The map is the one place for house geometry and topology. Plugins keep behaviour. For example, room presence
 keeps idle limits and bed sensors, and reads the map's areas by name.
@@ -105,6 +107,15 @@ house_map:
       range_m: 7
       entities: [binary_sensor.example_person]
       note: "free text"
+
+  lights:                         # optional
+    porch_flood:
+      at: [7.8, 10.2]             # the mount
+      heads: [{heading_deg: 330}, {heading_deg: 30}]   # middle of each head's beam, clockwise from north
+      beam_deg: 90                # how wide each head's beam is
+      range_m: 10                 # how far each head usefully lights
+      entities: [light.example_porch_flood]
+      note: "free text"
 ```
 
 - A **room** is a part of the house that room presence knows. Several rooms may share one area.
@@ -132,6 +143,8 @@ presence config. Validation collects every problem and sorts them:
 - An exterior door joins a room or the garage to a space that is not a room.
 - A camera's `fov_deg` is more than 0 and at most 360. Its `heading_deg` is at least 0 and less than 360.
   Its `range_m` is more than 0.
+- A light has at least 1 head. Each head's `heading_deg` is at least 0 and less than 360. The light's
+  `beam_deg` is more than 0 and at most 360. Its `range_m` is more than 0.
 
 ### Cross-check with room presence
 
@@ -172,12 +185,12 @@ A public checkout has no map, so these tests skip.
 `cmd/housemap-render` draws a map. Run it from `homeautomation-go/`:
 
 ```bash
-# An SVG picture: spaces, doors, fences, walls, camera views, a north arrow and a 5 m scale bar.
+# An SVG picture: spaces, doors, fences, walls, camera views, light beams, a north arrow and a 5 m scale bar.
 go run ./cmd/housemap-render -in ../configs/house_map.yaml -out house_map.svg
 
-# A review page: the plan on a 5 m grid with toggles for names, outdoor spaces, outside walls, outdoor cameras
-# and indoor cameras, and side panels
-# for doors not yet placed, outdoor cameras, areas and doors with their widths and Frigate zones.
+# A review page: the plan on a 5 m grid with toggles for names, outdoor spaces, outside walls, outdoor cameras,
+# indoor cameras and lights, and side panels for doors not yet placed, outdoor cameras, lights, areas and doors
+# with their widths and Frigate zones.
 go run ./cmd/housemap-render -format html -in ../configs/house_map.yaml \
     -room-presence ../configs/room_presence_config.yaml -out house_map.html
 ```
@@ -188,13 +201,17 @@ colours. `-room-presence` is optional: with it, the legend marks the areas no ca
 
 The running service also serves the review page at `/map` on its HTTP port. It reads `house_map.yaml` and
 `room_presence_config.yaml` from the config directory on every request, so the page matches the configs in the
-container. Without `house_map.yaml`, `/map` answers 404. The page shows where each camera is and which way it
-points, so keep the HTTP port off untrusted networks.
+container. Without `house_map.yaml`, `/map` answers 404. The page shows where each camera and light is and
+which way it points, so keep the HTTP port off untrusted networks.
 
 Rooms are tinted by area. Each area's hue comes from a hash of its name, so no area needs a colour setting.
 Outdoor spaces are tinted by kind. On the review page, orange bars are exterior doors. Blue bars are doors. Pale bars are
-openings. Outside walls are thick dark lines. Outdoor cameras are blue and indoor cameras are purple. The plan
-grows to fit every line and every camera's full view.
+openings. Outside walls are thick dark lines. Outdoor cameras are blue and indoor cameras are purple. Lights
+are amber diamonds, with one amber wedge for each head's beam. A map without lights shows no light switch or
+lights panel. The plan grows to fit every line, every camera's full view and every beam.
+
+The map only draws lights. It does not decide which light to turn on. Plugins that switch lights read the
+`lights:` section themselves.
 
 ## Room graph
 
