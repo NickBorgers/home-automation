@@ -263,10 +263,13 @@ func TestVacuum_ErrorClearsWhileSomeoneHome_AnnouncesClearTTS(t *testing.T) {
 	setSensor(t, mockHA, "No error")
 
 	calls := mockNotifier.Calls()
-	require.Len(t, calls, 1, "expected clear confirmation TTS")
-	assert.Equal(t, "You have satisfied Casper", calls[0].Message)
-	assert.Empty(t, calls[0].Speakers, "the clear confirmation uses the notifier's default_speakers")
+	require.Len(t, calls, 2, "expected provisional and verified clear TTS")
+	assert.Equal(t, provisionalClearMessage, calls[0].Message)
+	assert.Equal(t, "You have satisfied Casper", calls[1].Message)
+	assert.Empty(t, calls[0].Speakers, "provisional clear uses notifier's default_speakers")
 	assert.Equal(t, notify.UrgencyDeferable, calls[0].Urgency)
+	assert.Empty(t, calls[1].Speakers, "verified clear uses notifier's default_speakers")
+	assert.Equal(t, notify.UrgencyDeferable, calls[1].Urgency)
 }
 
 func TestVacuum_ErrorClearsWhileNobodyHome_NoClearTTS(t *testing.T) {
@@ -309,9 +312,32 @@ func TestVacuum_ErrorClears_UsesClearAnnouncementConfigOverride(t *testing.T) {
 	setSensor(t, mockHA, "No error")
 
 	calls := mockNotifier.Calls()
-	require.Len(t, calls, 1)
-	assert.Equal(t, "Robot status nominal", calls[0].Message)
+	require.Len(t, calls, 2)
+	assert.Equal(t, provisionalClearMessage, calls[0].Message)
+	assert.Equal(t, "Robot status nominal", calls[1].Message)
 	assert.Empty(t, calls[0].Speakers, "the clear confirmation uses the notifier's default_speakers")
+}
+
+func TestVacuum_RepeatedNominalUpdate_DoesNotRepeatProvisionalTTS(t *testing.T) {
+	t.Parallel()
+	mgr, mockHA, stateMgr, _, mockNotifier := newTestManager(t, false, time.Now())
+	mgr.cfg.Vacuum.ClearAnnouncement.ResolutionConditions = []ResolutionCondition{
+		{EntityID: "input_boolean.water_empty", ResolvedValue: "off"},
+	}
+	mockHA.SimulateStateChange(testErrorSensor, "No error")
+	mockHA.SimulateStateChange("input_boolean.water_empty", "on")
+	require.NoError(t, stateMgr.SetBool("isAnyoneHome", true))
+	require.NoError(t, mgr.Start())
+	defer mgr.Stop()
+
+	setSensor(t, mockHA, "Dustbin missing")
+	setSensor(t, mockHA, "No error")
+	setSensor(t, mockHA, "No error")
+
+	calls := mockNotifier.Calls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, provisionalClearMessage, calls[0].Message)
+	assert.Equal(t, "Dustbin missing", mgr.GetShadowState().Outputs.CurrentError)
 }
 
 func TestVacuum_ReadOnly_StillRecordsAndCallsNotifier(t *testing.T) {
