@@ -37,8 +37,6 @@ const defaultRepeatCheckInterval = 1 * time.Minute
 // before treating unavailable/unknown as a real sensor state.
 const defaultUnavailableDebounceDelay = 1 * time.Minute
 
-const provisionalClearMessage = "Casper's error has cleared; checking whether everything is resolved"
-
 // Manager handles vacuum error announcements.
 type Manager struct {
 	ctx          context.Context
@@ -282,7 +280,8 @@ func (m *Manager) maybeAnnounceProvisionalClear() {
 		return
 	}
 
-	err = m.notifier.Announce(m.ctx, provisionalClearMessage, notify.WithUrgency(notify.UrgencyDeferable))
+	err = m.notifier.Announce(m.ctx, m.cfg.Vacuum.ClearAnnouncement.ProvisionalClearMessage,
+		notify.WithUrgency(notify.UrgencyDeferable))
 	switch {
 	case errors.Is(err, notify.ErrSuppressedAsleep):
 		m.logger.Info("Provisional vacuum clear TTS suppressed (sleep protected)")

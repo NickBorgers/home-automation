@@ -47,10 +47,11 @@ type AnnouncementConfig struct {
 // ClearAnnouncementConfig governs the TTS confirmation sent when an error clears.
 // It plays on the notifier's default_speakers, like every other announcement.
 type ClearAnnouncementConfig struct {
-	Message              string                `yaml:"message"`
-	ConfirmationDelayRaw string                `yaml:"confirmation_delay"`
-	ResolutionConditions []ResolutionCondition `yaml:"resolution_conditions"`
-	ConfirmationDelay    time.Duration         `yaml:"-"`
+	Message                 string                `yaml:"message"`
+	ProvisionalClearMessage string                `yaml:"provisional_clear_message"`
+	ConfirmationDelayRaw    string                `yaml:"confirmation_delay"`
+	ResolutionConditions    []ResolutionCondition `yaml:"resolution_conditions"`
+	ConfirmationDelay       time.Duration         `yaml:"-"`
 }
 
 // ResolutionCondition is an HA entity whose state must match ResolvedValue
@@ -62,12 +63,13 @@ type ResolutionCondition struct {
 
 // Default values applied when fields are missing from the YAML file.
 const (
-	defaultErrorSensorID  = "sensor.valetudo_mellowslimyloris_error"
-	defaultNoErrorValue   = "No error"
-	defaultRepeatInterval = 2 * time.Hour
-	defaultMessagePrefix  = "Casper needs attention"
-	defaultClearMessage   = "You have satisfied Casper"
-	defaultClearDelay     = 30 * time.Second
+	defaultErrorSensorID           = "sensor.valetudo_mellowslimyloris_error"
+	defaultNoErrorValue            = "No error"
+	defaultRepeatInterval          = 2 * time.Hour
+	defaultMessagePrefix           = "Casper needs attention"
+	defaultClearMessage            = "You have satisfied Casper"
+	defaultProvisionalClearMessage = "Casper's error has cleared; checking whether everything is resolved"
+	defaultClearDelay              = 30 * time.Second
 )
 
 // LoadConfig reads the vacuum plugin config from a YAML file. Missing fields
@@ -101,6 +103,9 @@ func (c *Config) applyDefaultsAndValidate() error {
 	}
 	if c.Vacuum.ClearAnnouncement.Message == "" {
 		c.Vacuum.ClearAnnouncement.Message = defaultClearMessage
+	}
+	if c.Vacuum.ClearAnnouncement.ProvisionalClearMessage == "" {
+		c.Vacuum.ClearAnnouncement.ProvisionalClearMessage = defaultProvisionalClearMessage
 	}
 	if c.Vacuum.ClearAnnouncement.ConfirmationDelayRaw == "" {
 		c.Vacuum.ClearAnnouncement.ConfirmationDelay = defaultClearDelay

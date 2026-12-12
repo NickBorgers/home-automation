@@ -55,15 +55,20 @@ type sleepPlaybackState struct{ active atomic.Bool }
 
 func (s *sleepPlaybackState) IsBedroomSleepPlaybackActive() bool { return s.active.Load() }
 
-func setupVacuumTest(t *testing.T, fixedTime time.Time) (*vacuumEnv, func()) {
-	env, _, cleanup := setupVacuumTestWithDebounce(t, fixedTime, 0)
+func setupVacuumTest(t *testing.T, fixedTime time.Time, provisionalClearMessage ...string) (*vacuumEnv, func()) {
+	env, _, cleanup := setupVacuumTestWithDebounce(t, fixedTime, 0, provisionalClearMessage...)
 	return env, cleanup
 }
 
 // setupVacuumTestWithDebounce wires the vacuum plugin with an UnavailableDebouncer
 // driven by a MockClock. The returned clock is only meaningful when
 // unavailableDebounce > 0; callers that don't use a debounce can discard it.
-func setupVacuumTestWithDebounce(t *testing.T, fixedTime time.Time, unavailableDebounce time.Duration) (*vacuumEnv, *clock.MockClock, func()) {
+func setupVacuumTestWithDebounce(
+	t *testing.T,
+	fixedTime time.Time,
+	unavailableDebounce time.Duration,
+	provisionalClearMessage ...string,
+) (*vacuumEnv, *clock.MockClock, func()) {
 	t.Helper()
 	server, client, manager, baseCleanup := setupTest(t)
 	logger := testlogger.New()
@@ -85,6 +90,11 @@ func setupVacuumTestWithDebounce(t *testing.T, fixedTime time.Time, unavailableD
 		"media_player.kids_bathroom",
 	}
 	cfg.Vacuum.ClearAnnouncement.Message = "You have satisfied Casper"
+	cfg.Vacuum.ClearAnnouncement.ProvisionalClearMessage =
+		"Casper's error has cleared; checking whether everything is resolved"
+	if len(provisionalClearMessage) > 0 {
+		cfg.Vacuum.ClearAnnouncement.ProvisionalClearMessage = provisionalClearMessage[0]
+	}
 	cfg.Vacuum.ClearAnnouncement.ResolutionConditions = []vacuum.ResolutionCondition{
 		{EntityID: "input_boolean.vacuum_water_empty", ResolvedValue: "off"},
 	}
@@ -443,6 +453,32 @@ func TestScenario_VacuumError_ClearAnnouncesWhenSomeoneHome(t *testing.T) {
 	require.Len(t, msgs, 3, "expected the error, provisional acknowledgment, and verified confirmation")
 	assert.Equal(t, "Casper's error has cleared; checking whether everything is resolved", msgs[1])
 	assert.Equal(t, "You have satisfied Casper", msgs[2])
+}
+
+func TestScenario_VacuumError_ProvisionalClearUsesConfiguredMessage(t *testing.T) {
+	t.Parallel()
+	env, cleanup := setupVacuumTest(
+		t,
+		time.Date(2026, 4, 27, 10, 0, 0, 0, time.UTC),
+		"The robot's error cleared; checking recovery",
+	)
+	defer cleanup()
+
+	t.Log("GIVEN: Someone is home and the vacuum has an active error")
+	require.NoError(t, env.manager.SetBool("isAnyoneHome", true))
+	env.server.SetState(vacuumErrorEntity, "Dustbin missing", nil)
+	require.Eventually(t, func() bool {
+		return len(env.synth.Messages()) == 1
+	}, stateWaitTimeout, statePollInterval)
+
+	t.Log("WHEN: The error sensor reports a provisional clear")
+	env.server.SetState(vacuumErrorEntity, "No error", nil)
+
+	t.Log("THEN: The provisional acknowledgment always uses the configured message")
+	require.Eventually(t, func() bool {
+		return len(env.synth.Messages()) >= 2
+	}, stateWaitTimeout, statePollInterval)
+	assert.Equal(t, "The robot's error cleared; checking recovery", env.synth.Messages()[1])
 }
 
 // TestScenario_VacuumError_ClearSkipsWhenNobodyHome verifies the invariant that

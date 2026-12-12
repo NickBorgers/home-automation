@@ -33,6 +33,7 @@ func newTestConfig() *Config {
 		"media_player.kids_bathroom",
 	}
 	cfg.Vacuum.ClearAnnouncement.Message = "You have satisfied Casper"
+	cfg.Vacuum.ClearAnnouncement.ProvisionalClearMessage = defaultProvisionalClearMessage
 	return cfg
 }
 
@@ -264,7 +265,7 @@ func TestVacuum_ErrorClearsWhileSomeoneHome_AnnouncesClearTTS(t *testing.T) {
 
 	calls := mockNotifier.Calls()
 	require.Len(t, calls, 2, "expected provisional and verified clear TTS")
-	assert.Equal(t, provisionalClearMessage, calls[0].Message)
+	assert.Equal(t, defaultProvisionalClearMessage, calls[0].Message)
 	assert.Equal(t, "You have satisfied Casper", calls[1].Message)
 	assert.Empty(t, calls[0].Speakers, "provisional clear uses notifier's default_speakers")
 	assert.Equal(t, notify.UrgencyDeferable, calls[0].Urgency)
@@ -313,7 +314,7 @@ func TestVacuum_ErrorClears_UsesClearAnnouncementConfigOverride(t *testing.T) {
 
 	calls := mockNotifier.Calls()
 	require.Len(t, calls, 2)
-	assert.Equal(t, provisionalClearMessage, calls[0].Message)
+	assert.Equal(t, defaultProvisionalClearMessage, calls[0].Message)
 	assert.Equal(t, "Robot status nominal", calls[1].Message)
 	assert.Empty(t, calls[0].Speakers, "the clear confirmation uses the notifier's default_speakers")
 }
@@ -336,7 +337,7 @@ func TestVacuum_RepeatedNominalUpdate_DoesNotRepeatProvisionalTTS(t *testing.T) 
 
 	calls := mockNotifier.Calls()
 	require.Len(t, calls, 1)
-	assert.Equal(t, provisionalClearMessage, calls[0].Message)
+	assert.Equal(t, defaultProvisionalClearMessage, calls[0].Message)
 	assert.Equal(t, "Dustbin missing", mgr.GetShadowState().Outputs.CurrentError)
 }
 
@@ -382,6 +383,7 @@ func TestVacuum_LoadConfigDefaults(t *testing.T) {
 	assert.Equal(t, defaultRepeatInterval, cfg.Vacuum.Announcement.RepeatInterval)
 	assert.Empty(t, cfg.Vacuum.Announcement.Speakers, "errors use the notifier's default_speakers")
 	assert.Equal(t, defaultClearMessage, cfg.Vacuum.ClearAnnouncement.Message)
+	assert.Equal(t, defaultProvisionalClearMessage, cfg.Vacuum.ClearAnnouncement.ProvisionalClearMessage)
 }
 
 func TestVacuum_LoadConfigInvalidDuration(t *testing.T) {

@@ -17,7 +17,8 @@ The error sensor's no-error value is a recovery candidate, not proof that the ac
 After an observed error transitions to the no-error value, the announcer promptly says that the sensor's error
 has cleared and that verification is continuing. This provisional, deferable acknowledgment uses the shared
 default speakers only when someone is home. Sleep suppression, absence, or notification failure does not queue
-it for later, and repeated nominal updates do not repeat it.
+it for later, and repeated nominal updates do not repeat it. Its text is configured with
+`clear_announcement.provisional_clear_message`.
 
 The announcer keeps the prior error in shadow state and sets `recoveryPending` while it verifies the candidate.
 It sends the distinct "You have satisfied Casper" recovery announcement only when the sensor remains nominal for
