@@ -162,6 +162,9 @@ type Scheduler struct {
 	freshwaterOKSince time.Time
 	dryVacuumed       map[string]time.Time
 
+	// prox is what the proximity model keeps between ticks. See proximity_shadow.go.
+	prox *proximityState
+
 	eventsMu sync.Mutex
 	events   []boolEvent
 
@@ -316,6 +319,7 @@ func (s *Scheduler) Start() error {
 		}
 	}
 	s.startWater()
+	s.subscribeProximity()
 	s.subHelper.CaptureInitialInputs()
 
 	s.logger.Info("Vacuum scheduler started",
@@ -1817,6 +1821,7 @@ func (s *Scheduler) publish(now time.Time) {
 	o.LastRun = runView(s.lastRun)
 	o.FenceRestorePending = s.fence.pending
 	o.WaterEmpty = s.waterEmpty()
+	s.addProximityShadow(now, o)
 	s.shadow.SetScheduler(o)
 }
 

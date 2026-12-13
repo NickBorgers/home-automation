@@ -111,6 +111,10 @@ type SchedulerConfig struct {
 	// Rooms are the rooms the scheduler cleans, by house-map room name. Other rooms are only driven through.
 	Rooms map[string]RoomConfig `yaml:"rooms"`
 
+	// ProximityConfig holds control, listeners, presence and household: the proximity model's keys. See
+	// proximity_config.go.
+	ProximityConfig `yaml:",inline"`
+
 	// FenceNoEnter puts Valetudo virtual walls across the doors into no_enter rooms before a run the
 	// scheduler starts, and takes them away when the run ends. Default true. See fence.go.
 	FenceNoEnter *bool `yaml:"fence_no_enter"`
@@ -230,6 +234,9 @@ type RoomConfig struct {
 	// QuietFor lists house-map areas within earshot of the room, such as a living area behind a door. While
 	// any of them is occupied or unknown, the room is not cleaned. It may still be driven through.
 	QuietFor []string `yaml:"quiet_for"`
+	// IgnoreFor lists house-map areas whose people do not hear the room, although the house map puts it within
+	// earshot: a thick wall, or a door that is always shut. Only the proximity model reads it.
+	IgnoreFor []string `yaml:"ignore_for"`
 
 	Full   time.Duration `yaml:"-"`
 	Vacuum time.Duration `yaml:"-"`
@@ -425,6 +432,10 @@ func (c *SchedulerConfig) validate() error {
 			return err
 		}
 		c.Rooms[name] = r
+	}
+
+	if err = c.validateProximity(); err != nil {
+		return err
 	}
 
 	if c.StrandedAfter, err = parseDuration("scheduler.stranded_after", c.StrandedAfterRaw, defaultStrandedAfter,

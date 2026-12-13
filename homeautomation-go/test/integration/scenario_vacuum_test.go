@@ -97,6 +97,14 @@ func setupVacuumScenario(t *testing.T, cleanedAgo map[string]time.Duration, cost
 func setupVacuumScenarioWith(t *testing.T, cleanedAgo map[string]time.Duration, costs map[string]float64,
 	extraConfig string, prepare func(robot *valetudotest.Robot)) *vacuumScenario {
 	t.Helper()
+	return setupVacuumScenarioOnClock(t, cleanedAgo, costs, extraConfig, prepare, false)
+}
+
+// setupVacuumScenarioOnClock is setupVacuumScenarioWith. With sharedClock, room presence runs on the
+// scenario's mock clock too, so sighting times and the scheduler's time are on one time line.
+func setupVacuumScenarioOnClock(t *testing.T, cleanedAgo map[string]time.Duration, costs map[string]float64,
+	extraConfig string, prepare func(robot *valetudotest.Robot), sharedClock bool) *vacuumScenario {
+	t.Helper()
 	server, client, sm, baseCleanup := setupTest(t)
 	t.Cleanup(baseCleanup)
 
@@ -127,7 +135,11 @@ func setupVacuumScenarioWith(t *testing.T, cleanedAgo map[string]time.Duration, 
 	rpCfg, err := roompresence.LoadConfig(filepath.Join("..", "..", "internal", "plugins", "roompresence",
 		"testdata", "example_config.yaml"))
 	require.NoError(t, err)
+	clk := clock.NewMockClock(vacuumT0)
 	rp := roompresence.NewManager(context.Background(), client, sm, rpCfg, "", testlogger.New(), false, nil)
+	if sharedClock {
+		rp.SetNowForTest(clk.Now)
+	}
 	rp.SetOccupancy(hub)
 	require.NoError(t, rp.Start())
 	t.Cleanup(rp.Stop)
@@ -151,7 +163,6 @@ func setupVacuumScenarioWith(t *testing.T, cleanedAgo map[string]time.Duration, 
 	}
 
 	cfg := loadVacuumSchedulerConfig(t, robot.URL, extraConfig)
-	clk := clock.NewMockClock(vacuumT0)
 	tracker := shadowstate.NewVacuumTracker()
 	logCore, logs := observer.New(zap.InfoLevel)
 	s := vacuum.NewScheduler(context.Background(), client, sm, cfg, m, valetudo.NewClient(robot.URL, nil), hub,
