@@ -211,3 +211,26 @@ func TestManualChangeReason_BrightnessOnlyIgnoresKelvin(t *testing.T) {
 	assert.Equal(t, "", manualChangeReason(&luxCommand{on: true, pct: 40}, s, false, later))
 	assert.Contains(t, manualChangeReason(&luxCommand{on: true, pct: 40, kelvin: 3000}, s, true, later), "color")
 }
+
+func TestManualChangeReason_ColorModes(t *testing.T) {
+	t.Parallel()
+	cmd := &luxCommand{on: true, pct: 40, kelvin: 3000, fromOn: true, fromPct: 40, fromKelvin: 3000}
+	now := time.Time{}.Add(time.Minute)
+	for _, tt := range []struct {
+		name  string
+		attrs map[string]interface{}
+		want  bool
+	}{
+		{"XY", map[string]interface{}{"brightness": 102.0, "color_mode": "xy", "xy_color": []interface{}{0.4, 0.3}}, true},
+		{"HS", map[string]interface{}{"brightness": 102.0, "color_mode": "hs", "hs_color": []interface{}{35.0, 67.0}}, true},
+		{"missing XY", map[string]interface{}{"brightness": 102.0, "color_mode": "xy"}, false},
+		{"null HS", map[string]interface{}{"brightness": 102.0, "color_mode": "hs", "hs_color": nil}, false},
+		{"stale XY on white", map[string]interface{}{"brightness": 102.0, "color_mode": "color_temp", "color_temp_kelvin": 3000.0, "xy_color": []interface{}{0.4, 0.3}}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &ha.State{State: "on", Attributes: tt.attrs}
+			assert.Equal(t, tt.want, manualChangeReason(cmd, s, true, now) != "")
+			assert.Equal(t, false, manualChangeReason(cmd, s, false, now) != "", "brightness-only lights ignore color")
+		})
+	}
+}

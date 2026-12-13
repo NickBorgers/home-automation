@@ -113,6 +113,89 @@ func TestScenario_LuxLateGroupReportDoesNotHoldButManualChangeDoes(t *testing.T)
 	require.True(t, holdHelperTurnedOn())
 }
 
+// User story: "When I choose a colored scene, leave it alone until the normal room hold ends."
+//
+// Invariant: valid XY or HS color on a color-temperature-controlled light is not on the path of
+// the plugin's white Kelvin fade, even when its brightness is near the commanded target.
+func TestScenario_LuxColoredGroupSceneHoldsRoom(t *testing.T) {
+	// GIVEN: lux control commanded a four-light group to white at 38% / 3000 K
+	t.Log("GIVEN: lux control commanded a four-light group to white at 38% / 3000 K")
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	t0 := time.Date(2026, 12, 13, 4, 1, 31, 0, time.UTC)
+	mockClock := clock.NewMockClock(t0)
+	members := []string{"light.cans_1", "light.cans_2", "light.cans_3", "light.cans_4"}
+	config := &lighting.HueConfig{
+		LuxCurve: &lighting.LuxCurveConfig{
+			Points:        []lighting.LuxCurvePoint{{Anchor: "test.start", Lux: 38, Kelvin: 3000}},
+			OutdoorSensor: "sensor.outdoor_lux",
+			TickSeconds:   60,
+		},
+		Rooms: []lighting.RoomConfig{{
+			HueGroup: "Living Room",
+			Conditions: []lighting.LightingCondition{{
+				Action: "on", Variable: "isAnyoneHome", Value: true,
+			}},
+			LuxControl: &lighting.LuxControlConfig{
+				Mode: lighting.LuxModeActive, Cans: "light.living_cans", Calibrated: true,
+				Calibration: []lighting.CalibrationPoint{{BrightnessPct: 1, Lux: 1}, {BrightnessPct: 100, Lux: 100}},
+			},
+		}},
+	}
+
+	require.NoError(t, stateManager.SetBool("isAnyoneHome", true))
+	server.SetState("sensor.outdoor_lux", "0", nil)
+	server.SetState("input_boolean.lux_hold_living_room", "off", nil)
+	memberIDs := make([]interface{}, len(members))
+	for i, id := range members {
+		memberIDs[i] = id
+		server.SetState(id, "on", map[string]interface{}{
+			"brightness": 128.0, "color_mode": "color_temp", "color_temp_kelvin": 3000.0,
+		})
+	}
+	server.SetState("light.living_cans", "on", map[string]interface{}{
+		"brightness": 128.0, "color_mode": "color_temp", "color_temp_kelvin": 3000.0, "entity_id": memberIDs,
+	})
+
+	manager := lighting.NewManager(context.Background(), client, stateManager, config, testlogger.New(), false, nil)
+	manager.SetClock(mockClock)
+	manager.SetAnchorResolver(func(string, time.Time) (time.Time, bool) { return t0, true })
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+	require.Eventually(t, func() bool {
+		return len(filterServiceCalls(server.GetServiceCalls(), "light", "turn_on")) == 1
+	}, time.Second, 10*time.Millisecond, "the white lux command is sent")
+
+	// WHEN: a scene first reports 48%, then settles near 35% with valid XY on every member
+	t.Log("WHEN: a scene reports a transient brightness change, then four colored members near the target")
+	server.SetState("light.living_cans", "on", map[string]interface{}{
+		"brightness": 122.0, "color_mode": "xy", "xy_color": []interface{}{0.50, 0.38}, "entity_id": memberIDs,
+	})
+	client.WaitForHandlers()
+	for i, id := range members {
+		server.SetState(id, "on", map[string]interface{}{
+			"brightness": 89.0, "color_mode": "xy",
+			"xy_color": []interface{}{0.40 + float64(i)*0.03, 0.30 + float64(i)*0.02},
+		})
+	}
+	server.SetState("light.living_cans", "on", map[string]interface{}{
+		"brightness": 89.0, "color_mode": "xy", "xy_color": []interface{}{0.46, 0.36}, "entity_id": memberIDs,
+	})
+	client.WaitForHandlers()
+	mockClock.AdvanceAndProcess(6 * time.Second)
+
+	// THEN: the confirmed colored scene holds, and the next lux tick sends no white command
+	t.Log("THEN: the colored scene holds and a later lux tick does not restore white")
+	require.Eventually(t, func() bool {
+		return server.GetState("input_boolean.lux_hold_living_room").State == "on"
+	}, time.Second, 10*time.Millisecond)
+	whiteCommands := len(filterServiceCalls(server.GetServiceCalls(), "light", "turn_on"))
+	mockClock.AdvanceAndProcess(time.Minute)
+	require.True(t, manager.GetShadowState().Outputs.LuxControl["Living Room"].Held)
+	require.Len(t, filterServiceCalls(server.GetServiceCalls(), "light", "turn_on"), whiteCommands)
+}
+
 // User story: "The strip follows the room's fades. I did not touch it, so the system must keep
 // following the curve."
 //
