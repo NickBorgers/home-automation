@@ -11,6 +11,7 @@ package occupancy
 import (
 	"sort"
 	"sync"
+	"time"
 )
 
 // Status is one area's state.
@@ -19,6 +20,13 @@ type Status struct {
 	Occupied bool
 	// Unknown is true while every camera that sees the area is offline.
 	Unknown bool
+	// Seen is true when a camera looks at the area's floor. A person in an area that is not seen is only
+	// presumed: they went in through a doorway and were not seen to come out.
+	Seen bool
+	// LastSeen is the last time a camera saw a person in the area. It is zero when no camera has, and it is
+	// not reset when the area empties. A change of LastSeen alone does not run subscribers; read it when
+	// you need it.
+	LastSeen time.Time
 }
 
 // Hub holds the latest area states. The zero value is not usable; use NewHub.
@@ -51,7 +59,8 @@ func NewHub() *Hub {
 }
 
 // Publish replaces every area's state. Subscribers run, without the hub's lock held, only when something
-// changed.
+// changed. A newer LastSeen alone is not a change: a camera that sees a person reports many times a second,
+// and subscribers must not run on every frame.
 func (h *Hub) Publish(areas map[string]Status) {
 	next := make(map[string]Status, len(areas))
 	for k, v := range areas {
@@ -61,7 +70,10 @@ func (h *Hub) Publish(areas map[string]Status) {
 	changed := len(next) != len(h.areas)
 	if !changed {
 		for k, v := range next {
-			if old, ok := h.areas[k]; !ok || old != v {
+			old, ok := h.areas[k]
+			// Compare everything but LastSeen.
+			old.LastSeen = v.LastSeen
+			if !ok || old != v {
 				changed = true
 				break
 			}
@@ -92,6 +104,14 @@ func (h *Hub) Occupied(area string) (occupied, known bool) {
 		return false, false
 	}
 	return s.Occupied, true
+}
+
+// Status returns an area's full state. ok is false when the area was never published.
+func (h *Hub) Status(area string) (s Status, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok = h.areas[area]
+	return s, ok
 }
 
 // Areas lists the published areas, sorted.

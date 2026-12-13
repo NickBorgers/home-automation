@@ -489,15 +489,17 @@ func (m *Manager) setShadow(o shadowstate.RoomPresenceOutputs) {
 	m.shadowTracker.SetOutputs(o)
 }
 
-// publishOccupancy shares each area's state with other plugins. nil areas means nothing is known. It runs
-// in every mode, like Occupied, because it writes nothing to Home Assistant.
+// publishOccupancy shares each area's state with other plugins, with the evidence behind it: whether a
+// camera sees the area, and when one last saw a person there. nil areas means nothing is known. It runs in
+// every mode, like Occupied, because it writes nothing to Home Assistant.
 func (m *Manager) publishOccupancy(areas map[string]shadowstate.RoomPresenceArea) {
 	if m.occupancy == nil {
 		return
 	}
 	out := make(map[string]occupancy.Status, len(areas))
 	for name, a := range areas {
-		out[name] = occupancy.Status{Occupied: a.Occupied, Unknown: a.Unknown}
+		out[name] = occupancy.Status{Occupied: a.Occupied, Unknown: a.Unknown, Seen: a.Seen,
+			LastSeen: a.LastPersonAt}
 	}
 	m.occupancy.Publish(out)
 }
