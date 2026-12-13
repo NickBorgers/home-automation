@@ -125,6 +125,12 @@ The plugin remembers the current and immediately preceding commands: where each 
 The plugin records each command, for the cans and for each follower light, before it sends it. Some lights report their new level while the service call is still in flight. That report must be compared with the new command. Compared with the one before it, it looks like a manual change. If the send fails, the plugin puts the earlier record back.
 
 - A report counts as the plugin's own change when it is on the fade's path. The path runs from where the fade was 1 s ago (reports can arrive late) to the commanded value.
+- A color-temperature-controlled light reporting active `xy` or `hs` mode with a valid matching color
+  attribute is outside a Kelvin fade. The confirmation read and group-member checks use the same rule, so
+  a Hue color scene holds the room even when its brightness stays near the target. A mode without valid
+  color data is treated as unavailable, and stale XY/HS attributes are ignored when `color_mode` says
+  `color_temp`. Other color modes are not interpreted because their reports cannot be distinguished
+  reliably from integration-specific transitional data.
 - A report more than 1.5% brightness or 50 K behind that path is manual. A fade never moves backward, so a move against its direction is a person. Example: during a fade down, any turn up.
 - A report more than about 5% brightness or 150 K past the commanded value is manual.
 - A brightness or color report off the path is confirmed before the room is held. The rule: a reading that the plugin's own fade could explain is never evidence of a person. A bridge can deliver a light's reports minutes late and out of order, during a fade and after it, so a late report can show any level the fade passed through. Its arrival time does not tell how old its level is: a report that arrives two minutes after the fade can show the level from the first second of the fade. So the plugin reads the light again 5 s later and decides:

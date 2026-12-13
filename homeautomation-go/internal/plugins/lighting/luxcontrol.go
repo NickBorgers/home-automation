@@ -1228,10 +1228,13 @@ func withinFades(cmds []*luxCommand, s *ha.State, colorTemp bool) bool {
 	if !colorTemp {
 		return true
 	}
+	if cmd.kelvin != 0 && cmd.fromKelvin == 0 {
+		return true // current fade started from an unknown color temperature
+	}
+	if _, ok := activeColorMode(s); ok {
+		return false // a valid color representation is not on a Kelvin fade
+	}
 	if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok {
-		if cmd.kelvin != 0 && cmd.fromKelvin == 0 {
-			return true // current fade started from an unknown color temperature
-		}
 		var ends []float64
 		for _, c := range cmds {
 			for _, v := range []int{c.fromKelvin, c.kelvin} {
@@ -1465,6 +1468,9 @@ func manualChangeReason(cmd *luxCommand, s *ha.State, colorTemp bool, now time.T
 		if cmd.fromKelvin == 0 && now.Before(cmd.at.Add(cmd.transition+fadeReportLag)) {
 			return "" // turn-on fade from an unknown color temperature
 		}
+		if mode, ok := activeColorMode(s); ok {
+			return fmt.Sprintf("color mode %s differs from commanded Kelvin white", mode)
+		}
 		if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok {
 			if !onFadePath(k, float64(behindKelvin), float64(cmd.kelvin),
 				manualReverseKelvinTolerance, manualKelvinTolerance) {
@@ -1480,6 +1486,22 @@ func manualChangeReason(cmd *luxCommand, s *ha.State, colorTemp bool, now time.T
 		}
 	}
 	return ""
+}
+
+// activeColorMode returns a non-Kelvin mode only when its active color attribute is valid.
+// Hue reports XY and HS scenes this way; missing or stale attributes are not evidence of color.
+func activeColorMode(s *ha.State) (string, bool) {
+	mode, _ := s.Attributes["color_mode"].(string)
+	switch mode {
+	case "xy":
+		_, ok := twoFloats(s.Attributes["xy_color"])
+		return mode, ok
+	case "hs":
+		_, ok := twoFloats(s.Attributes["hs_color"])
+		return mode, ok
+	default:
+		return "", false
+	}
 }
 
 // onFadePath reports whether v lies between behind (where the fade may still be) and target.
