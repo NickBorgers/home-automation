@@ -168,7 +168,9 @@ type luxHoldCheck struct {
 	// skipped is set when an evaluation (a tick, a presence or condition change) was skipped
 	// during the check. A check that clears runs it then, not at the next tick.
 	skipped bool
-	// targetChanged is set when deferred work computed a meaningfully different command.
+	// targetChanged is set when a target-affecting input changed (a non-tick evaluation was
+	// deferred) during this check. lux_tick is excluded: outdoor lux changes arrive slew-limited
+	// through "outdoor_lux", so a bare tick never signals a sudden target shift on its own.
 	targetChanged bool
 }
 
