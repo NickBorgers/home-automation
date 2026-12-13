@@ -32,63 +32,20 @@ func findRoom(cfg *HueConfig, name string) *RoomConfig {
 	return nil
 }
 
-// luxPoint is one measured calibration point: the lux at a brightness.
-type luxPoint struct {
-	pct int
-	lux float64
-}
-
-// productionLuxRooms lists the cans rooms with measured calibration. The Living and Kitchen come from a
-// handheld lux meter (2026-10-31/11-01). The Pantry cans were measured on 2026-11-02 and its factor on 2026-11-05. The Mud room (2026-11-05, daylight) is a single factor reading.
-var productionLuxRooms = []struct {
-	room   string
-	cans   string
-	factor float64
-	points []luxPoint
-}{
-	{"Living", "light.living_cans", 0.0011,
-		[]luxPoint{{5, 0.7}, {10, 1.65}, {15, 3.0}, {25, 7.9}, {50, 30.1}, {100, 119.0}}},
-	{"Kitchen", "light.kitchen_cans", 0.0012,
-		[]luxPoint{{5, 1.3}, {10, 3.1}, {15, 5.9}, {25, 15.8}, {50, 61.1}, {100, 237}}},
-	{"Pantry", "light.pantry", 0.00082,
-		[]luxPoint{{5, 1}, {10, 3}, {15, 6}, {25, 16}, {50, 64}, {100, 263}}},
-	{"Mud", "light.mud", 0.00013,
-		[]luxPoint{{5, 0.8}, {10, 1.8}, {15, 3.1}, {25, 8.5}, {50, 33.7}, {100, 131.4}}},
-}
-
-func TestProductionConfig_LuxRoomsAreActiveAndMeasured(t *testing.T) {
-	t.Parallel()
-	cfg := loadProductionConfig(t)
-	for _, want := range productionLuxRooms {
-		t.Run(want.room, func(t *testing.T) {
-			room := findRoom(cfg, want.room)
-			require.NotNil(t, room, "room missing from hue_config.yaml")
-			lc := room.LuxControl
-			require.NotNil(t, lc, "lux_control missing")
-			assert.Equal(t, LuxModeActive, lc.Mode)
-			assert.Equal(t, want.cans, lc.Cans)
-			assert.True(t, lc.Calibrated)
-			assert.InDelta(t, want.factor, lc.DaylightFactor, 1e-9)
-			assert.InDelta(t, 0.5, lc.LuxScale, 1e-9)
-			require.Len(t, lc.Calibration, len(want.points))
-			for i, p := range want.points {
-				assert.Equal(t, p.pct, lc.Calibration[i].BrightnessPct)
-				assert.InDelta(t, p.lux, lc.Calibration[i].Lux, 1e-9)
-			}
-		})
-	}
-}
-
 func TestProductionConfig_CalibrationMapsSanely(t *testing.T) {
 	t.Parallel()
 	cfg := loadProductionConfig(t)
-	for _, want := range productionLuxRooms {
-		t.Run(want.room, func(t *testing.T) {
-			cal := findRoom(cfg, want.room).LuxControl.Calibration
+	for _, room := range cfg.Rooms {
+		if room.LuxControl == nil || !room.LuxControl.Calibrated {
+			continue
+		}
+		t.Run(room.HueGroup, func(t *testing.T) {
+			cal := room.LuxControl.Calibration
+			require.NotEmpty(t, cal)
 			prev := 0.0
-			lux := []float64{want.points[0].lux / 2}
-			for _, p := range want.points {
-				lux = append(lux, p.lux)
+			lux := []float64{cal[0].Lux / 2}
+			for _, p := range cal {
+				lux = append(lux, p.Lux)
 			}
 			for _, l := range lux {
 				pct := luxToBrightness(cal, l)
@@ -97,10 +54,10 @@ func TestProductionConfig_CalibrationMapsSanely(t *testing.T) {
 				assert.InDelta(t, l, brightnessToLux(cal, pct), 0.01, "round trip")
 				prev = pct
 			}
-			for _, p := range want.points {
-				assert.InDelta(t, float64(p.pct), luxToBrightness(cal, p.lux), 0.001)
+			for _, p := range cal {
+				assert.InDelta(t, float64(p.BrightnessPct), luxToBrightness(cal, p.Lux), 0.001)
 			}
-			top := want.points[len(want.points)-1].lux
+			top := cal[len(cal)-1].Lux
 			assert.Equal(t, 100.0, luxToBrightness(cal, top*2), "cans cannot give more than 100%")
 			// The scaled night target (5 lux x 0.5) must be reachable and not switch the cans off.
 			assert.True(t, shouldBeOn(cal, 2.5, false), "night target is above the off threshold")
@@ -284,8 +241,6 @@ func TestProductionConfig_MudIsSeparateFromPantryButSharesConditions(t *testing.
 	pantry, mudroom := findRoom(cfg, "Pantry"), findRoom(cfg, "Mud")
 	require.NotNil(t, pantry)
 	require.NotNil(t, mudroom)
-	assert.Equal(t, "light.pantry", pantry.LuxControl.Cans)
-	assert.Equal(t, "light.mud", mudroom.LuxControl.Cans)
 	assert.NotEqual(t, pantry.LuxControl.Cans, mudroom.LuxControl.Cans, "separate cans entities")
 	assert.Equal(t, pantry.Conditions, mudroom.Conditions)
 	assert.Empty(t, mudroom.HASSAreaID)

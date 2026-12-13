@@ -1,7 +1,6 @@
 package picos
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -241,38 +240,4 @@ func TestGuestPath_DownToOffLeavesCansItDidNotTurnOn(t *testing.T) {
 	_, touchedA := w.lastCall(northCanA)
 	_, touchedB := w.lastCall(northCanB)
 	assert.False(t, touchedA || touchedB, "cans someone else turned on must stay on")
-}
-
-func TestLoadConfig_ShippedEarlyWakeSettings(t *testing.T) {
-	cfg, err := LoadConfig(filepath.Join("..", "..", "..", "..", "configs", "pico_config.yaml"))
-	require.NoError(t, err)
-
-	wakes := make(map[string]bool)
-	for _, target := range cfg.Targets {
-		wakes[target.Name] = target.WakesHouse
-	}
-	assert.True(t, wakes["kitchen"], "the kitchen target wakes the house")
-	assert.True(t, wakes["living"], "the living target wakes the house")
-	assert.False(t, wakes["pantry"], "the pantry target is the night path")
-	assert.False(t, wakes["back hall"], "the back hall target is the guest path")
-
-	var guestDoor *Button
-	for i := range cfg.Buttons {
-		if cfg.Buttons[i].DeviceID == "80f92d7f29fdbef7643ed1b002532267" {
-			guestDoor = &cfg.Buttons[i]
-		}
-	}
-	require.NotNil(t, guestDoor, "the Pico between the bedrooms must be configured")
-	require.NotNil(t, guestDoor.PathLights, "the Pico between the bedrooms lights the guest path")
-	assert.ElementsMatch(t, []string{northCanA, northCanB, "light.kids_bathroom_main_lights"},
-		guestDoor.PathLights.Lights)
-	assert.Positive(t, guestDoor.PathLights.BrightnessPct)
-	assert.LessOrEqual(t, guestDoor.PathLights.BrightnessPct, 10, "guest path lights must be very dim")
-	assert.Positive(t, guestDoor.PathLights.OffAfter)
-
-	for _, b := range cfg.Buttons {
-		if b.DeviceID != guestDoor.DeviceID {
-			assert.Nil(t, b.PathLights, "only the Pico between the bedrooms has path lights: %s", b.Name)
-		}
-	}
 }

@@ -436,17 +436,6 @@ func TestAnnounce_EarlyWake(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_ShippedBedroomSpeakers(t *testing.T) {
-	cfg, err := LoadConfig("../../../configs/notification_config.yaml")
-	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
-	}
-	want := []string{"media_player.primary_bed", "media_player.primary_bath"}
-	if !equalStringSlices(want, cfg.BedroomSpeakers) {
-		t.Errorf("bedroom_speakers: want %v, got %v", want, cfg.BedroomSpeakers)
-	}
-}
-
 func TestConfigValidate_RejectsInvalidVolume(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.AwakeVolumePercent = 150

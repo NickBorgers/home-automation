@@ -213,11 +213,5 @@ func TestPublicExampleConfigLoads(t *testing.T) {
 	sc := cfg.Vacuum.Scheduler
 	require.NoError(t, sc.Err)
 	assert.Equal(t, ModeOff, sc.Mode, "the public example ships switched off")
-	assert.Equal(t, 70.0, sc.Battery.StartMinPercent())
-	assert.Equal(t, 30.0, sc.Battery.FloorPercent())
-	assert.Equal(t, "vacuum_and_mop", sc.Treatments[TreatmentFull].OperationMode)
-	assert.Equal(t, "low", sc.TravelFanSpeed)
-	assert.Equal(t, 5*time.Second, sc.TravelTrackInterval)
-	assert.Equal(t, 30*time.Minute, sc.StallTimeout)
 	assert.NotEmpty(t, sc.Rooms)
 }

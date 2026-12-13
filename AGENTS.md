@@ -176,7 +176,7 @@ For periodic/timer-based plugins that don't use subscriptions (e.g., `dayphase`,
 
 ### Scenario Tests First
 
-**Every change that alters behavior starts with a failing scenario test.** This applies to bug fixes
+**Every code change that alters behavior starts with a failing scenario test.** This applies to bug fixes
 and to features. It applies whether the change touches one plugin or several. The private downstream
 repo follows the same rule.
 
@@ -223,9 +223,24 @@ If the logs are unreachable or have expired, say so in your output. Do not silen
 public text such as PRs, commits or comments. They show household patterns. Describe the mechanism instead,
 as in "a join planned before the zone change ran after it." See "Public Text Describes Mechanisms" above.
 
-**Exceptions.** Skip the scenario test only when a change has no runtime behavior: docs, comments,
+**Config changes get no new test.** A change that only edits values in `configs/` needs no test. Examples
+are a volume, a multiplier, a playlist, a speaker list or a threshold. Existing tests already check that each
+config file loads and that the code reads it. A test that copies a config value into Go and asserts it back
+proves only that someone typed the value twice. Every later edit must then change two files.
+
+- Do not write a test that asserts a config value, such as `assert.InDelta(t, 0.9, option.VolumeMultiplier)`.
+- Do not extend an existing test to pin values the change did not touch.
+- If a config change needs new code, such as a new key or a new loader rule, it is a code change. Test the
+  code with a small fixture config. Do not assert values from the real file.
+- A test may read the real config to check a rule that spans entries, when no code check would catch a
+  break. Example: "Soundbar never leads a zone." The test asserts the rule, never a particular value.
+
+This rule holds even when an issue asks for test coverage of the new values. Say "config-only change, no
+test" in the PR description.
+
+**Other exceptions.** Skip the scenario test when a change has no runtime behavior: docs, comments,
 CI and tooling, or a refactor that existing tests already cover. Say which exception applies in the
-PR description. A config-only change that alters behavior needs a test that shows the new behavior.
+PR description.
 
 **Test structure (GIVEN/WHEN/THEN):**
 
