@@ -797,3 +797,67 @@ func TestScenario_RoomPresence_SecondPersonNextToStillPersonGetsToken(t *testing
 		5*time.Second, 10*time.Millisecond)
 	assert.Len(t, mgr.GetShadowState().Outputs.Tokens, 2)
 }
+
+// GIVEN two people are tracked: one stays in the hall while overlapping tracks move the other's token
+// WHEN a successor starts in the next area within the hand-off window and confirms after the window
+// THEN the moving person's token moves from the kitchen instead of being duplicated
+//
+// INVARIANT: a shared token's location, not a remaining holder's stale area, determines a hand-off. A genuinely
+// separate simultaneous person keeps their token, and the source output turns off after its configured delay.
+func TestScenario_RoomPresence_ConfirmedSuccessorTakesQuietActiveTrackToken(t *testing.T) {
+	const offDelay = 300 * time.Millisecond
+	server, mgr, cleanup := setupRoomPresenceScenario(t, func(cfg *roompresence.Config) {
+		cfg.HandoffWindow = 100 * time.Millisecond
+		cfg.OutputOffDelay = offDelay
+		cfg.Areas["dining"] = &roompresence.AreaConfig{Seen: true, Neighbors: []string{"kitchen"}}
+	})
+	defer cleanup()
+
+	t.Log("GIVEN: two people are home; one remains tracked in the hall")
+	server.SetState("input_boolean.kitchen_occupied", "off", nil)
+	twoPeopleHome(t, server, mgr)
+	publishFrigate(t, server, "update", "stationary", "cam_hall", []string{"hall_to_bedroom"}, "hall_to_bedroom")
+	require.Eventually(t, func() bool { return mgr.Occupied("hall") }, 5*time.Second, 10*time.Millisecond)
+
+	t.Log("AND: overlapping cameras share the moving person's token, and the bridge camera moves it to the kitchen")
+	time.Sleep(200 * time.Millisecond) // outside the 100 ms hand-off window
+	publishFrigate(t, server, "update", "moving-old", "cam_dining", []string{"dining"}, "dining")
+	require.Eventually(t, func() bool { return mgr.Occupied("dining") }, 5*time.Second, 10*time.Millisecond)
+	publishFrigate(t, server, "update", "moving-bridge", "cam_kitchen", []string{"dining"}, "dining")
+	require.Eventually(t, func() bool {
+		for _, tok := range mgr.GetShadowState().Outputs.Tokens {
+			if tok.Area == "dining" && len(tok.Tracks) == 2 {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+	publishFrigate(t, server, "update", "moving-bridge", "cam_kitchen",
+		[]string{"dining", "kitchen"}, "kitchen")
+	require.Eventually(t, func() bool { return mgr.Occupied("kitchen") }, 5*time.Second, 10*time.Millisecond)
+	waitForServerState(t, server, "input_boolean.kitchen_occupied", "on")
+	publishFrigate(t, server, "end", "moving-bridge", "cam_kitchen", []string{"dining", "kitchen"}, "kitchen")
+	require.Eventually(t, func() bool { return len(mgr.GetShadowState().Outputs.Tokens) == 2 },
+		5*time.Second, 10*time.Millisecond)
+
+	t.Log("WHEN: the next camera starts within the hand-off window, then confirms after it")
+	publishFrigate(t, server, "update", "moving-new", "cam_lounge", []string{"lounge"}, "lounge")
+	time.Sleep(200 * time.Millisecond) // outside the 100 ms hand-off window; lets lounge_to_study be treated as confirmation
+	publishFrigate(t, server, "update", "moving-new", "cam_lounge",
+		[]string{"lounge", "lounge_to_study"}, "lounge_to_study")
+
+	t.Log("THEN: exactly two tokens remain, in the hall and lounge, and none remains in the kitchen")
+	require.Eventually(t, func() bool {
+		return len(mgr.GetShadowState().Outputs.Tokens) == 2 && mgr.Occupied("hall") &&
+			mgr.Occupied("lounge") && !mgr.Occupied("kitchen")
+	}, 5*time.Second, 10*time.Millisecond)
+	waitForServerState(t, server, "input_boolean.kitchen_occupied", "off")
+
+	t.Log("AND WHEN: the moving person later returns to the kitchen")
+	publishFrigate(t, server, "update", "moving-new", "cam_lounge",
+		[]string{"lounge", "lounge_to_study", "kitchen"}, "kitchen")
+
+	t.Log("THEN: the kitchen becomes occupied normally without creating another token")
+	waitForServerState(t, server, "input_boolean.kitchen_occupied", "on")
+	assert.Len(t, mgr.GetShadowState().Outputs.Tokens, 2)
+}
