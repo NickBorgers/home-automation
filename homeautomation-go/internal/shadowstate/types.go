@@ -1331,6 +1331,12 @@ type VacuumSchedulerOutputs struct {
 	RetryTrigger string `json:"retryTrigger,omitempty"`
 	RetryOutcome string `json:"retryOutcome,omitempty"`
 	RetryReason  string `json:"retryReason,omitempty"`
+	// InterruptedRuns counts the scheduler's runs in a row that ended without completing and without
+	// finishing a room. RetryBackoffUntil is when the next run may start while that count holds runs back, and
+	// RetryBackoffReason says why. Both are empty when no backoff applies.
+	InterruptedRuns    int        `json:"interruptedRuns,omitempty"`
+	RetryBackoffUntil  *time.Time `json:"retryBackoffUntil,omitempty"`
+	RetryBackoffReason string     `json:"retryBackoffReason,omitempty"`
 	// Warnings lists problems such as missing helpers.
 	Warnings  []string  `json:"warnings"`
 	UpdatedAt time.Time `json:"updatedAt"`

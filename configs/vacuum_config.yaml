@@ -72,6 +72,11 @@ vacuum:
     stable_for: "10m"
     # An occupancy-aborted run with unfinished rooms uses this shorter gate once a valid plan returns.
     occupancy_retry_stable_for: "30s"
+    # Two runs in a row that end without finishing a room make the next run
+    # wait for retry_backoff. Every further such run doubles the wait, up to
+    # retry_backoff_max. A run that finishes a room ends the backoff.
+    retry_backoff: "15m"
+    retry_backoff_max: "4h"
     track_interval: "30s"
     min_dwell: "2m"
     next_room_dwell: "1m"
