@@ -807,7 +807,7 @@ func TestScenario_RoomPresence_SecondPersonNextToStillPersonGetsToken(t *testing
 func TestScenario_RoomPresence_ConfirmedSuccessorTakesQuietActiveTrackToken(t *testing.T) {
 	const offDelay = 300 * time.Millisecond
 	server, mgr, cleanup := setupRoomPresenceScenario(t, func(cfg *roompresence.Config) {
-		cfg.HandoffWindow = 100 * time.Millisecond
+		cfg.HandoffWindow = 500 * time.Millisecond
 		cfg.OutputOffDelay = offDelay
 		cfg.Areas["dining"] = &roompresence.AreaConfig{Seen: true, Neighbors: []string{"kitchen"}}
 	})
@@ -820,7 +820,7 @@ func TestScenario_RoomPresence_ConfirmedSuccessorTakesQuietActiveTrackToken(t *t
 	require.Eventually(t, func() bool { return mgr.Occupied("hall") }, 5*time.Second, 10*time.Millisecond)
 
 	t.Log("AND: overlapping cameras share the moving person's token, and the bridge camera moves it to the kitchen")
-	time.Sleep(200 * time.Millisecond) // outside the 100 ms hand-off window
+	time.Sleep(600 * time.Millisecond) // outside the 500 ms hand-off window
 	publishFrigate(t, server, "update", "moving-old", "cam_dining", []string{"dining"}, "dining")
 	require.Eventually(t, func() bool { return mgr.Occupied("dining") }, 5*time.Second, 10*time.Millisecond)
 	publishFrigate(t, server, "update", "moving-bridge", "cam_kitchen", []string{"dining"}, "dining")
@@ -842,7 +842,7 @@ func TestScenario_RoomPresence_ConfirmedSuccessorTakesQuietActiveTrackToken(t *t
 
 	t.Log("WHEN: the next camera starts within the hand-off window, then confirms after it")
 	publishFrigate(t, server, "update", "moving-new", "cam_lounge", []string{"lounge"}, "lounge")
-	time.Sleep(200 * time.Millisecond) // outside the 100 ms hand-off window; lets lounge_to_study be treated as confirmation
+	time.Sleep(600 * time.Millisecond) // outside the 500 ms hand-off window; lets lounge_to_study be treated as confirmation
 	publishFrigate(t, server, "update", "moving-new", "cam_lounge",
 		[]string{"lounge", "lounge_to_study"}, "lounge_to_study")
 
