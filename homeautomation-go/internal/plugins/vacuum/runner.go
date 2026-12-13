@@ -504,8 +504,9 @@ func (s *Scheduler) sleepers() (rooms []string, near map[string]string) {
 	return rooms, near
 }
 
-// restrictions says which rooms the robot must not enter and must not clean now. A run that is going, the
-// virtual walls and the stranded-robot check read it. blockedAreas nil asks for the rooms that stay
+// restrictions says which rooms the robot must not enter and must not clean now. The virtual walls and the
+// stranded-robot check read it, and so does the legacy check of a run that is going. With control: proximity
+// a run that is going follows interrupt.go instead. blockedAreas nil asks for the rooms that stay
 // restricted when room presence is left out.
 //
 // With control: legacy these are the planner's room rules for the current sleepers and quiet_for rooms, with
@@ -827,6 +828,9 @@ type run struct {
 	// lists the doors the scheduler walled off before the run.
 	route  map[string]bool
 	fenced []string
+
+	// ir is the state of the in-run rules of control proximity. See interrupt.go.
+	ir interruptRun
 }
 
 func newRun(origin string, t Treatment, targets []string, now time.Time, st *valetudo.State) *run {
@@ -954,6 +958,8 @@ func (s *Scheduler) trackRun(now time.Time, st *valetudo.State) {
 		if r.endPolls >= endConfirmPolls {
 			outcome := outcomeCompleted
 			switch {
+			case r.ir.shortened:
+				outcome = outcomeShortened
 			case r.aborted:
 				outcome = outcomeAborted
 			case st.Status == valetudo.StatusIdle:
@@ -1311,7 +1317,11 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 		}
 	}
 	todo := r.todo() // before the room in progress is forgotten
+	if s.cfg.Control == ControlProximity {
+		todo = r.ir.backoffRooms(todo)
+	}
 	r.current, r.pending = "", ""
+	r.ir.phase, r.ir.pause = "", nil
 	r.endedAt, r.outcome, r.endReason = now, outcome, reason
 	s.logger.Info("Vacuum run ended", zap.String("origin", r.origin), zap.String("outcome", outcome),
 		zap.String("reason", reason), zap.String("treatment", string(r.treatment)),
@@ -1408,6 +1418,9 @@ func (s *Scheduler) logRoomChange(r *run, st *valetudo.State, room string) {
 // The way home is checked for as long as the robot is on its way home: after an abort, after a pause, and
 // while it returns at the end of the run.
 func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posOK bool) {
+	if s.cfg.Control == ControlProximity && s.checkInterrupt(s.timeProvider.Now(), st, room, posOK) {
+		return // the in-run rules of the proximity model decide; see interrupt.go
+	}
 	r := s.run
 	restr := s.restrictions(s.blockedAreas())
 
@@ -1747,6 +1760,7 @@ func runView(r *run) *shadowstate.VacuumRun {
 		pendingSince := r.pendingSince
 		v.PendingSince = &pendingSince
 	}
+	r.ir.view(v)
 	if !r.endedAt.IsZero() {
 		e := r.endedAt
 		v.EndedAt = &e

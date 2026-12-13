@@ -205,16 +205,28 @@ vacuum:
     # It asks of each room: would a person hear the robot there? See
     # "Proximity model" in docs/flows/VACUUM.md.
     #
-    # control says which rules decide the rooms a run may start for.
+    # control says which rules decide the rooms a run may start for, and what
+    # stops a run that is going.
     #   legacy:    the rules above. The model only reports what it would
     #              decide, in shadow state under scheduler.proximity.
     #   proximity: the model. Each room must be eligible for settle; there is
     #              no wait for stable_for. Virtual walls go across the doors
-    #              into off-limits rooms. hold_while still holds every run.
+    #              into off-limits rooms. hold_while still holds every run. A run
+    #              that is going stops only for a person close to the
+    #              robot: see interrupt below.
     control: "legacy"
     # With control: proximity, how long a room must stay eligible before a
     # run may start for it.
     settle: "2m"
+
+    # Only with control: proximity. A person in the space of the room the
+    # robot cleans pauses it. It waits pause_wait, then goes home. When the
+    # space has been clear for clear_after, it resumes. One run pauses at most
+    # max_pauses times; the next time the robot goes home at once.
+    interrupt:
+      pause_wait: "3m"
+      clear_after: "20s"
+      max_pauses: 2
 
     # State variables that put a person in house-map areas, such as a TV that
     # plays in the lounge. The person still counts for off_delay after the

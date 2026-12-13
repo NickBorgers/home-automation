@@ -203,6 +203,10 @@ func (s *Scheduler) fanWarnings() {
 // is where the robot's own path planner may leave the planned way, so it is watched closely. The caller holds
 // tickMu.
 func (s *Scheduler) pollInterval() time.Duration {
+	if r := s.run; r != nil && r.ir.watch {
+		// A person may be about to count in the space the robot cleans, or to have left it. See interrupt.go.
+		return s.cfg.TravelTrackInterval
+	}
 	if r := s.run; r != nil && r.fan != nil && r.fan.travelling && !r.fan.gaveUp {
 		return s.cfg.TravelTrackInterval
 	}

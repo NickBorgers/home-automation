@@ -11,9 +11,8 @@ import (
 // run may start for, where the robot may drive, and where its virtual walls go. With control: legacy the same
 // view is only reported in shadow state (proximity_shadow.go).
 //
-// What the model does not do yet is watch a run that is going. The scheduler's own route check still does
-// that, by its own rules, but in proximity mode it is given the model's rooms instead of the legacy ones. See
-// restrictions.
+// A run that is going is watched by the in-run rules in interrupt.go, which read the same view. The virtual
+// walls and the stranded-robot check read the model's rooms through restrictions.
 
 // proximityView is what the proximity model finds on one tick.
 type proximityView struct {
@@ -179,8 +178,9 @@ func (s *Scheduler) proximityNoEnter(v *proximityView, withPresence bool) map[st
 	return out
 }
 
-// proximityRunRestrictions turns the model's view into the planner's terms for a run that is going: the
-// scheduler's route check, the virtual walls and the stranded-robot check read it. The robot must not enter
+// proximityRunRestrictions turns the model's view into the planner's terms for a robot that is out: the
+// virtual walls and the stranded-robot check read it. A run that is going is not judged by it: see
+// interrupt.go. The robot must not enter
 // what proximityNoEnter lists. A room must not be cleaned while a listener who counts hears it. The rules
 // that only matter at a start are left out: a listener in the dock room, the way from the dock, and settle.
 func (s *Scheduler) proximityRunRestrictions(v *proximityView, withPresence bool) Restrictions {

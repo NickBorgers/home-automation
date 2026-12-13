@@ -105,6 +105,9 @@ type SchedulerConfig struct {
 	// Batch caps one run: a seed room and the dirty rooms next to it. See BuildPlan.
 	Batch BatchConfig `yaml:"batch"`
 
+	// Interrupt holds the timings of a pause for a person, under control proximity. See interrupt.go.
+	Interrupt InterruptConfig `yaml:"interrupt"`
+
 	Battery    BatteryConfig                 `yaml:"battery"`
 	Treatments map[Treatment]TreatmentConfig `yaml:"treatments"`
 	Sleepers   []SleeperConfig               `yaml:"sleepers"`
@@ -481,6 +484,10 @@ func (c *SchedulerConfig) validate() error {
 	}
 
 	if err = c.validateProximity(); err != nil {
+		return err
+	}
+
+	if err = c.Interrupt.validate(); err != nil {
 		return err
 	}
 
