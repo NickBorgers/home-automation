@@ -67,6 +67,7 @@ Every rule must hold.
 | Area occupancy | Room presence, through the occupancy hub (`pkg/occupancy`) |
 | Sleepers | Boolean state variables named in `scheduler.sleepers` (for example `isMasterAsleep`) |
 | Holds | Boolean state variables named in `scheduler.hold_while` (for example `isTVPlaying`) |
+| Household state and listeners, for the proximity model only | Boolean state variables named in `scheduler.household` (defaults `isAnyoneHome`, `isEveryoneAsleep`) and `scheduler.listeners` |
 | Rooms, doors, frame | `house_map.yaml` (`internal/housemap`) |
 | Battery, status, presets, position | Valetudo REST API (`internal/valetudo`) |
 | Taints, last clean, costs | Home Assistant helpers, one set per room and treatment |
@@ -577,6 +578,149 @@ stopped by hand.
 - Unfinished rooms stay dirty.
 - Without a trusted position, the robot is assumed to be in the last room seen, or at the dock.
 
+## Proximity model (shadow only)
+
+The rules above ask where people are and keep the robot out of every room on its way. The proximity model
+asks a different question about each room: **would a person hear the robot there?** A person at the other
+end of the house then no longer stops a far room from being cleaned.
+
+**For now the model is shadow only.** Every tick it works out who would hear the robot and which rooms it
+would allow, and reports that in shadow state under `proximity`, next to what the legacy rules allow. The
+scheduler still plans, starts and stops runs by the legacy rules. `scheduler.control` accepts `legacy`
+(default) and `proximity`, but until later versions use the model, `proximity` changes nothing. Shadow state
+then carries a warning that says so.
+
+The room and area names in this section are made-up examples.
+
+### Earshot
+
+A person hears a room when one of these is true (`earshot.go`):
+
+- The person is in the room.
+- The room is one open space with a room the person is in. Rooms joined by openings are one room to a
+  person, and a person in any of them may be in all of them.
+- The room is one door away from that space.
+- The room's `quiet_for` names an area of that space. Use it for a room that is farther than one door away
+  but still too close, such as a laundry room across a hall from the lounge.
+
+`rooms.<room>.ignore_for` lists areas whose people do **not** hear the room, although the map puts it one
+door away. Use it for a thick wall or a door that is always shut. It does not undo `quiet_for` or a sleeper's
+`near`. A room must not list its own area, and an area must not be in both lists.
+
+### Listeners
+
+A listener is a person, or a possible person, who would hear the robot (`listeners.go`).
+
+| Source | Where the listener is | Confidence |
+|---|---|---|
+| A sleeper whose state variable is on (and `require`, if set) | The sleeper's `rooms`. They also hear the `near` rooms | `trusted` |
+| A `listeners` entry whose variable has the configured value, for example `isTVPlaying` | The rooms of the entry's `areas`. The listener stays for `off_delay` after the variable changes | `trusted` |
+| A token in an area a camera sees | The area's rooms and their open space | `sighted` or `confirmed` |
+| A token in an area no camera sees | The area's rooms | `presumed` |
+| An area room presence does not know (cameras offline, or never published) | The area's rooms | `unknown` |
+
+Room presence shares, for each area, whether a camera sees it and when a camera last saw a person there
+(see [ROOM_PRESENCE.md](../architecture/ROOM_PRESENCE.md#what-other-plugins-read)). The scheduler remembers
+when each open space became occupied. The time between that moment and the last sighting is the **span**.
+
+- `sighted`: the span is shorter than `presence.confirm_span` (15 s). This can be a person who walks
+  through, or a false detection. It counts for `presence.single_sighting_ttl` (60 s) after the last sighting.
+  After that it is ignored, although the token is still there, until a camera sees a person again.
+- `confirmed`: the span reached `confirm_span`. It counts until the space is empty. A space that is already
+  occupied when the scheduler starts counts as confirmed.
+- `fresh`: a confirmed listener that a camera saw within `presence.fresh_for` (45 s). Later versions let
+  only a fresh listener interrupt a run that is going.
+
+A sleeper variable that cannot be read counts as asleep. A `listeners` variable that cannot be read does not
+count, like `hold_while`. `warnings` shows both.
+
+### Household states
+
+The household is in one of three states (`household.go`). They are checked in this order.
+
+| State | When | Default `camera_trust` |
+|---|---|---|
+| `away` | `isAnyoneHome` is false | `none` |
+| `asleep` | `isEveryoneAsleep` is true | `strict` |
+| `awake` | Every other time | `normal` |
+
+One person asleep while others are up is the `awake` state. The sleeper is a trusted listener.
+
+`camera_trust` says how much room presence counts:
+
+- `normal`: every `confirmed` and `presumed` listener counts, a `sighted` one counts for
+  `single_sighting_ttl`, and an `unknown` area counts.
+- `strict`: a listener a camera sees counts only when the span is `presence.strict_span` (30 s) or more and
+  the last sighting is no older than `presence.strict_fresh_for` (90 s). A short blip in a doorway does not
+  count. A `presumed` listener still counts. An `unknown` area counts as empty.
+- `none`: nothing from room presence counts. Trusted listeners still do.
+
+Each state can list `off_limits` rooms. The robot must not clean them or drive through them in that state.
+The rooms of a sleeper who is asleep are off limits too.
+
+A household variable that cannot be read counts as "not away" and "not asleep".
+
+### When the model would allow a room
+
+A room is `eligible` when all of these are true (`EvaluateRooms` in `household.go`):
+
+1. The room is not off limits.
+2. No listener who counts hears it.
+3. No listener who counts is in the dock room. Every run starts and ends there.
+4. The shortest way from the dock enters no off-limits room.
+
+With `presence.transit_through_occupied: true` (default), the way may cross a room a person is in. The robot
+would drive through at its travel fan speed and clean somewhere else. With `false`, the way must not enter a
+room a listener who counts is in.
+
+The verdict leaves out holds, battery, water and retry waits. Those stay with the planner.
+
+```mermaid
+flowchart TD
+    A[Room] --> B{Off limits?}
+    B -- yes --> X[Not eligible, reason recorded]
+    B -- no --> C{A listener who counts hears it?}
+    C -- yes --> X
+    C -- no --> D{A listener who counts is in the dock room?}
+    D -- yes --> X
+    D -- no --> E{Shortest way from the dock enters an off-limits room?}
+    E -- yes --> X
+    E -- no --> F{transit_through_occupied?}
+    F -- yes --> G[Eligible]
+    F -- no --> H{Way enters a room a listener who counts is in?}
+    H -- yes --> X
+    H -- no --> G
+```
+
+### Shadow fields
+
+`outputs.scheduler.proximity`:
+
+| Field | Meaning |
+|---|---|
+| `control` | The configured `scheduler.control` |
+| `problem` | Why the proximity keys do not fit the house map, for example an `off_limits` room that is not in the map. The model is then off. The scheduler itself goes on |
+| `householdState`, `cameraTrust` | The state now and its trust in room presence |
+| `offLimits` | Rooms the robot must not clean or drive through now |
+| `listeners` | Each listener: `source`, `areas`, `rooms`, the rooms it `hears`, `confidence`, `since`, `lastSeen`, whether it `counts` (with a `note` when it does not), and `fresh` |
+| `rooms` | Each configured room: `eligible`, the `reason` when not, `heardBy`, and `eligibleSince` |
+| `proximityWouldAllow` | The rooms the model would allow now |
+| `legacyWouldAllow` | The rooms the legacy rules 1 and 2 allow now: not `noClean`, and the shortest way from the dock enters no `noEnter` room |
+| `earshot` | For each area, the rooms a person there hears. Use it to check `quiet_for` and `ignore_for` |
+
+Each time one of the two lists changes, the scheduler logs "Vacuum proximity shadow changed" with both lists
+and their differences. Compare them over a few days before you let the model decide.
+
+### Example
+
+A house has a lounge and a kitchen that are one open space, a hall behind a door from the kitchen, and a
+bedroom behind a door from the hall. The dock is in a study behind a door from the lounge. A person stands in
+the kitchen and the camera keeps seeing them.
+
+- The listener is in the lounge and the kitchen. It hears those two, the hall and the study.
+- The model would allow the bedroom. The way there goes through the open space, past the person.
+- The legacy rules allow only the study. Every other way crosses the occupied open space.
+
 ## Modes
 
 | Mode | Plans | Tracks and learns | Writes helpers | Commands the robot |
@@ -607,6 +751,7 @@ pixel size and to check the frame. It never reads or writes the restrictions.
 | `waterEmpty` | The clean water counts as empty. Plans are vacuum only |
 | `retryTrigger`, `retryOutcome`, `retryReason` | Occupancy retry state after an aborted run with unfinished rooms: trigger event, current phase (`waiting`, `debouncing`, `newly_started`, `skipped`), and skip reason when blocked |
 | `tripCost` | Learned trip cost |
+| `proximity` | What the [proximity model](#proximity-model-shadow-only) would decide. Shadow only |
 | `warnings` | Missing helpers, untrusted position, unreadable sleepers, fan presets that failed or are not valid, fencing problems, a stranded robot that cannot go home |
 
 ## Configuration

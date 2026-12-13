@@ -1334,6 +1334,63 @@ type VacuumSchedulerOutputs struct {
 	// Warnings lists problems such as missing helpers.
 	Warnings  []string  `json:"warnings"`
 	UpdatedAt time.Time `json:"updatedAt"`
+
+	// Proximity is what the proximity model would decide. It is shadow only: the scheduler does not act on it.
+	Proximity *VacuumProximity `json:"proximity,omitempty"`
+}
+
+// VacuumProximity is the proximity model's view of one tick: who would hear the robot, and which rooms the
+// model would let a run clean. The scheduler does not act on it yet.
+type VacuumProximity struct {
+	// Control is the configured control value, legacy or proximity.
+	Control string `json:"control"`
+	// Problem says why the proximity config does not fit the house map. The other fields are then empty.
+	Problem string `json:"problem,omitempty"`
+	// HouseholdState is away, asleep or awake. CameraTrust is that state's trust in room presence.
+	HouseholdState string `json:"householdState,omitempty"`
+	CameraTrust    string `json:"cameraTrust,omitempty"`
+	// OffLimits are the rooms the robot must not clean or drive through now.
+	OffLimits []string `json:"offLimits"`
+	// Listeners are the people, and possible people, who would hear the robot.
+	Listeners []VacuumListener `json:"listeners"`
+	// Rooms has the model's verdict for every configured room.
+	Rooms []VacuumRoomVerdict `json:"rooms"`
+	// ProximityWouldAllow and LegacyWouldAllow list the configured rooms each set of room rules would let a
+	// run clean now. Neither looks at holds, battery, water or retry waits.
+	ProximityWouldAllow []string `json:"proximityWouldAllow"`
+	LegacyWouldAllow    []string `json:"legacyWouldAllow"`
+	// Earshot maps each house-map area to the rooms a person in that area hears.
+	Earshot map[string][]string `json:"earshot,omitempty"`
+}
+
+// VacuumListener is one person, or possible person, who would hear the robot.
+type VacuumListener struct {
+	// Source is "sleeper:<variable>", "variable:<variable>" or "presence:<area>".
+	Source string   `json:"source"`
+	Areas  []string `json:"areas,omitempty"`
+	// Rooms are the rooms the listener may be in. Hears are the rooms they hear.
+	Rooms []string `json:"rooms"`
+	Hears []string `json:"hears"`
+	// Confidence is trusted, sighted, confirmed, presumed or unknown.
+	Confidence string     `json:"confidence"`
+	Since      *time.Time `json:"since,omitempty"`
+	LastSeen   *time.Time `json:"lastSeen,omitempty"`
+	// Counts is true when the listener blocks a start now. Note says why not.
+	Counts bool   `json:"counts"`
+	Note   string `json:"note,omitempty"`
+	// Fresh is true for a confirmed listener a camera saw a moment ago.
+	Fresh bool `json:"fresh,omitempty"`
+}
+
+// VacuumRoomVerdict is the proximity model's verdict for one room.
+type VacuumRoomVerdict struct {
+	Room     string `json:"room"`
+	Eligible bool   `json:"eligible"`
+	// Reason says why the room is not eligible.
+	Reason string `json:"reason,omitempty"`
+	// HeardBy lists the sources of the listeners who count and hear the room.
+	HeardBy       []string   `json:"heardBy"`
+	EligibleSince *time.Time `json:"eligibleSince,omitempty"`
 }
 
 // VacuumRobot is what the robot last reported.

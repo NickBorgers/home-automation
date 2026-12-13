@@ -104,6 +104,11 @@ func (m *Manager) OnEntry(handler func(area string)) {
 	m.entryHandlers = append(m.entryHandlers, handler)
 }
 
+// SetNowForTest replaces the plugin's clock. Call it before Start. Tests only.
+func (m *Manager) SetNowForTest(now func() time.Time) {
+	m.now = now
+}
+
 // SetOccupancy sets the hub that receives each area's state. Call it before Start.
 func (m *Manager) SetOccupancy(h *occupancy.Hub) {
 	m.occupancy = h

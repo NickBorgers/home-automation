@@ -180,6 +180,52 @@ vacuum:
         rooms: ["guest_room"]
         # near: ["study"]
 
+    # ---- Proximity model: SHADOW ONLY for now ----
+    # The keys from here to "Rooms to clean" belong to the proximity model.
+    # It asks of each room: would a person hear the robot there? For now it
+    # only reports what it would decide, in shadow state under
+    # scheduler.proximity. The scheduler still starts and stops runs by the
+    # rules above, whatever control says. See "Proximity model" in
+    # docs/flows/VACUUM.md.
+    #
+    # legacy or proximity. proximity changes nothing yet.
+    control: "legacy"
+
+    # State variables that put a person in house-map areas, such as a TV that
+    # plays in the lounge. The person still counts for off_delay after the
+    # variable changes.
+    # listeners:
+    #   - variable: "isTVPlaying"
+    #     value: true
+    #     areas: ["lounge"]
+    #     off_delay: "2m"
+
+    # How a room presence token in an area a camera sees is graded.
+    presence:
+      # Sightings must go on this long before the person is confirmed.
+      confirm_span: "15s"
+      # A person who is not confirmed counts this long after the last sighting.
+      single_sighting_ttl: "60s"
+      # A confirmed person is fresh this long after the last sighting.
+      fresh_for: "45s"
+      # Strict camera trust needs sightings that went on for strict_span, the
+      # last one no older than strict_fresh_for.
+      strict_span: "30s"
+      strict_fresh_for: "90s"
+      # true: the way to a room may cross a room a person is in. Off-limits
+      # rooms are never crossed.
+      transit_through_occupied: true
+
+    # Policy per household state. away: the away variable is false (default
+    # isAnyoneHome). asleep: the asleep variable is true (default
+    # isEveryoneAsleep). awake: every other time. camera_trust is none, strict
+    # or normal. off_limits lists rooms the robot must not clean or drive
+    # through in that state.
+    household:
+      away: {camera_trust: "none"}
+      asleep: {camera_trust: "strict"}  # for example: off_limits: ["bedroom"]
+      awake: {camera_trust: "normal"}
+
     # Rooms to clean. full is how long after a full clean (vacuum and mop) the
     # room is dirty again. vacuum adds a vacuum-only taint with its own
     # interval. Use Go durations: 168h is a week. Rooms not listed are only
@@ -190,6 +236,10 @@ vacuum:
     # the room is not cleaned, but it may still be driven through. An area
     # name not in the house map is a config error. For example:
     #   pantry: {segment_id: "6", full: "72h", quiet_for: ["lounge"]}
+    #
+    # ignore_for (proximity model only) lists areas whose people do not hear
+    # the room although it is one door away, such as behind a thick wall:
+    #   study: {segment_id: "7", full: "72h", ignore_for: ["bedroom"]}
     rooms:
       kitchen: {segment_id: "1", full: "48h", vacuum: "12h"}
       lounge: {segment_id: "2", full: "84h"}

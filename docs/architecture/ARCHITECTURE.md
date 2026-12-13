@@ -525,6 +525,8 @@ reads `isAnyoneHome` for clear confirmations
   `pkg/occupancy` hub), not a sleeper's room, its door neighbour or a room in that sleeper's `near` list, and
   that fit battery minus floor
 - Starts a run only at or above the start minimum, after the same plan held for `stable_for`
+- Reports in shadow state what the proximity model would allow: a room is eligible when no person would hear
+  the robot there. Shadow only for now; see "Proximity model" in VACUUM.md
 - Talks to the robot directly over the Valetudo REST API (`internal/valetudo`): presets, segment clean, pause, home,
   virtual walls
 - Before a run, puts a Valetudo virtual wall across every door into a `no_enter` room. It saves the owner's
