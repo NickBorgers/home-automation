@@ -168,6 +168,8 @@ type luxHoldCheck struct {
 	// skipped is set when an evaluation (a tick, a presence or condition change) was skipped
 	// during the check. A check that clears runs it then, not at the next tick.
 	skipped bool
+	// targetChanged is set when deferred work computed a meaningfully different command.
+	targetChanged bool
 }
 
 // cancelHoldCheck drops a pending confirmation. Caller must hold luxMu.
@@ -560,10 +562,6 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		finish("held: manual change, lights left alone" + note)
 		return
 	}
-	if checking {
-		finish("checking a possible manual change, lights left alone" + note)
-		return
-	}
 	if action, _ := m.evaluateConditions(room); action != "on" {
 		finish(fmt.Sprintf("room not on (conditions say %q)%s", action, note))
 		return
@@ -649,6 +647,7 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	m.luxMu.Lock()
 	if st.checking != nil {
 		st.checking.skipped = true
+		st.checking.targetChanged = st.checking.targetChanged || trigger != "lux_tick"
 		m.luxMu.Unlock()
 		finish("checking a possible manual change, lights left alone" + note)
 		return
@@ -968,6 +967,11 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 				return
 			}
 			if !st.cmd.resent {
+				if check.targetChanged {
+					m.clearLuxHoldCheck(room, check,
+						"Possible manual change not confirmed; applying a target change deferred during the check")
+					return
+				}
 				if luxActive(room) && !m.readOnly {
 					m.resendLuxCommand(room, st, s, reason, now) // unlocks luxMu
 					return
