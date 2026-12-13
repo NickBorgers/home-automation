@@ -114,10 +114,11 @@ doorway to that area, takes no token. See [The robot vacuum](#false-people).
 1. **It starts in a boundary zone** such as `lounge_to_study`. A person came out of the unseen area. Move a token
    from `study` to `lounge`. If `study` has no token, still create one in `lounge`. The plugin may have been
    wrong about where that person was.
-2. **It starts where another track just ended**, in a neighboring area within the hand-off window. This is the
-   same person moving on. Move that token. A track's first message can list several zones, and Frigate's
-   order is not always the order the person walked in, so every room and doorway zone in that message
-   counts as "where it starts".
+2. **It starts where another track just ended or another camera is tracking**, in a neighboring area within
+   the hand-off window. This is the same person moving on. Move that token. A track's first message can list
+   several zones, and Frigate's order is not always the order the person walked in, so every room and doorway
+   zone in that message counts as "where it starts". When overlapping tracks share a token, its current area
+   is authoritative: one camera may have moved it after the remaining track last updated its own area.
 3. **It starts in an area that holds a token no track is following.** A person who sat still until Frigate
    lost them has moved again. The track takes over that token.
 4. **It starts next to a doorway to an unseen area that holds a token.** A returning person is often

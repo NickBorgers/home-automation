@@ -840,7 +840,9 @@ func (t *Tracker) tryHandoff(now time.Time, tr *track, area string, also []strin
 		consider(c, c.end)
 	}
 	for _, c := range t.active {
-		if _, ok := t.tokens[c.tokenID]; ok && c.camera != tr.camera && near(c.area) {
+		// Overlapping cameras can share a token. If one moves it and then ends, the remaining holder's own
+		// area can be stale. The token is the current shared location used for the next camera hand-off.
+		if tok, ok := t.tokens[c.tokenID]; ok && c.camera != tr.camera && near(tok.area) {
 			consider(c, c.lastUpdate)
 		}
 	}
