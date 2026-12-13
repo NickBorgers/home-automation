@@ -41,8 +41,15 @@ env:
   LOKI_URL: ${{ vars.LOKI_URL }}
 
 jobs:
-  # Only proceed if the workflow failed
+  # Only proceed if the workflow failed.
+  # This workflow fires after every run of the workflows above, and almost
+  # all of those runs succeed. The job-level `if` skips them before a runner
+  # is requested. Without it, each success held one of the shared homelab
+  # runner slots and queued for up to 9 minutes behind AI reviews and Go
+  # tests, only to exit in 3 seconds. The step below still checks the
+  # conclusion, so it stays correct if this `if` changes.
   check-failure:
+    if: github.event.workflow_run.conclusion == 'failure'
     runs-on: [self-hosted, homelab]
     outputs:
       should_diagnose: ${{ steps.check.outputs.should_diagnose }}
