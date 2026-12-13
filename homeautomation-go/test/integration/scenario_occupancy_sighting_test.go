@@ -67,6 +67,8 @@ func TestScenario_RoomPresence_HubCarriesSightingTime(t *testing.T) {
 	var woken atomic.Int32
 	unsubscribe := hub.Subscribe(func() { woken.Add(1) })
 	defer unsubscribe()
+	// time.Sleep needed: publishFrigate calls refresh(time.Now(), …); frames processed on the same
+	// millisecond produce equal LastSeen and the require.Eventually on the next line would time out.
 	time.Sleep(20 * time.Millisecond)
 	for i := 0; i < 3; i++ {
 		publishFrigate(t, server, "update", "p", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
