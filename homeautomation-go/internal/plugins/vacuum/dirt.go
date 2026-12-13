@@ -338,6 +338,10 @@ func (s *Scheduler) processEvents() {
 			continue
 		}
 		delete(s.boolOverlay, ev.entity) // Home Assistant has spoken
+		if ev.to != "on" {
+			// An "on" write whose event never came must not hide the owner's next "on".
+			delete(s.expectOn, ev.entity)
+		}
 		if ev.from == "off" && ev.to == "on" {
 			if s.expectOn[ev.entity] {
 				delete(s.expectOn, ev.entity)
