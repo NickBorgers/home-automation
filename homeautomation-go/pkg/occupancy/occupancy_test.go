@@ -4,6 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -113,4 +114,41 @@ func TestHubConcurrentUse(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestHubStatusCarriesSightingEvidence(t *testing.T) {
+	h := NewHub()
+	seenAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	h.Publish(map[string]Status{
+		"kitchen": {Occupied: true, Seen: true, LastSeen: seenAt},
+		"study":   {Occupied: true},
+	})
+
+	s, ok := h.Status("kitchen")
+	assert.True(t, ok)
+	assert.Equal(t, Status{Occupied: true, Seen: true, LastSeen: seenAt}, s)
+	s, ok = h.Status("study")
+	assert.True(t, ok)
+	assert.False(t, s.Seen)
+	assert.True(t, s.LastSeen.IsZero())
+	_, ok = h.Status("attic")
+	assert.False(t, ok, "an area that was never published has no status")
+}
+
+func TestHubSubscribersIgnoreNewerSighting(t *testing.T) {
+	h := NewHub()
+	seenAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	h.Publish(map[string]Status{"kitchen": {Occupied: true, Seen: true, LastSeen: seenAt}})
+	var calls atomic.Int32
+	defer h.Subscribe(func() { calls.Add(1) })()
+
+	h.Publish(map[string]Status{"kitchen": {Occupied: true, Seen: true, LastSeen: seenAt.Add(time.Second)}})
+	assert.Equal(t, int32(0), calls.Load(), "a newer sighting alone is not a change")
+	s, _ := h.Status("kitchen")
+	assert.Equal(t, seenAt.Add(time.Second), s.LastSeen, "but the hub keeps the newer time")
+
+	h.Publish(map[string]Status{"kitchen": {Seen: true, LastSeen: seenAt.Add(time.Second)}})
+	assert.Equal(t, int32(1), calls.Load(), "the area emptied")
+	h.Publish(map[string]Status{"kitchen": {LastSeen: seenAt.Add(time.Second)}})
+	assert.Equal(t, int32(2), calls.Load(), "seen changed")
 }
