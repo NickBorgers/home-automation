@@ -1331,12 +1331,12 @@ type VacuumSchedulerOutputs struct {
 	Warnings  []string  `json:"warnings"`
 	UpdatedAt time.Time `json:"updatedAt"`
 
-	// Proximity is what the proximity model would decide. It is shadow only: the scheduler does not act on it.
+	// Proximity is what the proximity model decides. With scheduler.control: legacy it is a report only.
 	Proximity *VacuumProximity `json:"proximity,omitempty"`
 }
 
 // VacuumProximity is the proximity model's view of one tick: who would hear the robot, and which rooms the
-// model would let a run clean. The scheduler does not act on it yet.
+// model lets a run clean. The scheduler acts on it when scheduler.control is proximity.
 type VacuumProximity struct {
 	// Control is the configured control value, legacy or proximity.
 	Control string `json:"control"`

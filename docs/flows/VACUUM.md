@@ -68,7 +68,7 @@ Every rule must hold.
 | Area occupancy | Room presence, through the occupancy hub (`pkg/occupancy`) |
 | Sleepers | Boolean state variables named in `scheduler.sleepers` (for example `isMasterAsleep`) |
 | Holds | Boolean state variables named in `scheduler.hold_while` (for example `isTVPlaying`) |
-| Household state and listeners, for the proximity model only | Boolean state variables named in `scheduler.household` (defaults `isAnyoneHome`, `isEveryoneAsleep`) and `scheduler.listeners` |
+| Household state and listeners, for the proximity model | Boolean state variables named in `scheduler.household` (defaults `isAnyoneHome`, `isEveryoneAsleep`) and `scheduler.listeners` |
 | Rooms, doors, frame | `house_map.yaml` (`internal/housemap`) |
 | Battery, status, presets, position | Valetudo REST API (`internal/valetudo`) |
 | Taints, last clean, costs | Home Assistant helpers, one set per room and treatment |
@@ -77,7 +77,7 @@ Every rule must hold.
 |--------|-------|
 | Presets, segment clean, pause, return home, virtual walls | Valetudo REST API, `active` mode only |
 | Taints, last clean, learned costs | Home Assistant helpers, `log_only` and `active` |
-| Items, plan, skip reasons, run, robot room | `/api/shadow/vacuum`, under `scheduler` |
+| Items, plan, skip reasons, run, robot room | `GET /api/shadow`, under `plugins.vacuum.outputs.scheduler` |
 | The robot's area while it is out of the dock | Occupancy hub, in every mode. Room presence records the area as diagnostic context; it does not suppress person tracks based on it. |
 
 ## Helpers
@@ -198,6 +198,9 @@ plan's `startsAt` in shadow state shows when it will start.
 The gate is the same after every run, also after a run that was interrupted. There is no shorter gate for a
 retry.
 
+With `control: proximity` there is no wait for the whole plan. Each room waits for `settle` by itself. See
+[Starts with control: proximity](#starts-with-control-proximity).
+
 ### Room backoff
 
 A room waits after a run that ended without credit for it. The wait is per room. Other rooms are planned as
@@ -269,6 +272,10 @@ The robot plans its own route. It may leave the planner's way, for example to ge
 doorway, and drive into a room a person is in. A Valetudo virtual wall is the one thing its path planner obeys.
 So before a run starts, the scheduler puts a virtual wall across every door from a room the robot can reach into a
 `no_enter` room. Fencing is on by default (`fence_no_enter: true`). Set `fence_no_enter: false` to turn it off.
+
+With `control: proximity` the walls go across the doors into the off-limits rooms instead: the household
+state's `off_limits` rooms and the rooms of a sleeper who is asleep. A room a person is in gets no wall while
+`presence.transit_through_occupied` is true, because the robot may drive through it. With `false` it gets one.
 
 ```mermaid
 sequenceDiagram
@@ -675,17 +682,22 @@ stopped by hand.
 - Unfinished rooms stay dirty.
 - Without a trusted position, the robot is assumed to be in the last room seen, or at the dock.
 
-## Proximity model (shadow only)
+## Proximity model
 
 The rules above ask where people are and keep the robot out of every room on its way. The proximity model
 asks a different question about each room: **would a person hear the robot there?** A person at the other
 end of the house then no longer stops a far room from being cleaned.
 
-**For now the model is shadow only.** Every tick it works out who would hear the robot and which rooms it
-would allow, and reports that in shadow state under `proximity`, next to what the legacy rules allow. The
-scheduler still plans, starts and stops runs by the legacy rules. `scheduler.control` accepts `legacy`
-(default) and `proximity`, but until later versions use the model, `proximity` changes nothing. Shadow state
-then carries a warning that says so.
+`scheduler.control` says which rules decide:
+
+| `control` | Which rooms a run may start for | What shadow state shows |
+|---|---|---|
+| `legacy` (default) | The legacy rules 1 and 2 above. The model decides nothing | The model's view under `proximity`, next to what the legacy rules allow |
+| `proximity` | The model. See [Starts with control: proximity](#starts-with-control-proximity) | The same view. `plan.noEnter`, `plan.noClean` and the skip reasons come from the model |
+
+Every tick the model works out who would hear the robot and which rooms it would allow, with either value.
+Compare the two lists in shadow state for a while before you set `control: proximity`. To go back, set
+`control: legacy`.
 
 The room and area names in this section are made-up examples.
 
@@ -731,6 +743,10 @@ when each open space became occupied. The time between that moment and the last 
 A sleeper variable that cannot be read counts as asleep. A `listeners` variable that cannot be read does not
 count, like `hold_while`. `warnings` shows both.
 
+A `listeners` entry does not count while the household state is `away`. The variable says that a device is
+on, not that a person is there, and a TV left on must not block cleaning in an empty house. The listener is
+still listed, with a `note`. A sleeper counts in every household state.
+
 ### Household states
 
 The household is in one of three states (`household.go`). They are checked in this order.
@@ -750,14 +766,14 @@ One person asleep while others are up is the `awake` state. The sleeper is a tru
 - `strict`: a listener a camera sees counts only when the span is `presence.strict_span` (30 s) or more and
   the last sighting is no older than `presence.strict_fresh_for` (90 s). A short blip in a doorway does not
   count. A `presumed` listener still counts. An `unknown` area counts as empty.
-- `none`: nothing from room presence counts. Trusted listeners still do.
+- `none`: nothing from room presence counts. Sleepers still do.
 
 Each state can list `off_limits` rooms. The robot must not clean them or drive through them in that state.
 The rooms of a sleeper who is asleep are off limits too.
 
 A household variable that cannot be read counts as "not away" and "not asleep".
 
-### When the model would allow a room
+### When the model allows a room
 
 A room is `eligible` when all of these are true (`EvaluateRooms` in `household.go`):
 
@@ -770,7 +786,7 @@ With `presence.transit_through_occupied: true` (default), the way may cross a ro
 would drive through at its travel fan speed and clean somewhere else. With `false`, the way must not enter a
 room a listener who counts is in.
 
-The verdict leaves out holds, battery, water and retry waits. Those stay with the planner.
+The verdict leaves out holds, battery, water, room backoff and `settle`. Those stay with the scheduler.
 
 ```mermaid
 flowchart TD
@@ -789,6 +805,58 @@ flowchart TD
     H -- no --> G
 ```
 
+### Starts with control: proximity
+
+With `control: proximity` the planner takes its room rules from the model (`proximity_start.go`):
+
+- A room may be in a run only when the model says it is eligible, and has said so for `settle` (default
+  2 minutes) without a break. Until then its skip reason is `eligible for ...; a room starts after settle 2m`.
+- `settle` is counted for each room. A change that makes one room wait does not make the others wait again.
+  A room that has not settled is left out like any other room that may not be cleaned, so the seed and every
+  room of the batch have settled.
+- There is no wait for the whole plan. `stable_for` is not used. A plan starts on the tick that finds it.
+  After a start the robot refused, the scheduler waits `settle` before it asks again.
+- The way between the rooms of a run, and back to the dock, must not enter an off-limits room. With
+  `presence.transit_through_occupied: false` it must not enter a room a listener who counts is in either.
+- Seed and batch, room backoff, the battery rule, the water rule and `hold_while` work as before. If a
+  variable is in `listeners`, take it out of `hold_while`, or it still holds every run.
+- Virtual walls go across the doors into the off-limits rooms. See [Fencing](#fencing).
+- If the proximity keys do not fit the house map (`proximity.problem`), no run starts. The legacy rules do
+  not take over.
+
+Some changes come with time and not with an input: a single sighting expires, a listener's `off_delay` ends,
+a strict listener is no longer fresh, or a room has been eligible for `settle`. The scheduler works out the
+next such moment on every tick and plans again when it comes. It does not wait for `replan_interval` or for
+the next poll.
+
+```mermaid
+flowchart TD
+    A[Tick: input change, poll,<br/>or a moment the model waited for] --> B[Model: listeners, off-limits rooms,<br/>verdict for each room]
+    B --> C{Room eligible?}
+    C -- no --> X[Skipped, with the model's reason]
+    C -- yes --> D{Eligible for settle?}
+    D -- no --> Y[Skipped: waits for settle.<br/>The scheduler plans again when it is over]
+    D -- yes --> E[Candidate for seed and batch]
+    E --> F{hold_while, backoff,<br/>battery and water allow a run?}
+    F -- no --> Z[No run, reason in the plan]
+    F -- yes --> G[Walls across the doors into<br/>off-limits rooms, then start at once]
+```
+
+#### A run that is going
+
+The model does not watch a run that is going yet. The scheduler's own route check still does that, as
+described in [Live occupancy-aware routing](#live-occupancy-aware-routing). With `control: proximity` that
+check is given the model's rooms in place of `no_enter` and `no_clean`:
+
+- Not to enter: the off-limits rooms, and with `transit_through_occupied: false` the rooms a listener who
+  counts is in.
+- Not to clean: those rooms, and every room a listener who counts hears.
+
+So the robot may drive through a room a person is in without being stopped. When a listener who counts comes
+into earshot of a room that is still to clean, the route is no longer available: the robot goes home, and
+the room backs off. This is strict. A person who only walks past ends the run, for as long as the sighting
+counts. A later version replaces this check with one that pauses only for a person who stays near the robot.
+
 ### Shadow fields
 
 `outputs.scheduler.proximity`:
@@ -796,17 +864,17 @@ flowchart TD
 | Field | Meaning |
 |---|---|
 | `control` | The configured `scheduler.control` |
-| `problem` | Why the proximity keys do not fit the house map, for example an `off_limits` room that is not in the map. The model is then off. The scheduler itself goes on |
+| `problem` | Why the proximity keys do not fit the house map, for example an `off_limits` room that is not in the map. The model is then off. With `control: legacy` the scheduler goes on. With `control: proximity` no run starts |
 | `householdState`, `cameraTrust` | The state now and its trust in room presence |
 | `offLimits` | Rooms the robot must not clean or drive through now |
 | `listeners` | Each listener: `source`, `areas`, `rooms`, the rooms it `hears`, `confidence`, `since`, `lastSeen`, whether it `counts` (with a `note` when it does not), and `fresh` |
-| `rooms` | Each configured room: `eligible`, the `reason` when not, `heardBy`, and `eligibleSince` |
-| `proximityWouldAllow` | The rooms the model would allow now |
+| `rooms` | Each configured room: `eligible`, the `reason` when not, `heardBy`, and `eligibleSince`. With `control: proximity` the room may start `settle` after `eligibleSince` |
+| `proximityWouldAllow` | The rooms the model allows now, before `settle` |
 | `legacyWouldAllow` | The rooms the legacy rules 1 and 2 allow now: not `noClean`, and the shortest way from the dock enters no `noEnter` room |
 | `earshot` | For each area, the rooms a person there hears. Use it to check `quiet_for` and `ignore_for` |
 
 Each time one of the two lists changes, the scheduler logs "Vacuum proximity shadow changed" with both lists
-and their differences. Compare them over a few days before you let the model decide.
+and their differences. Compare them for a while before you let the model decide.
 
 ### Example
 
@@ -815,8 +883,9 @@ bedroom behind a door from the hall. The dock is in a study behind a door from t
 the kitchen and the camera keeps seeing them.
 
 - The listener is in the lounge and the kitchen. It hears those two, the hall and the study.
-- The model would allow the bedroom. The way there goes through the open space, past the person.
+- The model allows the bedroom. The way there goes through the open space, past the person.
 - The legacy rules allow only the study. Every other way crosses the occupied open space.
+- With `control: proximity` and a dirty bedroom, the run starts. With `control: legacy` it does not.
 
 ## Modes
 
@@ -835,7 +904,8 @@ pixel size and to check the frame. It never reads or writes the restrictions.
 
 ## Shadow state
 
-`GET /api/shadow/vacuum` → `outputs.scheduler`:
+`GET /api/shadow` → `plugins.vacuum.outputs.scheduler`. The vacuum plugin has no endpoint of its own under
+`/api/shadow/`:
 
 | Field | Meaning |
 |-------|---------|
@@ -849,7 +919,7 @@ pixel size and to check the frame. It never reads or writes the restrictions.
 | `waterEmpty` | The clean water counts as empty. Plans are vacuum only |
 | `backoff` | Rooms that wait after a run ended without credit for them: `room`, `attempts`, `backoffUntil`, `reason`. See [Room backoff](#room-backoff) |
 | `tripCost` | Learned trip cost |
-| `proximity` | What the [proximity model](#proximity-model-shadow-only) would decide. Shadow only |
+| `proximity` | What the [proximity model](#proximity-model) decides. With `control: legacy` it is a report only |
 | `warnings` | Missing helpers, untrusted position, unreadable sleepers, fan presets that failed or are not valid, fencing problems, a stranded robot that cannot go home |
 
 ## Configuration
@@ -874,8 +944,12 @@ shadow state. It never stops the error announcer.
 - Credit for a room of an interrupted run rests on position and dwell: the robot was seen cleaning in a later
   target. A robot that leaves a room early and never comes back to it gets that room credited.
 - A sticky room presence token can block rooms for hours. The skip reasons show it.
-- Every batch waits for `stable_for` before it starts, so a house with many dirty rooms is cleaned in several
-  short runs with a wait between them.
+- With `control: legacy`, every batch waits for `stable_for` before it starts, so a house with many dirty
+  rooms is cleaned in several short runs with a wait between them.
+- With `control: proximity`, a run that is going is still watched by the legacy route check. A person who
+  walks into earshot of a room still to clean ends the run. See [A run that is going](#a-run-that-is-going).
+- With `control: proximity`, a room that becomes eligible is not waited for. A run starts for the rooms that
+  have settled, and a room that settles a moment later waits for the next run.
 - The battery margin is one number. The scheduler does not count cost samples, so it cannot lower the margin
   for rooms whose cost is well known.
 - A backoff is per room, not per treatment. A room that waits after a full run also waits for its vacuum run.

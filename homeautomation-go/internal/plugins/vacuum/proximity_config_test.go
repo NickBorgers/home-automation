@@ -24,6 +24,7 @@ func TestProximityConfigDefaults(t *testing.T) {
 	require.NoError(t, c.Err)
 
 	assert.Equal(t, ControlLegacy, c.Control)
+	assert.Equal(t, 2*time.Minute, c.Settle)
 	assert.Equal(t, 15*time.Second, c.Presence.ConfirmSpan)
 	assert.Equal(t, 60*time.Second, c.Presence.SingleSightingTTL)
 	assert.Equal(t, 45*time.Second, c.Presence.FreshFor)
@@ -38,6 +39,7 @@ func TestProximityConfigDefaults(t *testing.T) {
 
 func TestProximityConfigParses(t *testing.T) {
 	c := loadSchedulerYAML(t, `    control: proximity
+    settle: 90s
     listeners:
       - {variable: isTVPlaying, value: true, areas: [lounge], off_delay: 2m}
       - {variable: isSomeoneCooking, value: true, areas: [kitchen, pantry]}
@@ -58,6 +60,7 @@ func TestProximityConfigParses(t *testing.T) {
 	require.NoError(t, c.Err)
 
 	assert.Equal(t, ControlProximity, c.Control)
+	assert.Equal(t, 90*time.Second, c.Settle)
 	require.Len(t, c.Listeners, 2)
 	assert.Equal(t, 2*time.Minute, c.Listeners[0].OffDelay)
 	assert.Equal(t, []string{"lounge"}, c.Listeners[0].Areas)
@@ -83,6 +86,7 @@ func TestProximityConfigErrors(t *testing.T) {
 		want string
 	}{
 		{"control", "    control: loud\n", `scheduler.control "loud" must be legacy or proximity`},
+		{"settle", "    settle: later\n", "parse scheduler.settle"},
 		{"duration", "    presence: {confirm_span: soon}\n", "parse scheduler.presence.confirm_span"},
 		{"negative duration", "    presence: {fresh_for: -1s}\n", "scheduler.presence.fresh_for must be positive"},
 		{"listener variable", "    listeners: [{areas: [lounge]}]\n", "scheduler.listeners[0]: variable is required"},

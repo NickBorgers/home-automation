@@ -36,8 +36,9 @@ import (
 //   - A person a camera saw only briefly counts for single_sighting_ttl.
 //   - While everyone is asleep, a short camera track does not count; a long,
 //     recent one does.
-//   - The proximity model is shadow only: the scheduler plans, starts and
-//     stops runs by the legacy rules, whatever scheduler.control says.
+//   - With scheduler.control: legacy (the default) the proximity model is
+//     shadow only: the scheduler plans, starts and stops runs by the legacy
+//     rules. scenario_vacuum_proximity_start_test.go has control: proximity.
 // ============================================================================
 
 func setupProximityScenario(t *testing.T, extraConfig string, prepare func(*valetudotest.Robot)) *vacuumScenario {
@@ -114,9 +115,8 @@ func (v *vacuumScenario) assertNothingStarted() {
 	assert.Empty(v.t, v.segmentCleans(), "no clean command")
 }
 
-// The dock is in the study for this scenario: behind a door from the open space.
+// The dock is in the study for this scenario: behind a door from the open space. Control is legacy.
 const proximityDockInStudy = `    dock_room: study
-    control: proximity
 `
 
 // GIVEN the dock is in the study, behind a door from the lounge, and the bedroom is dirty
@@ -136,7 +136,7 @@ func TestScenario_Vacuum_ProximityShadow_FarRoomEligibleWhileOpenPlanOccupied(t 
 	v.markDirty("bedroom")
 	v.tick()
 	p := v.proximity()
-	assert.Equal(t, "proximity", p.Control)
+	assert.Equal(t, "legacy", p.Control)
 	assert.Equal(t, "awake", p.HouseholdState)
 	assert.Equal(t, "normal", p.CameraTrust)
 	assert.Empty(t, p.Listeners)
@@ -173,7 +173,7 @@ func TestScenario_Vacuum_ProximityShadow_FarRoomEligibleWhileOpenPlanOccupied(t 
 	t.Log("AND: the legacy rules allow only the dock room: every other way crosses the occupied open space")
 	assert.Equal(t, []string{"study"}, p.LegacyWouldAllow)
 
-	t.Log("AND: the scheduler follows the legacy rules, although control is proximity: the bedroom is not cleaned")
+	t.Log("AND: with control: legacy the scheduler follows the legacy rules: the bedroom is not cleaned")
 	require.NotNil(t, v.out().Plan)
 	assert.Empty(t, v.out().Plan.Rooms)
 	assert.Contains(t, v.skipReason("bedroom"), "way from the dock enters lounge")

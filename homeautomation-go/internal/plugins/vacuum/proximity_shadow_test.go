@@ -180,9 +180,8 @@ func TestProximityShadowTransitThroughOccupied(t *testing.T) {
 	}
 }
 
-func TestProximityShadowConfigProblemAndControlWarning(t *testing.T) {
+func TestProximityShadowConfigProblem(t *testing.T) {
 	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
-		cfg.Control = ControlProximity
 		cfg.Household.Asleep.OffLimits = []string{"attic"}
 	})
 	e.start()
@@ -196,6 +195,32 @@ func TestProximityShadowConfigProblemAndControlWarning(t *testing.T) {
 	assert.Empty(t, p.ProximityWouldAllow)
 	assert.Equal(t, allTestRooms, p.LegacyWouldAllow)
 	assert.Contains(t, o.Warnings, "the proximity model is off: "+p.Problem)
-	assert.Contains(t, o.Warnings, "scheduler.control is proximity, but this version only reports the proximity "+
-		"model in shadow state; the legacy rules decide")
+}
+
+func TestProximityShadowAwayIgnoresVariableListener(t *testing.T) {
+	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
+		cfg.Listeners = []ListenerConfig{{Variable: "isTVPlaying", Value: true, Areas: []string{"lounge"}}}
+	})
+	e.start()
+	require.NoError(t, e.sm.SetBool("isTVPlaying", true))
+
+	t.Log("nobody is home: the playing TV does not put a person in the lounge")
+	e.tick()
+	assert.Equal(t, HouseholdAway, e.proximity().HouseholdState)
+	l := e.listener("variable:isTVPlaying")
+	require.NotNil(t, l)
+	assert.False(t, l.Counts)
+	assert.Equal(t, "nobody is home: a state variable does not put a person there", l.Note)
+	assert.Equal(t, allTestRooms, e.proximity().ProximityWouldAllow)
+
+	t.Log("a sleeper still counts while the household is away: it protects its own room")
+	require.NoError(t, e.sm.SetBool("isMasterAsleep", true))
+	e.tick()
+	assert.True(t, e.listener("sleeper:isMasterAsleep").Counts)
+
+	t.Log("someone comes home: the TV counts")
+	e.home()
+	e.tick()
+	assert.True(t, e.listener("variable:isTVPlaying").Counts)
+	assert.Equal(t, "within earshot of variable:isTVPlaying", e.verdict("lounge").Reason)
 }
