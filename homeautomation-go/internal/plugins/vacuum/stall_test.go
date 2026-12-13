@@ -195,8 +195,9 @@ func TestSchedulerRechargeKeepsRun(t *testing.T) {
 }
 
 // Our own run in active mode ends in error. The scheduler may plan again, but the planner needs a docked
-// robot, so nothing starts while the robot is in error. Once it is docked and clear, a new run starts with the
-// failed room rotated behind the other target, and the room it stalled in is still dirty.
+// robot, so nothing starts while the robot is in error. The run credited no room, so both of its rooms wait in
+// a backoff. Once the robot is docked and clear and the backoff is over, a new run starts, and the room it
+// stalled in is still dirty.
 func TestSchedulerOwnRunStallsThenPlansAgainWhenDocked(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.start()
@@ -218,6 +219,7 @@ func TestSchedulerOwnRunStallsThenPlansAgainWhenDocked(t *testing.T) {
 	e.advance(time.Minute)
 	require.NotNil(t, e.sched().Plan)
 	assert.Equal(t, "robot is not docked", e.sched().Plan.Reason)
+	assert.Len(t, e.sched().Backoff, 2, "the kitchen and the lounge wait: %+v", e.sched().Backoff)
 	e.advance(20 * time.Minute)
 	assert.Equal(t, 1, e.segmentCleans(), "no new run for a robot in error")
 
@@ -226,7 +228,8 @@ func TestSchedulerOwnRunStallsThenPlansAgainWhenDocked(t *testing.T) {
 	e.moveTo("mud", 95)
 	e.s.TickForTest(true)
 	require.NotNil(t, e.sched().Plan.PendingSince, "plan: %+v", e.sched().Plan)
-	assert.Equal(t, []string{"kitchen", "lounge"}, e.sched().Plan.Rooms)
+	assert.Empty(t, e.sched().Backoff, "the 15 minute backoff is over")
+	assert.Equal(t, []string{"kitchen"}, e.sched().Plan.Rooms, "the lounge is not next to the kitchen: it is the next run")
 	e.advance(10 * time.Minute)
 	require.NotNil(t, e.sched().Run)
 	assert.Equal(t, 2, e.segmentCleans(), "a new run started")

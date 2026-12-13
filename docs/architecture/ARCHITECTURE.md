@@ -521,9 +521,10 @@ reads `isAnyoneHome` for clear confirmations
 **Dirty-room scheduler** (off unless `scheduler.mode` is `log_only` or `active`; see
 [VACUUM.md](../flows/VACUUM.md)):
 - Tracks per-room "dirty" taints in Home Assistant helpers: due when the room's interval passes, or turned on by hand
-- Plans one run from rooms that are dirty, outside occupied or unknown areas (room presence, through the
-  `pkg/occupancy` hub), not a sleeper's room, its door neighbour or a room in that sleeper's `near` list, and
-  that fit battery minus floor
+- Plans one small run: the eligible dirty room that has waited longest, and up to two dirty rooms next to it.
+  A room is eligible when it is outside occupied or unknown areas (room presence, through the `pkg/occupancy`
+  hub), is not a sleeper's room, its door neighbour or a room in that sleeper's `near` list, and does not wait
+  in a backoff after an interrupted run. The run must fit battery minus floor with a safety margin
 - Starts a run only at or above the start minimum, after the same plan held for `stable_for`
 - Reports in shadow state what the proximity model would allow: a room is eligible when no person would hear
   the robot there. Shadow only for now; see "Proximity model" in VACUUM.md

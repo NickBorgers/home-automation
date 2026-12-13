@@ -7,7 +7,7 @@ The vacuum plugin (`homeautomation-go/internal/plugins/vacuum/`) does two things
    Casper" confirmation. See
    [ARCHITECTURE.md](../architecture/ARCHITECTURE.md#15-vacuum-plugin-).
 2. **Dirty-room scheduler.** It cleans rooms when they are dirty, available under room access constraints, and fit
-   in the battery.
+   in the battery. A run is small: the room that has waited longest, and up to two dirty rooms next to it.
 
 This page covers the scheduler. It is off unless `vacuum_config.yaml` sets `scheduler.mode`.
 
@@ -57,8 +57,9 @@ Every rule must hold.
    robot may drive through such a room, so rooms beyond it are still cleaned. The skip reason reads
    "within earshot of area living, which is occupied or unknown". An area name that is not in the house map
    stops the scheduler with a config error.
-3. A run starts only at or above `battery.start_min` (70 % in the example). Rooms are packed so trip plus
-   room costs stay within battery minus `battery.floor` (30 %). Costs are learned from real runs.
+3. A run starts only at or above `battery.start_min` (70 % in the example), and only when battery minus
+   `battery.floor` (30 %) is at least `battery.cost_margin` (2) times trip plus room costs. Costs are learned
+   from real runs.
 
 ## Inputs and outputs
 
@@ -138,7 +139,7 @@ stateDiagram-v2
 ## Planning
 
 The planner (`planner.go`, `BuildPlan`) is a pure function. It runs every `replan_interval` and whenever an
-input changes.
+input changes. A plan is one **batch**: a seed room and the dirty rooms next to it.
 
 ```mermaid
 flowchart TD
@@ -151,55 +152,93 @@ flowchart TD
     C -- yes --> D[no_enter: rooms in occupied or unknown areas + rooms open to them + sleeper rooms<br/>no_clean: no_enter + sleeper neighbours + sleeper near rooms<br/>+ rooms whose quiet_for area is occupied or unknown]
     D --> E[Drop items in no_clean]
     E --> F[Drop items whose shortest way from the dock enters no_enter]
-    F --> G[Best score sets the treatment<br/>full also clears its room's vacuum taint]
-    G --> H[Pack by score while trip + costs fit battery - floor]
-    H --> I[Order as nearest-neighbour tour from the dock]
+    F --> F2[Drop items whose room waits in a backoff]
+    F2 --> G[Seed: best score that fits the battery alone<br/>tie: farther from the dock<br/>the seed sets the treatment]
+    G --> G2[Batch: add items of the same treatment, by score,<br/>that are next to the batch]
+    G2 --> G3{max_rooms reached,<br/>or nothing more fits<br/>max_cost and the battery?}
+    G3 -- no --> G2
+    G3 -- yes --> I[Order as nearest-neighbour tour from the dock]
     I --> J{Every leg clear?<br/>dock to rooms to dock}
     J -- no --> K[Drop the room of the bad leg]
     K --> I
     J -- yes --> L[Plan: treatment, rooms, segment ids]
 ```
 
+- **Seed.** The seed is the eligible dirty item with the highest score. The score is the time since the last
+  clean divided by the item's interval, so the seed is the room that has waited longest for its interval. When
+  two scores are equal, the room farther from the dock wins. The seed sets the run's treatment. A full run
+  also clears the vacuum taint of its rooms.
+- **Batch.** Other eligible dirty items of the same treatment join the seed in score order. A room may join
+  when it is in the seed's open region or room presence area, or when it is one door or opening from a room
+  already in the batch. So the batch grows outward from the seed, one neighbour at a time.
+- **Caps.** The batch stops at `batch.max_rooms` rooms (default 3), the seed included. A room that would take
+  the rooms' cost past `batch.max_cost` (default 10 battery percent, without the trip) is left out, and so is
+  a room that would not fit the battery. The planner then tries the next room. A seed that costs more than
+  `batch.max_cost` on its own still runs, alone.
+- **Battery.** `battery.cost_margin` (default 2) times trip plus rooms must be at most battery minus
+  `battery.floor`. The margin is there because learned costs are rough. A seed that does not fit the battery
+  now gives way to the next best room.
+- **Why small runs.** A run of the whole house takes hours, and one person in the way ends it. A batch takes
+  about 20 minutes, the rooms are close together, and an interruption costs one room. The room that waited
+  longest goes first, so no room is starved by rooms that are easier to reach.
 - Paths use the room graph from the house map: rooms joined by interior doors and openings, measured
   between door midpoints. A room that is not in `scheduler.rooms`, such as an open-plan link, can be driven
   through but is never cleaned.
 - The robot plans its own route. So a leg is available only when its **shortest** way is clear. A longer available
   way does not count.
-- Every dirty item left out gets a reason in `plan.skipped`.
+- Every dirty item left out gets a reason in `plan.skipped`, such as `not next to this run's rooms (seed
+  porch)`, `this run is full: 3 rooms (batch.max_rooms)` or `backoff until ...`. It is planned again after
+  the run.
 
 ## Start gate
 
 The same plan must hold for `stable_for` (10 minutes) before it starts. Any change restarts the wait. The
 plan's `startsAt` in shadow state shows when it will start.
 
-After an occupancy block aborts a run with unfinished rooms, occupancy changes wake the scheduler immediately.
-A newly valid plan uses `occupancy_retry_stable_for` (default 30 seconds) instead of the broad start gate. The
-planner still applies every occupancy, sleep, hold, battery, water, fence and robot guard. A changed or blocked
-plan resets or skips the retry, so event bursts do not send duplicate starts.
+The gate is the same after every run, also after a run that was interrupted. There is no shorter gate for a
+retry.
 
-When more than one room remains, the first unfinished room moves to the back of the next plan. This gives later
-eligible rooms a turn instead of repeatedly beginning with the same partial work. Rooms the robot finished and
-left before the interruption are credited (see [Interrupted runs](#interrupted-runs)), so the first unfinished
-room is the room that was in progress. That room and the rooms not reached remain dirty. A lone unfinished room
-keeps the prompt occupancy retry because there is no other work to favor.
+### Room backoff
 
-### Retry backoff
+A room waits after a run that ended without credit for it. The wait is per room. Other rooms are planned as
+usual.
 
-A run the scheduler started that ends without completing and without finishing a room counts as an interrupted
-run. This covers an abort, a stall, an error, and a run that was stopped or never left the dock. A run ended by
-the water error does not count, because the next run is vacuum only.
+```mermaid
+flowchart TD
+    A[A run the scheduler started ends] --> B[Every credited room: backoff reset]
+    B --> C{Outcome}
+    C -- no_water --> Z[No backoff:<br/>the next run is vacuum only]
+    C -- completed --> D[Every target without credit backs off]
+    C -- aborted, stalled,<br/>error, stopped --> E{Did the run credit a room?}
+    E -- yes --> F[The room in progress backs off]
+    E -- no --> G[The room in progress and the<br/>rooms not reached back off]
+    D --> H[Wait: retry_backoff, doubled per run<br/>without credit, up to retry_backoff_max]
+    F --> H
+    G --> H
+    H --> I{Owner turns the room's<br/>taint on by hand?}
+    I -- yes --> J[Backoff reset: the room is planned at once]
+    I -- no --> K[After the wait the room is planned again]
+```
 
-- After one interrupted run, the retry uses the gates above.
-- After two interrupted runs in a row, no run starts for `retry_backoff` (default 15 minutes). Every further
-  interrupted run doubles the wait, up to `retry_backoff_max` (default 4 hours). With the defaults the waits
-  are 15 minutes, 30 minutes, 1 hour, 2 hours, then 4 hours each time.
-- During the wait the plan is empty. Its `reason` and the `skipped` reason of every held room start with
-  `retry backoff until`. The rooms stay dirty. When the wait is over, the plan passes the start gate as usual.
-- A run that finishes at least one room, or completes, ends the backoff and sets the count to zero.
-- The wait holds every plan, not only the rooms of the interrupted run.
-- The count and the wait are kept in memory. A restart forgets them.
+- The first wait is `retry_backoff` (default 15 minutes). Every further run without credit for the room
+  doubles it, up to `retry_backoff_max` (default 4 hours). With the defaults the waits are 15 minutes,
+  30 minutes, 1 hour, 2 hours, then 4 hours each time.
+- An interrupted run backs off the room in progress. That is the room the robot was cleaning, or the first room
+  of the tour when it had not reached one.
+- The rooms the run did not reach back off too, but only when the run credited no room. Such a run does not
+  say which room was the problem. Its rooms are next to each other, so the cause most likely holds for all of
+  them. A run that finished a room first made progress, so only the room it was in waits.
+- A run that completed but left a target without evidence of cleaning backs that target off. The same run
+  would end the same way.
+- Credit for a room ends its backoff and forgets its count, whichever run cleaned it.
+- A run the scheduler did not start puts no room in a backoff. Neither does a run ended by the water error.
+- **Manual override.** When the owner turns a room's taint (`input_boolean.vacuum_dirty_<room>`) on, the
+  room's backoff ends at once. A room in a backoff is dirty, so its taint is already on: turn it off and on
+  again. The scheduler's own writes to the taint do not count.
+- While a room waits, its `skipped` reason starts with `backoff until`. The room stays dirty.
+- The waits are kept in memory. A restart forgets them.
 
-Shadow state shows `interruptedRuns`, `retryBackoffUntil` and `retryBackoffReason`.
+Shadow state lists the waiting rooms in `backoff`: `room`, `attempts`, `backoffUntil` and `reason`.
 
 ### Hold while
 
@@ -323,15 +362,16 @@ sequenceDiagram
     participant R as Robot
     participant S as Scheduler
     participant H as Home Assistant
-    S->>R: start segments [study, hall, porch]
-    R-->>S: position in study
+    S->>R: start segments [kitchen, hall, porch]
+    R-->>S: position in kitchen
     R-->>S: in hall for next_room_dwell
-    S->>S: study cleaning inferred, hall in progress
+    S->>S: kitchen cleaning inferred, hall in progress
     Note over S: porch becomes unavailable
     S->>R: home
     R-->>S: status docked
-    S->>H: study: taint off, last clean time, cost sample
+    S->>H: kitchen: taint off, last clean time, cost sample
     Note over S,H: hall and porch stay dirty, no trip cost sample
+    Note over S: hall backs off, porch does not
 ```
 
 - A room is credited when its cleaning was `inferred`: the robot was then seen cleaning in a later target for
@@ -343,7 +383,8 @@ sequenceDiagram
 - No trip cost is learned. The run was cut short, so its drop outside the rooms is not one whole trip.
 - This holds for every outcome: `aborted`, `stalled`, `error`, `stopped` and `no_water`.
 - A run without targets, such as a zone clean found in progress, still credits nothing.
-- The next plan holds only the rooms that are still dirty, so the robot does not clean a finished room again.
+- The next plan holds only rooms that are still dirty, so the robot does not clean a finished room again. The
+  room in progress waits for its [backoff](#room-backoff) first.
 
 - `targets` are planned rooms. `visited` means the robot reported cleaning while its mapped position was in a
   target; it may only have traversed that room. `inferred` means the ordered dwell heuristic observed likely
@@ -427,10 +468,9 @@ When a stalled run ends:
 - `lastRun` shows the outcome, `error` or `stalled`, and `endReason`, such as
   `robot in error for 30m: status error, flag none`. The "Vacuum run ended" log line has the same `reason`.
 - If it was the scheduler's own run, the scheduler plans again. A plan needs a docked robot, so nothing
-  starts while the robot is still in error. The one exception is the water error (see [Out of water](#out-of-water)). Its first unfinished target is rotated behind other eligible
-  targets. If it is the only eligible target, it remains dirty but waits another `stall_timeout` before the
-  scheduler retries it. The rotation or deferral log includes the target, failure reason and retry time.
-  Repeated runs that finish no room also wait for the [retry backoff](#retry-backoff).
+  starts while the robot is still in error. The one exception is the water error (see [Out of water](#out-of-water)). The room in progress stays
+  dirty and waits for its [backoff](#room-backoff). The "Vacuum room backs off" log line has the room, the
+  reason and the time of the next attempt.
 
 ### Out of water
 
@@ -439,8 +479,7 @@ the error sensor of the `vacuum:` section. When the error text contains `schedul
 (default `Clean Water Tank empty`, case ignored):
 
 - A run that is not vacuum only ends at once as `no_water`. It does not wait for `stall_timeout`. Its current
-  room stays dirty, and no target is rotated or deferred. Rooms it finished and left before are credited. It
-  does not count towards the retry backoff.
+  room stays dirty, and no room backs off. Rooms it finished and left before are credited.
 - `input_boolean.vacuum_water_empty` turns on, and every plan is vacuum only. A plan may start while the robot
   still reports the water error, because that error does not stop a vacuum-only run.
 - A room due for a full clean gets one vacuum pass per `full` interval. The pass clears nothing: the room
@@ -583,11 +622,8 @@ flowchart TD
     Q -- yes --> C
     Q -- no --> F
     D --> I[Aborted run ends: finished rooms<br/>credited, unfinished rooms dirty]
-    I --> J[Occupancy changes]
-    J --> K{Full plan and safety<br/>guards allow work?}
-    K -- no, or retry backoff --> L[Skip with reason]
-    K -- yes --> M[Debounce for<br/>occupancy_retry_stable_for]
-    M --> N[Start one new run]
+    I --> J[Room in progress backs off]
+    J --> K[Other dirty rooms: next plan,<br/>normal start gate]
 ```
 
 - The check covers the rest of the route only: the room in progress, the rooms still to do, the legs between
@@ -611,8 +647,8 @@ flowchart TD
     an acknowledged command is not repeated once return is observed. Battery-floor and other non-occupancy
     constraints are not overridden.
     The unfinished rooms stay dirty.
-  - After the aborted run ends, unfinished rooms are reconsidered when occupancy changes. Shadow state records
-    the retry trigger and whether it is waiting, debouncing, newly started or skipped, including the skip reason.
+  - After the aborted run ends, the room in progress waits for its [backoff](#room-backoff). The other dirty
+    rooms are planned again and pass the normal start gate.
   - A failed `start` is tried again on each poll until the wait is over. Then the run aborts.
 - A robot already aborted or returning can encounter a newly blocked way home. The scheduler pauses it and starts
   the same occupancy return bound at that point. It goes home once the way clears or the bound expires and does not
@@ -807,11 +843,11 @@ pixel size and to check the frame. It never reads or writes the restrictions.
 | `robot` | Status, battery, room, last poll, last error |
 | `items` | Every room and treatment: dirty, manual, last clean, score, cost, missing helpers |
 | `plan` | Latest plan, `noEnter`, `noClean`, `skipped` reasons, `pendingSince`, `startsAt`, `wouldStartAt` |
+| `plan.batch` | How the run's rooms were picked: `seed`, `rooms`, `cost` (rooms without the trip), `maxCost`, `maxRooms`, `margin`, and `needed` (margin times trip plus rooms, which must fit `plan.budget`) |
 | `run`, `lastRun` | Origin; planned `targets`; `visited`, position-based `inferred`, confirmed `done`, and interrupted `uncertain` rooms; current and pending room; evidence timing; abort reason; outcome; fan and fence state |
 | `fenceRestorePending` | Scheduler walls may still be on the robot. No run starts until the owner's set is back |
 | `waterEmpty` | The clean water counts as empty. Plans are vacuum only |
-| `retryTrigger`, `retryOutcome`, `retryReason` | Occupancy retry state after an aborted run with unfinished rooms: trigger event, current phase (`waiting`, `debouncing`, `newly_started`, `skipped`), and skip reason when blocked |
-| `interruptedRuns`, `retryBackoffUntil`, `retryBackoffReason` | Scheduler runs in a row that finished no room; while the [retry backoff](#retry-backoff) holds plans back, when the next run may start and why |
+| `backoff` | Rooms that wait after a run ended without credit for them: `room`, `attempts`, `backoffUntil`, `reason`. See [Room backoff](#room-backoff) |
 | `tripCost` | Learned trip cost |
 | `proximity` | What the [proximity model](#proximity-model-shadow-only) would decide. Shadow only |
 | `warnings` | Missing helpers, untrusted position, unreadable sleepers, fan presets that failed or are not valid, fencing problems, a stranded robot that cannot go home |
@@ -838,6 +874,11 @@ shadow state. It never stops the error announcer.
 - Credit for a room of an interrupted run rests on position and dwell: the robot was seen cleaning in a later
   target. A robot that leaves a room early and never comes back to it gets that room credited.
 - A sticky room presence token can block rooms for hours. The skip reasons show it.
+- Every batch waits for `stable_for` before it starts, so a house with many dirty rooms is cleaned in several
+  short runs with a wait between them.
+- The battery margin is one number. The scheduler does not count cost samples, so it cannot lower the margin
+  for rooms whose cost is well known.
+- A backoff is per room, not per treatment. A room that waits after a full run also waits for its vacuum run.
 - Walls are only as good as the house map's door spans and the `valetudo` frame. A frame off by more than
   `fence_margin_m` can leave a gap at a jamb.
 - Walls are set from the occupancy at the start. A room that becomes `no_enter` during the run has no wall. If

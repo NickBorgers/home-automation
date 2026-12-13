@@ -212,7 +212,9 @@ func (s *Scheduler) evaluateTaints(now time.Time) {
 		if len(t.Missing) == 0 && t.Dirty && !t.BoolOn {
 			s.logger.Info("Vacuum item is due", zap.String("item", k.String()),
 				zap.Duration("interval", t.Interval), zap.Time("last_cleaned", t.LastCleaned))
-			s.setBool(dirtyEntity(k), true)
+			if s.setBool(dirtyEntity(k), true) == nil {
+				s.expectOn[dirtyEntity(k)] = true // cleared by Home Assistant's event for this write
+			}
 			// Compare with what Home Assistant shows, so the written value is kept until it shows it too.
 			t.BoolOn = s.effectiveBool(dirtyEntity(k), boolSt.State == "on")
 		}
@@ -319,8 +321,8 @@ func (s *Scheduler) queueEvent(ev boolEvent) {
 	s.poke()
 }
 
-// processEvents handles queued taint changes. A boolean the owner turned off counts as cleaned now. The
-// caller holds tickMu.
+// processEvents handles queued taint changes. A boolean the owner turned off counts as cleaned now. A boolean
+// the owner turned on ends the room's backoff. The caller holds tickMu.
 func (s *Scheduler) processEvents() {
 	s.eventsMu.Lock()
 	events := s.events
@@ -336,6 +338,20 @@ func (s *Scheduler) processEvents() {
 			continue
 		}
 		delete(s.boolOverlay, ev.entity) // Home Assistant has spoken
+		if ev.to != "on" {
+			// An "on" write whose event never came must not hide the owner's next "on".
+			delete(s.expectOn, ev.entity)
+		}
+		if ev.from == "off" && ev.to == "on" {
+			if s.expectOn[ev.entity] {
+				delete(s.expectOn, ev.entity)
+				continue
+			}
+			// The owner asks for the room now. That overrides the wait after an interrupted run.
+			s.logger.Info("Vacuum taint turned on by hand", zap.String("item", k.String()))
+			s.clearBackoff(k.Room, "taint turned on by hand")
+			continue
+		}
 		if ev.from != "on" || ev.to != "off" {
 			continue
 		}

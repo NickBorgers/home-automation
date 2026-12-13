@@ -101,10 +101,89 @@ func TestBuildPlan(t *testing.T) {
 			reason: "not in the house map",
 		},
 		{
-			name:  "everything clear: nearest-neighbour order",
+			// The kitchen is the seed. The pantry is one door from it. The office is one door from neither.
+			name:  "everything clear: the seed and the room next to it, in nearest-neighbour order",
 			items: []PlanItem{full("kitchen", 3, 5), full("office", 2, 5), full("pantry", 1, 5)},
-			rooms: []string{"office", "pantry", "kitchen"},
+			rooms: []string{"pantry", "kitchen"},
 			treat: TreatmentFull,
+			skips: map[string]string{"office/full": "not next to this run's rooms (seed kitchen)"},
+		},
+		{
+			// The batch grows through its own rooms: the pantry joins the kitchen, then the mud room joins
+			// the pantry, although the bath scores higher than both.
+			name: "batch: a room joins through a room already in the batch",
+			items: []PlanItem{full("kitchen", 4, 5), full("bath", 3, 5), full("pantry", 2, 5),
+				full("mud", 1, 5)},
+			rooms: []string{"mud", "pantry", "kitchen"},
+			treat: TreatmentFull,
+			skips: map[string]string{"bath/full": "not next to this run's rooms"},
+		},
+		{
+			name:  "batch: rooms in the seed's area join without a door between them and the batch",
+			items: []PlanItem{full("bath", 3, 5), full("bed", 1, 5)},
+			rooms: []string{"bed", "bath"},
+			treat: TreatmentFull,
+		},
+		{
+			name: "batch: max_rooms ends the batch",
+			items: []PlanItem{full("kitchen", 4, 5), full("pantry", 3, 5), full("lounge", 2, 5),
+				full("mud", 1, 5)},
+			mutate: func(in *PlanInput) { in.MaxRooms = 3 },
+			rooms:  []string{"pantry", "kitchen", "lounge"},
+			treat:  TreatmentFull,
+			skips:  map[string]string{"mud/full": "this run is full: 3 rooms (batch.max_rooms)"},
+		},
+		{
+			// Kitchen 4 + pantry 4 = 8. The lounge would make 13; the mud room still fits at 10. The reason
+			// gives the cost with the finished batch: 10 + 5.
+			name: "batch: max_cost leaves out a room and goes on to a cheaper one",
+			items: []PlanItem{full("kitchen", 4, 4), full("pantry", 3, 4), full("lounge", 2, 5),
+				full("mud", 1, 2)},
+			mutate: func(in *PlanInput) { in.MaxCost = 10 },
+			rooms:  []string{"mud", "pantry", "kitchen"},
+			treat:  TreatmentFull,
+			skips:  map[string]string{"lounge/full": "would cost 15.0%, over 10% (batch.max_cost)"},
+		},
+		{
+			name:   "batch: a seed over max_cost runs alone",
+			items:  []PlanItem{full("kitchen", 4, 14), full("pantry", 3, 1)},
+			mutate: func(in *PlanInput) { in.MaxCost = 10 },
+			rooms:  []string{"kitchen"},
+			treat:  TreatmentFull,
+			skips:  map[string]string{"pantry/full": "batch.max_cost"},
+		},
+		{
+			// Equal scores: the bath is the longest drive from the dock.
+			name:  "seed: a tie goes to the room farther from the dock",
+			items: []PlanItem{full("mud", 2, 5), full("office", 2, 5), full("bath", 2, 5), full("lounge", 2, 5)},
+			rooms: []string{"bath"},
+			treat: TreatmentFull,
+		},
+		{
+			name:   "backoff: a waiting room is left out and the next best room is the seed",
+			items:  []PlanItem{full("kitchen", 4, 5), full("office", 1, 5)},
+			mutate: func(in *PlanInput) { in.Backoff = map[string]string{"kitchen": "backoff until later"} },
+			rooms:  []string{"office"},
+			treat:  TreatmentFull,
+			skips:  map[string]string{"kitchen/full": "backoff until later"},
+		},
+		{
+			// Budget 70. Margin 2: the seed needs 2 * (5 + 20) = 50. The pantry would make 2 * 45 = 90.
+			name:   "rule 3: the margin applies to the trip and every room",
+			items:  []PlanItem{full("kitchen", 4, 20), full("pantry", 3, 20)},
+			mutate: func(in *PlanInput) { in.Margin = 2 },
+			rooms:  []string{"kitchen"},
+			treat:  TreatmentFull,
+			skips:  map[string]string{"pantry/full": "does not fit battery: needs 90.0% (margin 2 on trip 5.0% plus rooms 40.0%), budget 70.0%"},
+		},
+		{
+			// Budget 50. The kitchen needs 2 * (5 + 25) = 60, so the next best room is the seed.
+			name:   "rule 3: a seed that does not fit the battery gives way to the next best room",
+			items:  []PlanItem{full("kitchen", 4, 25), full("office", 1, 5)},
+			mutate: func(in *PlanInput) { in.Margin = 2; in.Battery = 80 },
+			rooms:  []string{"office"},
+			treat:  TreatmentFull,
+			skips:  map[string]string{"kitchen/full": "does not fit battery: needs 60.0%"},
 		},
 		{
 			name:   "rule 1: occupied room is not cleaned",
@@ -172,21 +251,22 @@ func TestBuildPlan(t *testing.T) {
 			skips:  map[string]string{"pantry/full": "area pantry is occupied or unknown"},
 		},
 		{
-			name: "rule 3: greedy packing in score order skips what does not fit",
-			// Budget 80-30 = 50. Trip 5. kitchen 20 -> 25, lounge 20 -> 45, office 10 does not fit, mud 5 fits.
-			items: []PlanItem{full("kitchen", 4, 20), full("lounge", 3, 20), full("office", 2, 10),
+			// Budget 80-30 = 50. Trip 5. kitchen 20 -> 25, pantry 20 -> 45, lounge 10 does not fit, mud 5 fits.
+			// The reason gives the need with the finished batch: 50 + 10.
+			name: "rule 3: the batch skips what does not fit the battery and goes on",
+			items: []PlanItem{full("kitchen", 4, 20), full("pantry", 3, 20), full("lounge", 2, 10),
 				full("mud", 1, 5)},
 			mutate: func(in *PlanInput) { in.Battery = 80 },
-			rooms:  []string{"mud", "lounge", "kitchen"},
+			rooms:  []string{"mud", "pantry", "kitchen"},
 			treat:  TreatmentFull,
-			skips:  map[string]string{"office/full": "does not fit battery: needs 10.0%, 5.0% left"},
+			skips:  map[string]string{"lounge/full": "does not fit battery: needs 60.0%"},
 		},
 		{
 			name:   "rule 3: trip alone does not fit",
 			items:  []PlanItem{full("kitchen", 2, 1)},
 			mutate: func(in *PlanInput) { in.Battery = 72; in.TripCost = 43 },
-			reason: "trip cost 43.0% does not fit battery budget 42.0%",
-			skips:  map[string]string{"kitchen/full": "trip cost"},
+			reason: "no dirty room fits battery budget 42.0% (margin 1, trip 43.0%)",
+			skips:  map[string]string{"kitchen/full": "does not fit battery: needs 44.0%"},
 		},
 		{
 			name:   "rule 3: exact fit is allowed",
@@ -197,8 +277,8 @@ func TestBuildPlan(t *testing.T) {
 		},
 		{
 			name:  "best item sets the treatment: vacuum run skips full items",
-			items: []PlanItem{vac("kitchen", 5, 3), full("office", 2, 5), vac("lounge", 1, 3)},
-			rooms: []string{"lounge", "kitchen"},
+			items: []PlanItem{vac("kitchen", 5, 3), full("office", 2, 5), vac("pantry", 1, 3)},
+			rooms: []string{"pantry", "kitchen"},
 			treat: TreatmentVacuum,
 			skips: map[string]string{"office/full": "this run is vacuum"},
 		},
@@ -278,14 +358,18 @@ func TestBuildPlan(t *testing.T) {
 
 func TestBuildPlanResultDetails(t *testing.T) {
 	g := loadTestMap(t).Graph()
-	in := baseInput(g, full("kitchen", 5, 10), vac("kitchen", 4, 3), full("office", 2, 8))
+	in := baseInput(g, full("kitchen", 5, 10), vac("kitchen", 4, 3), full("pantry", 2, 8))
 	in.SleeperRooms = []string{"bath"}
+	in.Margin = 2
 	p := BuildPlan(in)
 
-	assert.Equal(t, []string{"office", "kitchen"}, p.Rooms)
-	assert.Equal(t, []string{"4", "3"}, p.Segments)
-	assert.Equal(t, "full:office,kitchen", p.Key())
-	assert.InDelta(t, 23.0, p.Cost, 1e-9, "trip 5 + kitchen 10 + office 8; the free vacuum item adds nothing")
+	assert.Equal(t, []string{"pantry", "kitchen"}, p.Rooms)
+	assert.Equal(t, []string{"2", "3"}, p.Segments)
+	assert.Equal(t, "full:pantry,kitchen", p.Key())
+	assert.Equal(t, "kitchen", p.Seed)
+	assert.InDelta(t, 23.0, p.Cost, 1e-9, "trip 5 + kitchen 10 + pantry 8; the free vacuum item adds nothing")
+	assert.InDelta(t, 18.0, p.RoomsCost, 1e-9)
+	assert.InDelta(t, 2.0, p.Margin, 1e-9)
 	assert.InDelta(t, 70.0, p.Budget, 1e-9)
 	assert.Equal(t, []string{"bath", "bed"}, p.NoClean)
 	assert.Equal(t, []string{"bath"}, p.NoEnter, "a sleeper's room is not entered")
@@ -355,6 +439,8 @@ func TestOrderTourDropsRoomWhoseLegIsBlocked(t *testing.T) {
 	g := &fakeGraph{
 		rooms: []string{"dock", "a", "b", "x"},
 		areas: map[string]string{"dock": "d", "a": "a", "b": "b", "x": "x"},
+		// a and b are one door apart, so they are one batch; the fake shortest way between them is not that door.
+		neighbors: map[string][]string{"a": {"b"}, "b": {"a"}},
 		paths: map[[2]string][]string{
 			{"dock", "a"}: {"dock", "a"},
 			{"dock", "b"}: {"dock", "b", "b", "b"}, // farther than a, so a comes first

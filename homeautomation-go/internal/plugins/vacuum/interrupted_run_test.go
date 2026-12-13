@@ -44,7 +44,8 @@ func TestSchedulerStalledRunCreditsFinishedRoom(t *testing.T) {
 	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_kitchen"), "the room in progress stays dirty")
 	assert.Equal(t, "0.0", e.state("input_number.vacuum_cost_kitchen"), "no cost sample for an unfinished room")
 	assert.Equal(t, "0.0", e.state(tripEntity), "an interrupted run teaches no trip cost")
-	assert.Zero(t, e.sched().InterruptedRuns, "a run that finished a room does not back off")
+	require.Len(t, e.sched().Backoff, 1, "only the room in progress backs off")
+	assert.Equal(t, "kitchen", e.sched().Backoff[0].Room)
 }
 
 func TestRunTodoLeavesOutFinishedRooms(t *testing.T) {
@@ -61,52 +62,91 @@ func TestRunTodoLeavesOutFinishedRooms(t *testing.T) {
 	assert.Equal(t, []string{"d", "c"}, r.todo(), "the room in progress comes first")
 }
 
-func TestRetryBackoffDelay(t *testing.T) {
+func TestBackoffDelay(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.cfg.RetryBackoff, e.cfg.RetryBackoffMax = 15*time.Minute, 4*time.Hour
 	for n, want := range map[int]time.Duration{
-		0: 0, 1: 0, 2: 15 * time.Minute, 3: 30 * time.Minute, 4: time.Hour, 5: 2 * time.Hour, 6: 4 * time.Hour,
-		7: 4 * time.Hour, 500: 4 * time.Hour,
+		0: 0, 1: 15 * time.Minute, 2: 30 * time.Minute, 3: time.Hour, 4: 2 * time.Hour, 5: 4 * time.Hour,
+		6: 4 * time.Hour, 500: 4 * time.Hour,
 	} {
-		assert.Equal(t, want, e.s.retryBackoffDelay(n), "after %d interrupted runs", n)
+		assert.Equal(t, want, e.s.backoffDelay(n), "after %d runs without credit", n)
 	}
 	e.cfg.RetryBackoffMax = 20 * time.Minute
-	assert.Equal(t, 20*time.Minute, e.s.retryBackoffDelay(3), "the cap need not be a multiple")
+	assert.Equal(t, 20*time.Minute, e.s.backoffDelay(2), "the cap need not be a multiple")
 }
 
-func TestRetryBackoffCountsOnlySchedulerRunsThatFinishedNothing(t *testing.T) {
+// Which rooms back off depends on who started the run, how it ended and what it credited.
+func TestNoteRunForBackoff(t *testing.T) {
+	targets := []string{"kitchen", "lounge", "office"}
+	tests := []struct {
+		name    string
+		origin  string
+		outcome string
+		done    []string
+		todo    []string
+		want    []string
+	}{
+		{"interrupted before any room: the whole run backs off", originScheduler, outcomeAborted, nil,
+			targets, targets},
+		{"interrupted after a room was credited: only the room in progress", originScheduler, outcomeStalled,
+			[]string{"kitchen"}, []string{"lounge", "office"}, []string{"lounge"}},
+		{"never left the dock", originScheduler, outcomeStopped, nil, targets, targets},
+		{"completed without evidence for one target", originScheduler, outcomeCompleted,
+			[]string{"kitchen", "lounge"}, nil, []string{"office"}},
+		{"completed", originScheduler, outcomeCompleted, targets, nil, nil},
+		{"the water error is not a failed attempt", originScheduler, outcomeNoWater, nil, targets, nil},
+		{"a run started elsewhere", originExternal, outcomeAborted, nil, targets, nil},
+		{"an adopted run", originAdopted, outcomeStalled, nil, targets, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSchedEnv(t, ModeActive)
+			r := newRun(tc.origin, TreatmentFull, targets, schedT0, nil)
+			for _, room := range tc.done {
+				r.done = append(r.done, room)
+				r.doneSet[room] = true
+			}
+			e.s.noteRunForBackoff(schedT0, r, tc.outcome, "", tc.todo)
+			assert.ElementsMatch(t, tc.want, sortedKeys(e.s.backoff))
+			for _, b := range e.s.backoff {
+				assert.Equal(t, 1, b.attempts)
+				assert.Equal(t, schedT0.Add(e.cfg.RetryBackoff), b.until)
+			}
+		})
+	}
+}
+
+// A room's wait doubles per run without credit and survives the end of the wait; credit forgets it, also
+// credit from a run started elsewhere.
+func TestRoomBackoffDoublesUntilCredit(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	now := schedT0
 	end := func(origin, outcome string, done ...string) {
-		r := newRun(origin, TreatmentFull, []string{"kitchen", "lounge"}, now, nil)
-		r.done = done
-		e.s.noteRunForBackoff(now, r, outcome, "")
+		r := newRun(origin, TreatmentFull, []string{"kitchen"}, now, nil)
+		for _, room := range done {
+			r.done = append(r.done, room)
+			r.doneSet[room] = true
+		}
+		e.s.noteRunForBackoff(now, r, outcome, "", r.todo())
 	}
 
 	end(originScheduler, outcomeAborted)
-	assert.Equal(t, 1, e.s.interruptedRuns)
-	assert.True(t, e.s.backoffUntil.IsZero(), "the first interrupted run keeps the normal gate")
+	assert.Equal(t, now.Add(15*time.Minute), e.s.backoff["kitchen"].until)
+	assert.Contains(t, e.s.backoffReasons(now)["kitchen"], "run ended with outcome aborted")
+	assert.False(t, e.s.backoffEnded(now))
 
-	end(originExternal, outcomeAborted)
-	end(originAdopted, outcomeStalled)
-	end(originScheduler, outcomeNoWater)
-	assert.Equal(t, 1, e.s.interruptedRuns, "runs started elsewhere and the water error do not count")
-
-	end(originScheduler, outcomeStopped)
-	assert.Equal(t, 2, e.s.interruptedRuns)
-	assert.Equal(t, now.Add(e.cfg.RetryBackoff), e.s.backoffUntil)
-	assert.Contains(t, e.s.backoffReason, "run ended with outcome stopped")
-
-	end(originScheduler, outcomeAborted, "kitchen")
-	assert.Zero(t, e.s.interruptedRuns, "a run that finished a room ends the backoff")
-	assert.True(t, e.s.backoffUntil.IsZero())
+	now = now.Add(15 * time.Minute)
+	assert.True(t, e.s.backoffEnded(now), "the end of a wait triggers one replan")
+	assert.False(t, e.s.backoffEnded(now))
+	assert.Empty(t, e.s.backoffReasons(now), "the room may run again")
+	assert.Empty(t, e.s.backoffView(now))
 
 	end(originScheduler, outcomeError)
-	end(originScheduler, outcomeError)
-	require.False(t, e.s.backoffUntil.IsZero())
-	end(originExternal, outcomeCompleted)
-	assert.Zero(t, e.s.interruptedRuns, "a completed run ends the backoff")
-	assert.True(t, e.s.backoffUntil.IsZero())
+	assert.Equal(t, 2, e.s.backoff["kitchen"].attempts, "the attempts outlive the wait")
+	assert.Equal(t, now.Add(30*time.Minute), e.s.backoff["kitchen"].until)
+
+	end(originExternal, outcomeCompleted, "kitchen")
+	assert.Empty(t, e.s.backoff, "credit from any run ends the backoff")
 }
 
 func TestSchedulerConfigRetryBackoff(t *testing.T) {

@@ -55,6 +55,17 @@ type PlanInput struct {
 	TripCost float64
 	StartMin float64
 	Floor    float64
+
+	// Backoff maps a room to why it waits after an interrupted run. Such a room is not in the run.
+	Backoff map[string]string
+	// MaxRooms is the most rooms in the run, the seed included. 0 means no cap.
+	MaxRooms int
+	// MaxCost is the most battery percent the rooms may cost together, without the trip. The seed is exempt.
+	// 0 means no cap.
+	MaxCost float64
+	// Margin is the battery safety factor: Margin times trip plus rooms must fit in battery minus floor.
+	// Below 1 means 1.
+	Margin float64
 }
 
 // Skip says why an item is not in the run.
@@ -70,11 +81,16 @@ type Plan struct {
 	// Rooms are in the order the robot should clean them.
 	Rooms    []string
 	Segments []string
-	// Items are the items the run clears: the packed items, plus vacuum items of rooms a full run cleans.
+	// Items are the items the run clears: the batch items, plus vacuum items of rooms a full run cleans.
 	Items []PlanItem
-	// Cost is trip plus room costs. Budget is battery minus floor.
-	Cost   float64
-	Budget float64
+	// Cost is trip plus room costs. RoomsCost is the room costs alone. Budget is battery minus floor.
+	Cost      float64
+	RoomsCost float64
+	Budget    float64
+	// Seed is the room the batch was built around. Margin is the battery safety factor that was applied:
+	// Margin times Cost fits in Budget.
+	Seed   string
+	Margin float64
 	Reason string
 	// Skipped has a reason for every dirty item left out.
 	Skipped []Skip
@@ -177,27 +193,46 @@ func LegCrosses(g RoomGraph, from, to string, noEnter map[string]string) (crosse
 	return "", true
 }
 
-// BuildPlan picks the rooms for one run. It is a pure function of its input.
+// BuildPlan picks the rooms for one run: a seed room and the dirty rooms next to it. It is a pure function of
+// its input.
 //
 //  1. No run while a hold_while condition holds, below the start minimum, or when the robot is not docked.
 //  2. Rooms in blocked areas, and rooms open to them, are not entered; sleeper rooms, their neighbours and
 //     the rooms near them are not cleaned, nor are rooms within earshot (quiet_for) of a blocked area.
-//  3. Candidates are items that may be cleaned and whose shortest way from the dock enters no blocked room.
-//  4. The best-scoring candidate sets the run's treatment. A full run also clears the room's vacuum taint.
-//  5. Candidates are packed in score order while trip plus room costs fit in battery minus floor.
+//  3. Candidates are items that may be cleaned, whose shortest way from the dock enters no blocked room, and
+//     whose room does not wait in a backoff.
+//  4. The seed is the best-scoring candidate that fits the battery on its own. Ties go to the room farther
+//     from the dock. The seed sets the run's treatment. A full run also clears the room's vacuum taint.
+//  5. The batch grows from the seed: candidates of the same treatment, in score order, that are in the seed's
+//     open region or area, or one door or opening from a room already in the batch. It stops at MaxRooms. A
+//     room that would take the rooms past MaxCost, or the run past the battery budget, is left out.
 //  6. Rooms are ordered as a nearest-neighbour tour from the dock. A room whose leg enters a blocked room
 //     is dropped.
+//
+// The battery rule is Margin times trip plus rooms at most battery minus floor.
 func BuildPlan(in PlanInput) Plan {
-	plan := Plan{Budget: float64(in.Battery) - in.Floor}
+	plan := Plan{Budget: float64(in.Battery) - in.Floor, Margin: math.Max(in.Margin, 1)}
 
 	restr := ComputeRestrictions(in.Graph, in.BlockedAreas, in.SleeperRooms, in.SleeperNear, in.QuietFor)
 	plan.NoEnter = sortedKeys(restr.NoEnter)
 	plan.NoClean = sortedKeys(restr.NoClean)
 
+	// Farther from the dock wins a tie: a far room is the harder one to reach, so it goes first when it can.
+	dockDist := map[string]float64{}
+	for _, it := range in.Items {
+		if _, seen := dockDist[it.Room]; !seen && in.Graph.Has(it.Room) && in.Graph.Has(in.DockRoom) {
+			if _, d, ok := in.Graph.ShortestPath(in.DockRoom, it.Room, nil); ok {
+				dockDist[it.Room] = d
+			}
+		}
+	}
 	items := append([]PlanItem(nil), in.Items...)
 	sort.SliceStable(items, func(i, j int) bool {
 		if items[i].Score != items[j].Score {
 			return items[i].Score > items[j].Score
+		}
+		if di, dj := dockDist[items[i].Room], dockDist[items[j].Room]; di != dj {
+			return di > dj
 		}
 		if items[i].Room != items[j].Room {
 			return items[i].Room < items[j].Room
@@ -205,10 +240,13 @@ func BuildPlan(in PlanInput) Plan {
 		return items[i].Treatment < items[j].Treatment // full before vacuum
 	})
 
+	skip := func(it PlanItem, reason string) {
+		plan.Skipped = append(plan.Skipped, Skip{Room: it.Room, Treatment: it.Treatment, Reason: reason})
+	}
 	skipAll := func(reason string) Plan {
 		plan.Reason = reason
 		for _, it := range items {
-			plan.Skipped = append(plan.Skipped, Skip{Room: it.Room, Treatment: it.Treatment, Reason: reason})
+			skip(it, reason)
 		}
 		return plan
 	}
@@ -236,29 +274,8 @@ func BuildPlan(in PlanInput) Plan {
 	// Steps 2 and 3.
 	var candidates []PlanItem
 	for _, it := range items {
-		reason := ""
-		switch {
-		case !in.Graph.Has(it.Room):
-			reason = "room is not in the house map"
-		case in.Segments[it.Room] == "":
-			reason = "room has no segment id"
-		}
-		if reason == "" {
-			if r, bad := restr.NoClean[it.Room]; bad {
-				reason = r
-			}
-		}
-		if reason == "" {
-			crossed, ok := LegCrosses(in.Graph, in.DockRoom, it.Room, restr.NoEnter)
-			switch {
-			case !ok:
-				reason = "no way from the dock"
-			case crossed != "":
-				reason = "way from the dock enters " + crossed + " (" + restr.NoEnter[crossed] + ")"
-			}
-		}
-		if reason != "" {
-			plan.Skipped = append(plan.Skipped, Skip{Room: it.Room, Treatment: it.Treatment, Reason: reason})
+		if reason := ineligibleReason(in, restr, it.Room); reason != "" {
+			skip(it, reason)
 			continue
 		}
 		candidates = append(candidates, it)
@@ -269,49 +286,106 @@ func BuildPlan(in PlanInput) Plan {
 	}
 
 	// Step 4.
-	plan.Treatment = candidates[0].Treatment
-	var sameTreatment []PlanItem
+	const eps = 1e-9
+	fits := func(roomsCost float64) bool { return plan.Margin*(in.TripCost+roomsCost) <= plan.Budget+eps }
+	batteryReason := func(roomsCost float64) string {
+		return fmt.Sprintf("does not fit battery: needs %.1f%% (margin %g on trip %.1f%% plus rooms %.1f%%), budget %.1f%%",
+			plan.Margin*(in.TripCost+roomsCost), plan.Margin, in.TripCost, roomsCost, plan.Budget)
+	}
+	seedAt := -1
+	for i, it := range candidates {
+		if fits(it.Cost) {
+			seedAt = i
+			break
+		}
+	}
+	if seedAt < 0 {
+		plan.Reason = fmt.Sprintf("no dirty room fits battery budget %.1f%% (margin %g, trip %.1f%%)", plan.Budget,
+			plan.Margin, in.TripCost)
+		for _, it := range candidates {
+			skip(it, batteryReason(it.Cost))
+		}
+		return plan
+	}
+	seed := candidates[seedAt]
+	plan.Treatment, plan.Seed = seed.Treatment, seed.Room
+	var rest []PlanItem
 	vacuumOf := map[string]PlanItem{}
-	for _, it := range candidates {
+	for i, it := range candidates {
 		switch {
+		case i == seedAt:
+		case i < seedAt:
+			skip(it, batteryReason(it.Cost)) // a better seed that does not fit the battery now
 		case it.Treatment == plan.Treatment:
-			sameTreatment = append(sameTreatment, it)
+			rest = append(rest, it)
 		case plan.Treatment == TreatmentFull && it.Treatment == TreatmentVacuum:
 			vacuumOf[it.Room] = it // cleared for free if its room is cleaned in full
 		default:
-			plan.Skipped = append(plan.Skipped, Skip{Room: it.Room, Treatment: it.Treatment,
-				Reason: "this run is " + string(plan.Treatment)})
+			skip(it, "this run is "+string(plan.Treatment))
 		}
 	}
 
 	// Step 5.
-	if in.TripCost > plan.Budget {
-		plan.Treatment = ""
-		plan.Reason = fmt.Sprintf("trip cost %.1f%% does not fit battery budget %.1f%%", in.TripCost, plan.Budget)
-		for _, it := range sameTreatment {
-			plan.Skipped = append(plan.Skipped, Skip{Room: it.Room, Treatment: it.Treatment, Reason: plan.Reason})
-		}
-		for _, room := range sortedKeys(vacuumOf) {
-			plan.Skipped = append(plan.Skipped, Skip{Room: room, Treatment: TreatmentVacuum, Reason: plan.Reason})
-		}
-		return plan
+	batch := []PlanItem{seed}
+	inBatch := map[string]bool{seed.Room: true}
+	roomsCost := seed.Cost
+	nearSeed := map[string]bool{}
+	for _, r := range in.Graph.OpenRegion(seed.Room) {
+		nearSeed[r] = true
 	}
-	used := in.TripCost
-	var packed []PlanItem
-	for _, it := range sameTreatment {
-		if used+it.Cost > plan.Budget+1e-9 {
-			plan.Skipped = append(plan.Skipped, Skip{Room: it.Room, Treatment: it.Treatment,
-				Reason: fmt.Sprintf("does not fit battery: needs %.1f%%, %.1f%% left", it.Cost, plan.Budget-used)})
-			continue
+	if a := in.Graph.Area(seed.Room); a != "" {
+		for _, r := range in.Graph.Rooms() {
+			if in.Graph.Area(r) == a {
+				nearSeed[r] = true
+			}
 		}
-		used += it.Cost
-		packed = append(packed, it)
+	}
+	adjacent := func(room string) bool {
+		if nearSeed[room] {
+			return true
+		}
+		for _, n := range in.Graph.Neighbors(room) {
+			if inBatch[n] {
+				return true
+			}
+		}
+		return false
+	}
+	full := func() bool { return in.MaxRooms > 0 && len(batch) >= in.MaxRooms }
+	overCost := func(it PlanItem) bool { return in.MaxCost > 0 && roomsCost+it.Cost > in.MaxCost+eps }
+	// Every addition may put more rooms next to the batch, so the scan starts over after each one.
+	for added := true; added && !full(); {
+		added = false
+		for _, it := range rest {
+			if inBatch[it.Room] || !adjacent(it.Room) || overCost(it) || !fits(roomsCost+it.Cost) {
+				continue
+			}
+			batch = append(batch, it)
+			inBatch[it.Room] = true
+			roomsCost += it.Cost
+			added = true
+			break
+		}
+	}
+	for _, it := range rest {
+		switch {
+		case inBatch[it.Room]:
+		case !adjacent(it.Room):
+			skip(it, "not next to this run's rooms (seed "+seed.Room+")")
+		case full():
+			skip(it, fmt.Sprintf("this run is full: %d rooms (batch.max_rooms)", in.MaxRooms))
+		case overCost(it):
+			skip(it, fmt.Sprintf("this run's rooms would cost %.1f%%, over %g%% (batch.max_cost)", roomsCost+it.Cost,
+				in.MaxCost))
+		default:
+			skip(it, batteryReason(roomsCost+it.Cost))
+		}
 	}
 
 	// Step 6.
-	tour, dropped := orderTour(in.Graph, in.DockRoom, packed, restr.NoEnter)
+	tour, dropped := orderTour(in.Graph, in.DockRoom, batch, restr.NoEnter)
 	for _, d := range dropped {
-		plan.Skipped = append(plan.Skipped, Skip{Room: d.item.Room, Treatment: d.item.Treatment, Reason: d.reason})
+		skip(d.item, d.reason)
 	}
 	inTour := map[string]bool{}
 	plan.Cost = in.TripCost
@@ -321,6 +395,7 @@ func BuildPlan(in PlanInput) Plan {
 		plan.Segments = append(plan.Segments, in.Segments[it.Room])
 		plan.Items = append(plan.Items, it)
 		plan.Cost += it.Cost
+		plan.RoomsCost += it.Cost
 	}
 	for _, room := range sortedKeys(vacuumOf) {
 		v := vacuumOf[room]
@@ -329,16 +404,37 @@ func BuildPlan(in PlanInput) Plan {
 			plan.Items = append(plan.Items, v)
 			continue
 		}
-		plan.Skipped = append(plan.Skipped, Skip{Room: room, Treatment: TreatmentVacuum,
-			Reason: "this run is full and does not include the room"})
+		skip(v, "this run is full and does not include the room")
 	}
 	if len(plan.Rooms) == 0 {
-		plan.Treatment = ""
-		plan.Cost = 0
+		plan.Treatment, plan.Seed = "", ""
+		plan.Cost, plan.RoomsCost = 0, 0
 		plan.Items = nil
 		plan.Reason = "no dirty room fits an available tour"
 	}
 	return plan
+}
+
+// ineligibleReason says why a room may not be in a run now, or "". These are the room rules of step 2 and 3:
+// the map, the restrictions, the way from the dock, and the room's backoff.
+func ineligibleReason(in PlanInput, restr Restrictions, room string) string {
+	switch {
+	case !in.Graph.Has(room):
+		return "room is not in the house map"
+	case in.Segments[room] == "":
+		return "room has no segment id"
+	}
+	if r, bad := restr.NoClean[room]; bad {
+		return r
+	}
+	crossed, ok := LegCrosses(in.Graph, in.DockRoom, room, restr.NoEnter)
+	switch {
+	case !ok:
+		return "no way from the dock"
+	case crossed != "":
+		return "way from the dock enters " + crossed + " (" + restr.NoEnter[crossed] + ")"
+	}
+	return in.Backoff[room]
 }
 
 type droppedItem struct {

@@ -19,7 +19,7 @@ import (
 //    while it is in the room it is cleaning."
 //
 // Same example house as scenario_vacuum_test.go. The dock is in the lounge;
-// the tour study -> kitchen drives through the lounge.
+// the tour lounge -> study -> kitchen drives through the lounge again.
 //
 // INVARIANTS:
 //   - A run the scheduler starts begins at the travel fan speed.
@@ -37,7 +37,13 @@ const quietTravelConfig = `    travel_fan_speed: low
 
 func setupQuietTravelScenario(t *testing.T) *vacuumScenario {
 	t.Helper()
-	return setupVacuumScenarioWith(t, nil, nil, quietTravelConfig, func(robot *valetudotest.Robot) {
+	return setupQuietTravelScenarioWithCosts(t, nil)
+}
+
+// setupQuietTravelScenarioWithCosts is setupQuietTravelScenario with learned room costs.
+func setupQuietTravelScenarioWithCosts(t *testing.T, costs map[string]float64) *vacuumScenario {
+	t.Helper()
+	return setupVacuumScenarioWith(t, nil, costs, quietTravelConfig, func(robot *valetudotest.Robot) {
 		robot.SetPresetList("FanSpeedControlCapability", []string{"low", "medium", "high", "max"})
 	})
 }
@@ -54,37 +60,37 @@ func (v *vacuumScenario) fanCommands() []string {
 	return out
 }
 
-// GIVEN the study and the kitchen are dirty and quiet travel is set to "low"
-// WHEN the robot cleans the study, drives through the lounge, cleans the kitchen and goes home
-// THEN the fan is high only in the study and the kitchen, and low everywhere else
+// GIVEN the lounge, the study and the kitchen are dirty and quiet travel is set to "low"
+// WHEN the robot cleans the lounge and the study, drives back through the lounge, cleans the kitchen and goes
+// home
+// THEN the fan is high only in the room being cleaned, and low everywhere else
 func TestScenario_Vacuum_QuietTravel_FanHighOnlyInTheRoomBeingCleaned(t *testing.T) {
-	v := setupQuietTravelScenario(t)
+	v := setupQuietTravelScenarioWithCosts(t, vacuumEvenCosts) // small costs, so three rooms fit the battery margin
 
-	t.Log("GIVEN: the study and the kitchen are dirty")
-	v.markDirty("study", "kitchen")
+	t.Log("GIVEN: the lounge, the study and the kitchen are dirty")
+	v.markDirty("lounge", "study", "kitchen")
 
 	t.Log("WHEN: the run starts")
 	v.startRun()
-	require.Equal(t, []string{"study", "kitchen"}, v.out().Run.Targets)
+	require.Equal(t, []string{"lounge", "study", "kitchen"}, v.out().Run.Targets)
 
 	t.Log("THEN: the run starts at the travel fan speed, not the treatment's")
 	assert.Equal(t, []string{"low"}, v.fanCommands())
 	assert.True(t, v.out().Run.QuietTravel)
 	assert.Equal(t, "low", v.out().Run.FanSpeed)
 
-	t.Log("WHEN: the robot drives out of the dock room")
+	t.Log("WHEN: the robot cleans the lounge, its first room, and then the study")
 	v.step("lounge", 99)
-	assert.Equal(t, []string{"low"}, v.fanCommands(), "still travelling")
-
-	t.Log("WHEN: the robot reaches the study, its first room")
-	v.step("study", 97)
 	assert.Equal(t, []string{"low", "high"}, v.fanCommands(), "the fan goes up in the room being cleaned")
 	assert.Equal(t, "high", v.out().Run.FanSpeed)
+	v.step("lounge", 98)
+	v.step("study", 97)
 	v.step("study", 94)
 	v.step("study", 93)
+	require.Equal(t, "study", v.out().Run.Current)
 	assert.Equal(t, []string{"low", "high"}, v.fanCommands(), "no repeated fan writes")
 
-	t.Log("WHEN: the robot drives through the lounge to the kitchen")
+	t.Log("WHEN: the robot drives through the lounge, which is done, to the kitchen")
 	v.step("lounge", 92)
 	assert.Equal(t, []string{"low", "high", "low"}, v.fanCommands(), "the fan goes down for the drive")
 	v.step("kitchen", 91)
@@ -106,13 +112,14 @@ func TestScenario_Vacuum_QuietTravel_FanHighOnlyInTheRoomBeingCleaned(t *testing
 	assert.Equal(t, "low", v.out().LastRun.FanSpeed)
 }
 
-// GIVEN a quiet-travel run of the study and then the kitchen, with the fan high in the study
+// GIVEN a quiet-travel run of the study, with the fan high in the study
 // WHEN someone walks into the kitchen and stays past route_blocked_wait, then leaves
 // THEN the robot waits paused, is then sent home, and drives home at the travel fan speed
 func TestScenario_Vacuum_QuietTravel_SentHomeQuietly(t *testing.T) {
 	v := setupQuietTravelScenario(t)
-	v.markDirty("study", "kitchen")
+	v.markDirty("study")
 	v.startRun()
+	require.Equal(t, []string{"study"}, v.out().Run.Targets)
 	v.step("study", 97)
 	require.Equal(t, []string{"low", "high"}, v.fanCommands())
 	v.robot.ClearCommands()

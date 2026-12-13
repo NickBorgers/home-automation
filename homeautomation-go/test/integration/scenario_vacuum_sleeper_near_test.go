@@ -30,30 +30,28 @@ const sleeperNearConfig = `    sleepers:
       - {state: isMasterAsleep, rooms: [bedroom], near: [kitchen]}
 `
 
-// GIVEN the study, the kitchen and the porch are dirty, and the bedroom's sleeper lists the kitchen in near
+// GIVEN the kitchen and the porch are dirty, and the bedroom's sleeper lists the kitchen in near
 // WHEN master is asleep
 // THEN the kitchen is not cleaned, but the robot drives through it to clean the porch
 func TestScenario_Vacuum_SleeperNear_RoomSkippedButDrivenThrough(t *testing.T) {
 	v := setupVacuumScenarioWith(t, nil, nil, sleeperNearConfig, nil)
 
-	t.Log("GIVEN: the study, the kitchen and the porch are dirty")
-	v.markDirty("study", "kitchen", "porch")
+	t.Log("GIVEN: the kitchen and the porch are dirty")
+	v.markDirty("kitchen", "porch")
 
 	t.Log("WHEN: master is asleep")
 	v.server.SetState("input_boolean.master_asleep", "on", map[string]interface{}{})
 	waitForBoolState(t, v.sm, "isMasterAsleep", true)
 	v.startRun()
 
-	t.Log("THEN: the study and the porch are cleaned; the kitchen is skipped because it is near the sleeper")
-	assert.ElementsMatch(t, []string{"study", "porch"}, v.out().Run.Targets)
+	t.Log("THEN: the porch is cleaned; the kitchen is skipped because it is near the sleeper")
+	assert.Equal(t, []string{"porch"}, v.out().Run.Targets)
 	assert.Equal(t, "near sleeper room bedroom", v.skipReason("kitchen"))
 	assert.Contains(t, v.out().Plan.NoClean, "hall", "the hall is next to the sleeper")
 	assert.Contains(t, v.out().Plan.NoClean, "kitchen")
 	assert.NotContains(t, v.out().Plan.NoEnter, "kitchen", "the kitchen may be driven through")
 
 	t.Log("AND: driving through the kitchen and the hall does not stop the run")
-	v.step("study", 97)
-	v.step("study", 95)
 	v.step("lounge", 94)
 	v.step("kitchen", 93)
 	v.step("hall", 92)
@@ -67,15 +65,15 @@ func TestScenario_Vacuum_SleeperNear_RoomSkippedButDrivenThrough(t *testing.T) {
 	}
 }
 
-// GIVEN a run of the study and then the kitchen, while master is awake
-// WHEN master falls asleep while the robot cleans the study
+// GIVEN a run of the lounge and then the kitchen, while master is awake
+// WHEN master falls asleep while the robot cleans the lounge
 // THEN the robot goes home at once, and the kitchen stays dirty
 func TestScenario_Vacuum_SleeperNear_AbortWhenSleeperFallsAsleep(t *testing.T) {
 	v := setupVacuumScenarioWith(t, nil, nil, sleeperNearConfig, nil)
-	v.markDirty("study", "kitchen")
+	v.markDirty("lounge", "kitchen")
 	v.startRun()
-	require.Equal(t, []string{"study", "kitchen"}, v.out().Run.Targets)
-	v.step("study", 97)
+	require.Equal(t, []string{"lounge", "kitchen"}, v.out().Run.Targets)
+	v.step("lounge", 97)
 	v.robot.ClearCommands()
 
 	t.Log("WHEN: master falls asleep")
@@ -83,7 +81,7 @@ func TestScenario_Vacuum_SleeperNear_AbortWhenSleeperFallsAsleep(t *testing.T) {
 	waitForBoolState(t, v.sm, "isMasterAsleep", true)
 	v.tick()
 
-	t.Log("THEN: the robot is sent home; the way from the study through the lounge is clear")
+	t.Log("THEN: the robot is sent home; it is in the dock's room, so the way is clear")
 	cmds := v.robot.Commands()
 	require.Len(t, cmds, 1)
 	assert.Equal(t, "/api/v2/robot/capabilities/BasicControlCapability", cmds[0].Path)

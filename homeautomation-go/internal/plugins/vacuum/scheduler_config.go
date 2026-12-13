@@ -27,21 +27,24 @@ const (
 
 // Scheduler defaults.
 const (
-	defaultStartMin                = 70.0
-	defaultFloor                   = 30.0
-	defaultLearningRate            = 0.3
-	defaultTripCost                = 5.0
-	defaultCostPerM2Full           = 0.6
-	defaultCostPerM2Vac            = 0.4
-	defaultReplanInterval          = 5 * time.Minute
-	defaultStableFor               = 10 * time.Minute
-	defaultOccupancyRetryStableFor = 30 * time.Second
-	defaultTrackInterval           = 30 * time.Second
-	defaultTravelTrack             = 5 * time.Second
-	defaultMinDwell                = 2 * time.Minute
-	defaultNextRoomDwell           = time.Minute
-	defaultStallTimeout            = 30 * time.Minute
-	defaultFreshwaterStableFor     = 10 * time.Minute
+	defaultStartMin            = 70.0
+	defaultFloor               = 30.0
+	defaultLearningRate        = 0.3
+	defaultTripCost            = 5.0
+	defaultCostPerM2Full       = 0.6
+	defaultCostPerM2Vac        = 0.4
+	defaultReplanInterval      = 5 * time.Minute
+	defaultStableFor           = 10 * time.Minute
+	defaultTrackInterval       = 30 * time.Second
+	defaultTravelTrack         = 5 * time.Second
+	defaultMinDwell            = 2 * time.Minute
+	defaultNextRoomDwell       = time.Minute
+	defaultStallTimeout        = 30 * time.Minute
+	defaultFreshwaterStableFor = 10 * time.Minute
+	// defaultCostMargin is the battery safety factor. defaultBatchMaxRooms and defaultBatchMaxCost cap one run.
+	defaultCostMargin    = 2.0
+	defaultBatchMaxRooms = 3
+	defaultBatchMaxCost  = 10.0
 )
 
 // defaultWaterEmptyError is the error text of a Dreame mop dock whose clean water tank is empty.
@@ -56,8 +59,8 @@ const (
 	defaultRouteBlockedWait = 5 * time.Minute
 	// defaultBlockedReturnAfter bounds how long occupancy may keep an aborted robot away from its dock.
 	defaultBlockedReturnAfter = 10 * time.Minute
-	// defaultRetryBackoff is the wait before the retry after two interrupted runs in a row that finished no
-	// room. It doubles with every further such run, up to defaultRetryBackoffMax.
+	// defaultRetryBackoff is how long a room waits after a run that was interrupted before the room was
+	// credited. It doubles with every further such run, up to defaultRetryBackoffMax.
 	defaultRetryBackoff    = 15 * time.Minute
 	defaultRetryBackoffMax = 4 * time.Hour
 	// defaultFenceHelperGrace is how long input_text.vacuum_fence_saved may read "unknown" before the
@@ -81,10 +84,8 @@ type SchedulerConfig struct {
 
 	ReplanIntervalRaw string `yaml:"replan_interval"`
 	StableForRaw      string `yaml:"stable_for"`
-	// OccupancyRetryStableForRaw is the shorter stability gate used after occupancy aborted unfinished work.
-	OccupancyRetryStableForRaw string `yaml:"occupancy_retry_stable_for"`
-	TrackIntervalRaw           string `yaml:"track_interval"`
-	MinDwellRaw                string `yaml:"min_dwell"`
+	TrackIntervalRaw  string `yaml:"track_interval"`
+	MinDwellRaw       string `yaml:"min_dwell"`
 	// NextRoomDwellRaw is how long the robot must stay in the next room of our own tour, without going back
 	// to the room it cleans, before that room counts and the room before it is done. It keeps a brief blip
 	// over an open boundary from ending a room early. Default 1m: two track_interval polls after the first.
@@ -100,6 +101,9 @@ type SchedulerConfig struct {
 	// TravelTrackIntervalRaw is how often the robot is polled while quiet travel is on and the robot is not
 	// in the room it is cleaning, so the fan goes up soon after it arrives. Default 5s.
 	TravelTrackIntervalRaw string `yaml:"travel_track_interval"`
+
+	// Batch caps one run: a seed room and the dirty rooms next to it. See BuildPlan.
+	Batch BatchConfig `yaml:"batch"`
 
 	Battery    BatteryConfig                 `yaml:"battery"`
 	Treatments map[Treatment]TreatmentConfig `yaml:"treatments"`
@@ -141,9 +145,9 @@ type SchedulerConfig struct {
 	BlockedReturnAfterRaw string `yaml:"blocked_return_after"`
 	// BlockedReturnAfter is the parsed blocked_return_after.
 	BlockedReturnAfter time.Duration `yaml:"-"`
-	// RetryBackoffRaw is the wait before the next run after two scheduler runs in a row were interrupted
-	// without finishing a room. Every further such run doubles it, up to RetryBackoffMaxRaw. A run that
-	// finishes a room or completes ends the backoff. Defaults 15m and 4h.
+	// RetryBackoffRaw is how long a room waits after a scheduler run that was interrupted before the room was
+	// credited. Every further such run doubles the room's wait, up to RetryBackoffMaxRaw. Credit for the room
+	// ends its backoff. Other rooms are not held back. Defaults 15m and 4h. See backoff.go.
 	RetryBackoffRaw    string `yaml:"retry_backoff"`
 	RetryBackoffMaxRaw string `yaml:"retry_backoff_max"`
 	// RetryBackoff and RetryBackoffMax are the parsed retry_backoff and retry_backoff_max.
@@ -166,13 +170,12 @@ type SchedulerConfig struct {
 	noErrorValue  string
 
 	// Parsed by validate.
-	ReplanInterval          time.Duration `yaml:"-"`
-	StableFor               time.Duration `yaml:"-"`
-	OccupancyRetryStableFor time.Duration `yaml:"-"`
-	TrackInterval           time.Duration `yaml:"-"`
-	MinDwell                time.Duration `yaml:"-"`
-	NextRoomDwell           time.Duration `yaml:"-"`
-	StallTimeout            time.Duration `yaml:"-"`
+	ReplanInterval time.Duration `yaml:"-"`
+	StableFor      time.Duration `yaml:"-"`
+	TrackInterval  time.Duration `yaml:"-"`
+	MinDwell       time.Duration `yaml:"-"`
+	NextRoomDwell  time.Duration `yaml:"-"`
+	StallTimeout   time.Duration `yaml:"-"`
 	// TravelTrackInterval is the parsed travel_track_interval.
 	TravelTrackInterval time.Duration `yaml:"-"`
 
@@ -192,6 +195,18 @@ type BatteryConfig struct {
 	DefaultCostPerM2 map[Treatment]float64 `yaml:"default_cost_per_m2"`
 	// DefaultTripCost is the first guess of battery percent to drive out and back.
 	DefaultTripCost float64 `yaml:"default_trip_cost"`
+	// CostMargin is the safety factor on a run's cost: a run starts only when battery minus floor is at least
+	// CostMargin times trip plus rooms. Learned costs are rough, so the default is 2. At least 1.
+	CostMargin *float64 `yaml:"cost_margin"`
+}
+
+// BatchConfig caps one run.
+type BatchConfig struct {
+	// MaxRooms is the most rooms in one run, the seed included. Default 3.
+	MaxRooms *int `yaml:"max_rooms"`
+	// MaxCost is the most battery percent the rooms of one run may cost together, without the trip. A seed
+	// that costs more on its own still runs, alone. Default 10.
+	MaxCost *float64 `yaml:"max_cost"`
 }
 
 // TreatmentConfig holds the Valetudo presets a treatment sets before a run. An empty preset is left as it is.
@@ -259,6 +274,30 @@ func (b BatteryConfig) StartMinPercent() float64 { return *b.StartMin }
 // FloorPercent is the floor after defaults.
 func (b BatteryConfig) FloorPercent() float64 { return *b.Floor }
 
+// Margin is cost_margin after defaults.
+func (b BatteryConfig) Margin() float64 {
+	if b.CostMargin == nil {
+		return defaultCostMargin
+	}
+	return *b.CostMargin
+}
+
+// Rooms is max_rooms after defaults.
+func (b BatchConfig) Rooms() int {
+	if b.MaxRooms == nil {
+		return defaultBatchMaxRooms
+	}
+	return *b.MaxRooms
+}
+
+// Cost is max_cost after defaults.
+func (b BatchConfig) Cost() float64 {
+	if b.MaxCost == nil {
+		return defaultBatchMaxCost
+	}
+	return *b.MaxCost
+}
+
 // Enabled reports whether the scheduler should run.
 func (c *SchedulerConfig) Enabled() bool {
 	return (c.Mode == ModeLogOnly || c.Mode == ModeActive) && c.Err == nil
@@ -307,8 +346,6 @@ func (c *SchedulerConfig) validate() error {
 	}{
 		{"replan_interval", c.ReplanIntervalRaw, defaultReplanInterval, &c.ReplanInterval},
 		{"stable_for", c.StableForRaw, defaultStableFor, &c.StableFor},
-		{"occupancy_retry_stable_for", c.OccupancyRetryStableForRaw, defaultOccupancyRetryStableFor,
-			&c.OccupancyRetryStableFor},
 		{"track_interval", c.TrackIntervalRaw, defaultTrackInterval, &c.TrackInterval},
 		{"min_dwell", c.MinDwellRaw, defaultMinDwell, &c.MinDwell},
 		{"next_room_dwell", c.NextRoomDwellRaw, defaultNextRoomDwell, &c.NextRoomDwell},
@@ -361,6 +398,15 @@ func (c *SchedulerConfig) validate() error {
 	}
 	if b.DefaultTripCost < 0 {
 		return fmt.Errorf("scheduler.battery.default_trip_cost %g must not be negative", b.DefaultTripCost)
+	}
+	if m := b.Margin(); m < 1 {
+		return fmt.Errorf("scheduler.battery.cost_margin %g must be at least 1", m)
+	}
+	if n := c.Batch.Rooms(); n < 1 {
+		return fmt.Errorf("scheduler.batch.max_rooms %d must be at least 1", n)
+	}
+	if v := c.Batch.Cost(); v <= 0 {
+		return fmt.Errorf("scheduler.batch.max_cost %g must be more than 0", v)
 	}
 	if b.DefaultCostPerM2 == nil {
 		b.DefaultCostPerM2 = map[Treatment]float64{}
