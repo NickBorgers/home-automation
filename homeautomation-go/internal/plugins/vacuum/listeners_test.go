@@ -162,7 +162,7 @@ func TestListenerGrade(t *testing.T) {
 		fresh  bool
 	}{
 		{"trusted counts under every trust", Listener{Confidence: ConfTrusted}, TrustNone, true, false},
-		{"none ignores a confirmed person", confirmed(100, 1), TrustNone, false, true},
+		{"none ignores a confirmed person", confirmed(100, 1), TrustNone, false, false},
 		{"none ignores a presumed person", Listener{Confidence: ConfPresumed}, TrustNone, false, false},
 		{"none ignores an unknown area", Listener{Confidence: ConfUnknown}, TrustNone, false, false},
 
@@ -179,7 +179,7 @@ func TestListenerGrade(t *testing.T) {
 		{"normal: unknown counts", Listener{Confidence: ConfUnknown}, TrustNormal, true, false},
 
 		{"strict: a doorway blip is ignored", sighted(5, 5), TrustStrict, false, false},
-		{"strict: 29s of sightings is not enough", confirmed(40, 11), TrustStrict, false, true},
+		{"strict: 29s of sightings is not enough", confirmed(40, 11), TrustStrict, false, false},
 		{"strict: 30s of sightings, seen lately, counts", confirmed(40, 10), TrustStrict, true, true},
 		{"strict: counts for 90s after the last sighting", confirmed(200, 90), TrustStrict, true, false},
 		{"strict: then it is ignored", confirmed(200, 91), TrustStrict, false, false},

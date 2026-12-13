@@ -83,7 +83,7 @@ func (l *Listener) Grade(now time.Time, trust string, p PresenceConfig) {
 		return
 	}
 	if trust == TrustNone {
-		l.Counts, l.Note = false, "room presence is not used in this household state"
+		l.Counts, l.Note, l.Fresh = false, "room presence is not used in this household state", false
 		return
 	}
 	switch l.Confidence {
@@ -98,6 +98,9 @@ func (l *Listener) Grade(now time.Time, trust string, p PresenceConfig) {
 				l.Counts, l.Note = false, "seen for less than "+p.StrictSpan.String()
 			case now.Sub(l.LastSeen) > p.StrictFreshFor:
 				l.Counts, l.Note = false, "not seen for more than "+p.StrictFreshFor.String()
+			}
+			if !l.Counts {
+				l.Fresh = false
 			}
 			return
 		}
