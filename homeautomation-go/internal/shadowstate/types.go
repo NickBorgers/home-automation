@@ -1324,19 +1324,9 @@ type VacuumSchedulerOutputs struct {
 	FenceRestorePending bool `json:"fenceRestorePending,omitempty"`
 	// WaterEmpty is true while the mop dock's clean water counts as empty. Runs are vacuum only.
 	WaterEmpty bool `json:"waterEmpty,omitempty"`
-	// RetryTrigger, RetryOutcome, and RetryReason describe the most recent occupancy retry decision.
-	// These fields are historical: once set they persist until the next occupancy-aborted run.
-	// RetryOutcome cycles through "waiting" → "debouncing" → "newly_started" or "skipped".
-	// RetryReason holds the abort reason in the "waiting" phase and the plan-block reason in "skipped".
-	RetryTrigger string `json:"retryTrigger,omitempty"`
-	RetryOutcome string `json:"retryOutcome,omitempty"`
-	RetryReason  string `json:"retryReason,omitempty"`
-	// InterruptedRuns counts the scheduler's runs in a row that ended without completing and without
-	// finishing a room. RetryBackoffUntil is when the next run may start while that count holds runs back, and
-	// RetryBackoffReason says why. Both are empty when no backoff applies.
-	InterruptedRuns    int        `json:"interruptedRuns,omitempty"`
-	RetryBackoffUntil  *time.Time `json:"retryBackoffUntil,omitempty"`
-	RetryBackoffReason string     `json:"retryBackoffReason,omitempty"`
+	// Backoff lists the rooms that wait after an interrupted run, sorted by room. A room leaves the list when
+	// it is credited, or when the owner turns its taint on by hand.
+	Backoff []VacuumRoomBackoff `json:"backoff,omitempty"`
 	// Warnings lists problems such as missing helpers.
 	Warnings  []string  `json:"warnings"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -1379,12 +1369,39 @@ type VacuumPlan struct {
 	NoEnter   []string     `json:"noEnter"`
 	NoClean   []string     `json:"noClean"`
 	Skipped   []VacuumSkip `json:"skipped"`
+	// Batch says how the run's rooms were picked. It is nil when the plan starts no run.
+	Batch *VacuumBatch `json:"batch,omitempty"`
 	// PendingSince is when this same plan was first seen. It starts once it has held for the stable time.
 	PendingSince *time.Time `json:"pendingSince,omitempty"`
 	StartsAt     *time.Time `json:"startsAt,omitempty"`
 	// WouldStartAt is when a log_only or read-only scheduler would have started this plan. It stays set
 	// until the plan changes.
 	WouldStartAt *time.Time `json:"wouldStartAt,omitempty"`
+}
+
+// VacuumBatch is the unit of work of one run: a seed room and the dirty rooms next to it.
+type VacuumBatch struct {
+	// Seed is the eligible dirty room with the highest score. The other rooms were added around it.
+	Seed  string   `json:"seed"`
+	Rooms []string `json:"rooms"`
+	// Cost is the battery percent of the rooms, without the trip. MaxCost and MaxRooms are the caps; 0 means
+	// no cap. The seed may exceed MaxCost on its own.
+	Cost     float64 `json:"cost"`
+	MaxCost  float64 `json:"maxCost"`
+	MaxRooms int     `json:"maxRooms"`
+	// Margin is the battery safety factor. Needed is Margin times trip plus rooms; it must fit the budget.
+	Margin float64 `json:"margin"`
+	Needed float64 `json:"needed"`
+}
+
+// VacuumRoomBackoff is one room that waits after a run that was interrupted before the room was credited.
+type VacuumRoomBackoff struct {
+	Room string `json:"room"`
+	// Attempts counts the runs in a row that ended without credit for the room.
+	Attempts int `json:"attempts"`
+	// BackoffUntil is when the room may be in a run again.
+	BackoffUntil time.Time `json:"backoffUntil"`
+	Reason       string    `json:"reason,omitempty"`
 }
 
 // VacuumSkip says why a dirty item is not in the plan.

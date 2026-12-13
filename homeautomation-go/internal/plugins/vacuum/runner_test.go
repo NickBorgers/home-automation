@@ -59,6 +59,10 @@ func testSchedulerConfig(mode string) *SchedulerConfig {
 			TreatmentVacuum: {OperationMode: "vacuum", FanSpeed: "medium"},
 		},
 	}
+	// A room of the test house costs about 10 % by the first guess, so the default cost cap would make every
+	// run one room. The caps have their own tests in planner_test.go.
+	maxCost := 100.0
+	cfg.Batch.MaxCost = &maxCost
 	cfg.applyDefaultsAndValidate()
 	return cfg
 }
@@ -192,13 +196,39 @@ func haWrites(m *ha.MockClient) []ha.ServiceCall {
 }
 
 // startRun makes rooms dirty and lets the start gate pass. It returns after the run started.
+//
+// The tests that use it are about following a run, not about picking its rooms. When the rooms are not one
+// batch (they are not next to each other), the run is started with exactly these rooms all the same, as a
+// nearest-neighbour tour from the dock.
 func (e *schedEnv) startRun(rooms ...string) {
 	e.t.Helper()
 	e.markDirty(rooms...)
 	e.tick()
 	require.NotNil(e.t, e.sched().Plan)
 	require.NotNil(e.t, e.sched().Plan.PendingSince, "plan is pending: %+v", e.sched().Plan)
-	e.advance(10 * time.Minute)
+	if len(e.sched().Plan.Rooms) == len(rooms) {
+		e.advance(10 * time.Minute)
+		require.NotNil(e.t, e.sched().Run, "run started")
+		return
+	}
+	e.clk.Advance(10 * time.Minute)
+	now := e.clk.Now()
+	var items []PlanItem
+	for _, r := range rooms {
+		items = append(items, PlanItem{Room: r, Treatment: TreatmentFull})
+	}
+	p := Plan{Treatment: TreatmentFull}
+	for _, it := range nearestNeighbour(e.s.graph, e.s.dockRoom, items) {
+		p.Rooms = append(p.Rooms, it.Room)
+		p.Segments = append(p.Segments, e.cfg.Rooms[it.Room].SegmentID)
+		p.Items = append(p.Items, it)
+	}
+	e.s.tickMu.Lock()
+	defer e.s.tickMu.Unlock()
+	e.s.evaluateTaints(now)
+	e.s.plan, e.s.planAt, e.s.lastPlanAt = &p, now, now
+	e.s.startRun(now, p)
+	e.s.publish(now)
 	require.NotNil(e.t, e.sched().Run, "run started")
 }
 
@@ -300,21 +330,21 @@ func TestSchedulerMissingHelperIsSkipped(t *testing.T) {
 func TestSchedulerStartGate(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.start()
-	e.markDirty("kitchen", "lounge")
+	e.markDirty("kitchen", "pantry")
 	e.tick()
 	p := e.sched().Plan
 	require.NotNil(t, p)
-	assert.Equal(t, []string{"lounge", "kitchen"}, p.Rooms)
+	assert.Equal(t, []string{"pantry", "kitchen"}, p.Rooms)
 	require.NotNil(t, p.StartsAt)
 	assert.Equal(t, schedT0.Add(10*time.Minute), *p.StartsAt)
 
 	e.advance(9 * time.Minute)
 	assert.Empty(t, e.robot.Commands(), "the plan has not held for 10 minutes yet")
 
-	// The plan changes: someone walks into the lounge. The gate starts again.
-	clearAreas(e.hub, "lounge")
+	// The plan changes: someone walks into the kitchen. The gate starts again.
+	clearAreas(e.hub, "kitchen")
 	e.s.TickForTest(true)
-	assert.Equal(t, []string{"kitchen"}, e.sched().Plan.Rooms)
+	assert.Equal(t, []string{"pantry"}, e.sched().Plan.Rooms)
 	clearAreas(e.hub)
 	e.s.TickForTest(true)
 	e.advance(9 * time.Minute)
@@ -326,12 +356,12 @@ func TestSchedulerStartGate(t *testing.T) {
 		"/api/v2/robot/capabilities/FanSpeedControlCapability/preset map[name:medium]",
 		"/api/v2/robot/capabilities/WaterUsageControlCapability/preset map[name:medium]",
 		"/api/v2/robot/capabilities/MapSegmentationCapability map[action:start_segment_action customOrder:true " +
-			"iterations:1 segment_ids:[7 3]]",
+			"iterations:1 segment_ids:[2 3]]",
 	}, e.commandPaths())
 	run := e.sched().Run
 	require.NotNil(t, run)
 	assert.Equal(t, "scheduler", run.Origin)
-	assert.Equal(t, []string{"lounge", "kitchen"}, run.Targets)
+	assert.Equal(t, []string{"pantry", "kitchen"}, run.Targets)
 }
 
 func TestSchedulerLogOnlyLogsButNeverCommands(t *testing.T) {
@@ -351,7 +381,7 @@ func TestSchedulerLogOnlyLogsButNeverCommands(t *testing.T) {
 	assert.Equal(t, schedT0.Add(10*time.Minute), *p.WouldStartAt)
 
 	// A new plan goes through the gate again.
-	e.markDirty("office")
+	e.markDirty("pantry")
 	e.s.TickForTest(true)
 	p = e.sched().Plan
 	assert.Nil(t, p.WouldStartAt)

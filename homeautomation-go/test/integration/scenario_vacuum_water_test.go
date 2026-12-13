@@ -64,23 +64,23 @@ func (v *vacuumScenario) finishRunAt(rooms ...string) {
 	require.Nil(v.t, v.out().Run, "the run ended")
 }
 
-// GIVEN nobody is home and the study and the porch are dirty
+// GIVEN nobody is home and the hall and the porch are dirty
 // WHEN the clean water runs out during a full run
 // THEN the run ends at once, the next runs vacuum only with one pass per room per full interval, and the next
 // full run waits until someone comes home
 func TestScenario_Vacuum_OutOfWaterVacuumsOnly(t *testing.T) {
 	v := setupVacuumScenario(t, nil, nil)
 	require.NoError(t, v.sm.SetBool("isAnyoneHome", false))
-	studyCleaned := v.server.GetState("input_datetime.vacuum_cleaned_study").Attributes["timestamp"]
+	hallCleaned := v.server.GetState("input_datetime.vacuum_cleaned_hall").Attributes["timestamp"]
 
-	t.Log("GIVEN: nobody is home, and the study and the porch are dirty")
-	v.markDirty("study", "porch")
+	t.Log("GIVEN: nobody is home, and the hall and the porch are dirty")
+	v.markDirty("hall", "porch")
 	v.startRun()
 	require.Equal(t, "full", v.out().Run.Treatment)
 
-	t.Log("WHEN: the robot cleans the study, docks to wash its mop, and the clean water tank is empty")
-	v.step("study", 97)
-	v.step("study", 95)
+	t.Log("WHEN: the robot cleans the hall, docks to wash its mop, and the clean water tank is empty")
+	v.step("hall", 97)
+	v.step("hall", 95)
 	v.robot.SetStatus("error", "none")
 	v.setWaterError(waterEmptyText)
 	v.moveTo("lounge", 95)
@@ -89,37 +89,37 @@ func TestScenario_Vacuum_OutOfWaterVacuumsOnly(t *testing.T) {
 	t.Log("THEN: the run ends at once, without waiting 30 minutes")
 	require.Nil(t, v.out().Run, "the run ended")
 	assert.Equal(t, "no_water", v.out().LastRun.Outcome)
-	assert.Empty(t, v.out().LastRun.Done, "the study was not finished")
+	assert.Empty(t, v.out().LastRun.Done, "the hall was not finished")
 	waitForServerState(t, v.server, waterHelper, "on")
 
-	t.Log("AND: the next run vacuums the study and the porch, while the robot still reports the error")
+	t.Log("AND: the next run vacuums the hall and the porch, while the robot still reports the error")
 	v.startRun()
 	assert.Equal(t, "vacuum", v.out().Run.Treatment)
-	assert.ElementsMatch(t, []string{"study", "porch"}, v.out().Run.Targets)
+	assert.ElementsMatch(t, []string{"hall", "porch"}, v.out().Run.Targets)
 	assert.Equal(t, "vacuum", v.robot.Presets()["operation_mode"])
 
-	v.finishRunAt("study", "hall", "porch")
+	v.finishRunAt("hall", "porch")
 	assert.Equal(t, "completed", v.out().LastRun.Outcome)
-	assert.ElementsMatch(t, []string{"study", "porch"}, v.out().LastRun.Done)
+	assert.ElementsMatch(t, []string{"hall", "porch"}, v.out().LastRun.Done)
 
 	t.Log("AND: both rooms still need their full clean, and their last full clean time is unchanged")
-	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_study").State)
+	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_hall").State)
 	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_porch").State)
-	assert.Equal(t, studyCleaned, v.server.GetState("input_datetime.vacuum_cleaned_study").Attributes["timestamp"])
+	assert.Equal(t, hallCleaned, v.server.GetState("input_datetime.vacuum_cleaned_hall").Attributes["timestamp"])
 
 	t.Log("AND: no new run starts for those rooms within their full interval (24 hours)")
 	v.advance(12 * time.Hour)
 	v.tick()
 	assert.Nil(t, v.out().Run)
 	assert.Empty(t, v.out().Plan.Rooms, "plan: %+v", v.out().Plan)
-	assert.Contains(t, v.skipReason("study"), "vacuumed while out of water")
+	assert.Contains(t, v.skipReason("hall"), "vacuumed while out of water")
 
 	t.Log("AND: after 24 hours they get another vacuum pass")
 	v.advance(12 * time.Hour)
 	v.robot.SetBattery(100)
 	v.startRun()
 	assert.Equal(t, "vacuum", v.out().Run.Treatment)
-	v.finishRunAt("study", "hall", "porch")
+	v.finishRunAt("hall", "porch")
 
 	t.Log("WHEN: someone comes home (and refills the tank)")
 	require.NoError(t, v.sm.SetBool("isAnyoneHome", true))

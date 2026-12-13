@@ -100,42 +100,33 @@ type Scheduler struct {
 	dirtyKeys map[string]itemKey
 
 	// tickMu serializes ticks. Everything below it, down to eventsMu, belongs to the tick.
-	tickMu          sync.Mutex
-	taints          []taint
-	plan            *Plan
-	planAt          time.Time
-	lastPlanAt      time.Time
-	pendingKey      string
-	pendingSince    time.Time
-	loggedWould     string    // key of the plan a passive scheduler "would have started"
-	wouldAt         time.Time // when it would have started
-	run             *run
-	lastRun         *run
-	robotState      *valetudo.State
-	robotErr        string
-	lastPoll        time.Time
-	robotRoom       string
-	cleanedOverlay  map[itemKey]time.Time
-	boolOverlay     map[string]bool
-	numOverlay      map[string]float64
-	expectOff       map[string]bool
-	warnings        map[string]string
-	warnedOnce      map[string]bool
-	retryTarget     string
-	retryReason     string
-	retryAfter      time.Time
-	occupancyRetry  bool
-	observedIdle    bool
-	runStateValue   string
-	retryTrigger    string
-	retryOutcome    string
-	retrySkipReason string
-	// interruptedRuns counts scheduler runs in a row that ended without completing and without finishing a
-	// room. From the second one on, no run starts before backoffUntil; backoffReason says why. See
-	// noteRunForBackoff. Kept in memory only: a restart forgets it.
-	interruptedRuns int
-	backoffUntil    time.Time
-	backoffReason   string
+	tickMu         sync.Mutex
+	taints         []taint
+	plan           *Plan
+	planAt         time.Time
+	lastPlanAt     time.Time
+	pendingKey     string
+	pendingSince   time.Time
+	loggedWould    string    // key of the plan a passive scheduler "would have started"
+	wouldAt        time.Time // when it would have started
+	run            *run
+	lastRun        *run
+	robotState     *valetudo.State
+	robotErr       string
+	lastPoll       time.Time
+	robotRoom      string
+	cleanedOverlay map[itemKey]time.Time
+	boolOverlay    map[string]bool
+	numOverlay     map[string]float64
+	expectOff      map[string]bool
+	warnings       map[string]string
+	warnedOnce     map[string]bool
+	observedIdle   bool
+	runStateValue  string
+	// backoff holds the rooms that wait after a run ended without credit for them. See backoff.go.
+	backoff map[string]*roomBackoff
+	// expectOn marks taints the scheduler turned on itself, so their "on" event is not taken as the owner's.
+	expectOn map[string]bool
 
 	// travelFanTried is set once the first tick has asked the robot for its fan presets. It keeps an
 	// unreachable robot from being asked on every poll; startRun asks again while travelFanChecked is false.
@@ -211,6 +202,8 @@ func NewScheduler(
 		boolOverlay:    map[string]bool{},
 		numOverlay:     map[string]float64{},
 		expectOff:      map[string]bool{},
+		expectOn:       map[string]bool{},
+		backoff:        map[string]*roomBackoff{},
 		warnings:       map[string]string{},
 		warnedOnce:     map[string]bool{},
 		dryVacuumed:    map[string]time.Time{},
@@ -429,7 +422,7 @@ func (s *Scheduler) tick(woke bool) {
 		s.strandSince, s.strandHomeAt = time.Time{}, time.Time{}
 	}
 	s.evaluateTaints(now)
-	backoffOver := !s.backoffUntil.IsZero() && !now.Before(s.backoffUntil)
+	backoffOver := s.backoffEnded(now)
 	if s.run == nil && (woke || backoffOver || s.pendingKey != "" || now.Sub(s.lastPlanAt) >= s.cfg.ReplanInterval) {
 		s.replan(now)
 	}
@@ -549,6 +542,10 @@ func (s *Scheduler) replan(now time.Time) {
 		TripCost:     s.tripCost(),
 		StartMin:     s.cfg.Battery.StartMinPercent(),
 		Floor:        s.cfg.Battery.FloorPercent(),
+		Backoff:      s.backoffReasons(now),
+		MaxRooms:     s.cfg.Batch.Rooms(),
+		MaxCost:      s.cfg.Batch.Cost(),
+		Margin:       s.cfg.Battery.Margin(),
 	}
 	var missing []Skip
 	for _, t := range s.taints {
@@ -571,8 +568,6 @@ func (s *Scheduler) replan(now time.Time) {
 	}
 	p := BuildPlan(in)
 	p.Skipped = append(p.Skipped, missing...)
-	s.applyRetryGuard(now, &p)
-	s.applyRetryBackoff(now, &p)
 	// A plan that would start is held back while the fence helper cannot be trusted. Say so in the plan,
 	// instead of letting the start fail every time.
 	fenceBlock := ""
@@ -585,13 +580,6 @@ func (s *Scheduler) replan(now time.Time) {
 	s.plan, s.planAt, s.lastPlanAt = &p, now, now
 
 	if p.Empty() {
-		if s.occupancyRetry {
-			if s.retryOutcome != "skipped" || s.retrySkipReason != p.Reason {
-				s.logger.Info("Vacuum occupancy retry skipped", zap.String("trigger", s.retryTrigger),
-					zap.String("reason", p.Reason))
-			}
-			s.retryOutcome, s.retrySkipReason = "skipped", p.Reason
-		}
 		if s.pendingKey != "" {
 			s.logger.Info("Vacuum plan dropped", zap.String("reason", p.Reason))
 		}
@@ -603,134 +591,20 @@ func (s *Scheduler) replan(now time.Time) {
 		return
 	}
 	s.loggedWould, s.wouldAt = "", time.Time{}
-	stableFor := s.cfg.StableFor
-	if s.occupancyRetry {
-		stableFor = s.cfg.OccupancyRetryStableFor
-	}
 	if p.Key() != s.pendingKey {
 		s.pendingKey, s.pendingSince = p.Key(), now
-		if s.occupancyRetry {
-			s.retryOutcome, s.retrySkipReason = "debouncing", ""
-			s.logger.Info("Vacuum occupancy retry triggered", zap.String("trigger", s.retryTrigger),
-				zap.Duration("stable_for", s.cfg.OccupancyRetryStableFor), zap.Strings("rooms", p.Rooms))
-		}
-		s.logger.Info("Vacuum plan pending", zap.String("plan", p.Key()), zap.Float64("cost", p.Cost),
-			zap.Float64("budget", p.Budget), zap.Duration("stable_for", stableFor))
+		s.logger.Info("Vacuum plan pending", zap.String("plan", p.Key()), zap.String("seed", p.Seed),
+			zap.Float64("cost", p.Cost), zap.Float64("budget", p.Budget), zap.Float64("margin", p.Margin),
+			zap.Duration("stable_for", s.cfg.StableFor))
 		return
 	}
-	if now.Sub(s.pendingSince) < stableFor {
+	if now.Sub(s.pendingSince) < s.cfg.StableFor {
 		return
 	}
 	if fenceBlock != "" {
 		return // the plan's reason says why; the next tick asks again
 	}
 	s.startRun(now, p)
-}
-
-// applyRetryGuard keeps a target that recently failed behind other eligible rooms. A lone failed target
-// stays dirty but waits for the stall timeout before another attempt.
-func (s *Scheduler) applyRetryGuard(now time.Time, p *Plan) {
-	if s.retryTarget == "" {
-		return
-	}
-	failed := -1
-	for i, room := range p.Rooms {
-		if room == s.retryTarget {
-			failed = i
-			break
-		}
-	}
-	if failed < 0 {
-		if !now.Before(s.retryAfter) {
-			s.logger.Info("Vacuum target retry cooldown expired", zap.String("room", s.retryTarget),
-				zap.String("failure_reason", s.retryReason))
-			s.retryTarget, s.retryReason, s.retryAfter = "", "", time.Time{}
-		}
-		return
-	}
-	// Once a rotated plan is pending, keep its order through the start gate even if the cooldown expires.
-	// Otherwise the old nearest-neighbour order would replace it and restart stable_for at the last moment.
-	if !now.Before(s.retryAfter) && (len(p.Rooms) == 1 || s.pendingKey == "") {
-		s.logger.Info("Vacuum target retry cooldown expired", zap.String("room", s.retryTarget),
-			zap.String("failure_reason", s.retryReason))
-		s.retryTarget, s.retryReason, s.retryAfter = "", "", time.Time{}
-		return
-	}
-	if len(p.Rooms) == 1 {
-		reason := fmt.Sprintf("target %s waits for retry cooldown until %s after %s", s.retryTarget,
-			s.retryAfter.Format(time.RFC3339), s.retryReason)
-		p.Skipped = append(p.Skipped, Skip{Room: s.retryTarget, Treatment: p.Treatment, Reason: reason})
-		p.Treatment, p.Rooms, p.Segments, p.Items, p.Cost, p.Reason = "", nil, nil, nil, 0, reason
-		s.logger.Info("Vacuum target retry deferred", zap.String("room", s.retryTarget),
-			zap.String("failure_reason", s.retryReason), zap.Time("retry_after", s.retryAfter))
-		return
-	}
-	room, segment := p.Rooms[failed], p.Segments[failed]
-	p.Rooms = append(append(p.Rooms[:failed], p.Rooms[failed+1:]...), room)
-	p.Segments = append(append(p.Segments[:failed], p.Segments[failed+1:]...), segment)
-	s.logger.Info("Vacuum failed target rotated to back of plan", zap.String("room", s.retryTarget),
-		zap.String("failure_reason", s.retryReason), zap.Strings("rooms", p.Rooms),
-		zap.Time("retry_after", s.retryAfter))
-}
-
-// retryBackoffDelay is how long the next run waits after n scheduler runs in a row were interrupted without
-// finishing a room. One interrupted run keeps the normal start gate. The second waits retry_backoff, and
-// every further one doubles the wait, up to retry_backoff_max.
-func (s *Scheduler) retryBackoffDelay(n int) time.Duration {
-	if n < 2 {
-		return 0
-	}
-	d := s.cfg.RetryBackoff
-	for i := 2; i < n && d < s.cfg.RetryBackoffMax; i++ {
-		d *= 2
-	}
-	return min(d, s.cfg.RetryBackoffMax)
-}
-
-// noteRunForBackoff updates the backoff when a run ends. A run that completed or finished a room ends the
-// backoff. Any other run the scheduler started counts as interrupted, except one ended by the water error:
-// the next run is vacuum only, so it is not a retry of the same work.
-func (s *Scheduler) noteRunForBackoff(now time.Time, r *run, outcome, reason string) {
-	switch {
-	case outcome == outcomeCompleted || len(r.done) > 0:
-		if s.interruptedRuns > 0 {
-			s.logger.Info("Vacuum retry backoff reset", zap.String("outcome", outcome), zap.Strings("done", r.done))
-		}
-		s.interruptedRuns, s.backoffUntil, s.backoffReason = 0, time.Time{}, ""
-	case r.origin == originScheduler && outcome != outcomeNoWater:
-		s.interruptedRuns++
-		d := s.retryBackoffDelay(s.interruptedRuns)
-		if d <= 0 {
-			return
-		}
-		if reason == "" {
-			reason = "run ended with outcome " + outcome
-		}
-		s.backoffUntil = now.Add(d)
-		s.backoffReason = fmt.Sprintf("%d interrupted runs in a row finished no room; last: %s", s.interruptedRuns, reason)
-		s.logger.Warn("Vacuum retry backs off", zap.Int("interrupted_runs", s.interruptedRuns),
-			zap.Duration("delay", d), zap.Time("retry_after", s.backoffUntil), zap.String("reason", reason))
-	}
-}
-
-// applyRetryBackoff holds every plan back until the backoff is over. The dirty rooms stay dirty.
-func (s *Scheduler) applyRetryBackoff(now time.Time, p *Plan) {
-	if s.backoffUntil.IsZero() {
-		return
-	}
-	if !now.Before(s.backoffUntil) {
-		s.logger.Info("Vacuum retry backoff is over", zap.Int("interrupted_runs", s.interruptedRuns))
-		s.backoffUntil, s.backoffReason = time.Time{}, ""
-		return
-	}
-	if p.Empty() {
-		return // the plan already says why nothing runs
-	}
-	reason := fmt.Sprintf("retry backoff until %s: %s", s.backoffUntil.Format(time.RFC3339), s.backoffReason)
-	for _, room := range p.Rooms {
-		p.Skipped = append(p.Skipped, Skip{Room: room, Treatment: p.Treatment, Reason: reason})
-	}
-	p.Treatment, p.Rooms, p.Segments, p.Items, p.Cost, p.Reason = "", nil, nil, nil, 0, reason
 }
 
 // startRun sets the treatment's presets and starts a segment clean. In log_only mode or read-only, it only
@@ -813,13 +687,6 @@ func (s *Scheduler) startRun(now time.Time, p Plan) {
 		zap.Strings("rooms", p.Rooms), zap.Strings("segments", p.Segments),
 		zap.Float64("cost", p.Cost), zap.Float64("budget", p.Budget))
 	s.run = newRun(originScheduler, p.Treatment, p.Rooms, now, s.robotState)
-	if s.occupancyRetry {
-		s.retryOutcome, s.retrySkipReason = "newly_started", ""
-		s.logger.Info("Vacuum occupancy retry started unfinished work", zap.String("trigger", s.retryTrigger),
-			zap.Strings("rooms", p.Rooms))
-		s.occupancyRetry = false
-	}
-	s.retryTarget, s.retryReason, s.retryAfter = "", "", time.Time{}
 	s.run.fan, s.run.fanSpeed = fan, fanSet
 	s.run.route, _ = plannedRoute(s.graph, s.dockRoom, p.Rooms)
 	s.run.fenced = fenced
@@ -1394,22 +1261,7 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 			}
 		}
 	}
-	remaining := r.remaining()
-	if ((outcome == outcomeError || outcome == outcomeStalled || outcome == outcomeStopped) && len(remaining) > 0) ||
-		(outcome == outcomeAborted && len(remaining) > 1) {
-		// Reuse StallTimeout as the rotation cooldown: same scale of "robot had trouble" and already tunable.
-		// For outcomeAborted the cooldown is not load-bearing (applyRetryGuard only uses retryAfter to gate
-		// lone-room deferral; multi-room plans rotate unconditionally), but it is harmless.
-		s.retryTarget, s.retryReason, s.retryAfter = remaining[0], reason, now.Add(s.cfg.StallTimeout)
-		if outcome == outcomeAborted {
-			s.retryReason = r.abortReason
-		}
-		if s.retryReason == "" {
-			s.retryReason = "run ended with outcome " + outcome
-		}
-		s.logger.Info("Vacuum unfinished target will rotate on the next plan", zap.String("room", s.retryTarget),
-			zap.String("reason", s.retryReason), zap.Time("retry_after", s.retryAfter))
-	}
+	todo := r.todo() // before the room in progress is forgotten
 	r.current, r.pending = "", ""
 	r.endedAt, r.outcome, r.endReason = now, outcome, reason
 	s.logger.Info("Vacuum run ended", zap.String("origin", r.origin), zap.String("outcome", outcome),
@@ -1421,15 +1273,7 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 	if outcome == outcomeAborted {
 		why = r.abortReason
 	}
-	s.noteRunForBackoff(now, r, outcome, why)
-	// Always clear occupancyRetry; re-arm it only when this run was itself aborted by an occupancy block.
-	// Without this, a resumeRun (process restart mid-run) followed by a non-aborted finish would leave
-	// a prior occupancyRetry flag set, incorrectly applying the short stability gate to the next plan.
-	s.occupancyRetry = false
-	if outcome == outcomeAborted && !r.blockedReturnAt.IsZero() && len(r.remaining()) > 0 {
-		s.occupancyRetry = true
-		s.retryTrigger, s.retryOutcome, s.retrySkipReason = "occupancy_block_ended_run", "waiting", r.abortReason
-	}
+	s.noteRunForBackoff(now, r, outcome, why, todo)
 	s.lastPlanAt = time.Time{} // plan again right away
 }
 
@@ -1747,20 +1591,15 @@ func (s *Scheduler) location() *time.Location {
 func (s *Scheduler) publish(now time.Time) {
 	s.shareRobotArea()
 	o := &shadowstate.VacuumSchedulerOutputs{
-		Mode:         s.cfg.Mode,
-		ReadOnly:     s.readOnly,
-		Configured:   s.reason == "",
-		Reason:       s.reason,
-		DockRoom:     s.dockRoom,
-		Items:        []shadowstate.VacuumItem{},
-		Warnings:     s.warningList(),
-		UpdatedAt:    now,
-		RetryTrigger: s.retryTrigger, RetryOutcome: s.retryOutcome, RetryReason: s.retrySkipReason,
-		InterruptedRuns: s.interruptedRuns,
-	}
-	if !s.backoffUntil.IsZero() {
-		until := s.backoffUntil
-		o.RetryBackoffUntil, o.RetryBackoffReason = &until, s.backoffReason
+		Mode:       s.cfg.Mode,
+		ReadOnly:   s.readOnly,
+		Configured: s.reason == "",
+		Reason:     s.reason,
+		DockRoom:   s.dockRoom,
+		Items:      []shadowstate.VacuumItem{},
+		Warnings:   s.warningList(),
+		UpdatedAt:  now,
+		Backoff:    s.backoffView(now),
 	}
 	if s.reason != "" {
 		s.shadow.SetScheduler(o)
@@ -1795,16 +1634,17 @@ func (s *Scheduler) publish(now time.Time) {
 			NoEnter: append([]string{}, p.NoEnter...), NoClean: append([]string{}, p.NoClean...),
 			Skipped: []shadowstate.VacuumSkip{},
 		}
+		if !p.Empty() {
+			vp.Batch = &shadowstate.VacuumBatch{Seed: p.Seed, Rooms: append([]string{}, p.Rooms...),
+				Cost: math.Round(p.RoomsCost*10) / 10, MaxCost: s.cfg.Batch.Cost(),
+				MaxRooms: s.cfg.Batch.Rooms(), Margin: p.Margin, Needed: math.Round(p.Margin*p.Cost*10) / 10}
+		}
 		for _, sk := range p.Skipped {
 			vp.Skipped = append(vp.Skipped, shadowstate.VacuumSkip{Room: sk.Room, Treatment: string(sk.Treatment),
 				Reason: sk.Reason})
 		}
 		if s.pendingKey != "" && s.pendingKey == p.Key() {
-			stableFor := s.cfg.StableFor
-			if s.occupancyRetry {
-				stableFor = s.cfg.OccupancyRetryStableFor
-			}
-			since, starts := s.pendingSince, s.pendingSince.Add(stableFor)
+			since, starts := s.pendingSince, s.pendingSince.Add(s.cfg.StableFor)
 			vp.PendingSince, vp.StartsAt = &since, &starts
 		}
 		if s.loggedWould != "" && s.loggedWould == p.Key() {

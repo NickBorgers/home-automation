@@ -70,13 +70,24 @@ vacuum:
     # boundary from ending a room early. It must not be longer than min_dwell.
     replan_interval: "5m"
     stable_for: "10m"
-    # An occupancy-aborted run with unfinished rooms uses this shorter gate once a valid plan returns.
-    occupancy_retry_stable_for: "30s"
-    # Two runs in a row that end without finishing a room make the next run
-    # wait for retry_backoff. Every further such run doubles the wait, up to
-    # retry_backoff_max. A run that finishes a room ends the backoff.
+    # A room waits retry_backoff after a run that ended without credit for
+    # it: the room the robot was in when the run was interrupted, and also
+    # the rooms it did not reach when the run finished no room at all. Every
+    # further such run doubles that room's wait, up to retry_backoff_max.
+    # Credit for the room ends its backoff. Other rooms are not held back.
+    # To clean a waiting room now, turn its taint
+    # (input_boolean.vacuum_dirty_<room>) off and on again.
     retry_backoff: "15m"
     retry_backoff_max: "4h"
+
+    # One run is a batch: the dirty room that has waited longest (the seed)
+    # and the dirty rooms next to it. max_rooms is the most rooms in a run,
+    # the seed included. max_cost is the most battery percent the rooms of a
+    # run may cost together, without the trip; a seed that costs more on its
+    # own still runs, alone.
+    batch:
+      max_rooms: 3
+      max_cost: 10
     track_interval: "30s"
     min_dwell: "2m"
     next_room_dwell: "1m"
@@ -152,6 +163,10 @@ vacuum:
       # floor.
       start_min: 70
       floor: 30
+      # Safety factor on a run's cost: a run starts only when battery minus
+      # floor is at least cost_margin times trip plus rooms. Learned costs
+      # are rough, so the default is 2. At least 1.
+      cost_margin: 2.0
       # Weight of a new battery sample in the learned cost.
       learning_rate: 0.3
       # First guess before any sample: floor area in m² times this, per

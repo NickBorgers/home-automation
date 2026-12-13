@@ -38,7 +38,7 @@ func guestNearOffice(cfg *SchedulerConfig, _ *housemap.Map) {
 func TestSchedulerSleeperNear(t *testing.T) {
 	e := newSchedEnv(t, ModeLogOnly, guestNearOffice)
 	e.start()
-	e.markDirty("office", "kitchen")
+	e.markDirty("office", "mud")
 
 	e.s.TickForTest(true)
 	assert.Contains(t, e.sched().Plan.Rooms, "office", "with the guest awake the office is cleaned")
@@ -50,7 +50,7 @@ func TestSchedulerSleeperNear(t *testing.T) {
 	require.NoError(t, e.sm.SetBool("isHaveGuests", true))
 	e.s.TickForTest(true)
 	p := e.sched().Plan
-	assert.Equal(t, []string{"kitchen"}, p.Rooms)
+	assert.Equal(t, []string{"mud"}, p.Rooms)
 	assert.Contains(t, p.NoClean, "office")
 	assert.NotContains(t, p.NoEnter, "office")
 	var reasons []string
