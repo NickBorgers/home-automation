@@ -135,6 +135,98 @@ func TestScenario_UserStory_LevelThatStaysAfterTheResendHolds(t *testing.T) {
 	assert.Empty(t, f.lightCalls(), "no command after the hold")
 }
 
+func TestScenario_UserStory_TargetChangeDuringLateReportCheckUsesCurrentTarget(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		occupied     bool
+		changeTarget func(*testing.T, *luxFixture)
+		initialScale float64
+		oldTarget    float64
+		fromTarget   float64
+		reportTarget float64
+		wantTarget   float64
+	}{
+		{
+			name:     "room becomes unoccupied",
+			occupied: true,
+			changeTarget: func(t *testing.T, f *luxFixture) {
+				require.NoError(t, f.env.StateMgr.SetBool("isKitchenOccupied", false))
+				f.manager.handleLuxPresenceChange(f.room, "isKitchenOccupied", true, false)
+			},
+			initialScale: 0.25,
+			oldTarget:    100,
+			fromTarget:   31,
+			reportTarget: 31,
+			wantTarget:   75,
+		},
+		{
+			name:     "room becomes occupied",
+			occupied: false,
+			changeTarget: func(t *testing.T, f *luxFixture) {
+				require.NoError(t, f.env.StateMgr.SetBool("isKitchenOccupied", true))
+				f.manager.handleLuxPresenceChange(f.room, "isKitchenOccupied", false, true)
+			},
+			initialScale: 0.25,
+			oldTarget:    36,
+			fromTarget:   100,
+			reportTarget: 80,
+			wantTarget:   72,
+		},
+		{
+			name:     "lux target changes",
+			occupied: false,
+			changeTarget: func(_ *testing.T, f *luxFixture) {
+				f.room.LuxControl.LuxScale = 0.25
+				f.manager.luxEvaluate(f.room, "outdoor_lux")
+			},
+			initialScale: 0.5,
+			oldTarget:    75,
+			fromTarget:   31,
+			reportTarget: 31,
+			wantTarget:   50,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// GIVEN: an ambiguous off-path report is waiting out the late-report window.
+			t.Log("GIVEN: an ambiguous off-path report is being checked")
+			f := newLuxFixture(t, LuxModeActive, false)
+			f.room.LuxControl.LuxScale = tt.initialScale
+			f.setOutdoor("0")
+			f.room.LuxControl.PresenceOverride = &LuxPresenceOverride{
+				Variable: "isKitchenOccupied", Phases: []string{"day"}, BrightnessMultiplierPct: 200,
+			}
+			require.NoError(t, f.env.StateMgr.SetString("dayPhase", "day"))
+			require.NoError(t, f.env.StateMgr.SetBool("isKitchenOccupied", tt.occupied))
+			t0 := f.clock.Now()
+			cmd := &luxCommand{at: t0, transition: luxTransition, on: true, pct: tt.oldTarget, kelvin: 5000,
+				fromOn: true, fromPct: tt.fromTarget, fromKelvin: 5000}
+			f.manager.luxMu.Lock()
+			f.manager.luxRoom(f.room.HueGroup).cmd = cmd
+			f.manager.luxMu.Unlock()
+			f.clock.Advance(luxTransition + time.Second)
+			f.deliver(canReport("on", pct255(tt.reportTarget), 5000))
+			require.True(t, f.checking())
+			f.env.MockHA.ClearServiceCalls()
+
+			// WHEN: a target-affecting input changes while confirmation is pending.
+			t.Log("WHEN: the current target changes before the late-report window expires")
+			tt.changeTarget(t, f)
+			assert.Empty(t, f.lightCalls(), "the check defers the target change")
+			f.advanceTo(t0, luxTransition+luxLateReportWindow+luxHoldConfirmDelay)
+
+			// THEN: the first command resolves toward the current target, never the obsolete target.
+			t.Log("THEN: the obsolete target is not re-sent and control converges toward the current target")
+			calls := f.lightCalls()
+			require.Len(t, calls, 1)
+			assert.Equal(t, int(tt.wantTarget), calls[0].Data["brightness_pct"])
+			assert.NotEqual(t, int(tt.oldTarget), calls[0].Data["brightness_pct"])
+			assert.False(t, f.manager.luxHeld(f.room))
+		})
+	}
+}
+
 func TestScenario_UserStory_LateReportOfTheColorBeforeATurnOnDoesNotHold(t *testing.T) {
 	t.Parallel()
 	// GIVEN: the plugin turned the cans on from off to 69% at 5000 K with a 5 s fade. The color
