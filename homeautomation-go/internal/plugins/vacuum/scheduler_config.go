@@ -56,6 +56,10 @@ const (
 	defaultRouteBlockedWait = 5 * time.Minute
 	// defaultBlockedReturnAfter bounds how long occupancy may keep an aborted robot away from its dock.
 	defaultBlockedReturnAfter = 10 * time.Minute
+	// defaultRetryBackoff is the wait before the retry after two interrupted runs in a row that finished no
+	// room. It doubles with every further such run, up to defaultRetryBackoffMax.
+	defaultRetryBackoff    = 15 * time.Minute
+	defaultRetryBackoffMax = 4 * time.Hour
 	// defaultFenceHelperGrace is how long input_text.vacuum_fence_saved may read "unknown" before the
 	// scheduler treats it as empty.
 	defaultFenceHelperGrace = 2 * time.Minute
@@ -133,6 +137,14 @@ type SchedulerConfig struct {
 	BlockedReturnAfterRaw string `yaml:"blocked_return_after"`
 	// BlockedReturnAfter is the parsed blocked_return_after.
 	BlockedReturnAfter time.Duration `yaml:"-"`
+	// RetryBackoffRaw is the wait before the next run after two scheduler runs in a row were interrupted
+	// without finishing a room. Every further such run doubles it, up to RetryBackoffMaxRaw. A run that
+	// finishes a room or completes ends the backoff. Defaults 15m and 4h.
+	RetryBackoffRaw    string `yaml:"retry_backoff"`
+	RetryBackoffMaxRaw string `yaml:"retry_backoff_max"`
+	// RetryBackoff and RetryBackoffMax are the parsed retry_backoff and retry_backoff_max.
+	RetryBackoff    time.Duration `yaml:"-"`
+	RetryBackoffMax time.Duration `yaml:"-"`
 
 	// WaterEmptyError is text in the error sensor's state that means the mop dock's clean water tank is
 	// empty, matched without regard to case. While the tank is empty, runs are vacuum only. Default
@@ -429,6 +441,17 @@ func (c *SchedulerConfig) validate() error {
 	}
 	if c.BlockedReturnAfter < c.RouteBlockedWait {
 		return fmt.Errorf("scheduler.blocked_return_after must be at least route_blocked_wait (%s)", c.RouteBlockedWait)
+	}
+	if c.RetryBackoff, err = parseDuration("scheduler.retry_backoff", c.RetryBackoffRaw, defaultRetryBackoff,
+		false); err != nil {
+		return err
+	}
+	if c.RetryBackoffMax, err = parseDuration("scheduler.retry_backoff_max", c.RetryBackoffMaxRaw,
+		defaultRetryBackoffMax, false); err != nil {
+		return err
+	}
+	if c.RetryBackoffMax < c.RetryBackoff {
+		return fmt.Errorf("scheduler.retry_backoff_max must be at least retry_backoff (%s)", c.RetryBackoff)
 	}
 	c.FenceHelperGrace = defaultFenceHelperGrace
 	if c.FenceHelperGraceRaw != "" {

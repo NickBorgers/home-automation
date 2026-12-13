@@ -52,7 +52,8 @@ import (
 //   - Rule 2: a sleeper's room and its door neighbours are not cleaned, but
 //     may be driven through.
 //   - Rule 3: a run starts at 70 % or more and is packed to end at 30 % or more.
-//   - Leaving a room and dwelling in the next target infers progress; only a completed segment run confirms it.
+//   - Leaving a room and dwelling in the next target infers progress. The room is credited when the run ends,
+//     whether it completed or was interrupted.
 //   - When someone walks into the next room, the robot goes home and the
 //     unfinished rooms stay dirty.
 // ============================================================================
@@ -476,8 +477,8 @@ func TestScenario_Vacuum_AbortWhenSomeoneWalksIntoNextRoom(t *testing.T) {
 
 // GIVEN a run has spent long enough in one target for the position heuristic to advance to the next target
 // WHEN the later target becomes blocked and the run aborts
-// THEN neither target is reported clean: visitation and dwell are not completion evidence
-func TestScenario_Vacuum_AbortPreservesRoomsAdvancedByPositionHeuristic(t *testing.T) {
+// THEN the target the robot left is credited, and the target it was cleaning stays dirty
+func TestScenario_Vacuum_AbortCreditsOnlyRoomsTheRobotLeft(t *testing.T) {
 	v := setupVacuumScenario(t, nil, nil)
 	v.markDirty("study", "hall")
 	v.startRun()
@@ -503,10 +504,10 @@ func TestScenario_Vacuum_AbortPreservesRoomsAdvancedByPositionHeuristic(t *testi
 	v.step("lounge", 89)
 	v.step("lounge", 89)
 
-	t.Log("THEN: every room stays dirty because the robot never reported the segment run complete")
+	t.Log("THEN: the study, which the robot left for the hall, is credited; the hall in progress stays dirty")
 	require.Equal(t, "aborted", v.out().LastRun.Outcome)
-	assert.Empty(t, v.out().LastRun.Done)
-	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_study").State)
+	assert.Equal(t, []string{"study"}, v.out().LastRun.Done)
+	waitForServerState(t, v.server, "input_boolean.vacuum_dirty_study", "off")
 	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_hall").State)
 }
 

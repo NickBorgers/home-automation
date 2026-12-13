@@ -123,6 +123,7 @@ stateDiagram-v2
     Clean --> Dirty: interval passed since last clean
     Clean --> Dirty: owner turns the taint on (manual)
     Dirty --> Clean: inferred room and segment run complete
+    Dirty --> Clean: run interrupted after the robot finished and left the room
     Dirty --> Clean: owner turns the taint off (counts as cleaned now)
 ```
 
@@ -176,9 +177,28 @@ planner still applies every occupancy, sleep, hold, battery, water, fence and ro
 plan resets or skips the retry, so event bursts do not send duplicate starts.
 
 When more than one room remains, the first unfinished room moves to the back of the next plan. This gives later
-eligible rooms a turn instead of repeatedly beginning with the same partial work. Every interrupted room remains
-dirty: entering a room or inferring cleaning is not enough to confirm coverage. A lone unfinished room keeps the
-prompt occupancy retry because there is no other work to favor.
+eligible rooms a turn instead of repeatedly beginning with the same partial work. Rooms the robot finished and
+left before the interruption are credited (see [Interrupted runs](#interrupted-runs)), so the first unfinished
+room is the room that was in progress. That room and the rooms not reached remain dirty. A lone unfinished room
+keeps the prompt occupancy retry because there is no other work to favor.
+
+### Retry backoff
+
+A run the scheduler started that ends without completing and without finishing a room counts as an interrupted
+run. This covers an abort, a stall, an error, and a run that was stopped or never left the dock. A run ended by
+the water error does not count, because the next run is vacuum only.
+
+- After one interrupted run, the retry uses the gates above.
+- After two interrupted runs in a row, no run starts for `retry_backoff` (default 15 minutes). Every further
+  interrupted run doubles the wait, up to `retry_backoff_max` (default 4 hours). With the defaults the waits
+  are 15 minutes, 30 minutes, 1 hour, 2 hours, then 4 hours each time.
+- During the wait the plan is empty. Its `reason` and the `skipped` reason of every held room start with
+  `retry backoff until`. The rooms stay dirty. When the wait is over, the plan passes the start gate as usual.
+- A run that finishes at least one room, or completes, ends the backoff and sets the count to zero.
+- The wait holds every plan, not only the rooms of the interrupted run.
+- The count and the wait are kept in memory. A restart forgets them.
+
+Shadow state shows `interruptedRuns`, `retryBackoffUntil` and `retryBackoffReason`.
 
 ### Hold while
 
@@ -293,12 +313,46 @@ sequenceDiagram
     S->>H: trip cost sample
 ```
 
+### Interrupted runs
+
+A run that ends any other way than `completed` still credits the rooms the robot finished and left.
+
+```mermaid
+sequenceDiagram
+    participant R as Robot
+    participant S as Scheduler
+    participant H as Home Assistant
+    S->>R: start segments [study, hall, porch]
+    R-->>S: position in study
+    R-->>S: in hall for next_room_dwell
+    S->>S: study cleaning inferred, hall in progress
+    Note over S: porch becomes unavailable
+    S->>R: home
+    R-->>S: status docked
+    S->>H: study: taint off, last clean time, cost sample
+    Note over S,H: hall and porch stay dirty, no trip cost sample
+```
+
+- A room is credited when its cleaning was `inferred`: the robot was then seen cleaning in a later target for
+  the dwell time. The scheduler writes its last clean time, turns its taint off and learns its cost sample.
+  The robot spent that room's whole battery drop before it moved on, so the sample is as good as one from a
+  completed run.
+- The room in progress, a `pending` room and the rooms not reached stay dirty. `lastRun` lists them as
+  `uncertain`.
+- No trip cost is learned. The run was cut short, so its drop outside the rooms is not one whole trip.
+- This holds for every outcome: `aborted`, `stalled`, `error`, `stopped` and `no_water`.
+- A run without targets, such as a zone clean found in progress, still credits nothing.
+- The next plan holds only the rooms that are still dirty, so the robot does not clean a finished room again.
+
 - `targets` are planned rooms. `visited` means the robot reported cleaning while its mapped position was in a
   target; it may only have traversed that room. `inferred` means the ordered dwell heuristic observed likely
-  cleaning. Neither clears a dirty helper. `done` means an inferred room was confirmed by the overall segment
-  run completing. An interrupted run exposes its unfinished targets as `uncertain` and leaves them dirty.
-- The automation cannot verify coverage or guarantee that a floor is debris-free. Even `done` is evidence that
-  the robot completed its segment job after room-level cleaning was inferred, not a cleanliness measurement.
+  cleaning. Neither clears a dirty helper during the run. `done` means an inferred room was credited when the
+  run ended: by the overall segment run completing, or by an interruption after the robot had left the room
+  (see [Interrupted runs](#interrupted-runs)). An interrupted run exposes its unfinished targets as `uncertain`
+  and leaves them dirty.
+- The automation cannot verify coverage or guarantee that a floor is debris-free. `done` is evidence that the
+  robot left the room for a later target, or completed its segment job, after room-level cleaning was inferred.
+  It is not a cleanliness measurement.
 - The first room of the tour counts at once. The next room after it counts once the robot has been in it for
   `next_room_dwell` (1 minute) without cleaning in the current room again. Near an open boundary, such as two
   rooms joined by an opening, the robot's position can fall into the next room for a poll or two while
@@ -311,7 +365,7 @@ sequenceDiagram
   - If the run completes while the robot was cleaning in the next room, cleaning is inferred for that room too,
     even if the wait was not over. A small last room needs this.
 - A short out-of-order target visit is recorded only as visited. If it lasts for `min_dwell`, it becomes
-  inferred progress, but still cannot clear a helper unless the overall segment run completes.
+  inferred progress, and the room is credited when the run ends.
 - The battery drop between two polls goes to the room the robot was in at the first poll. Battery used at
   the dock — during a mid-job mop wash, a recharge or the final return — is left out, and so is battery used
   while the robot is stopped in `error`, `idle` or `paused`. A confirmed room's drop is its cost sample. The rest of the run's drop is the trip sample. Samples move the learned cost by
@@ -364,8 +418,9 @@ What counts as no progress:
 
 When a stalled run ends:
 
-- Every target stays unfinished and dirty, including rooms whose cleaning was inferred before the stall.
-- No room or trip cost is learned from the interrupted run.
+- Rooms the robot finished and left before the stall are credited, with their cost samples (see
+  [Interrupted runs](#interrupted-runs)). The room in progress and the rooms not reached stay dirty.
+- No trip cost is learned from the interrupted run.
 - The next `cleaning` is tracked as a run found in progress (see
   [Runs found in progress](#runs-found-in-progress)).
 - `lastRun` shows the outcome, `error` or `stalled`, and `endReason`, such as
@@ -374,6 +429,7 @@ When a stalled run ends:
   starts while the robot is still in error. The one exception is the water error (see [Out of water](#out-of-water)). Its first unfinished target is rotated behind other eligible
   targets. If it is the only eligible target, it remains dirty but waits another `stall_timeout` before the
   scheduler retries it. The rotation or deferral log includes the target, failure reason and retry time.
+  Repeated runs that finish no room also wait for the [retry backoff](#retry-backoff).
 
 ### Out of water
 
@@ -382,7 +438,8 @@ the error sensor of the `vacuum:` section. When the error text contains `schedul
 (default `Clean Water Tank empty`, case ignored):
 
 - A run that is not vacuum only ends at once as `no_water`. It does not wait for `stall_timeout`. Its current
-  room stays dirty, and no target is rotated or deferred.
+  room stays dirty, and no target is rotated or deferred. Rooms it finished and left before are credited. It
+  does not count towards the retry backoff.
 - `input_boolean.vacuum_water_empty` turns on, and every plan is vacuum only. A plan may start while the robot
   still reports the water error, because that error does not stop a vacuum-only run.
 - A room due for a full clean gets one vacuum pass per `full` interval. The pass clears nothing: the room
@@ -509,7 +566,7 @@ On every poll and on every occupancy or sleep change, the scheduler re-checks it
 
 ```mermaid
 flowchart TD
-    A[Poll or input change] --> B{Battery at floor, a remaining room<br/>now in no_clean, or a remaining leg<br/>enters no_enter?}
+    A[Poll or input change] --> B{Battery at floor, a room still to do<br/>now in no_clean, or a leg still to drive<br/>enters no_enter?}
     B -- no --> Z[Carry on]
     B -- yes --> C{Shortest way home clear?}
     C -- yes --> D[Return to dock]
@@ -524,14 +581,18 @@ flowchart TD
     F --> Q{Way home clear or<br/>blocked_return_after reached?}
     Q -- yes --> C
     Q -- no --> F
-    D --> I[Aborted run ends with<br/>unfinished rooms dirty]
+    D --> I[Aborted run ends: finished rooms<br/>credited, unfinished rooms dirty]
     I --> J[Occupancy changes]
     J --> K{Full plan and safety<br/>guards allow work?}
-    K -- no --> L[Skip with reason]
+    K -- no, or retry backoff --> L[Skip with reason]
     K -- yes --> M[Debounce for<br/>occupancy_retry_stable_for]
     M --> N[Start one new run]
 ```
 
+- The check covers the rest of the route only: the room in progress, the rooms still to do, the legs between
+  them from where the robot is, and the way home. A room the robot finished and left, and a leg it already
+  drove, do not count. A person who walks into a finished room does not end the run, unless that room is on a
+  leg still to drive or makes another room unavailable.
 - When the way home is clear, an unavailable route aborts the run at once and sends the robot home. An HTTP
   acknowledgement is recorded separately from an observed `returning` or `docked` state. If the robot keeps
   cleaning, the scheduler makes one timed retry and then pauses it; shadow state exposes the attempt count and
@@ -555,7 +616,7 @@ flowchart TD
 - A robot already aborted or returning can encounter a newly blocked way home. The scheduler pauses it and starts
   the same occupancy return bound at that point. It goes home once the way clears or the bound expires and does not
   resume the run. Shadow state exposes the deadline, reason, and `waiting`, `cleared`, `failed`, or `sent` outcome.
-- A remaining room enters `no_clean` when a sleeper falls asleep next door or lists it in `near`, or when an
+- A room still to do enters `no_clean` when a sleeper falls asleep next door or lists it in `near`, or when an
   area in its `quiet_for` fills. Either one makes the route unavailable, even while the robot is cleaning that room.
 - A robot the scheduler paused is waiting for its way home, whether it reports `paused` or `idle`. That run never
   ends by stall, and an `idle` robot does not end it either. Only `error` still ends it after `stall_timeout`.
@@ -606,6 +667,7 @@ pixel size and to check the frame. It never reads or writes the restrictions.
 | `fenceRestorePending` | Scheduler walls may still be on the robot. No run starts until the owner's set is back |
 | `waterEmpty` | The clean water counts as empty. Plans are vacuum only |
 | `retryTrigger`, `retryOutcome`, `retryReason` | Occupancy retry state after an aborted run with unfinished rooms: trigger event, current phase (`waiting`, `debouncing`, `newly_started`, `skipped`), and skip reason when blocked |
+| `interruptedRuns`, `retryBackoffUntil`, `retryBackoffReason` | Scheduler runs in a row that finished no room; while the [retry backoff](#retry-backoff) holds plans back, when the next run may start and why |
 | `tripCost` | Learned trip cost |
 | `warnings` | Missing helpers, untrusted position, unreadable sleepers, fan presets that failed or are not valid, fencing problems, a stranded robot that cannot go home |
 
@@ -628,6 +690,8 @@ shadow state. It never stops the error announcer.
   not known, so the scheduler assumes a nearest-neighbour tour from the robot's room.
 - The times of vacuum passes made while out of water are kept in memory. After a restart, each room due for a
   full clean gets one more vacuum pass.
+- Credit for a room of an interrupted run rests on position and dwell: the robot was seen cleaning in a later
+  target. A robot that leaves a room early and never comes back to it gets that room credited.
 - A sticky room presence token can block rooms for hours. The skip reasons show it.
 - Walls are only as good as the house map's door spans and the `valetudo` frame. A frame off by more than
   `fence_margin_m` can leave a gap at a jamb.

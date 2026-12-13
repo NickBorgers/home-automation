@@ -130,6 +130,12 @@ type Scheduler struct {
 	retryTrigger    string
 	retryOutcome    string
 	retrySkipReason string
+	// interruptedRuns counts scheduler runs in a row that ended without completing and without finishing a
+	// room. From the second one on, no run starts before backoffUntil; backoffReason says why. See
+	// noteRunForBackoff. Kept in memory only: a restart forgets it.
+	interruptedRuns int
+	backoffUntil    time.Time
+	backoffReason   string
 
 	// travelFanTried is set once the first tick has asked the robot for its fan presets. It keeps an
 	// unreachable robot from being asked on every poll; startRun asks again while travelFanChecked is false.
@@ -423,7 +429,8 @@ func (s *Scheduler) tick(woke bool) {
 		s.strandSince, s.strandHomeAt = time.Time{}, time.Time{}
 	}
 	s.evaluateTaints(now)
-	if s.run == nil && (woke || s.pendingKey != "" || now.Sub(s.lastPlanAt) >= s.cfg.ReplanInterval) {
+	backoffOver := !s.backoffUntil.IsZero() && !now.Before(s.backoffUntil)
+	if s.run == nil && (woke || backoffOver || s.pendingKey != "" || now.Sub(s.lastPlanAt) >= s.cfg.ReplanInterval) {
 		s.replan(now)
 	}
 	s.fanWarnings()
@@ -565,6 +572,7 @@ func (s *Scheduler) replan(now time.Time) {
 	p := BuildPlan(in)
 	p.Skipped = append(p.Skipped, missing...)
 	s.applyRetryGuard(now, &p)
+	s.applyRetryBackoff(now, &p)
 	// A plan that would start is held back while the fence helper cannot be trusted. Say so in the plan,
 	// instead of letting the start fail every time.
 	fenceBlock := ""
@@ -663,6 +671,66 @@ func (s *Scheduler) applyRetryGuard(now time.Time, p *Plan) {
 	s.logger.Info("Vacuum failed target rotated to back of plan", zap.String("room", s.retryTarget),
 		zap.String("failure_reason", s.retryReason), zap.Strings("rooms", p.Rooms),
 		zap.Time("retry_after", s.retryAfter))
+}
+
+// retryBackoffDelay is how long the next run waits after n scheduler runs in a row were interrupted without
+// finishing a room. One interrupted run keeps the normal start gate. The second waits retry_backoff, and
+// every further one doubles the wait, up to retry_backoff_max.
+func (s *Scheduler) retryBackoffDelay(n int) time.Duration {
+	if n < 2 {
+		return 0
+	}
+	d := s.cfg.RetryBackoff
+	for i := 2; i < n && d < s.cfg.RetryBackoffMax; i++ {
+		d *= 2
+	}
+	return min(d, s.cfg.RetryBackoffMax)
+}
+
+// noteRunForBackoff updates the backoff when a run ends. A run that completed or finished a room ends the
+// backoff. Any other run the scheduler started counts as interrupted, except one ended by the water error:
+// the next run is vacuum only, so it is not a retry of the same work.
+func (s *Scheduler) noteRunForBackoff(now time.Time, r *run, outcome, reason string) {
+	switch {
+	case outcome == outcomeCompleted || len(r.done) > 0:
+		if s.interruptedRuns > 0 {
+			s.logger.Info("Vacuum retry backoff reset", zap.String("outcome", outcome), zap.Strings("done", r.done))
+		}
+		s.interruptedRuns, s.backoffUntil, s.backoffReason = 0, time.Time{}, ""
+	case r.origin == originScheduler && outcome != outcomeNoWater:
+		s.interruptedRuns++
+		d := s.retryBackoffDelay(s.interruptedRuns)
+		if d <= 0 {
+			return
+		}
+		if reason == "" {
+			reason = "run ended with outcome " + outcome
+		}
+		s.backoffUntil = now.Add(d)
+		s.backoffReason = fmt.Sprintf("%d interrupted runs in a row finished no room; last: %s", s.interruptedRuns, reason)
+		s.logger.Warn("Vacuum retry backs off", zap.Int("interrupted_runs", s.interruptedRuns),
+			zap.Duration("delay", d), zap.Time("retry_after", s.backoffUntil), zap.String("reason", reason))
+	}
+}
+
+// applyRetryBackoff holds every plan back until the backoff is over. The dirty rooms stay dirty.
+func (s *Scheduler) applyRetryBackoff(now time.Time, p *Plan) {
+	if s.backoffUntil.IsZero() {
+		return
+	}
+	if !now.Before(s.backoffUntil) {
+		s.logger.Info("Vacuum retry backoff is over", zap.Int("interrupted_runs", s.interruptedRuns))
+		s.backoffUntil, s.backoffReason = time.Time{}, ""
+		return
+	}
+	if p.Empty() {
+		return // the plan already says why nothing runs
+	}
+	reason := fmt.Sprintf("retry backoff until %s: %s", s.backoffUntil.Format(time.RFC3339), s.backoffReason)
+	for _, room := range p.Rooms {
+		p.Skipped = append(p.Skipped, Skip{Room: room, Treatment: p.Treatment, Reason: reason})
+	}
+	p.Treatment, p.Rooms, p.Segments, p.Items, p.Cost, p.Reason = "", nil, nil, nil, 0, reason
 }
 
 // startRun sets the treatment's presets and starts a segment clean. In log_only mode or read-only, it only
@@ -883,10 +951,29 @@ func (r *run) nextTarget() string {
 	return ""
 }
 
+// remaining lists the targets that are not credited. Rooms are credited only when the run ends, so during a
+// run this is every target; use todo for what the robot still has to do.
 func (r *run) remaining() []string {
 	var out []string
 	for _, t := range r.targets {
 		if !r.doneSet[t] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// todo lists the targets the robot still has to clean, in the order it will: the room in progress, then the
+// targets it has not reached. A room it finished and left is not in it.
+func (r *run) todo() []string {
+	var out []string
+	for _, t := range r.targets {
+		if t == r.current && !r.inferredSet[t] && !r.doneSet[t] {
+			out = append(out, t)
+		}
+	}
+	for _, t := range r.targets {
+		if t != r.current && !r.inferredSet[t] && !r.doneSet[t] {
 			out = append(out, t)
 		}
 	}
@@ -1208,8 +1295,8 @@ func (s *Scheduler) observe(r *run, now time.Time, st *valetudo.State, room stri
 	s.logger.Info("Vacuum entered room", zap.String("room", room), zap.String("origin", r.origin))
 }
 
-// markInferred records position-based progress without clearing a dirty helper. The robot's mapped room and
-// dwell establish visitation and likely cleaning, not completion of the segment job.
+// markInferred records position-based progress without clearing a dirty helper. The helper clears when the run
+// ends: see finish.
 func (s *Scheduler) markInferred(room string, confirmable bool, evidence string) {
 	r := s.run
 	if room == "" {
@@ -1227,8 +1314,9 @@ func (s *Scheduler) markInferred(room string, confirmable bool, evidence string)
 		zap.String("evidence", evidence), zap.Float64("battery_drop", r.roomDrop[room]))
 }
 
-// markDone confirms an inferred room after the segment run completed: taints clear and a cost sample is learned.
-func (s *Scheduler) markDone(now time.Time, room string) {
+// markDone credits an inferred room when the run ends: taints clear and a cost sample is learned. evidence says
+// what the credit rests on.
+func (s *Scheduler) markDone(now time.Time, room, evidence string) {
 	r := s.run
 	if r.doneSet[room] {
 		return
@@ -1260,11 +1348,16 @@ func (s *Scheduler) markDone(now time.Time, room string) {
 	}
 	s.logger.Info("Vacuum finished room", zap.String("room", room), zap.String("origin", r.origin),
 		zap.Strings("cleared", names), zap.Float64("battery_drop", r.roomDrop[room]),
-		zap.String("mode", s.cfg.Mode), zap.String("evidence", "segment run completed after cleaning inference"))
+		zap.String("mode", s.cfg.Mode), zap.String("evidence", evidence))
 }
 
 // finish ends the tracked run. A completed run confirms eligible inferred rooms and teaches the trip cost.
-// Any other outcome leaves every room unfinished and teaches no costs. reason may be empty.
+//
+// Any other outcome credits only the rooms the robot finished and left: rooms whose cleaning was inferred
+// because the robot was then seen cleaning in a later target for the dwell time. Each teaches its room cost,
+// because the robot spent that room's whole battery drop before it moved on. The room in progress, a pending
+// room and the rooms not reached stay dirty, and no trip cost is learned from a run that was cut short.
+// reason may be empty.
 func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 	r := s.run
 	if outcome == outcomeCompleted {
@@ -1278,7 +1371,7 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 		}
 		for _, room := range r.inferred {
 			if r.confirmableSet[room] {
-				s.markDone(now, room)
+				s.markDone(now, room, "segment run completed after cleaning inference")
 			}
 		}
 		// A resumed run saw only part of the battery drop, so it teaches no trip cost.
@@ -1292,6 +1385,12 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 			}
 			if trip >= 0 {
 				s.learnTrip(trip)
+			}
+		}
+	} else {
+		for _, room := range r.inferred {
+			if r.confirmableSet[room] {
+				s.markDone(now, room, "robot left the room and cleaned in a later target before the run was interrupted")
 			}
 		}
 	}
@@ -1318,6 +1417,11 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 		zap.Strings("done", r.done), zap.Strings("unfinished", r.remaining()),
 		zap.Float64("battery_drop", r.totalDrop), zap.String("abort_reason", r.abortReason))
 	s.lastRun, s.run = r, nil
+	why := reason
+	if outcome == outcomeAborted {
+		why = r.abortReason
+	}
+	s.noteRunForBackoff(now, r, outcome, why)
 	// Always clear occupancyRetry; re-arm it only when this run was itself aborted by an occupancy block.
 	// Without this, a resumeRun (process restart mid-run) followed by a non-aborted finish would leave
 	// a prior occupancyRetry flag set, incorrectly applying the short stability gate to the next plan.
@@ -1479,7 +1583,7 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 		}
 		r.abortReason = reason
 		s.logger.Warn("Vacuum route is no longer available", zap.String("reason", reason), zap.String("robot_room", at),
-			zap.Strings("unfinished", r.remaining()))
+			zap.Strings("unfinished", r.todo()))
 		// An occupied area often clears in seconds. When the way home is blocked too, the robot pauses in place
 		// and the run waits for it before it gives up.
 		waiting = s.routeWaitable(st, at) && !clear
@@ -1557,7 +1661,7 @@ func (s *Scheduler) checkBlockedWait(now time.Time, st *valetudo.State, restr Re
 			break // start kept failing until the wait ran out: give up the run
 		}
 		s.logger.Info("Vacuum route is available again; resuming the run", zap.Duration("waited", now.Sub(r.waitSince)),
-			zap.Strings("unfinished", r.remaining()))
+			zap.Strings("unfinished", r.todo()))
 		r.paused, r.waitSince, r.abortReason = false, time.Time{}, ""
 		r.blockedReturnOutcome = "cleared"
 		return true
@@ -1568,12 +1672,14 @@ func (s *Scheduler) checkBlockedWait(now time.Time, st *valetudo.State, restr Re
 		return true
 	}
 	s.logger.Warn("Vacuum route stayed blocked; giving up the run", zap.String("reason", r.abortReason),
-		zap.Duration("waited", now.Sub(r.waitSince)), zap.Strings("unfinished", r.remaining()))
+		zap.Duration("waited", now.Sub(r.waitSince)), zap.Strings("unfinished", r.todo()))
 	r.aborted, r.waitSince = true, time.Time{}
 	return false
 }
 
-// routeUnavailableReason says why room access constraints make the rest of the route unavailable, or "".
+// routeUnavailableReason says why room access constraints make the rest of the route unavailable, or "". The
+// rest of the route is the room in progress, the rooms still to do and the way home. Rooms the robot finished
+// and the legs it already drove do not count.
 func (s *Scheduler) routeUnavailableReason(st *valetudo.State, restr Restrictions, at string) string {
 	if why, bad := restr.NoEnter[at]; bad {
 		// The robot is in a room it must not enter, whether its own path planner went off the planned route
@@ -1584,7 +1690,7 @@ func (s *Scheduler) routeUnavailableReason(st *valetudo.State, restr Restriction
 		return fmt.Sprintf("battery %d%% reached the floor %g%%", st.Battery, s.cfg.Battery.FloorPercent())
 	}
 	prev := at
-	for _, room := range s.run.remaining() {
+	for _, room := range s.run.todo() {
 		if why, bad := restr.NoClean[room]; bad {
 			return "room " + room + ": " + why
 		}
@@ -1650,6 +1756,11 @@ func (s *Scheduler) publish(now time.Time) {
 		Warnings:     s.warningList(),
 		UpdatedAt:    now,
 		RetryTrigger: s.retryTrigger, RetryOutcome: s.retryOutcome, RetryReason: s.retrySkipReason,
+		InterruptedRuns: s.interruptedRuns,
+	}
+	if !s.backoffUntil.IsZero() {
+		until := s.backoffUntil
+		o.RetryBackoffUntil, o.RetryBackoffReason = &until, s.backoffReason
 	}
 	if s.reason != "" {
 		s.shadow.SetScheduler(o)
