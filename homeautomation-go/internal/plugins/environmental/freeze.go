@@ -124,6 +124,9 @@ func (m *Manager) discoverFreezeWatchSensors() error {
 
 	for _, entityID := range subscribe {
 		if err := m.subHelper.SubscribeToEntity(entityID, m.handleFreezeWatchChange); err != nil {
+			m.mu.Lock()
+			delete(m.freezeSensors, entityID)
+			m.mu.Unlock()
 			errs = append(errs, fmt.Errorf("failed to subscribe to %s: %w", entityID, err))
 		}
 	}
