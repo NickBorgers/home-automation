@@ -40,7 +40,7 @@ func TestSchedulerStalledRunCreditsFinishedRoom(t *testing.T) {
 	assert.Equal(t, []string{"kitchen"}, last.Uncertain)
 	assert.Equal(t, "off", e.state("input_boolean.vacuum_dirty_lounge"))
 	assert.True(t, e.cleanedAt(itemKey{"lounge", TreatmentFull}).After(runStart))
-	assert.InDelta(t, 8.2, e.cost("input_number.vacuum_cost_lounge"), 1e-9, "9.6 + 0.3 * (5 - 9.6)")
+	assert.InDelta(t, 8.2, e.cost("input_number.vacuum_cost_lounge"), 1e-9, "math.Round(10*(9.6+0.3*(5-9.6)))/10 = Round(82.2)/10 = 8.2")
 	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_kitchen"), "the room in progress stays dirty")
 	assert.Equal(t, "0.0", e.state("input_number.vacuum_cost_kitchen"), "no cost sample for an unfinished room")
 	assert.Equal(t, "0.0", e.state(tripEntity), "an interrupted run teaches no trip cost")
