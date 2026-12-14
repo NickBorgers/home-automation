@@ -25,6 +25,9 @@ type proximityState struct {
 	table    map[string][]string
 	// eligibleSince is when each room last became eligible.
 	eligibleSince map[string]time.Time
+	// asleepSince is when the household state was first seen as asleep. Zero while it is not. It is kept in
+	// memory only: after a restart the household counts as asleep since the first look.
+	asleepSince time.Time
 	// logged is the last pair of allowed-room lists that was logged.
 	logged string
 	// view is this tick's answer. It is dropped when the tick publishes.
@@ -82,6 +85,22 @@ func (s *Scheduler) proximity() *proximityState {
 	p.presence = NewPresenceTracker(s.graph)
 	p.table = p.earshot.Table()
 	return p
+}
+
+// nearSleeperUntil remembers since when the household state is asleep, and returns when near_sleeper_delay
+// ends. It returns zero when the household is not asleep, and when the delay is over or 0.
+func (p *proximityState) nearSleeperUntil(now time.Time, asleep bool, delay time.Duration) time.Time {
+	if !asleep {
+		p.asleepSince = time.Time{}
+		return time.Time{}
+	}
+	if p.asleepSince.IsZero() {
+		p.asleepSince = now
+	}
+	if until := p.asleepSince.Add(delay); until.After(now) {
+		return until
+	}
+	return time.Time{}
 }
 
 // areaStatuses reads every area of the house map from the occupancy hub. An area the hub does not have is
@@ -201,6 +220,10 @@ func (s *Scheduler) proximityShadow(now time.Time) *shadowstate.VacuumProximity 
 	}
 	o.Earshot = p.table
 	o.HouseholdState, o.CameraTrust = view.house.State, view.house.CameraTrust
+	if !view.nearSleeperUntil.IsZero() {
+		until := view.nearSleeperUntil
+		o.NearSleeperDelayUntil = &until
+	}
 	for _, l := range view.listeners {
 		o.Listeners = append(o.Listeners, listenerView(l, p.earshot))
 	}
@@ -248,8 +271,10 @@ func difference(a, b []string) []string {
 
 func listenerView(l Listener, e *Earshot) shadowstate.VacuumListener {
 	hears := map[string]bool{}
-	for _, r := range e.HeardRooms(l.Rooms) {
-		hears[r] = true
+	for _, r := range e.g.Rooms() {
+		if e.heardBy(l, r) {
+			hears[r] = true
+		}
 	}
 	for _, r := range l.Near {
 		hears[r] = true

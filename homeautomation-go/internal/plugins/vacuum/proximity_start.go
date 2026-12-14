@@ -2,7 +2,6 @@ package vacuum
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -22,6 +21,9 @@ type proximityView struct {
 	// off_limits rooms, and the rooms of a person who is asleep.
 	offLimits map[string]string
 	verdicts  []RoomVerdict
+	// nearSleeperUntil is when near_sleeper_delay ends. Zero when the household is not asleep, or the delay
+	// is over or turned off.
+	nearSleeperUntil time.Time
 }
 
 // proximityActive reports whether the proximity model decides: control is proximity and the model's config
@@ -41,6 +43,8 @@ func (s *Scheduler) proximityNow(now time.Time) *proximityView {
 		return p.view
 	}
 	v := &proximityView{house: s.household(), offLimits: map[string]string{}}
+	v.nearSleeperUntil = p.nearSleeperUntil(now, v.house.State == HouseholdAsleep,
+		s.cfg.Household.Asleep.NearSleeperDelay)
 	v.listeners = append(s.trustedListeners(now, p), p.presence.Observe(now, s.areaStatuses(), s.cfg.Presence)...)
 	for _, r := range v.house.OffLimits {
 		v.offLimits[r] = "the household is " + v.house.State
@@ -52,6 +56,8 @@ func (s *Scheduler) proximityNow(now time.Time) *proximityView {
 			// The variable says a device is on, not that a person is there. Nobody is home.
 			l.Counts, l.Note, l.Until = false, "nobody is home: a state variable does not put a person there", time.Time{}
 		}
+		// A person who is falling asleep hears more than one who sleeps: ignore_for waits.
+		l.NoIgnore = l.NoEntry && !v.nearSleeperUntil.IsZero()
 		if l.NoEntry && l.Counts {
 			for _, r := range l.Rooms {
 				if _, ok := v.offLimits[r]; !ok {
@@ -72,6 +78,7 @@ func (s *Scheduler) proximityNow(now time.Time) *proximityView {
 			next = t
 		}
 	}
+	sooner(v.nearSleeperUntil)
 	for _, l := range v.listeners {
 		if l.Counts {
 			sooner(l.Until)
@@ -191,7 +198,7 @@ func (s *Scheduler) proximityRunRestrictions(v *proximityView, withPresence bool
 			if !l.Counts || (!withPresence && l.Confidence != ConfTrusted) {
 				continue
 			}
-			if e.hears(l.Rooms, room) || slices.Contains(l.Near, room) {
+			if e.heardBy(l, room) {
 				r.NoClean[room] = "within earshot of " + l.Source
 				break
 			}

@@ -2,9 +2,46 @@ package vacuum
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
+
+// The office is one door from the bed room. Its ignore_for names the bed room's area.
+func TestEvaluateRoomsNearSleeperDelay(t *testing.T) {
+	g := loadTestMap(t).Graph()
+	e := NewEarshot(g, nil, map[string][]string{"office": {"suite"}})
+	sleeper := Listener{Source: "sleeper:isMasterAsleep", Rooms: []string{"bed"}, NoEntry: true,
+		Confidence: ConfTrusted, Counts: true}
+	verdict := func(l Listener, room string) RoomVerdict {
+		return EvaluateRooms(EligibilityInput{Graph: g, Earshot: e, DockRoom: "mud", Rooms: []string{room},
+			Listeners: []Listener{l}, TransitThroughOccupied: true})[0]
+	}
+
+	assert.True(t, verdict(sleeper, "office").Eligible, "ignore_for takes the office away")
+
+	sleeper.NoIgnore = true
+	office := verdict(sleeper, "office")
+	assert.Equal(t, "within earshot of sleeper:isMasterAsleep: ignore_for waits for near_sleeper_delay",
+		office.Reason)
+	assert.Equal(t, []string{"sleeper:isMasterAsleep"}, office.HeardBy)
+	assert.Equal(t, "within earshot of sleeper:isMasterAsleep", verdict(sleeper, "pantry").Reason,
+		"a room the sleeper hears anyway keeps the plain reason")
+	assert.True(t, verdict(sleeper, "kitchen").Eligible, "a room out of earshot is not held back")
+}
+
+func TestNearSleeperUntil(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 22, 0, 0, 0, time.UTC)
+	p := &proximityState{}
+	assert.Zero(t, p.nearSleeperUntil(t0, false, 30*time.Minute), "not asleep")
+	assert.Equal(t, t0.Add(30*time.Minute), p.nearSleeperUntil(t0, true, 30*time.Minute))
+	assert.Equal(t, t0.Add(30*time.Minute), p.nearSleeperUntil(t0.Add(29*time.Minute), true, 30*time.Minute))
+	assert.Zero(t, p.nearSleeperUntil(t0.Add(30*time.Minute), true, 30*time.Minute), "the delay is over")
+	assert.Zero(t, p.nearSleeperUntil(t0.Add(time.Hour), false, 30*time.Minute), "awake again")
+	assert.Equal(t, t0.Add(2*time.Hour+30*time.Minute), p.nearSleeperUntil(t0.Add(2*time.Hour), true, 30*time.Minute),
+		"asleep again: the delay starts again")
+	assert.Zero(t, (&proximityState{}).nearSleeperUntil(t0, true, 0), "0 turns the delay off")
+}
 
 func TestHouseholdResolve(t *testing.T) {
 	cfg := HouseholdConfig{

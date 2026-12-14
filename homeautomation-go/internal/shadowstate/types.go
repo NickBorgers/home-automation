@@ -1348,6 +1348,9 @@ type VacuumProximity struct {
 	// HouseholdState is away, asleep or awake. CameraTrust is that state's trust in room presence.
 	HouseholdState string `json:"householdState,omitempty"`
 	CameraTrust    string `json:"cameraTrust,omitempty"`
+	// NearSleeperDelayUntil is when household.asleep.near_sleeper_delay ends. Until then a room's ignore_for
+	// takes nothing away from a sleeper. Nil when the household is not asleep or the delay is over.
+	NearSleeperDelayUntil *time.Time `json:"nearSleeperDelayUntil,omitempty"`
 	// OffLimits are the rooms the robot must not clean or drive through now.
 	OffLimits []string `json:"offLimits"`
 	// Listeners are the people, and possible people, who would hear the robot.

@@ -61,7 +61,7 @@ type EligibilityInput struct {
 // eligible when:
 //
 //  1. it is not off limits;
-//  2. no listener who counts hears it;
+//  2. no listener who counts hears it. ignore_for takes nothing away from a listener with NoIgnore set;
 //  3. no listener who counts is in the dock room, where every run starts and ends with the dock's own noise;
 //  4. the shortest way from the dock enters no off-limits room and, unless transit through occupied rooms is
 //     allowed, no room a listener is in. The way back is the same way.
@@ -96,9 +96,12 @@ func EvaluateRooms(in EligibilityInput) []RoomVerdict {
 	out := make([]RoomVerdict, 0, len(in.Rooms))
 	for _, room := range in.Rooms {
 		v := RoomVerdict{Room: room}
+		// delayed holds the listeners who hear the room only while ignore_for waits for near_sleeper_delay.
+		delayed := map[string]bool{}
 		for _, l := range counting {
-			if in.Earshot.hears(l.Rooms, room) || slices.Contains(l.Near, room) {
+			if in.Earshot.heardBy(l, room) {
 				v.HeardBy = append(v.HeardBy, l.Source)
+				delayed[l.Source] = l.NoIgnore && !in.Earshot.hears(l.Rooms, room) && !slices.Contains(l.Near, room)
 			}
 		}
 		sort.Strings(v.HeardBy)
@@ -109,6 +112,12 @@ func EvaluateRooms(in EligibilityInput) []RoomVerdict {
 			v.Reason = "off limits: " + in.OffLimits[room]
 		case len(v.HeardBy) > 0:
 			v.Reason = "within earshot of " + v.HeardBy[0]
+			// delayed[v.HeardBy[0]] is true only when NoIgnore made this listener the sole blocker.
+			// sort.Strings puts "camera:" before "sleeper:", so a camera that also hears the room
+			// is first and its delayed entry is false — the suffix is correctly omitted.
+			if delayed[v.HeardBy[0]] {
+				v.Reason += ": ignore_for waits for near_sleeper_delay"
+			}
 		case !in.Graph.Has(in.DockRoom):
 			v.Reason = "dock room " + in.DockRoom + " is not in the house map"
 		case in.OffLimits[in.DockRoom] != "":

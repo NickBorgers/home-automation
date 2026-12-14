@@ -41,6 +41,7 @@ const (
 	defaultStrictSpan        = 30 * time.Second
 	defaultStrictFreshFor    = 90 * time.Second
 	defaultSettle            = 2 * time.Minute
+	defaultNearSleeperDelay  = 30 * time.Minute
 	defaultAwayVariable      = "isAnyoneHome"
 	defaultAsleepVariable    = "isEveryoneAsleep"
 )
@@ -123,6 +124,12 @@ type HouseholdStateConfig struct {
 	CameraTrust string `yaml:"camera_trust"`
 	// OffLimits are rooms the robot must not clean or drive through in this state.
 	OffLimits []string `yaml:"off_limits"`
+	// NearSleeperDelayRaw is how long after the household state became asleep a room's ignore_for takes
+	// nothing away from a sleeper: a person who is falling asleep hears more than one who sleeps. Only asleep
+	// takes it. Default 30m; 0 turns it off.
+	NearSleeperDelayRaw string `yaml:"near_sleeper_delay"`
+
+	NearSleeperDelay time.Duration `yaml:"-"`
 }
 
 // validateProximity fills the proximity defaults and checks what can be checked without the house map.
@@ -175,6 +182,21 @@ func (c *SchedulerConfig) validateProximity() error {
 	if h.Awake.Variable != "" {
 		return fmt.Errorf("scheduler.household.awake.variable must be empty: awake is every time that is " +
 			"not away or asleep")
+	}
+	if h.Away.NearSleeperDelayRaw != "" || h.Awake.NearSleeperDelayRaw != "" {
+		return fmt.Errorf("near_sleeper_delay belongs to scheduler.household.asleep only")
+	}
+	h.Asleep.NearSleeperDelay = defaultNearSleeperDelay
+	if raw := h.Asleep.NearSleeperDelayRaw; raw != "" {
+		// Unlike the other durations, 0 is allowed: it turns the delay off.
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return fmt.Errorf("parse scheduler.household.asleep.near_sleeper_delay %q: %w", raw, err)
+		}
+		if d < 0 {
+			return fmt.Errorf("scheduler.household.asleep.near_sleeper_delay must not be negative, got %s", d)
+		}
+		h.Asleep.NearSleeperDelay = d
 	}
 	for _, st := range []struct {
 		name     string

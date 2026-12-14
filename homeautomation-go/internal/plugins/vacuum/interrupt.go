@@ -2,7 +2,6 @@ package vacuum
 
 import (
 	"fmt"
-	"slices"
 	"time"
 
 	"homeautomation/internal/shadowstate"
@@ -137,7 +136,7 @@ func (ir *interruptRun) backoffRooms(todo []string) []string {
 
 // hearsRoom reports whether the listener hears room.
 func (s *Scheduler) hearsRoom(l Listener, room string) bool {
-	return s.prox.earshot.hears(l.Rooms, room) || slices.Contains(l.Near, room)
+	return s.prox.earshot.heardBy(l, room)
 }
 
 // workRoom is the room the robot is cleaning now, or "" while it travels, waits or is at the dock. A robot
