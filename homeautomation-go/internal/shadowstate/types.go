@@ -1327,6 +1327,9 @@ type VacuumSchedulerOutputs struct {
 	// Backoff lists the rooms that wait after an interrupted run, sorted by room. A room leaves the list when
 	// it is credited, or when the owner turns its taint on by hand.
 	Backoff []VacuumRoomBackoff `json:"backoff,omitempty"`
+	// CooldownUntil is when the wait after the last scheduler run ends (scheduler.run_cooldown). Until then
+	// the scheduler starts no run, except for a room the owner asked for by hand. Not set when no wait is on.
+	CooldownUntil *time.Time `json:"cooldownUntil,omitempty"`
 	// Warnings lists problems such as missing helpers.
 	Warnings  []string  `json:"warnings"`
 	UpdatedAt time.Time `json:"updatedAt"`

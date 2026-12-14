@@ -79,6 +79,11 @@ vacuum:
     # (input_boolean.vacuum_dirty_<room>) off and on again.
     retry_backoff: "15m"
     retry_backoff_max: "4h"
+    # After a run the scheduler started has ended, with any outcome, it
+    # starts no run until run_cooldown has passed. stable_for and settle are
+    # counted during the cooldown, not after it. A plan with a room whose
+    # taint was turned on by hand does not wait. "0" turns the cooldown off.
+    run_cooldown: "15m"
 
     # One run is a batch: the dirty room that has waited longest (the seed)
     # and the dirty rooms next to it. max_rooms is the most rooms in a run,

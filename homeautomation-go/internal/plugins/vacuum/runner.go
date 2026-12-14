@@ -126,6 +126,10 @@ type Scheduler struct {
 	runStateValue  string
 	// backoff holds the rooms that wait after a run ended without credit for them. See backoff.go.
 	backoff map[string]*roomBackoff
+	// cooldownUntil is when the wait after the last scheduler run ends; cooldownTimer wakes the loop then.
+	// See cooldown.go.
+	cooldownUntil time.Time
+	cooldownTimer *time.Timer
 	// expectOn marks taints the scheduler turned on itself, so their "on" event is not taken as the owner's.
 	expectOn map[string]bool
 
@@ -332,6 +336,7 @@ func (s *Scheduler) Stop() {
 	s.stopOnce.Do(func() { close(s.stopCh) })
 	s.wg.Wait()
 	s.stopProximityWake()
+	s.stopCooldownWake()
 	if s.unsubOcc != nil {
 		s.unsubOcc()
 	}
@@ -551,7 +556,8 @@ func (s *Scheduler) quietFor() map[string][]string {
 //
 // With control: legacy the room rules are the legacy ones, and the same plan must hold for StableFor before
 // it starts. With control: proximity the proximity model says which rooms may start; each room must have been
-// eligible for settle, so a plan starts as soon as there is one.
+// eligible for settle, so a plan starts as soon as there is one. Under both, a plan that would start waits for
+// the run cooldown: see cooldown.go.
 func (s *Scheduler) replan(now time.Time) {
 	st := s.robotState
 	sleeperRooms, sleeperNear := s.sleepers()
@@ -616,6 +622,15 @@ func (s *Scheduler) replan(now time.Time) {
 			p.Reason = fenceBlock
 		}
 	}
+	// The same goes for the cooldown after the last run. The plan stays pending, so stable_for is counted
+	// while it waits.
+	cooldownBlock := ""
+	if !p.Empty() {
+		cooldownBlock = s.cooldownBlock(now, p)
+		if cooldownBlock != "" && fenceBlock == "" {
+			p.Reason = cooldownBlock
+		}
+	}
 	s.plan, s.planAt, s.lastPlanAt = &p, now, now
 
 	if p.Empty() {
@@ -651,7 +666,7 @@ func (s *Scheduler) replan(now time.Time) {
 			return
 		}
 	}
-	if fenceBlock != "" {
+	if fenceBlock != "" || cooldownBlock != "" {
 		return // the plan's reason says why; the next tick asks again
 	}
 	s.startRun(now, p)
@@ -1333,6 +1348,7 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 		why = r.abortReason
 	}
 	s.noteRunForBackoff(now, r, outcome, why, todo)
+	s.startCooldown(now, r)
 	s.lastPlanAt = time.Time{} // plan again right away
 }
 
@@ -1663,6 +1679,9 @@ func (s *Scheduler) publish(now time.Time) {
 		UpdatedAt:  now,
 		Backoff:    s.backoffView(now),
 	}
+	if until := s.cooldownEnd(now); !until.IsZero() {
+		o.CooldownUntil = &until
+	}
 	if s.reason != "" {
 		s.shadow.SetScheduler(o)
 		return
@@ -1713,6 +1732,9 @@ func (s *Scheduler) publish(now time.Time) {
 				if !s.startFailedAt.IsZero() {
 					starts = s.startFailedAt.Add(s.cfg.Settle)
 				}
+			}
+			if s.cooldownBlock(now, *p) != "" && starts.Before(s.cooldownUntil) {
+				starts = s.cooldownUntil
 			}
 			vp.PendingSince, vp.StartsAt = &since, &starts
 		}

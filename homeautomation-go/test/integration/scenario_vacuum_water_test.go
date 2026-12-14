@@ -121,7 +121,8 @@ func TestScenario_Vacuum_OutOfWaterVacuumsOnly(t *testing.T) {
 	assert.Equal(t, "vacuum", v.out().Run.Treatment)
 	v.finishRunAt("hall", "porch")
 
-	t.Log("WHEN: someone comes home (and refills the tank)")
+	t.Log("WHEN: someone comes home (and refills the tank), after the run cooldown is over")
+	v.advance(15 * time.Minute) // the rooms are due, not asked for by hand, so the next run waits run_cooldown
 	require.NoError(t, v.sm.SetBool("isAnyoneHome", true))
 	v.setWaterError("No error")
 	v.robot.SetBattery(100)
