@@ -37,18 +37,6 @@ func (e *schedEnv) presetRequests() int {
 	return n
 }
 
-// startProximityRun starts a run for one room under proximity control, with nobody near.
-func (e *schedEnv) startProximityRun(room string) {
-	e.t.Helper()
-	e.start()
-	e.home()
-	e.markDirty(room)
-	e.tick()
-	e.advance(2 * time.Minute)
-	require.NotNil(e.t, e.sched().Run, "run started: %+v", e.sched().Plan)
-	require.Equal(e.t, []string{room}, e.sched().Run.Targets)
-}
-
 func TestProximityStartUsesTheModelNotTheLegacyRules(t *testing.T) {
 	e := newSchedEnv(t, ModeActive, proximityControl)
 	e.start()
@@ -150,51 +138,6 @@ func TestProximityStartHoldWhileStillHolds(t *testing.T) {
 	e.advance(5 * time.Minute)
 	assert.Nil(t, e.sched().Run)
 	assert.Equal(t, "held: isTVPlaying is true", e.sched().Plan.Reason)
-}
-
-// The scheduler's own route check still watches a run that is going. With control: proximity it is given the
-// model's rooms: a person who comes into earshot of a room still to clean ends the run, a person out of
-// earshot does not, and a person on the way home does not stop the robot.
-func TestProximityRunCheckUsesTheModelsRooms(t *testing.T) {
-	e := newSchedEnv(t, ModeActive, proximityControl)
-	e.startProximityRun("kitchen")
-	e.moveTo("pantry", 99)
-	e.advance(30 * time.Second)
-	e.moveTo("kitchen", 98)
-	e.advance(30 * time.Second)
-	e.robot.ClearCommands()
-
-	t.Log("a person in the office is out of earshot of the kitchen: the run goes on")
-	clearAreas(e.hub, "office")
-	e.s.TickForTest(true)
-	assert.Empty(t, e.robot.Commands())
-
-	t.Log("a person in the pantry is one door from the kitchen, and on the way home: the robot is sent home")
-	clearAreas(e.hub, "office", "pantry")
-	e.s.TickForTest(true)
-	assert.Equal(t, []string{"/api/v2/robot/capabilities/BasicControlCapability map[action:home]"},
-		e.commandPaths(), "home, not pause: the robot may drive past the person")
-	run := e.sched().Run
-	require.NotNil(t, run)
-	assert.True(t, run.Aborted)
-	assert.Equal(t, "room kitchen: within earshot of presence:pantry", run.AbortReason)
-}
-
-func TestProximityRunCheckPausesOnTheWayHomeWithoutTransit(t *testing.T) {
-	noTransit := false
-	e := newSchedEnv(t, ModeActive, proximityControl, func(cfg *SchedulerConfig, _ *housemap.Map) {
-		cfg.Presence.TransitThroughOccupied = &noTransit
-	})
-	e.startProximityRun("kitchen")
-	e.moveTo("kitchen", 98)
-	e.advance(30 * time.Second)
-	e.robot.ClearCommands()
-
-	clearAreas(e.hub, "pantry")
-	e.s.TickForTest(true)
-	assert.Equal(t, []string{"/api/v2/robot/capabilities/BasicControlCapability map[action:pause]"},
-		e.commandPaths(), "the way home is through the occupied pantry")
-	assert.True(t, e.sched().Run.Paused)
 }
 
 func TestProximityWakeTimerBringsTheTickOnTime(t *testing.T) {

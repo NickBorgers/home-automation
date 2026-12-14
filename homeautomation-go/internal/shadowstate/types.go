@@ -1491,7 +1491,7 @@ type VacuumRun struct {
 	PendingSince *time.Time `json:"pendingSince,omitempty"`
 	StartedAt    time.Time  `json:"startedAt"`
 	EndedAt      *time.Time `json:"endedAt,omitempty"`
-	// Outcome is how the run ended: completed, aborted, stopped, stalled, error or no_water.
+	// Outcome is how the run ended: completed, aborted, shortened, stopped, stalled, error or no_water.
 	Outcome string `json:"outcome,omitempty"`
 	// EndReason says why a stalled, error or no_water run ended, such as "robot in error for 30m".
 	EndReason         string `json:"endReason,omitempty"`
@@ -1518,6 +1518,32 @@ type VacuumRun struct {
 	// FencedDoors lists the house-map doors the scheduler walled off with Valetudo virtual walls before the
 	// run. The walls come off when the run ends.
 	FencedDoors []string `json:"fencedDoors,omitempty"`
+	// Phase is where the run is, under scheduler.control proximity: dock, travelling, cleaning, paused or
+	// returning. Empty under the legacy rules.
+	Phase string `json:"phase,omitempty"`
+	// Pause is set while the scheduler holds the robot paused because a person came into the space it cleans.
+	Pause *VacuumRunPause `json:"pause,omitempty"`
+	// PauseCount is how many times this run was paused for a person.
+	PauseCount int `json:"pauseCount,omitempty"`
+	// RestDropped says why the run ends after the room in progress, without the rooms still to do. Empty when
+	// the run goes on to them.
+	RestDropped string `json:"restDropped,omitempty"`
+}
+
+// VacuumRunPause is one pause of a run for a person in the space the robot cleans.
+type VacuumRunPause struct {
+	// Since is when the robot was paused. Room is the room it was cleaning.
+	Since time.Time `json:"since"`
+	Room  string    `json:"room"`
+	// Listener is the source of the listener the robot paused for.
+	Listener string `json:"listener"`
+	// Count is which pause of the run this is, from 1.
+	Count int `json:"count"`
+	// Deadline is when the robot goes home if the person is still there.
+	Deadline time.Time `json:"deadline"`
+	// ClearSince is since when no listener has been in the space. The robot resumes once that has held for
+	// interrupt.clear_after.
+	ClearSince *time.Time `json:"clearSince,omitempty"`
 }
 
 // ============================================================================

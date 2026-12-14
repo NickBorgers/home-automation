@@ -528,7 +528,9 @@ reads `isAnyoneHome` for clear confirmations
 - Starts a run only at or above the start minimum, after the same plan held for `stable_for`
 - Reports in shadow state what the proximity model allows: a room is eligible when no person would hear
   the robot there. With `scheduler.control: proximity` the model decides which rooms a run may start for, and
-  each room waits for `settle` instead of the plan waiting for `stable_for`; see "Proximity model" in VACUUM.md
+  each room waits for `settle` instead of the plan waiting for `stable_for`; see "Proximity model" in VACUUM.md.
+  A run that is going then stops only for a person close to the robot: it pauses for a person in the space it
+  cleans, resumes when they leave, and goes home when they stay
 - Talks to the robot directly over the Valetudo REST API (`internal/valetudo`): presets, segment clean, pause, home,
   virtual walls
 - Before a run, puts a Valetudo virtual wall across every door into a `no_enter` room. It saves the owner's
