@@ -379,7 +379,7 @@ func (s *Scheduler) checkPause(now time.Time, st *valetudo.State, in *proximityV
 // not a person in the dock room.
 func (s *Scheduler) sendHome(now time.Time, st *valetudo.State, why string) {
 	r := s.run
-	r.aborted, r.abortReason, r.ir.pause = true, why, nil
+	r.aborted, r.abortReason, r.ir.pause, r.paused = true, why, nil, false
 	s.logger.Warn("Vacuum run is given up; the robot goes home", zap.String("reason", why),
 		zap.String("robot_room", r.lastKnownRoom), zap.Strings("unfinished", r.todo()))
 	s.driveHome(now, st)
