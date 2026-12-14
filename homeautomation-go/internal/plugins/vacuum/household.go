@@ -111,11 +111,17 @@ func EvaluateRooms(in EligibilityInput) []RoomVerdict {
 		case in.OffLimits[room] != "":
 			v.Reason = "off limits: " + in.OffLimits[room]
 		case len(v.HeardBy) > 0:
-			v.Reason = "within earshot of " + v.HeardBy[0]
-			// delayed[v.HeardBy[0]] is true only when NoIgnore made this listener the sole blocker.
-			// sort.Strings puts "camera:" before "sleeper:", so a camera that also hears the room
-			// is first and its delayed entry is false — the suffix is correctly omitted.
-			if delayed[v.HeardBy[0]] {
+			// Name a listener who hears the room anyway before one who hears it only while ignore_for waits:
+			// the room stays blocked by the first after the delay is over.
+			by := v.HeardBy[0]
+			for _, source := range v.HeardBy {
+				if !delayed[source] {
+					by = source
+					break
+				}
+			}
+			v.Reason = "within earshot of " + by
+			if delayed[by] {
 				v.Reason += ": ignore_for waits for near_sleeper_delay"
 			}
 		case !in.Graph.Has(in.DockRoom):
