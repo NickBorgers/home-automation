@@ -260,8 +260,9 @@ func (s *Scheduler) logProximityDifference(o *shadowstate.VacuumProximity) {
 		zap.Strings("only_legacy", difference(o.LegacyWouldAllow, o.ProximityWouldAllow)))
 }
 
-// logRobotViewHold logs once each time the robot-in-view rule begins to hold a listener back, so the logs
-// show how often the rule fires.
+// logRobotViewHold logs once per hold lifecycle — when the hold begins — and resets when the hold clears,
+// so the logs show how often the rule fires. For burst sightings (token persists between blips), only the
+// first blip logs, until the hold releases (robot_view_confirm reached, or source clears).
 func (s *Scheduler) logRobotViewHold(l Listener) {
 	p := s.prox
 	switch {

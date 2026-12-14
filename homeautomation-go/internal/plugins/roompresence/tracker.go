@@ -1065,6 +1065,9 @@ func (t *Tracker) sightingStart(tr *track) time.Time {
 	if since, ok := t.areaSeenSince[area]; ok && goesOn && since.Before(tr.start) {
 		return since
 	}
+	// When since >= tr.start, the track started before the recorded sighting: use tr.start. This errs
+	// toward inflated SeenFor (the track may have started in another area), but the robot-in-view filter
+	// prefers false negatives over false positives — a longer SeenFor lets a real person through sooner.
 	return tr.start
 }
 
