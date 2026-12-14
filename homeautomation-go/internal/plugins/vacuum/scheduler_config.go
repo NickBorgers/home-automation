@@ -63,6 +63,8 @@ const (
 	// credited. It doubles with every further such run, up to defaultRetryBackoffMax.
 	defaultRetryBackoff    = 15 * time.Minute
 	defaultRetryBackoffMax = 4 * time.Hour
+	// defaultRunCooldown is the least time between the end of a scheduler run and the start of the next one.
+	defaultRunCooldown = 15 * time.Minute
 	// defaultFenceHelperGrace is how long input_text.vacuum_fence_saved may read "unknown" before the
 	// scheduler treats it as empty.
 	defaultFenceHelperGrace = 2 * time.Minute
@@ -156,6 +158,12 @@ type SchedulerConfig struct {
 	// RetryBackoff and RetryBackoffMax are the parsed retry_backoff and retry_backoff_max.
 	RetryBackoff    time.Duration `yaml:"-"`
 	RetryBackoffMax time.Duration `yaml:"-"`
+	// RunCooldownRaw is the least time between the end of a run the scheduler started, with any outcome, and
+	// the start of its next run. A plan with a taint the owner turned on by hand does not wait. Default 15m;
+	// 0 turns it off. See cooldown.go.
+	RunCooldownRaw string `yaml:"run_cooldown"`
+	// RunCooldown is the parsed run_cooldown.
+	RunCooldown time.Duration `yaml:"-"`
 
 	// WaterEmptyError is text in the error sensor's state that means the mop dock's clean water tank is
 	// empty, matched without regard to case. While the tank is empty, runs are vacuum only. Default
@@ -516,6 +524,17 @@ func (c *SchedulerConfig) validate() error {
 	}
 	if c.RetryBackoffMax < c.RetryBackoff {
 		return fmt.Errorf("scheduler.retry_backoff_max must be at least retry_backoff (%s)", c.RetryBackoff)
+	}
+	c.RunCooldown = defaultRunCooldown
+	if c.RunCooldownRaw != "" {
+		d, perr := time.ParseDuration(c.RunCooldownRaw)
+		if perr != nil {
+			return fmt.Errorf("parse scheduler.run_cooldown %q: %w", c.RunCooldownRaw, perr)
+		}
+		if d < 0 {
+			return fmt.Errorf("scheduler.run_cooldown must not be negative, got %s", d)
+		}
+		c.RunCooldown = d
 	}
 	c.FenceHelperGrace = defaultFenceHelperGrace
 	if c.FenceHelperGraceRaw != "" {

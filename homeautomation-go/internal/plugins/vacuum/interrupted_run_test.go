@@ -160,3 +160,26 @@ func TestSchedulerConfigRetryBackoff(t *testing.T) {
 	require.Error(t, cfg.Err)
 	assert.Contains(t, cfg.Err.Error(), "retry_backoff_max must be at least retry_backoff")
 }
+
+func TestSchedulerConfigRunCooldown(t *testing.T) {
+	cfg := testSchedulerConfig(ModeActive)
+	require.NoError(t, cfg.Err)
+	assert.Equal(t, 15*time.Minute, cfg.RunCooldown, "the default")
+
+	cfg.RunCooldownRaw = "0"
+	cfg.applyDefaultsAndValidate()
+	require.NoError(t, cfg.Err)
+	assert.Zero(t, cfg.RunCooldown, "0 turns the cooldown off")
+
+	cfg.RunCooldownRaw = "40m"
+	cfg.applyDefaultsAndValidate()
+	require.NoError(t, cfg.Err)
+	assert.Equal(t, 40*time.Minute, cfg.RunCooldown)
+
+	for raw, want := range map[string]string{"-5m": "must not be negative", "soon": "parse scheduler.run_cooldown"} {
+		cfg.RunCooldownRaw = raw
+		cfg.applyDefaultsAndValidate()
+		require.Error(t, cfg.Err, raw)
+		assert.Contains(t, cfg.Err.Error(), want)
+	}
+}

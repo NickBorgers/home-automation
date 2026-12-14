@@ -196,7 +196,7 @@ The same plan must hold for `stable_for` (10 minutes) before it starts. Any chan
 plan's `startsAt` in shadow state shows when it will start.
 
 The gate is the same after every run, also after a run that was interrupted. There is no shorter gate for a
-retry.
+retry. After a run, the [run cooldown](#run-cooldown) must be over too.
 
 With `control: proximity` there is no wait for the whole plan. Each room waits for `settle` by itself. See
 [Starts with control: proximity](#starts-with-control-proximity).
@@ -242,6 +242,43 @@ flowchart TD
 - The waits are kept in memory. A restart forgets them.
 
 Shadow state lists the waiting rooms in `backoff`: `room`, `attempts`, `backoffUntil` and `reason`.
+
+### Run cooldown
+
+After a run the scheduler started has ended, the scheduler starts no run until `run_cooldown` (default
+15 minutes) has passed. Without it the next plan starts `stable_for` or `settle` after the robot docks, so the
+robot runs with hardly a break for as long as rooms are dirty.
+
+```mermaid
+flowchart TD
+    A[A run the scheduler started ends,<br/>with any outcome] --> B[Cooldown until: end of the run + run_cooldown]
+    B --> C[The scheduler plans as usual.<br/>stable_for and settle are counted]
+    C --> D{A plan would start}
+    D --> E{A taint in the plan was<br/>turned on by hand?}
+    E -- yes --> S[Start]
+    E -- no --> F{Cooldown over?}
+    F -- yes --> S
+    F -- no --> G[The plan waits. Its reason:<br/>cooldown until ... after the last run]
+    G --> H[A timer wakes the scheduler<br/>when the cooldown is over]
+    H --> D
+```
+
+- Every outcome starts the cooldown: `completed`, `aborted`, `shortened`, `stopped`, `stalled`, `error` and
+  `no_water`. A run that ends as `shortened` backs off no room, so the cooldown is the only wait after it.
+- It is a start gate, not a room rule. The plan keeps its rooms and stays pending. `stable_for` and `settle`
+  are counted while the cooldown runs, and are not added to it: when the cooldown is over, a plan that has
+  waited long enough starts at once.
+- The plan's `reason` is `cooldown until <time> after the last run`, and its `startsAt` is not before that
+  time. Shadow state has the time in `cooldownUntil`.
+- **Manual override.** A plan with a room whose taint the owner turned on by hand does not wait. To clean a
+  room now, turn its taint (`input_boolean.vacuum_dirty_<room>`) on. A room that is due is already on: turn it
+  off and on again. The run that follows starts a cooldown like any other.
+- A run the scheduler did not start, such as one started in the robot's app, starts no cooldown and is not
+  held by one.
+- The cooldown and the [room backoff](#room-backoff) are separate. A room in a backoff waits for both.
+- `run_cooldown: "0"` turns the cooldown off.
+- The time is kept in memory. A restart forgets it, so the first run after a restart does not wait.
+- In `log_only` no run starts, so there is no cooldown.
 
 ### Hold while
 
@@ -914,7 +951,8 @@ With `control: proximity` the planner takes its room rules from the model (`prox
   After a start the robot refused, the scheduler waits `settle` before it asks again.
 - The way between the rooms of a run, and back to the dock, must not enter an off-limits room. With
   `presence.transit_through_occupied: false` it must not enter a room a listener who counts is in either.
-- Seed and batch, room backoff, the battery rule, the water rule and `hold_while` work as before. If a
+- Seed and batch, room backoff, the [run cooldown](#run-cooldown), the battery rule, the water rule and
+  `hold_while` work as before. If a
   variable is in `listeners`, take it out of `hold_while`, or it still holds every run.
 - Virtual walls go across the doors into the off-limits rooms. See [Fencing](#fencing).
 - If the proximity keys do not fit the house map (`proximity.problem`), no run starts. The legacy rules do
@@ -935,7 +973,9 @@ flowchart TD
     D -- yes --> E[Candidate for seed and batch]
     E --> F{hold_while, backoff,<br/>battery and water allow a run?}
     F -- no --> Z[No run, reason in the plan]
-    F -- yes --> G[Walls across the doors into<br/>off-limits rooms, then start at once]
+    F -- yes --> H{Run cooldown over, or a room<br/>of the plan asked for by hand?}
+    H -- no --> W[The plan waits: cooldown until ...]
+    H -- yes --> G[Walls across the doors into<br/>off-limits rooms, then start at once]
 ```
 
 #### A run that is going
@@ -1009,6 +1049,7 @@ pixel size and to check the frame. It never reads or writes the restrictions.
 | `fenceRestorePending` | Scheduler walls may still be on the robot. No run starts until the owner's set is back |
 | `waterEmpty` | The clean water counts as empty. Plans are vacuum only |
 | `backoff` | Rooms that wait after a run ended without credit for them: `room`, `attempts`, `backoffUntil`, `reason`. See [Room backoff](#room-backoff) |
+| `cooldownUntil` | When the wait after the last scheduler run ends. Not set when no wait is on. See [Run cooldown](#run-cooldown) |
 | `tripCost` | Learned trip cost |
 | `proximity` | What the [proximity model](#proximity-model) decides. With `control: legacy` it is a report only |
 | `warnings` | Missing helpers, untrusted position, unreadable sleepers, fan presets that failed or are not valid, fencing problems, a stranded robot that cannot go home |
@@ -1045,6 +1086,7 @@ shadow state. It never stops the error announcer.
   rest of a run is dropped, the robot cleans in the next room for that long before it is sent home.
 - The battery margin is one number. The scheduler does not count cost samples, so it cannot lower the margin
   for rooms whose cost is well known.
+- The run cooldown is kept in memory. A restart forgets it, so a run may start sooner after a restart.
 - A backoff is per room, not per treatment. A room that waits after a full run also waits for its vacuum run.
 - Walls are only as good as the house map's door spans and the `valetudo` frame. A frame off by more than
   `fence_margin_m` can leave a gap at a jamb.

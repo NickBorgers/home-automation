@@ -525,7 +525,8 @@ reads `isAnyoneHome` for clear confirmations
   A room is eligible when it is outside occupied or unknown areas (room presence, through the `pkg/occupancy`
   hub), is not a sleeper's room, its door neighbour or a room in that sleeper's `near` list, and does not wait
   in a backoff after an interrupted run. The run must fit battery minus floor with a safety margin
-- Starts a run only at or above the start minimum, after the same plan held for `stable_for`
+- Starts a run only at or above the start minimum, after the same plan held for `stable_for`, and not before
+  `run_cooldown` has passed since its last run ended
 - Reports in shadow state what the proximity model allows: a room is eligible when no person would hear
   the robot there. With `scheduler.control: proximity` the model decides which rooms a run may start for, and
   each room waits for `settle` instead of the plan waiting for `stable_for`; see "Proximity model" in VACUUM.md.
