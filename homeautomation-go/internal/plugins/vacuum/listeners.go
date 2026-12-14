@@ -83,6 +83,7 @@ func (l *Listener) Grade(now time.Time, trust string, p PresenceConfig) {
 	l.Counts, l.Note = true, ""
 	l.Fresh = l.Confidence == ConfConfirmed && now.Sub(l.LastSeen) <= p.FreshFor
 	if l.Confidence == ConfTrusted {
+		// Trusted listeners' Until is set by the caller, not here — their source (VariableUntil) owns the end time.
 		return
 	}
 	l.Until = time.Time{}

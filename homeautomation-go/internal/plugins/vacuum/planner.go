@@ -220,6 +220,7 @@ func BuildPlan(in PlanInput) Plan {
 
 	var restr Restrictions
 	if in.Restrictions != nil {
+		// Shallow copy: NoEnter and NoClean are shared with the caller. BuildPlan only reads them.
 		restr = *in.Restrictions
 	} else {
 		restr = ComputeRestrictions(in.Graph, in.BlockedAreas, in.SleeperRooms, in.SleeperNear, in.QuietFor)

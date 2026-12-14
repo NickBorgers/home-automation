@@ -98,6 +98,7 @@ func (s *Scheduler) proximityNow(now time.Time) *proximityView {
 // setProximityWake remembers the next moment the model's answer changes with no input change, and wakes the
 // loop then. A look at or after the moment that was remembered marks the model as due: the answer may have
 // changed, so the tick plans again. Only proximity control acts on the model, so only it needs this.
+// The caller holds tickMu.
 func (s *Scheduler) setProximityWake(now, at time.Time) {
 	p := s.prox
 	if s.cfg.Control != ControlProximity {
