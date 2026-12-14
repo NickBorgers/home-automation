@@ -147,6 +147,12 @@ func TestHubSubscribersIgnoreNewerSighting(t *testing.T) {
 	s, _ := h.Status("kitchen")
 	assert.Equal(t, seenAt.Add(time.Second), s.LastSeen, "but the hub keeps the newer time")
 
+	h.Publish(map[string]Status{"kitchen": {Occupied: true, Seen: true, LastSeen: seenAt.Add(time.Second),
+		SeenSince: seenAt}})
+	assert.Equal(t, int32(0), calls.Load(), "the start of the sighting alone is not a change")
+	s, _ = h.Status("kitchen")
+	assert.Equal(t, seenAt, s.SeenSince)
+
 	h.Publish(map[string]Status{"kitchen": {Seen: true, LastSeen: seenAt.Add(time.Second)}})
 	assert.Equal(t, int32(1), calls.Load(), "the area emptied")
 	h.Publish(map[string]Status{"kitchen": {LastSeen: seenAt.Add(time.Second)}})

@@ -45,10 +45,12 @@ func (s *Scheduler) proximityNow(now time.Time) *proximityView {
 	v := &proximityView{house: s.household(), offLimits: map[string]string{}}
 	v.nearSleeperUntil = p.nearSleeperUntil(now, v.house.State == HouseholdAsleep,
 		s.cfg.Household.Asleep.NearSleeperDelay)
-	v.listeners = append(s.trustedListeners(now, p), p.presence.Observe(now, s.areaStatuses(), s.cfg.Presence)...)
+	areas := s.areaStatuses()
+	v.listeners = append(s.trustedListeners(now, p), p.presence.Observe(now, areas, s.cfg.Presence)...)
 	for _, r := range v.house.OffLimits {
 		v.offLimits[r] = "the household is " + v.house.State
 	}
+	robotRoom, robotSince := s.robotSpace(now)
 	for i := range v.listeners {
 		l := &v.listeners[i]
 		l.Grade(now, v.house.CameraTrust, s.cfg.Presence)
@@ -58,6 +60,10 @@ func (s *Scheduler) proximityNow(now time.Time) *proximityView {
 		}
 		// A person who is falling asleep hears more than one who sleeps: ignore_for waits.
 		l.NoIgnore = l.NoEntry && !v.nearSleeperUntil.IsZero()
+		if why := s.robotViewHold(now, *l, robotRoom, robotSince, areas); why != "" {
+			l.Counts, l.Fresh, l.Held, l.Note, l.Until = false, false, true, why, time.Time{}
+		}
+		s.logRobotViewHold(*l)
 		if l.NoEntry && l.Counts {
 			for _, r := range l.Rooms {
 				if _, ok := v.offLimits[r]; !ok {
