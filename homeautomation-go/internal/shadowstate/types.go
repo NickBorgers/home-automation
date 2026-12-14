@@ -1497,6 +1497,9 @@ type VacuumRun struct {
 	PendingSince *time.Time `json:"pendingSince,omitempty"`
 	StartedAt    time.Time  `json:"startedAt"`
 	EndedAt      *time.Time `json:"endedAt,omitempty"`
+	// OccupancyExempt is true for a run the owner started by hand (origin external). No rule about people
+	// pauses it, shortens it or sends it home.
+	OccupancyExempt bool `json:"occupancyExempt,omitempty"`
 	// Outcome is how the run ended: completed, aborted, shortened, stopped, stalled, error or no_water.
 	Outcome string `json:"outcome,omitempty"`
 	// EndReason says why a stalled, error or no_water run ended, such as "robot in error for 30m".

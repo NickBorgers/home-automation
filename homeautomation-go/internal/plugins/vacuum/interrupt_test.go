@@ -415,15 +415,17 @@ func TestInterruptModelOffFallsBackToLegacyRouteCheck(t *testing.T) {
 	e := newInterruptEnv(t, func(cfg *SchedulerConfig, _ *housemap.Map) {
 		cfg.Household.Asleep.OffLimits = []string{"attic"}
 	})
-	t.Log("no run starts while the model is off; this one was started by hand")
+	t.Log("no run starts while the model is off; this one is found as at startup, so nobody knows who started it")
 	e.markDirty("pantry")
 	e.tick()
 	e.advance(10 * time.Minute)
 	require.Nil(t, e.sched().Run)
+	e.s.observedIdle = false // as after a restart: the robot was never seen idle
 	e.robot.SetActiveSegments("2")
 	e.robot.SetStatus("cleaning", "segment")
 	e.step("pantry", 97)
 	require.NotNil(t, e.sched().Run)
+	require.Equal(t, originAdopted, e.sched().Run.Origin)
 	assert.Empty(t, e.sched().Run.Phase)
 	e.robot.ClearCommands()
 

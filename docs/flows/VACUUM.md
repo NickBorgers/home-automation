@@ -561,7 +561,38 @@ flowchart TD
 When the robot starts cleaning while the service has already observed it idle, the run has origin `external`.
 At startup, a matching durable record restores its `scheduler`, `external`, or `adopted` origin and its prior
 evidence. Without a matching record, ownership is `adopted` and accounting stays uncertain. All origins use
-the same live occupancy routing, stall detection, and end-of-run rules.
+the same stall detection, water, accounting and end-of-run rules.
+
+**A run started by hand is not stopped for people.** An `external` run is one the owner started in the
+robot's own UI: a zone job or a whole-room job. The owner decided to clean now. So no rule about people
+applies to it, with `control: legacy` and with `control: proximity`:
+
+- No person, listener, sleeper or off-limits room pauses it, shortens it or sends it home. The scheduler
+  drops no room of it and does not wait for a way to clear.
+- The scheduler sets no virtual wall and no fan speed for it. It never did: walls and quiet travel belong to
+  runs the scheduler starts.
+- The battery floor still sends it home. Stall and error handling, the water rule, tracking and the
+  end-of-run rules stay as they are.
+- Credit follows the usual rules. A whole-room job that completes credits its rooms, also when a person was in
+  one of them. A zone job has no targets: its accounting stays `uncertain` and it credits no room.
+- The scheduler starts no run of its own while it is going.
+- The run logs "Vacuum run was started by hand; occupancy rules do not apply to it" once, and shadow state
+  shows `run.occupancyExempt: true`.
+
+The exemption follows the origin. A restart that finds the matching durable record restores `external`, so
+the run stays exempt. An `adopted` run is not exempt: nobody knows who started it, so it follows the
+occupancy rules like the scheduler's own runs.
+
+```mermaid
+flowchart TD
+    A[Poll or input change,<br/>run tracked] --> B{Origin?}
+    B -- external --> C{Battery at floor?}
+    C -- yes --> D[Return to dock]
+    C -- no --> E[Carry on: no rule<br/>about people applies]
+    B -- scheduler or adopted --> F{control?}
+    F -- legacy --> G[Live occupancy-aware routing]
+    F -- proximity --> H[In-run rules with<br/>control: proximity]
+```
 
 ```mermaid
 flowchart TD
@@ -646,7 +677,10 @@ stateDiagram-v2
 
 ## Live occupancy-aware routing
 
-On every poll and on every occupancy or sleep change, the scheduler re-checks its own run.
+On every poll and on every occupancy or sleep change, the scheduler re-checks its own run. A run found at
+startup with no matching durable record (`adopted`) is checked the same way. A run the owner started by hand
+(`external`) is not: only the battery floor sends it home. See
+[Manual runs and runs found in progress](#manual-runs-and-runs-found-in-progress).
 
 ```mermaid
 flowchart TD
@@ -724,7 +758,10 @@ stopped by hand.
 With `scheduler.control: proximity`, the section [Live occupancy-aware routing](#live-occupancy-aware-routing)
 does not apply. A run that is going follows the rules below (`interrupt.go`). They use the listeners of the
 [proximity model](#proximity-model). With `control: legacy`, the default, nothing in this section
-applies. The rules cover every run the scheduler tracks, as the legacy check does.
+applies. The rules cover the scheduler's own runs and `adopted` runs, as the legacy check does. A run the
+owner started by hand (`external`) follows none of them, except the battery floor: see
+[Manual runs and runs found in progress](#manual-runs-and-runs-found-in-progress). Its `run.phase` is still
+shown.
 
 The idea: **only people close to the robot stop it.** A person far away changes nothing. A person who comes
 into the room the robot cleans may only be passing, or the robot may be in their way. So the robot goes quiet
@@ -808,8 +845,8 @@ More rules:
   `travel_track_interval`. The pause and the resume then come soon after the listener changes.
 - The water rule and the stall rule are the same as under the legacy rules.
 - If the proximity keys do not fit the house map (`proximity.problem`), the model is off. No new run starts
-  (see [Starts with control: proximity](#starts-with-control-proximity)). A run that is already going, such as
-  one started by hand, is watched by the legacy check, so that it is not left without any rule.
+  (see [Starts with control: proximity](#starts-with-control-proximity)). An `adopted` run that is already
+  going is watched by the legacy check, so that it is not left without any rule.
 
 `run.pause` shows a pause that is going: `since`, `room`, `listener`, `count`, `deadline`, and `clearSince`
 once the space is clear. `run.pauseCount` counts the pauses of the run.
@@ -1061,7 +1098,7 @@ pixel size and to check the frame. It never reads or writes the restrictions.
 | `items` | Every room and treatment: dirty, manual, last clean, score, cost, missing helpers |
 | `plan` | Latest plan, `noEnter`, `noClean`, `skipped` reasons, `pendingSince`, `startsAt`, `wouldStartAt` |
 | `plan.batch` | How the run's rooms were picked: `seed`, `rooms`, `cost` (rooms without the trip), `maxCost`, `maxRooms`, `margin`, and `needed` (margin times trip plus rooms, which must fit `plan.budget`) |
-| `run`, `lastRun` | Origin; planned `targets`; `visited`, position-based `inferred`, confirmed `done`, and interrupted `uncertain` rooms; current and pending room; evidence timing; abort reason; outcome; fan and fence state. With `control: proximity` also `phase`, `pause`, `pauseCount` and `restDropped`: see [In-run rules](#in-run-rules-with-control-proximity) |
+| `run`, `lastRun` | Origin; planned `targets`; `visited`, position-based `inferred`, confirmed `done`, and interrupted `uncertain` rooms; current and pending room; evidence timing; abort reason; outcome; fan and fence state; `occupancyExempt` for a run started by hand. With `control: proximity` also `phase`, `pause`, `pauseCount` and `restDropped`: see [In-run rules](#in-run-rules-with-control-proximity) |
 | `fenceRestorePending` | Scheduler walls may still be on the robot. No run starts until the owner's set is back |
 | `waterEmpty` | The clean water counts as empty. Plans are vacuum only |
 | `backoff` | Rooms that wait after a run ended without credit for them: `room`, `attempts`, `backoffUntil`, `reason`. See [Room backoff](#room-backoff) |
@@ -1087,6 +1124,10 @@ shadow state. It never stops the error announcer.
 - A run found in progress learns where it is from the map's `active` segments. Valetudo's Dreame code sets
   them; a robot that does not falls back to `min_dwell` for every room. The order the robot cleans them in is
   not known, so the scheduler assumes a nearest-neighbour tour from the robot's room.
+- A run counts as started by hand when the robot starts cleaning after the service saw it idle, and the
+  scheduler did not send the job. The service cannot tell who pressed the button. A job that goes on after
+  its run was closed, such as a robot freed from an error after `stall_timeout` or one that left the dock
+  after the 3 minute start grace, is tracked as a new `external` run and is not stopped for people.
 - The times of vacuum passes made while out of water are kept in memory. After a restart, each room due for a
   full clean gets one more vacuum pass.
 - Credit for a room of an interrupted run rests on position and dwell: the robot was seen cleaning in a later
