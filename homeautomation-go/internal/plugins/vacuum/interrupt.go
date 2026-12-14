@@ -156,8 +156,8 @@ func workRoom(r *run, st *valetudo.State, room string, posOK bool) string {
 
 // checkInterrupt applies the in-run rules of control proximity to the tracked run. It returns false when the
 // proximity keys do not fit the house map. The model is then off and no run starts, but a run that is going
-// all the same (one started by hand, or found at startup) is left to the legacy route check, so that it is
-// not without any rule. The caller holds tickMu.
+// all the same (one found at startup) is left to the legacy route check, so that it is not without any rule.
+// A run started by hand never comes here: see run.occupancyExempt. The caller holds tickMu.
 func (s *Scheduler) checkInterrupt(now time.Time, st *valetudo.State, room string, posOK bool) bool {
 	in := s.proximityNow(now)
 	if in == nil {

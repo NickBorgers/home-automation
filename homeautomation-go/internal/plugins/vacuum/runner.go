@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,46 @@ const (
 	originExternal  = "external"
 	originAdopted   = "adopted"
 )
+
+// occupancyExempt reports whether no rule about people applies to the run: not a person, a listener, a
+// sleeper or an off-limits room. That is a run the owner started by hand in the robot's own UI. The owner
+// decided to clean now, so the scheduler does not pause it, shorten it or send it home for a person. A run
+// found at startup with no matching durable record (adopted) is not exempt: nobody knows who started it.
+func (r *run) occupancyExempt() bool {
+	return r.origin == originExternal
+}
+
+// continuedJobWindow is how long after a run was closed a job of the same rooms counts as that job going on,
+// not as a new job started by hand.
+const continuedJobWindow = 2 * time.Hour
+
+// continuesClosedRun reports whether a job found now is the job of the last run going on. That run was closed
+// while its job could still be alive on the robot: it stalled, stood in error, or never left the dock within
+// the start grace. The job goes on when the robot is freed or leaves late. It is the same job when its
+// segments are rooms of that run and hold every room that run did not finish. A run the owner started by
+// hand (external) is left out: its job going on is still the owner's. The caller holds tickMu.
+func (s *Scheduler) continuesClosedRun(now time.Time, targets []string) bool {
+	l := s.lastRun
+	if l == nil || l.origin == originExternal || now.Sub(l.endedAt) > continuedJobWindow {
+		return false
+	}
+	alive := l.outcome == outcomeStalled || l.outcome == outcomeError || (l.outcome == outcomeStopped && !l.leftDock)
+	left := l.remaining()
+	if !alive || len(left) == 0 {
+		return false
+	}
+	for _, t := range left {
+		if !slices.Contains(targets, t) {
+			return false
+		}
+	}
+	for _, t := range targets {
+		if !slices.Contains(l.targets, t) {
+			return false
+		}
+	}
+	return true
+}
 
 // Run outcomes.
 const (
@@ -1009,7 +1050,7 @@ func (s *Scheduler) resumeRun(now time.Time, st *valetudo.State, room string, po
 		targets = append(targets, it.Room)
 	}
 	origin := originAdopted
-	if s.observedIdle {
+	if s.observedIdle && !s.continuesClosedRun(now, targets) {
 		origin = originExternal
 	}
 	r := newRun(origin, modeTreatment(st), targets, now, st)
@@ -1024,6 +1065,10 @@ func (s *Scheduler) resumeRun(now time.Time, st *valetudo.State, room string, po
 		r.route, _ = plannedRoute(s.graph, s.dockRoom, targets)
 	}
 	s.run = r
+	if r.occupancyExempt() {
+		s.logger.Info("Vacuum run was started by hand; occupancy rules do not apply to it",
+			zap.Strings("targets", targets), zap.String("robot_room", room))
+	}
 	fields := []zap.Field{zap.String("treatment", string(r.treatment)),
 		zap.String("operation_mode", st.Presets[valetudo.PresetOperationMode]), zap.Strings("targets", targets),
 		zap.String("robot_room", room)}
@@ -1433,12 +1478,21 @@ func (s *Scheduler) logRoomChange(r *run, st *valetudo.State, room string) {
 //
 // The way home is checked for as long as the robot is on its way home: after an abort, after a pause, and
 // while it returns at the end of the run.
+//
+// A run the owner started by hand is checked against no room rule at all, with either control: see
+// run.occupancyExempt. Only the battery floor can still send it home.
 func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posOK bool) {
-	if s.cfg.Control == ControlProximity && s.checkInterrupt(s.timeProvider.Now(), st, room, posOK) {
+	r := s.run
+	exempt := r.occupancyExempt()
+	if !exempt && s.cfg.Control == ControlProximity && s.checkInterrupt(s.timeProvider.Now(), st, room, posOK) {
 		return // the in-run rules of the proximity model decide; see interrupt.go
 	}
-	r := s.run
-	restr := s.restrictions(s.blockedAreas())
+	var restr Restrictions // no room rule for an exempt run
+	if !exempt {
+		restr = s.restrictions(s.blockedAreas())
+	} else if s.cfg.Control == ControlProximity {
+		r.ir.phase = runPhase(r, st, workRoom(r, st, room, posOK))
+	}
 
 	// Where the robot is. Without a trusted position, assume the last room seen, else the dock.
 	at := room
@@ -1767,7 +1821,8 @@ func runView(r *run) *shadowstate.VacuumRun {
 		Paused: r.paused, PositionAvailable: r.positionSeen,
 		HomeCommandAttempts: r.homeAttempts, HomeCommandOutcome: r.homeOutcome,
 		QuietTravel: r.fan != nil && !r.fan.gaveUp, FanSpeed: r.fanSpeed,
-		FencedDoors: append([]string(nil), r.fenced...),
+		FencedDoors:     append([]string(nil), r.fenced...),
+		OccupancyExempt: r.occupancyExempt(),
 	}
 	if !r.blockedReturnAt.IsZero() {
 		at := r.blockedReturnAt
