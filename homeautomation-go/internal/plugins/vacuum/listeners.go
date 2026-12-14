@@ -45,6 +45,9 @@ type Listener struct {
 	Near []string
 	// NoEntry is true when the robot must not drive into Rooms either: a sleeper.
 	NoEntry bool
+	// NoIgnore is true while a room's ignore_for takes nothing away from this listener: a sleeper, while the
+	// household has been asleep for less than household.asleep.near_sleeper_delay.
+	NoIgnore bool
 
 	Confidence Confidence
 	// Since is when the listener appeared. Zero when not known: they were there when the scheduler started.

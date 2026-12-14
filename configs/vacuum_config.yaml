@@ -258,9 +258,15 @@ vacuum:
     # isEveryoneAsleep). awake: every other time. camera_trust is none, strict
     # or normal. off_limits lists rooms the robot must not clean or drive
     # through in that state.
+    #
+    # asleep.near_sleeper_delay: for this long after the household state
+    # became asleep, a room's ignore_for takes nothing away from a sleeper. A
+    # person who is falling asleep hears more than one who sleeps. "0" turns
+    # it off.
     household:
       away: {camera_trust: "none"}
-      asleep: {camera_trust: "strict"}  # for example: off_limits: ["bedroom"]
+      # for example: off_limits: ["bedroom"]
+      asleep: {camera_trust: "strict", near_sleeper_delay: "30m"}
       awake: {camera_trust: "normal"}
 
     # Rooms to clean. full is how long after a full clean (vacuum and mop) the

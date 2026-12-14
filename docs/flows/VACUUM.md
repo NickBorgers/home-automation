@@ -809,7 +809,8 @@ A person hears a room when one of these is true (`earshot.go`):
 
 `rooms.<room>.ignore_for` lists areas whose people do **not** hear the room, although the map puts it one
 door away. Use it for a thick wall or a door that is always shut. It does not undo `quiet_for` or a sleeper's
-`near`. A room must not list its own area, and an area must not be in both lists.
+`near`. A room must not list its own area, and an area must not be in both lists. For a sleeper, `ignore_for`
+waits while the household falls asleep: see [Household states](#household-states).
 
 ### Listeners
 
@@ -869,6 +870,20 @@ The rooms of a sleeper who is asleep are off limits too.
 
 A household variable that cannot be read counts as "not away" and "not asleep".
 
+**A person who is falling asleep hears more than a person who sleeps.** For
+`household.asleep.near_sleeper_delay` (default 30 minutes) after the household state became `asleep`, a room's
+`ignore_for` takes nothing away from a sleeper. Every sleeper then hears each room the house map puts in
+earshot, and such a room does not start. Its reason is
+`within earshot of sleeper:<variable>: ignore_for waits for near_sleeper_delay`. A room no sleeper hears by the
+house map starts as before. When the delay is over, `ignore_for` works again and the room is eligible. Other
+listeners are not changed, and the other household states are not changed. `0` turns the delay off.
+
+- A run that cleans such a room when the household falls asleep goes home at once, like every run in a room
+  a sleeper begins to hear.
+- The scheduler takes the start of the delay from the moment it sees the state become `asleep`. It keeps that
+  moment in memory. After a restart while the household is asleep, the delay starts again.
+- `proximity.nearSleeperDelayUntil` shows when the delay ends.
+
 ### When the model allows a room
 
 A room is `eligible` when all of these are true (`EvaluateRooms` in `household.go`):
@@ -921,7 +936,7 @@ With `control: proximity` the planner takes its room rules from the model (`prox
   not take over.
 
 Some changes come with time and not with an input: a single sighting expires, a listener's `off_delay` ends,
-a strict listener is no longer fresh, or a room has been eligible for `settle`. The scheduler works out the
+a strict listener is no longer fresh, `near_sleeper_delay` ends, or a room has been eligible for `settle`. The scheduler works out the
 next such moment on every tick and plans again when it comes. It does not wait for `replan_interval` or for
 the next poll.
 
@@ -957,6 +972,7 @@ the rooms a listener who counts is in.
 | `control` | The configured `scheduler.control` |
 | `problem` | Why the proximity keys do not fit the house map, for example an `off_limits` room that is not in the map. The model is then off. With `control: legacy` the scheduler goes on. With `control: proximity` no run starts |
 | `householdState`, `cameraTrust` | The state now and its trust in room presence |
+| `nearSleeperDelayUntil` | When `household.asleep.near_sleeper_delay` ends. Until then `ignore_for` takes nothing away from a sleeper. Not there when the household is not asleep or the delay is over |
 | `offLimits` | Rooms the robot must not clean or drive through now |
 | `listeners` | Each listener: `source`, `areas`, `rooms`, the rooms it `hears`, `confidence`, `since`, `lastSeen`, whether it `counts` (with a `note` when it does not), and `fresh` |
 | `rooms` | Each configured room: `eligible`, the `reason` when not, `heardBy`, and `eligibleSince`. With `control: proximity` the room may start `settle` after `eligibleSince` |

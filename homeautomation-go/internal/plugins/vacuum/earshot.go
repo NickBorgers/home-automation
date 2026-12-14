@@ -1,6 +1,9 @@
 package vacuum
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // Earshot answers one question: does a person in these rooms hear the robot clean that room?
 //
@@ -13,7 +16,8 @@ import "sort"
 //   - quiet_for of the room names an area of that space.
 //
 // ignore_for of the room takes away what the first three rules found through rooms of the named areas. It
-// does not undo quiet_for or a sleeper's near list.
+// does not undo quiet_for or a sleeper's near list. It takes nothing away from a sleeper while the household
+// has been asleep for less than near_sleeper_delay (Listener.NoIgnore).
 type Earshot struct {
 	g         RoomGraph
 	quietFor  map[string]map[string]bool
@@ -55,6 +59,17 @@ func (e *Earshot) Hears(listenerRooms []string, room string) bool {
 
 // hears is Hears for a space that is already complete.
 func (e *Earshot) hears(space []string, room string) bool {
+	return e.hearsWith(space, room, true)
+}
+
+// heardBy reports whether the listener hears room: by the rules, or because the room is in its near list.
+// ignore_for takes nothing away from a listener with NoIgnore set.
+func (e *Earshot) heardBy(l Listener, room string) bool {
+	return e.hearsWith(l.Rooms, room, !l.NoIgnore) || slices.Contains(l.Near, room)
+}
+
+// hearsWith is hears. With useIgnore false, ignore_for takes nothing away.
+func (e *Earshot) hearsWith(space []string, room string, useIgnore bool) bool {
 	if !e.g.Has(room) {
 		return false
 	}
@@ -65,7 +80,7 @@ func (e *Earshot) hears(space []string, room string) bool {
 	ignore, quiet := e.ignoreFor[room], e.quietFor[room]
 	for _, at := range space {
 		a := e.g.Area(at)
-		if quiet[a] || (near[at] && !ignore[a]) {
+		if quiet[a] || (near[at] && !(useIgnore && ignore[a])) {
 			return true
 		}
 	}
