@@ -27,6 +27,9 @@ import (
 //   - A run found at startup with no matching durable record (origin adopted) and the scheduler's own runs
 //     keep the occupancy rules.
 //   - The scheduler starts no run of its own while a manual run is going.
+//   - A job that goes on after its scheduler run was closed (the robot was freed from an error after
+//     stall_timeout, or left the dock after the start grace) is not a manual run. It keeps the occupancy rules.
+//     A zone job, or a job of other rooms, started in the same time is a manual run.
 
 func manualRunJSON(t *testing.T, v *vacuumScenario) string {
 	t.Helper()
@@ -548,6 +551,101 @@ func TestScenario_Vacuum_SchedulerStartsNothingDuringManualRun(t *testing.T) {
 			assert.Empty(t, v.segmentCleans(), "no run starts while a manual run is going")
 			require.NotNil(t, v.out().Run)
 			assert.Equal(t, "external", v.out().Run.Origin)
+		})
+	}
+}
+
+// closedSchedulerRun starts the scheduler's run of the kitchen and the hall, and lets it end as error: the
+// robot stands in error in the kitchen for stall_timeout.
+func (v *vacuumScenario) closedSchedulerRun() {
+	v.t.Helper()
+	v.markDirty("kitchen", "hall")
+	v.startRun()
+	require.Equal(v.t, []string{"kitchen", "hall"}, v.out().Run.Targets)
+	v.step("kitchen", 97)
+	v.robot.SetStatus("error", "none")
+	for i := 0; i < 62; i++ {
+		v.advance(30 * time.Second)
+	}
+	require.Nil(v.t, v.out().Run)
+	require.Equal(v.t, "error", v.out().LastRun.Outcome)
+	v.robot.ClearCommands()
+}
+
+// GIVEN the scheduler's run of the kitchen and the hall ended as error after stall_timeout
+// WHEN someone frees the robot and it goes on with the same job
+// THEN that is not a run started by hand: it is adopted, and a person in its next room sends it home
+func TestScenario_Vacuum_ContinuedSchedulerJobIsNotExempt(t *testing.T) {
+	t.Run("after a stall", func(t *testing.T) {
+		v := setupVacuumScenario(t, nil, nil)
+		v.closedSchedulerRun()
+
+		t.Log("WHEN: the robot is freed and goes on with the job")
+		v.robot.SetStatus("cleaning", "segment")
+		v.step("kitchen", 96)
+
+		t.Log("THEN: the run is adopted, not external")
+		require.NotNil(t, v.out().Run)
+		assert.Equal(t, "adopted", v.out().Run.Origin)
+		assert.NotContains(t, manualRunJSON(t, v), "occupancyExempt")
+		assert.Zero(t, v.logs.FilterMessageSnippet("occupancy rules do not apply").Len())
+
+		t.Log("AND: a person in the hall, its next room, sends it home")
+		v.walkIntoHall()
+		v.tick()
+		assert.Equal(t, []string{"home"}, v.basicActions())
+		assert.True(t, v.out().Run.Aborted)
+	})
+	t.Run("after it left the dock late", func(t *testing.T) {
+		v := setupVacuumScenario(t, nil, nil)
+		v.markDirty("kitchen", "hall")
+		v.startRun()
+		v.robot.SetStatus("docked", "none")
+		for i := 0; i < 8; i++ { // the robot stays on the dock past the start grace
+			v.advance(30 * time.Second)
+		}
+		require.Nil(t, v.out().Run)
+		require.Equal(t, "stopped", v.out().LastRun.Outcome)
+		v.robot.ClearCommands()
+
+		t.Log("WHEN: the robot leaves the dock for the job after all")
+		v.robot.SetStatus("cleaning", "segment")
+		v.step("kitchen", 96)
+
+		t.Log("THEN: the run is adopted, and a person in the hall sends it home")
+		require.NotNil(t, v.out().Run)
+		assert.Equal(t, "adopted", v.out().Run.Origin)
+		v.walkIntoHall()
+		v.tick()
+		assert.Equal(t, []string{"home"}, v.basicActions())
+	})
+}
+
+// GIVEN the scheduler's run of the kitchen and the hall ended as error a moment ago
+// WHEN the owner starts a job by hand: other rooms, or a zone
+// THEN that run is external, and it is not stopped for a person
+func TestScenario_Vacuum_ManualRunAfterClosedSchedulerRunIsExempt(t *testing.T) {
+	for name, segments := range map[string][]string{"other rooms": {"1"}, "zone": nil} {
+		t.Run(name, func(t *testing.T) {
+			v := setupVacuumScenario(t, nil, nil)
+			v.closedSchedulerRun()
+			v.robot.SetStatus("docked", "none")
+			v.step("lounge", 96)
+			require.Nil(t, v.out().Run)
+
+			t.Log("WHEN: the owner starts a job by hand, and a person walks into the kitchen")
+			v.robot.SetActiveSegments() // the old job is over
+			v.setRobotCleaning("lounge", 96, segments...)
+			v.tick()
+			require.NotNil(t, v.out().Run)
+			assert.Equal(t, "external", v.out().Run.Origin)
+			v.robot.ClearCommands()
+			v.walkIntoKitchen()
+			v.step("lounge", 95)
+
+			t.Log("THEN: the scheduler sent the robot nothing")
+			v.assertRobotLeftAlone("a manual run after a closed scheduler run is still a manual run")
+			assert.Contains(t, manualRunJSON(t, v), `"occupancyExempt":true`)
 		})
 	}
 }

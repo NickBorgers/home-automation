@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,38 @@ const (
 // found at startup with no matching durable record (adopted) is not exempt: nobody knows who started it.
 func (r *run) occupancyExempt() bool {
 	return r.origin == originExternal
+}
+
+// continuedJobWindow is how long after a run was closed a job of the same rooms counts as that job going on,
+// not as a new job started by hand.
+const continuedJobWindow = 2 * time.Hour
+
+// continuesClosedRun reports whether a job found now is the job of the last run going on. That run was closed
+// while its job could still be alive on the robot: it stalled, stood in error, or never left the dock within
+// the start grace. The job goes on when the robot is freed or leaves late. It is the same job when its
+// segments are rooms of that run and hold every room that run did not finish. A run the owner started by
+// hand (external) is left out: its job going on is still the owner's. The caller holds tickMu.
+func (s *Scheduler) continuesClosedRun(now time.Time, targets []string) bool {
+	l := s.lastRun
+	if l == nil || l.origin == originExternal || now.Sub(l.endedAt) > continuedJobWindow {
+		return false
+	}
+	alive := l.outcome == outcomeStalled || l.outcome == outcomeError || (l.outcome == outcomeStopped && !l.leftDock)
+	left := l.remaining()
+	if !alive || len(left) == 0 {
+		return false
+	}
+	for _, t := range left {
+		if !slices.Contains(targets, t) {
+			return false
+		}
+	}
+	for _, t := range targets {
+		if !slices.Contains(l.targets, t) {
+			return false
+		}
+	}
+	return true
 }
 
 // Run outcomes.
@@ -1017,7 +1050,7 @@ func (s *Scheduler) resumeRun(now time.Time, st *valetudo.State, room string, po
 		targets = append(targets, it.Room)
 	}
 	origin := originAdopted
-	if s.observedIdle {
+	if s.observedIdle && !s.continuesClosedRun(now, targets) {
 		origin = originExternal
 	}
 	r := newRun(origin, modeTreatment(st), targets, now, st)

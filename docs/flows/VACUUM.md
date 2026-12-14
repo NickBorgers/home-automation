@@ -583,6 +583,19 @@ The exemption follows the origin. A restart that finds the matching durable reco
 the run stays exempt. An `adopted` run is not exempt: nobody knows who started it, so it follows the
 occupancy rules like the scheduler's own runs.
 
+**A job that goes on after its run was closed is not a manual run.** A run can be closed while its job is
+still alive on the robot: it ended as `stalled` or `error` after `stall_timeout`, or as `stopped` because the
+robot did not leave the dock within the 3 minute start grace. When the robot is freed, or leaves late, it
+cleans again and a new run is tracked. That run is `adopted`, not `external`, when all of these hold:
+
+- the closed run was not `external`;
+- it was closed less than 2 hours ago;
+- the segments marked active are rooms of the closed run, and hold every room it did not finish.
+
+So the occupancy rules still apply to it. As for every `adopted` run with segment evidence, a job that
+completes credits its rooms, and it learns no trip cost and backs no room off. A zone job, or a job of other
+rooms, started in that time is `external` and exempt.
+
 ```mermaid
 flowchart TD
     A[Poll or input change,<br/>run tracked] --> B{Origin?}
@@ -600,10 +613,15 @@ flowchart TD
     B --> C{Segments marked active?}
     C -- yes --> D[Targets: their rooms,<br/>a tour from the robot's room]
     C -- no --> E[No targets:<br/>accounting uncertain,<br/>visits diagnostic only]
-    D --> J{Durable targets match?}
-    E --> J
+    D --> M{Robot seen idle before, and not the job<br/>of a run closed in the last 2 hours?}
+    E --> M
+    M -- yes --> N[Origin external]
+    M -- no --> O[Origin adopted]
+    N --> J{Durable targets match?}
+    O --> J
     J -- yes --> K[Restore origin and prior evidence]
-    J -- no --> L[Origin adopted;<br/>do not restore evidence]
+    J -- no, record present --> L[Origin adopted;<br/>do not restore evidence]
+    J -- no record --> F
     K --> F{Robot in a target?}
     L --> F
     F -- yes --> H[That room counts at once]
@@ -1126,8 +1144,11 @@ shadow state. It never stops the error announcer.
   not known, so the scheduler assumes a nearest-neighbour tour from the robot's room.
 - A run counts as started by hand when the robot starts cleaning after the service saw it idle, and the
   scheduler did not send the job. The service cannot tell who pressed the button. A job that goes on after
-  its run was closed, such as a robot freed from an error after `stall_timeout` or one that left the dock
-  after the 3 minute start grace, is tracked as a new `external` run and is not stopped for people.
+  its run was closed is told apart by its rooms and by time only. A robot freed more than 2 hours after its
+  run was closed is tracked as `external` and is not stopped for people. A job the owner starts by hand for
+  exactly the rooms a closed run left, within 2 hours, is tracked as `adopted` and follows the occupancy rules.
+  The closed run is kept in memory only. After a restart, a job that goes on once the service has seen the
+  robot stopped is tracked as `external`.
 - The times of vacuum passes made while out of water are kept in memory. After a restart, each room due for a
   full clean gets one more vacuum pass.
 - Credit for a room of an interrupted run rests on position and dwell: the robot was seen cleaning in a later
