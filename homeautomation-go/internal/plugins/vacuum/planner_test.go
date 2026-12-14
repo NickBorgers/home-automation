@@ -600,3 +600,29 @@ func TestLegCrosses(t *testing.T) {
 	_, ok = LegCrosses(g, "mud", "attic", noEnter)
 	assert.False(t, ok)
 }
+
+// Restrictions given to the planner take the place of the legacy room rules: the blocked areas and the
+// sleepers are not looked at.
+func TestBuildPlanWithGivenRestrictions(t *testing.T) {
+	g := loadTestMap(t).Graph()
+	in := baseInput(g, full("kitchen", 3, 5), full("office", 2, 5), full("bed", 1, 5), full("lounge", 1, 5))
+	in.BlockedAreas = map[string]bool{"office": true}
+	in.SleeperRooms = []string{"lounge"}
+	in.Restrictions = &Restrictions{
+		NoEnter: map[string]string{"bed": "off limits"},
+		NoClean: map[string]string{"bed": "off limits", "kitchen": "within earshot of a listener"},
+	}
+
+	p := BuildPlan(in)
+	assert.Equal(t, "office", p.Seed, "the legacy rules would keep the robot out of the occupied office")
+	assert.Equal(t, []string{"bed"}, p.NoEnter)
+	assert.Equal(t, []string{"bed", "kitchen"}, p.NoClean)
+	assert.Equal(t, "within earshot of a listener", skipReason(p, "kitchen", TreatmentFull))
+	assert.Equal(t, "off limits", skipReason(p, "bed", TreatmentFull))
+	assert.NotContains(t, skipReason(p, "lounge", TreatmentFull), "sleeper")
+
+	in.Restrictions.NoEnter["mud"] = "off limits"
+	p = BuildPlan(in)
+	assert.True(t, p.Empty())
+	assert.Equal(t, "dock room mud: off limits", p.Reason)
+}

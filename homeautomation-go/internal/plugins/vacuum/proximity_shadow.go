@@ -11,9 +11,10 @@ import (
 	"go.uber.org/zap"
 )
 
-// This file joins the proximity model (earshot.go, listeners.go, household.go) to the scheduler. The model
-// is shadow only: every tick it works out who would hear the robot and which rooms it would allow, and puts
-// that next to what the legacy rules allow. It starts nothing and stops nothing.
+// This file joins the proximity model (earshot.go, listeners.go, household.go) to the scheduler and reports
+// it. Every tick the model works out who would hear the robot and which rooms it would allow, and shadow
+// state shows that next to what the legacy rules allow. proximity_start.go acts on it when control is
+// proximity.
 
 // proximityState is what the proximity model keeps between ticks. It belongs to the tick.
 type proximityState struct {
@@ -26,6 +27,14 @@ type proximityState struct {
 	eligibleSince map[string]time.Time
 	// logged is the last pair of allowed-room lists that was logged.
 	logged string
+	// view is this tick's answer. It is dropped when the tick publishes.
+	view *proximityView
+	// wakeAt is the next moment the answer changes with no input change: a listener stops counting, or a room
+	// has been eligible for settle. Zero when nothing is due. wakeTimer wakes the loop then.
+	wakeAt    time.Time
+	wakeTimer *time.Timer
+	// due is set when a look at the model came at or after wakeAt, and cleared by the next plan.
+	due bool
 }
 
 // proximityVars lists the state variables only the proximity model reads: the household state variables and
@@ -141,7 +150,8 @@ func (s *Scheduler) trustedListeners(now time.Time, p *proximityState) []Listene
 		}
 		if on, since := p.presence.Variable(i, now, err == nil && v == l.Value, l.OffDelay); on {
 			out = append(out, Listener{Source: "variable:" + l.Variable, Areas: append([]string(nil), l.Areas...),
-				Rooms: p.presence.RoomsOf(l.Areas), Confidence: ConfTrusted, Since: since})
+				Rooms: p.presence.RoomsOf(l.Areas), Confidence: ConfTrusted, Since: since,
+				Until: p.presence.VariableUntil(i, l.OffDelay)})
 		}
 	}
 	return out
@@ -151,7 +161,7 @@ func (s *Scheduler) trustedListeners(now time.Time, p *proximityState) []Listene
 // sorted. Like the proximity verdicts, it leaves out holds, battery, water and retry waits.
 func (s *Scheduler) legacyWouldAllow() []string {
 	out := []string{}
-	restr := s.restrictions(s.blockedAreas())
+	restr := s.legacyRestrictions(s.blockedAreas())
 	if _, blocked := restr.NoEnter[s.dockRoom]; blocked {
 		return out
 	}
@@ -166,70 +176,42 @@ func (s *Scheduler) legacyWouldAllow() []string {
 	return out
 }
 
-// addProximityShadow runs the proximity model for this tick and puts its view into the scheduler's shadow
-// state. The model can add warnings, so the warning list is built again. The caller holds tickMu.
+// addProximityShadow puts this tick's view of the proximity model into the scheduler's shadow state, and
+// drops the view: the next tick looks again. The model can add warnings, so the warning list is built again.
+// The caller holds tickMu.
 func (s *Scheduler) addProximityShadow(now time.Time, o *shadowstate.VacuumSchedulerOutputs) {
 	o.Proximity = s.proximityShadow(now)
 	o.Warnings = s.warningList()
+	s.prox.view = nil
 }
 
-// proximityShadow runs the proximity model for this tick and returns its view.
+// proximityShadow returns the proximity model's view of this tick, for shadow state.
 func (s *Scheduler) proximityShadow(now time.Time) *shadowstate.VacuumProximity {
 	p := s.proximity()
-	if s.cfg.Control == ControlProximity {
-		s.warn("proximity:control", "scheduler.control is proximity, but this version only reports the proximity "+
-			"model in shadow state; the legacy rules decide")
-	}
 	o := &shadowstate.VacuumProximity{
 		Control: s.cfg.Control, Problem: p.problem,
 		OffLimits: []string{}, Listeners: []shadowstate.VacuumListener{},
 		Rooms: []shadowstate.VacuumRoomVerdict{}, ProximityWouldAllow: []string{},
 		LegacyWouldAllow: s.legacyWouldAllow(),
 	}
-	if p.problem != "" {
+	view := s.proximityNow(now)
+	if view == nil {
 		s.warn("proximity:config", "the proximity model is off: "+p.problem)
 		return o
 	}
 	o.Earshot = p.table
-
-	house := s.household()
-	o.HouseholdState, o.CameraTrust = house.State, house.CameraTrust
-	listeners := append(s.trustedListeners(now, p), p.presence.Observe(now, s.areaStatuses(), s.cfg.Presence)...)
-
-	offLimits := map[string]string{}
-	for _, r := range house.OffLimits {
-		offLimits[r] = "the household is " + house.State
+	o.HouseholdState, o.CameraTrust = view.house.State, view.house.CameraTrust
+	for _, l := range view.listeners {
+		o.Listeners = append(o.Listeners, listenerView(l, p.earshot))
 	}
-	for i := range listeners {
-		l := &listeners[i]
-		l.Grade(now, house.CameraTrust, s.cfg.Presence)
-		if l.NoEntry && l.Counts {
-			for _, r := range l.Rooms {
-				if _, ok := offLimits[r]; !ok {
-					offLimits[r] = l.Source + " is asleep there"
-				}
-			}
-		}
-		o.Listeners = append(o.Listeners, listenerView(*l, p.earshot))
-	}
-	o.OffLimits = sortedKeys(offLimits)
-
-	verdicts := EvaluateRooms(EligibilityInput{
-		Graph: s.graph, Earshot: p.earshot, DockRoom: s.dockRoom, Rooms: s.cfg.RoomNames(),
-		Listeners: listeners, OffLimits: offLimits, TransitThroughOccupied: s.cfg.Presence.Transit(),
-	})
-	for _, v := range verdicts {
+	o.OffLimits = sortedKeys(view.offLimits)
+	for _, v := range view.verdicts {
 		rv := shadowstate.VacuumRoomVerdict{Room: v.Room, Eligible: v.Eligible, Reason: v.Reason,
 			HeardBy: append([]string{}, v.HeardBy...)}
 		if v.Eligible {
-			if _, ok := p.eligibleSince[v.Room]; !ok {
-				p.eligibleSince[v.Room] = now
-			}
 			since := p.eligibleSince[v.Room]
 			rv.EligibleSince = &since
 			o.ProximityWouldAllow = append(o.ProximityWouldAllow, v.Room)
-		} else {
-			delete(p.eligibleSince, v.Room)
 		}
 		o.Rooms = append(o.Rooms, rv)
 	}

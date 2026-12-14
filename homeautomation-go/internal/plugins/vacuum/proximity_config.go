@@ -6,9 +6,9 @@ import (
 	"time"
 )
 
-// The proximity model asks one question about a room: would a person hear the robot there? It is built in
-// steps. For now it only reports what it would decide, in shadow state; the scheduler still starts and stops
-// runs by the legacy rules, whatever control says.
+// The proximity model asks one question about a room: would a person hear the robot there? With control:
+// legacy it only reports what it would decide, in shadow state. With control: proximity it decides which rooms
+// a run may start for; see proximity_start.go.
 
 // Control values: which rules decide when a room may be cleaned.
 const (
@@ -40,6 +40,7 @@ const (
 	defaultFreshFor          = 45 * time.Second
 	defaultStrictSpan        = 30 * time.Second
 	defaultStrictFreshFor    = 90 * time.Second
+	defaultSettle            = 2 * time.Minute
 	defaultAwayVariable      = "isAnyoneHome"
 	defaultAsleepVariable    = "isEveryoneAsleep"
 )
@@ -48,12 +49,17 @@ const (
 type ProximityConfig struct {
 	// Control is legacy or proximity. Empty means legacy.
 	Control string `yaml:"control"`
+	// SettleRaw is how long a room must stay eligible before a run may start for it, with control: proximity.
+	// It takes the place of stable_for there. Default 2m.
+	SettleRaw string `yaml:"settle"`
 	// Listeners are state variables that put a person in known areas, such as a playing TV.
 	Listeners []ListenerConfig `yaml:"listeners"`
 	// Presence says how a token from room presence is graded.
 	Presence PresenceConfig `yaml:"presence"`
 	// Household holds the policy of each household state.
 	Household HouseholdConfig `yaml:"household"`
+
+	Settle time.Duration `yaml:"-"`
 }
 
 // ListenerConfig is a boolean state variable that means a person is in some areas while it has a value.
@@ -129,8 +135,11 @@ func (c *SchedulerConfig) validateProximity() error {
 		return fmt.Errorf("scheduler.control %q must be legacy or proximity", c.Control)
 	}
 
-	p := &c.Presence
 	var err error
+	if c.Settle, err = parseDuration("scheduler.settle", c.SettleRaw, defaultSettle, false); err != nil {
+		return err
+	}
+	p := &c.Presence
 	for _, d := range []struct {
 		name string
 		raw  string

@@ -45,6 +45,10 @@ type PlanInput struct {
 	SleeperNear map[string]string
 	// QuietFor maps a room to the areas within earshot of it (RoomConfig.QuietFor).
 	QuietFor map[string][]string
+	// Restrictions, when set, are the rooms the robot must not enter and must not clean. They take the place
+	// of what BlockedAreas, SleeperRooms, SleeperNear and QuietFor give by the legacy rules: with control:
+	// proximity the proximity model decides them.
+	Restrictions *Restrictions
 	// Hold says why no new run may start now, such as "held: isTVPlaying is true". "" when nothing holds.
 	Hold string
 
@@ -198,7 +202,8 @@ func LegCrosses(g RoomGraph, from, to string, noEnter map[string]string) (crosse
 //
 //  1. No run while a hold_while condition holds, below the start minimum, or when the robot is not docked.
 //  2. Rooms in blocked areas, and rooms open to them, are not entered; sleeper rooms, their neighbours and
-//     the rooms near them are not cleaned, nor are rooms within earshot (quiet_for) of a blocked area.
+//     the rooms near them are not cleaned, nor are rooms within earshot (quiet_for) of a blocked area. When
+//     in.Restrictions is set, it says which rooms are not entered and not cleaned instead.
 //  3. Candidates are items that may be cleaned, whose shortest way from the dock enters no blocked room, and
 //     whose room does not wait in a backoff.
 //  4. The seed is the best-scoring candidate that fits the battery on its own. Ties go to the room farther
@@ -213,7 +218,13 @@ func LegCrosses(g RoomGraph, from, to string, noEnter map[string]string) (crosse
 func BuildPlan(in PlanInput) Plan {
 	plan := Plan{Budget: float64(in.Battery) - in.Floor, Margin: math.Max(in.Margin, 1)}
 
-	restr := ComputeRestrictions(in.Graph, in.BlockedAreas, in.SleeperRooms, in.SleeperNear, in.QuietFor)
+	var restr Restrictions
+	if in.Restrictions != nil {
+		// Shallow copy: NoEnter and NoClean are shared with the caller. BuildPlan only reads them.
+		restr = *in.Restrictions
+	} else {
+		restr = ComputeRestrictions(in.Graph, in.BlockedAreas, in.SleeperRooms, in.SleeperNear, in.QuietFor)
+	}
 	plan.NoEnter = sortedKeys(restr.NoEnter)
 	plan.NoClean = sortedKeys(restr.NoClean)
 

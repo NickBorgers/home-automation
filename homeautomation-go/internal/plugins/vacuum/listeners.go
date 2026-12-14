@@ -60,6 +60,9 @@ type Listener struct {
 	// Fresh is true for a confirmed listener a camera saw within fresh_for. Only a fresh listener is sure
 	// enough to interrupt a run that is going.
 	Fresh bool
+	// Until is the first moment the listener stops counting if nothing new is seen: a single sighting that
+	// expires, or a variable listener in its off delay. Zero when time alone does not end it.
+	Until time.Time
 }
 
 // In reports whether the listener may be in room.
@@ -80,8 +83,10 @@ func (l *Listener) Grade(now time.Time, trust string, p PresenceConfig) {
 	l.Counts, l.Note = true, ""
 	l.Fresh = l.Confidence == ConfConfirmed && now.Sub(l.LastSeen) <= p.FreshFor
 	if l.Confidence == ConfTrusted {
+		// Trusted listeners' Until is set by the caller, not here — their source (VariableUntil) owns the end time.
 		return
 	}
+	l.Until = time.Time{}
 	if trust == TrustNone {
 		l.Counts, l.Note, l.Fresh = false, "room presence is not used in this household state", false
 		return
@@ -101,12 +106,19 @@ func (l *Listener) Grade(now time.Time, trust string, p PresenceConfig) {
 			}
 			if !l.Counts {
 				l.Fresh = false
+				return
 			}
+			l.Until = l.LastSeen.Add(p.StrictFreshFor + time.Nanosecond)
 			return
 		}
-		if l.Confidence == ConfSighted && now.Sub(l.lastEvidence()) > p.SingleSightingTTL {
-			l.Counts, l.Note = false, "seen only briefly, more than "+p.SingleSightingTTL.String()+" ago"
+		if l.Confidence != ConfSighted {
+			return
 		}
+		if now.Sub(l.lastEvidence()) > p.SingleSightingTTL {
+			l.Counts, l.Note = false, "seen only briefly, more than "+p.SingleSightingTTL.String()+" ago"
+			return
+		}
+		l.Until = l.lastEvidence().Add(p.SingleSightingTTL + time.Nanosecond)
 	}
 }
 
@@ -315,4 +327,13 @@ func (t *PresenceTracker) Variable(i int, now time.Time, matched bool, offDelay 
 	}
 	delete(t.vars, i)
 	return false, time.Time{}
+}
+
+// VariableUntil is when the configured listener with index i stops counting: offDelay after its variable was
+// first seen changed away. Zero while the variable still has its value, and when the listener does not count.
+func (t *PresenceTracker) VariableUntil(i int, offDelay time.Duration) time.Time {
+	if v := t.vars[i]; v != nil && !v.offAt.IsZero() {
+		return v.offAt.Add(offDelay)
+	}
+	return time.Time{}
 }

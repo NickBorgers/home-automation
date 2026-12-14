@@ -107,6 +107,7 @@ type Scheduler struct {
 	lastPlanAt     time.Time
 	pendingKey     string
 	pendingSince   time.Time
+	startFailedAt  time.Time // when the robot last refused a start; zero once a run started
 	loggedWould    string    // key of the plan a passive scheduler "would have started"
 	wouldAt        time.Time // when it would have started
 	run            *run
@@ -330,6 +331,7 @@ func (s *Scheduler) Start() error {
 func (s *Scheduler) Stop() {
 	s.stopOnce.Do(func() { close(s.stopCh) })
 	s.wg.Wait()
+	s.stopProximityWake()
 	if s.unsubOcc != nil {
 		s.unsubOcc()
 	}
@@ -427,7 +429,8 @@ func (s *Scheduler) tick(woke bool) {
 	}
 	s.evaluateTaints(now)
 	backoffOver := s.backoffEnded(now)
-	if s.run == nil && (woke || backoffOver || s.pendingKey != "" || now.Sub(s.lastPlanAt) >= s.cfg.ReplanInterval) {
+	if s.run == nil && (woke || backoffOver || s.proximityDue(now) || s.pendingKey != "" ||
+		now.Sub(s.lastPlanAt) >= s.cfg.ReplanInterval) {
 		s.replan(now)
 	}
 	s.fanWarnings()
@@ -501,9 +504,25 @@ func (s *Scheduler) sleepers() (rooms []string, near map[string]string) {
 	return rooms, near
 }
 
-// restrictions applies the planner's room rules to the current sleepers and quiet_for rooms, with the given
-// areas blocked.
+// restrictions says which rooms the robot must not enter and must not clean now. A run that is going, the
+// virtual walls and the stranded-robot check read it. blockedAreas nil asks for the rooms that stay
+// restricted when room presence is left out.
+//
+// With control: legacy these are the planner's room rules for the current sleepers and quiet_for rooms, with
+// the given areas blocked. With control: proximity they come from the proximity model: see
+// proximityRunRestrictions.
 func (s *Scheduler) restrictions(blockedAreas map[string]bool) Restrictions {
+	if s.proximityActive() {
+		if v := s.proximityNow(s.timeProvider.Now()); v != nil {
+			return s.proximityRunRestrictions(v, blockedAreas != nil)
+		}
+	}
+	return s.legacyRestrictions(blockedAreas)
+}
+
+// legacyRestrictions applies the legacy room rules to the current sleepers and quiet_for rooms, with the
+// given areas blocked.
+func (s *Scheduler) legacyRestrictions(blockedAreas map[string]bool) Restrictions {
 	rooms, near := s.sleepers()
 	return ComputeRestrictions(s.graph, blockedAreas, rooms, near, s.quietFor())
 }
@@ -527,7 +546,11 @@ func (s *Scheduler) quietFor() map[string][]string {
 	return out
 }
 
-// replan builds a plan and runs the start gate: the same plan must hold for StableFor before it starts.
+// replan builds a plan and runs the start gate.
+//
+// With control: legacy the room rules are the legacy ones, and the same plan must hold for StableFor before
+// it starts. With control: proximity the proximity model says which rooms may start; each room must have been
+// eligible for settle, so a plan starts as soon as there is one.
 func (s *Scheduler) replan(now time.Time) {
 	st := s.robotState
 	sleeperRooms, sleeperNear := s.sleepers()
@@ -550,6 +573,17 @@ func (s *Scheduler) replan(now time.Time) {
 		MaxRooms:     s.cfg.Batch.Rooms(),
 		MaxCost:      s.cfg.Batch.Cost(),
 		Margin:       s.cfg.Battery.Margin(),
+	}
+	// With control: proximity the model's rooms take the place of the legacy room rules above.
+	proximity := s.cfg.Control == ControlProximity
+	view := s.proximityNow(now)
+	s.prox.due = false
+	switch {
+	case proximity && view != nil:
+		restr := s.proximityStartRestrictions(now, view)
+		in.Restrictions = &restr
+	case proximity && in.Hold == "":
+		in.Hold = "the proximity model is off: " + s.prox.problem
 	}
 	var missing []Skip
 	for _, t := range s.taints {
@@ -595,15 +629,26 @@ func (s *Scheduler) replan(now time.Time) {
 		return
 	}
 	s.loggedWould, s.wouldAt = "", time.Time{}
-	if p.Key() != s.pendingKey {
-		s.pendingKey, s.pendingSince = p.Key(), now
-		s.logger.Info("Vacuum plan pending", zap.String("plan", p.Key()), zap.String("seed", p.Seed),
-			zap.Float64("cost", p.Cost), zap.Float64("budget", p.Budget), zap.Float64("margin", p.Margin),
-			zap.Duration("stable_for", s.cfg.StableFor))
-		return
-	}
-	if now.Sub(s.pendingSince) < s.cfg.StableFor {
-		return
+	if proximity {
+		// Every room of the plan has been eligible for settle, so there is no wait for the plan. Only a start
+		// that failed waits, so a robot that refuses is not asked again on every tick.
+		if p.Key() != s.pendingKey {
+			s.pendingKey, s.pendingSince = p.Key(), now
+		}
+		if !s.startFailedAt.IsZero() && now.Sub(s.startFailedAt) < s.cfg.Settle {
+			return
+		}
+	} else {
+		if p.Key() != s.pendingKey {
+			s.pendingKey, s.pendingSince = p.Key(), now
+			s.logger.Info("Vacuum plan pending", zap.String("plan", p.Key()), zap.String("seed", p.Seed),
+				zap.Float64("cost", p.Cost), zap.Float64("budget", p.Budget), zap.Float64("margin", p.Margin),
+				zap.Duration("stable_for", s.cfg.StableFor))
+			return
+		}
+		if now.Sub(s.pendingSince) < s.cfg.StableFor {
+			return
+		}
 	}
 	if fenceBlock != "" {
 		return // the plan's reason says why; the next tick asks again
@@ -695,14 +740,14 @@ func (s *Scheduler) startRun(now time.Time, p Plan) {
 	s.run.route, _ = plannedRoute(s.graph, s.dockRoom, p.Rooms)
 	s.run.fenced = fenced
 	s.fence.problem = ""
-	s.pendingKey = ""
+	s.pendingKey, s.startFailedAt = "", time.Time{}
 }
 
 // startFailed restarts the gate, so a robot that refuses is not asked again every tick.
 func (s *Scheduler) startFailed(now time.Time, err error) {
 	s.logger.Error("Vacuum run did not start", zap.Error(err))
 	s.robotErr = err.Error()
-	s.pendingSince = now
+	s.pendingSince, s.startFailedAt = now, now
 }
 
 // ---------------------------------------------------------------------------
@@ -1649,6 +1694,13 @@ func (s *Scheduler) publish(now time.Time) {
 		}
 		if s.pendingKey != "" && s.pendingKey == p.Key() {
 			since, starts := s.pendingSince, s.pendingSince.Add(s.cfg.StableFor)
+			if s.cfg.Control == ControlProximity {
+				// No wait for the plan; only a failed start is waited for.
+				starts = since
+				if !s.startFailedAt.IsZero() {
+					starts = s.startFailedAt.Add(s.cfg.Settle)
+				}
+			}
 			vp.PendingSince, vp.StartsAt = &since, &starts
 		}
 		if s.loggedWould != "" && s.loggedWould == p.Key() {

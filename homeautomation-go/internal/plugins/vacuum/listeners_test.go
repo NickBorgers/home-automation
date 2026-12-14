@@ -199,6 +199,47 @@ func TestListenerGrade(t *testing.T) {
 	}
 }
 
+// Until is the first moment a listener stops counting with nothing new seen: the scheduler looks again then.
+func TestListenerGradeUntil(t *testing.T) {
+	now := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	ago := func(s int) time.Time { return now.Add(-time.Duration(s) * time.Second) }
+	tests := []struct {
+		name  string
+		l     Listener
+		trust string
+		until time.Time
+	}{
+		{"normal: a single sighting ends just after single_sighting_ttl",
+			Listener{Confidence: ConfSighted, Since: ago(20), LastSeen: ago(10), Span: 10 * time.Second},
+			TrustNormal, ago(10).Add(testPresence.SingleSightingTTL + time.Nanosecond)},
+		{"normal: an expired sighting has no end to wait for",
+			Listener{Confidence: ConfSighted, Since: ago(90), LastSeen: ago(90)}, TrustNormal, time.Time{}},
+		{"normal: a confirmed person does not end by time",
+			Listener{Confidence: ConfConfirmed, Since: ago(100), LastSeen: ago(10), Span: 90 * time.Second},
+			TrustNormal, time.Time{}},
+		{"strict: a long track ends just after strict_fresh_for",
+			Listener{Confidence: ConfConfirmed, Since: ago(100), LastSeen: ago(10), Span: 90 * time.Second},
+			TrustStrict, ago(10).Add(testPresence.StrictFreshFor + time.Nanosecond)},
+		{"strict: a blip does not count and has no end",
+			Listener{Confidence: ConfSighted, Since: ago(5), LastSeen: ago(5)}, TrustStrict, time.Time{}},
+		{"presumed does not end by time", Listener{Confidence: ConfPresumed}, TrustNormal, time.Time{}},
+		{"a trusted listener keeps the end its source gave it",
+			Listener{Confidence: ConfTrusted, Until: ago(-30)}, TrustNormal, ago(-30)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			l := tt.l
+			l.Until = tt.l.Until
+			l.Grade(now, tt.trust, testPresence)
+			assert.Equal(t, tt.until, l.Until)
+			if !tt.until.IsZero() && l.Confidence != ConfTrusted {
+				l.Grade(tt.until, tt.trust, testPresence)
+				assert.False(t, l.Counts, "at that moment the listener no longer counts")
+			}
+		})
+	}
+}
+
 func TestPresenceTrackerVariableOffDelay(t *testing.T) {
 	tr := NewPresenceTracker(loadTestMap(t).Graph())
 	t0 := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
@@ -215,12 +256,15 @@ func TestPresenceTrackerVariableOffDelay(t *testing.T) {
 	assert.True(t, on)
 	assert.Equal(t, at(10), since)
 
+	assert.Zero(t, tr.VariableUntil(0, delay), "nothing ends it while the variable has its value")
 	on, _ = tr.Variable(0, at(530), false, delay)
 	assert.True(t, on, "the off delay starts when the variable is first seen off")
+	assert.Equal(t, at(650), tr.VariableUntil(0, delay))
 	on, _ = tr.Variable(0, at(649), false, delay)
 	assert.True(t, on)
 	on, _ = tr.Variable(0, at(650), false, delay)
 	assert.False(t, on)
+	assert.Zero(t, tr.VariableUntil(0, delay))
 
 	on, since = tr.Variable(0, at(700), true, delay)
 	assert.True(t, on)
