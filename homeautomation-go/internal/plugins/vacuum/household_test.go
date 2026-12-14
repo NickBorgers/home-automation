@@ -28,6 +28,14 @@ func TestEvaluateRoomsNearSleeperDelay(t *testing.T) {
 	assert.Equal(t, "within earshot of sleeper:isMasterAsleep", verdict(sleeper, "pantry").Reason,
 		"a room the sleeper hears anyway keeps the plain reason")
 	assert.True(t, verdict(sleeper, "kitchen").Eligible, "a room out of earshot is not held back")
+
+	// A TV in the mud room is heard in the office too. It sorts after the sleeper, and is still the reason.
+	tv := Listener{Source: "variable:isTVPlaying", Rooms: []string{"mud"}, Confidence: ConfTrusted, Counts: true}
+	both := EvaluateRooms(EligibilityInput{Graph: g, Earshot: e, DockRoom: "lounge", Rooms: []string{"office"},
+		Listeners: []Listener{sleeper, tv}, TransitThroughOccupied: true})[0]
+	assert.Equal(t, []string{"sleeper:isMasterAsleep", "variable:isTVPlaying"}, both.HeardBy)
+	assert.Equal(t, "within earshot of variable:isTVPlaying", both.Reason,
+		"a listener who hears the room anyway is named before one who only waits for the delay")
 }
 
 func TestNearSleeperUntil(t *testing.T) {
