@@ -56,6 +56,10 @@ type Listener struct {
 	LastSeen time.Time
 	// Span is how long sightings went on: LastSeen minus Since, or spanUnknown. Sighted and confirmed only.
 	Span time.Duration
+	// SeenFor is how long the sighting that LastSeen ends went on without a break, or spanUnknown when room
+	// presence does not say. Unlike Span, short sightings with breaks between them do not add up. Sighted
+	// and confirmed only.
+	SeenFor time.Duration
 
 	// Counts says whether the listener blocks a start now. Note says why not. Grade sets both.
 	Counts bool
@@ -63,6 +67,9 @@ type Listener struct {
 	// Fresh is true for a confirmed listener a camera saw within fresh_for. Only a fresh listener is sure
 	// enough to interrupt a run that is going.
 	Fresh bool
+	// Held is true while interrupt.robot_view_confirm holds the listener back. Counts is then false and Note
+	// says why. See robotViewHold.
+	Held bool
 	// Until is the first moment the listener stops counting if nothing new is seen: a single sighting that
 	// expires, or a variable listener in its off delay. Zero when time alone does not end it.
 	Until time.Time
@@ -234,7 +241,7 @@ func (t *PresenceTracker) Observe(now time.Time, areas map[string]occupancy.Stat
 	var out []Listener
 	for _, g := range t.groups {
 		var occupied []string
-		var lastSeen time.Time
+		var lastSeen, seenSince time.Time
 		known := false
 		for _, a := range g.areas {
 			st, ok := areas[a]
@@ -254,7 +261,7 @@ func (t *PresenceTracker) Observe(now time.Time, areas map[string]occupancy.Stat
 					occupied = append(occupied, a)
 				}
 				if st.LastSeen.After(lastSeen) {
-					lastSeen = st.LastSeen
+					lastSeen, seenSince = st.LastSeen, st.SeenSince
 				}
 			}
 		}
@@ -267,9 +274,12 @@ func (t *PresenceTracker) Observe(now time.Time, areas map[string]occupancy.Stat
 		}
 		l := Listener{Source: "presence:" + strings.Join(occupied, "+"), Areas: occupied,
 			Rooms: t.RoomsOf(occupied), Confidence: ConfSighted, Since: m.since, LastSeen: lastSeen,
-			Span: spanUnknown}
+			Span: spanUnknown, SeenFor: spanUnknown}
 		if !m.since.IsZero() {
 			l.Span = lastSeen.Sub(m.since)
+		}
+		if !seenSince.IsZero() {
+			l.SeenFor = lastSeen.Sub(seenSince)
 		}
 		if l.Span >= p.ConfirmSpan {
 			m.confirmed = true

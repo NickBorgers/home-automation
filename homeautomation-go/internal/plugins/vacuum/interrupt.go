@@ -2,10 +2,13 @@ package vacuum
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"homeautomation/internal/shadowstate"
 	"homeautomation/internal/valetudo"
+	"homeautomation/pkg/occupancy"
 
 	"go.uber.org/zap"
 )
@@ -15,6 +18,9 @@ const (
 	defaultPauseWait  = 3 * time.Minute
 	defaultClearAfter = 20 * time.Second
 	defaultMaxPauses  = 2
+	// defaultRobotViewConfirm is longer than the false person sightings a camera can report while the robot
+	// moves in its view in the dark.
+	defaultRobotViewConfirm = 20 * time.Second
 )
 
 // InterruptConfig says how a run waits for a person who came into the space the robot cleans. Only
@@ -29,9 +35,17 @@ type InterruptConfig struct {
 	// MaxPauses is how many times one run may pause. The next time, the robot goes home at once. Default 2;
 	// 0 means the robot never pauses and goes home at once.
 	MaxPauses *int `yaml:"max_pauses"`
+	// RobotViewConfirmRaw is how long a camera sighting in the robot's own space must go on without a break
+	// before it counts, while a run is going. A camera that has the robot in view can report short false
+	// person sightings. Default 20s; 0 turns the rule off. See robotViewHold.
+	RobotViewConfirmRaw string `yaml:"robot_view_confirm"`
+	// RobotViewOnlyWhen limits robot_view_confirm to the time a boolean state variable has a value, such as
+	// a variable that is true while it is dark. Without it the rule always applies.
+	RobotViewOnlyWhen *HoldCondition `yaml:"robot_view_only_when"`
 
-	PauseWait  time.Duration `yaml:"-"`
-	ClearAfter time.Duration `yaml:"-"`
+	PauseWait        time.Duration `yaml:"-"`
+	ClearAfter       time.Duration `yaml:"-"`
+	RobotViewConfirm time.Duration `yaml:"-"`
 }
 
 // Pauses is max_pauses after defaults.
@@ -60,7 +74,89 @@ func (c *InterruptConfig) validate() error {
 	if n := c.Pauses(); n < 0 {
 		return fmt.Errorf("scheduler.interrupt.max_pauses %d must not be negative", n)
 	}
+	c.RobotViewConfirm = defaultRobotViewConfirm
+	if raw := c.RobotViewConfirmRaw; raw != "" {
+		// Unlike the other durations, 0 is allowed: it turns the rule off.
+		if c.RobotViewConfirm, err = time.ParseDuration(raw); err != nil {
+			return fmt.Errorf("parse scheduler.interrupt.robot_view_confirm %q: %w", raw, err)
+		}
+		if c.RobotViewConfirm < 0 {
+			return fmt.Errorf("scheduler.interrupt.robot_view_confirm must not be negative, got %s",
+				c.RobotViewConfirm)
+		}
+	}
+	if w := c.RobotViewOnlyWhen; w != nil && strings.TrimSpace(w.Variable) == "" {
+		return fmt.Errorf("scheduler.interrupt.robot_view_only_when: variable is required")
+	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// The robot-in-view rule
+// ---------------------------------------------------------------------------
+//
+// A camera that has the robot in view can report a person who is not there: in the dark, the robot's lights
+// make motion in a still scene. Such sightings are short and come in bursts. While a run is tracked, a
+// camera sighting in the robot's own space therefore counts only when one of these is true:
+//
+//   - it has gone on without a break for robot_view_confirm (Listener.SeenFor; short sightings do not add up);
+//   - a camera also saw a person in an area outside that space, since the robot came into the space and no
+//     longer than fresh_for ago. A person who walks in from elsewhere was seen on the way. The occupancy hub
+//     does not say which person a sighting belongs to, so any such sighting counts.
+//
+// The robot's space is the room it was last seen in and the rooms joined to it by openings. A door ends it:
+// the rule is kept narrow, so that a person one door from the robot counts as before. Sleepers, variable
+// listeners, tokens no camera sees, and sightings in other spaces are not changed. With no run tracked, and
+// with control: legacy, the rule does not apply.
+
+// robotSpace returns the room the robot of the tracked run was last seen in, and since when the robot has
+// been in that room's open space. room is "" with no run, and while the run has no position yet. It is
+// called on every look at the model, so that the time is right when a sighting comes.
+func (s *Scheduler) robotSpace(now time.Time) (room string, since time.Time) {
+	if s.run == nil || s.run.lastKnownRoom == "" {
+		return "", time.Time{}
+	}
+	ir := &s.run.ir
+	room = s.run.lastKnownRoom
+	if key := strings.Join(s.prox.earshot.Space([]string{room}), "+"); key != ir.viewSpace {
+		ir.viewSpace, ir.viewSince = key, now
+	}
+	return room, ir.viewSince
+}
+
+// robotViewHold says why the robot-in-view rule holds a graded listener back now, or "" when it does not.
+// room and since are what robotSpace returned, and areas are the hub's areas of this tick. The caller holds
+// tickMu.
+func (s *Scheduler) robotViewHold(now time.Time, l Listener, room string, since time.Time,
+	areas map[string]occupancy.Status) string {
+	c := s.cfg.Interrupt
+	if s.cfg.Control != ControlProximity || room == "" || c.RobotViewConfirm == 0 || !l.Counts ||
+		(l.Confidence != ConfSighted && l.Confidence != ConfConfirmed) {
+		return ""
+	}
+	if !l.In(room) || l.SeenFor >= c.RobotViewConfirm {
+		return ""
+	}
+	if w := c.RobotViewOnlyWhen; w != nil {
+		v, err := s.stateManager.GetBool(w.Variable)
+		if err != nil {
+			s.warn("robot_view:"+w.Variable, "cannot read robot_view_only_when variable "+w.Variable+" ("+
+				err.Error()+"); robot_view_confirm does not apply")
+			return ""
+		}
+		if v != w.Value {
+			return ""
+		}
+	}
+	// A sighting elsewhere from before the robot came into this space may be of the robot too.
+	for a, st := range areas {
+		if st.Seen && !st.Unknown && st.LastSeen.After(since) && now.Sub(st.LastSeen) <= s.cfg.Presence.FreshFor &&
+			!slices.Contains(s.prox.presence.RoomsOf([]string{a}), room) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("the robot is in view in the space of %s: a sighting there counts after "+
+		"robot_view_confirm %s without a break", room, shortDuration(c.RobotViewConfirm))
 }
 
 // ---------------------------------------------------------------------------
@@ -120,6 +216,9 @@ type interruptRun struct {
 	watch bool
 	// began is when the robot was first seen cleaning each room.
 	began map[string]time.Time
+	// viewSpace is the open space the robot was last seen in, and viewSince is since when. See robotSpace.
+	viewSpace string
+	viewSince time.Time
 }
 
 // backoffRooms narrows what a run that ended leaves to back off. todo is run.todo: the room in progress, then
@@ -307,12 +406,16 @@ func (s *Scheduler) stopAtOnce(in *proximityView, st *valetudo.State, target, ro
 //   - A sleeper is handled by stopAtOnce.
 //   - A variable listener, such as a TV, places a person only roughly. It never pauses the robot. While the
 //     household is away it does not count.
-//   - A listener a camera sees must be confirmed and fresh. A person seen only briefly is watched.
+//   - A listener a camera sees must be confirmed and fresh. A person seen only briefly is watched. So is
+//     one the robot-in-view rule holds back (robotViewHold); it does not count.
 //   - A token where no camera sees pauses the robot only in the room's own space, when it came after the
 //     robot began the room and has stayed for confirm_span. One that was there before is not new information.
 //   - An area that is not known never counts.
 func (s *Scheduler) closeListeners(now time.Time, in *proximityView, work string) (stay, hear string) {
 	for _, l := range in.listeners {
+		if l.Held && l.In(work) {
+			s.run.ir.watch = true // the sighting may soon have gone on for long enough
+		}
 		if !l.Counts || l.NoEntry {
 			continue
 		}

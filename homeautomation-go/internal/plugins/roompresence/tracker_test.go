@@ -1375,3 +1375,82 @@ func TestVacuum_BoundaryZoneNonFalsePositiveMovesToken(t *testing.T) {
 	s.empty("bedroom")
 	assert.True(t, s.tr.active["r"].confirmed)
 }
+
+// sighting returns how long the unbroken sighting in an area went on, and when it began, in seconds from t0.
+func (s *scene) sighting(area string) (start, length float64) {
+	a := s.tr.Snapshot().Areas[area]
+	return a.PersonSince.Sub(t0).Seconds(), a.LastPersonAt.Sub(a.PersonSince).Seconds()
+}
+
+// "A detection that flickers is not a person who stays." Many short tracks with breaks between them do not
+// add up to one long sighting.
+func TestSighting_ShortTracksDoNotAddUp(t *testing.T) {
+	s := newScene(t)
+	sec := 0.0
+	for i := 0; i < 30; i++ {
+		begin := sec
+		sec = s.walk(begin, fmt.Sprintf("blip%d", i), "cam_hall", "hall_to_kitchen", "hall")
+		start, length := s.sighting("hall")
+		assert.Equal(t, begin, start, "sighting %d begins with its own track", i)
+		assert.Equal(t, 3.0, length, "sighting %d", i)
+		sec += 8
+	}
+	s.occupied("hall")
+}
+
+// One track is one unbroken sighting, also when Frigate sends nothing for a while.
+func TestSighting_OneTrackIsUnbrokenWhileItIsSilent(t *testing.T) {
+	s := newScene(t)
+	s.event(0, "new", "a", "cam_hall", nil)
+	s.event(1, "update", "a", "cam_hall", []string{"hall_to_kitchen", "hall"}, "hall")
+	s.event(90, "update", "a", "cam_hall", []string{"hall_to_kitchen", "hall"}, "hall")
+	start, length := s.sighting("hall")
+	assert.Equal(t, 0.0, start)
+	assert.Equal(t, 90.0, length)
+}
+
+// Frigate sometimes ends a track and finds the same person again at once. A new track that begins within
+// sightingGap of the last message goes on with the sighting. A later one begins a new sighting.
+func TestSighting_GapBetweenTracks(t *testing.T) {
+	s := newScene(t)
+	end := s.walk(0, "a", "cam_hall", "hall_to_kitchen", "hall")
+	s.event(end+2, "new", "b", "cam_hall", nil)
+	s.event(end+6, "update", "b", "cam_hall", []string{"hall"}, "hall")
+	start, length := s.sighting("hall")
+	assert.Equal(t, 0.0, start, "the second track began 2 seconds after the first ended")
+	assert.Equal(t, end+6, length)
+	s.event(end+7, "end", "b", "cam_hall", []string{"hall"}, "hall")
+
+	s.event(end+9.5, "new", "c", "cam_hall", nil)
+	s.event(end+10, "update", "c", "cam_hall", []string{"hall"}, "hall")
+	start, length = s.sighting("hall")
+	assert.Equal(t, end+9.5, start, "the third track began 2.5 seconds after the second ended")
+	assert.Equal(t, 0.5, length)
+}
+
+// A short track that comes while another track is still in the area does not break that track's sighting.
+func TestSighting_SecondTrackDoesNotBreakTheFirst(t *testing.T) {
+	s := newScene(t)
+	s.tr.SetPeople(at(0), 2, false, true)
+	s.event(0, "new", "a", "cam_hall", nil)
+	s.event(1, "update", "a", "cam_hall", []string{"hall_to_kitchen", "hall"}, "hall")
+	s.walk(60, "b", "cam_hall", "hall")
+	start, _ := s.sighting("hall")
+	assert.Equal(t, 0.0, start)
+	s.event(100, "update", "a", "cam_hall", []string{"hall_to_kitchen", "hall"}, "hall")
+	start, length := s.sighting("hall")
+	assert.Equal(t, 0.0, start)
+	assert.Equal(t, 100.0, length)
+}
+
+// A person who walks into another area brings their sighting along: the camera never lost them.
+func TestSighting_WalksIntoAnotherArea(t *testing.T) {
+	s := newScene(t)
+	s.seed(0, "lounge")
+	s.event(10, "new", "a", "cam_lounge", nil)
+	s.event(11, "update", "a", "cam_lounge", []string{"lounge"}, "lounge")
+	s.event(40, "update", "a", "cam_lounge", []string{"lounge", "kitchen"}, "kitchen")
+	start, length := s.sighting("kitchen")
+	assert.Equal(t, 10.0, start)
+	assert.Equal(t, 30.0, length)
+}

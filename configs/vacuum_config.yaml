@@ -228,10 +228,19 @@ vacuum:
     # robot cleans pauses it. It waits pause_wait, then goes home. When the
     # space has been clear for clear_after, it resumes. One run pauses at most
     # max_pauses times; the next time the robot goes home at once.
+    #
+    # robot_view_confirm: a camera that has the robot in view can report short
+    # false person sightings. While a run is going, a camera sighting in the
+    # robot's own space counts only after it went on without a break for this
+    # long, or when a camera also saw a person outside that space a moment
+    # ago. "0" turns it off. robot_view_only_when limits the rule to the time
+    # a boolean state variable has a value:
+    #   robot_view_only_when: {variable: "isDarkOutside", value: true}
     interrupt:
       pause_wait: "3m"
       clear_after: "20s"
       max_pauses: 2
+      robot_view_confirm: "20s"
 
     # State variables that put a person in house-map areas, such as a TV that
     # plays in the lounge. The person still counts for off_delay after the

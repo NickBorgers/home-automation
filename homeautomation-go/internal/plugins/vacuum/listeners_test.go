@@ -275,3 +275,30 @@ func TestPresenceTrackerVariableOffDelay(t *testing.T) {
 	on, _ = tr.Variable(1, at(710), true, delay)
 	assert.True(t, on, "each listener has its own memory")
 }
+
+// SeenFor is the length of the unbroken sighting that the latest sighting of the open space ends. Without a
+// start from room presence it is not known.
+func TestPresenceTrackerSeenFor(t *testing.T) {
+	g := loadTestMap(t).Graph()
+	tr := NewPresenceTracker(g)
+	t0 := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+
+	areas := emptyAreas()
+	tr.Observe(at(0), areas, testPresence)
+	areas["kitchen"] = occupancy.Status{Occupied: true, Seen: true, LastSeen: at(10)}
+	assert.Equal(t, spanUnknown, tr.Observe(at(10), areas, testPresence)[0].SeenFor, "room presence does not say")
+
+	// Many short sightings: the span grows, the unbroken sighting does not.
+	areas["kitchen"] = occupancy.Status{Occupied: true, Seen: true, LastSeen: at(300), SeenSince: at(298)}
+	l := tr.Observe(at(300), areas, testPresence)[0]
+	assert.Equal(t, 290*time.Second, l.Span)
+	assert.Equal(t, 2*time.Second, l.SeenFor)
+	assert.Equal(t, ConfConfirmed, l.Confidence)
+
+	// In an open space, the area seen last gives the sighting.
+	areas["family"] = occupancy.Status{Occupied: true, Seen: true, LastSeen: at(400), SeenSince: at(340)}
+	areas["den"] = occupancy.Status{Seen: true, LastSeen: at(350), SeenSince: at(100)}
+	l = findListener(t, tr.Observe(at(400), areas, testPresence), "presence:family")
+	assert.Equal(t, time.Minute, l.SeenFor)
+}

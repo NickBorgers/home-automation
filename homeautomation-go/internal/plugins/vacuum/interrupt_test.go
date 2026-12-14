@@ -457,3 +457,144 @@ func TestInterruptLegacyControlKeepsTheLegacyRouteCheck(t *testing.T) {
 	e.dockAndEnd()
 	assert.Equal(t, []string{"kitchen", "pantry"}, e.backoffRooms())
 }
+
+func TestRobotViewConfigDefaultsAndValidation(t *testing.T) {
+	cfg := testSchedulerConfig(ModeActive)
+	require.NoError(t, cfg.Err)
+	assert.Equal(t, 20*time.Second, cfg.Interrupt.RobotViewConfirm)
+	assert.Nil(t, cfg.Interrupt.RobotViewOnlyWhen)
+
+	tests := []struct {
+		name string
+		in   InterruptConfig
+		want string
+		d    time.Duration
+	}{
+		{"zero turns the rule off", InterruptConfig{RobotViewConfirmRaw: "0"}, "", 0},
+		{"own value", InterruptConfig{RobotViewConfirmRaw: "45s"}, "", 45 * time.Second},
+		{"bad value", InterruptConfig{RobotViewConfirmRaw: "soon"}, "parse scheduler.interrupt.robot_view_confirm", 0},
+		{"negative", InterruptConfig{RobotViewConfirmRaw: "-1s"},
+			"scheduler.interrupt.robot_view_confirm must not be negative", 0},
+		{"condition", InterruptConfig{RobotViewOnlyWhen: &HoldCondition{Variable: "isTVPlaying", Value: true}}, "",
+			20 * time.Second},
+		{"condition without a variable", InterruptConfig{RobotViewOnlyWhen: &HoldCondition{Value: true}},
+			"scheduler.interrupt.robot_view_only_when: variable is required", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testSchedulerConfig(ModeActive)
+			cfg.Interrupt = tt.in
+			cfg.applyDefaultsAndValidate()
+			if tt.want == "" {
+				require.NoError(t, cfg.Err)
+				assert.Equal(t, tt.d, cfg.Interrupt.RobotViewConfirm)
+				return
+			}
+			require.Error(t, cfg.Err)
+			assert.Contains(t, cfg.Err.Error(), tt.want)
+		})
+	}
+}
+
+// seenSince is an area where a camera sees a person at this moment, in an unbroken sighting that began at
+// since.
+func (e *schedEnv) seenSince(since time.Time) occupancy.Status {
+	return occupancy.Status{Occupied: true, Seen: true, LastSeen: e.clk.Now(), SeenSince: since}
+}
+
+// Short sightings in the room the robot cleans do not add up, however many there are. Each one is held back,
+// and the robot is polled fast while it is.
+func TestRobotViewShortSightingsAreHeldBack(t *testing.T) {
+	e := newInterruptEnv(t)
+	e.cleaning("pantry", "kitchen")
+
+	for i := 0; i < 12; i++ {
+		e.areas(map[string]occupancy.Status{"pantry": e.seenSince(e.clk.Now().Add(-2 * time.Second))})
+		e.tick()
+		l := e.listener("presence:pantry")
+		require.NotNil(t, l)
+		require.True(t, l.Held, "sighting %d", i)
+		require.False(t, l.Counts)
+		require.False(t, l.Fresh)
+		assert.Equal(t, 5*time.Second, e.interval(), "a held sighting is watched")
+		e.clk.Advance(10 * time.Second)
+	}
+	assert.Empty(t, e.commandPaths())
+	assert.Empty(t, e.sched().Run.RestDropped)
+	assert.Zero(t, e.sched().Run.PauseCount)
+}
+
+// A sighting that goes on without a break pauses the robot once it is as long as robot_view_confirm.
+func TestRobotViewUnbrokenSightingCounts(t *testing.T) {
+	e := newInterruptEnv(t)
+	e.cleaning("pantry")
+	since := e.clk.Now()
+
+	for i := 0; i < 4; i++ { // seen at 0, 5, 10 and 15 seconds
+		e.areas(map[string]occupancy.Status{"pantry": e.seenSince(since)})
+		e.tick()
+		require.True(t, e.listener("presence:pantry").Held)
+		e.clk.Advance(5 * time.Second)
+	}
+	assert.Empty(t, e.commandPaths(), "15 seconds: confirm_span is over, robot_view_confirm is not")
+
+	e.areas(map[string]occupancy.Status{"pantry": e.seenSince(since)})
+	e.tick()
+	assert.Equal(t, []string{cmdPause}, e.commandPaths())
+	assert.False(t, e.listener("presence:pantry").Held)
+}
+
+// A camera that saw a person in another space a moment ago lets a short sighting in the robot's space count.
+// A sighting there from before the robot came into its space does not.
+func TestRobotViewSightingElsewhere(t *testing.T) {
+	e := newInterruptEnv(t)
+	e.areas(map[string]occupancy.Status{"lounge": {Seen: true, LastSeen: e.clk.Now()}})
+	e.cleaning("pantry")
+
+	short := func() occupancy.Status { return e.seenSince(e.clk.Now().Add(-2 * time.Second)) }
+	e.areas(map[string]occupancy.Status{"pantry": short(), "lounge": {Seen: true, LastSeen: e.clk.Now().Add(-time.Hour)}})
+	e.tick()
+	require.True(t, e.listener("presence:pantry").Held, "the lounge sighting is old")
+
+	e.clk.Advance(5 * time.Second)
+	e.areas(map[string]occupancy.Status{"pantry": short(), "lounge": {Seen: true, LastSeen: e.clk.Now()}})
+	e.tick()
+	l := e.listener("presence:pantry")
+	assert.False(t, l.Held, "a camera saw a person in the lounge a moment ago")
+	assert.True(t, l.Counts)
+}
+
+// The rule is for a run under control proximity. With no run, and with control legacy, nothing is held back.
+func TestRobotViewNeedsARunAndProximityControl(t *testing.T) {
+	e := newInterruptEnv(t)
+	e.areas(map[string]occupancy.Status{"mud": e.seenSince(e.clk.Now())})
+	e.tick()
+	l := e.listener("presence:mud")
+	require.NotNil(t, l)
+	assert.False(t, l.Held, "no run")
+	assert.True(t, l.Counts)
+
+	legacy := newSchedEnv(t, ModeActive)
+	legacy.start()
+	legacy.home()
+	legacy.areas(nil)
+	legacy.startRun("kitchen")
+	legacy.step("pantry", 97)
+	legacy.areas(map[string]occupancy.Status{"pantry": legacy.seenSince(legacy.clk.Now())})
+	legacy.tick()
+	l = legacy.listener("presence:pantry")
+	require.NotNil(t, l)
+	assert.False(t, l.Held, "control legacy")
+}
+
+// A condition variable that cannot be read turns the rule off: the sighting counts, and a warning says so.
+func TestRobotViewOnlyWhenVariableUnreadable(t *testing.T) {
+	e := newInterruptEnv(t, func(cfg *SchedulerConfig, _ *housemap.Map) {
+		cfg.Interrupt.RobotViewOnlyWhen = &HoldCondition{Variable: "isNoSuchVariable", Value: true}
+	})
+	e.cleaning("pantry")
+	e.areas(map[string]occupancy.Status{"pantry": e.seenSince(e.clk.Now())})
+	e.tick()
+	assert.False(t, e.listener("presence:pantry").Held)
+	assert.True(t, e.hasWarning("robot_view_only_when"))
+}

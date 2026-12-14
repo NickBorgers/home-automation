@@ -29,7 +29,9 @@ import (
 // INVARIANTS:
 //   - Only a person a camera kept seeing (confirmed and fresh) in the open
 //     space of the room being cleaned pauses the robot. A person who walks
-//     through does not.
+//     through does not. The camera there has the robot in view, so the
+//     sighting must also be unbroken for interrupt.robot_view_confirm: see
+//     scenario_vacuum_robot_view_test.go.
 //   - A paused robot resumes the same job once the space has been clear for
 //     interrupt.clear_after. It goes home after interrupt.pause_wait, or at
 //     once when the run already paused interrupt.max_pauses times.
@@ -193,8 +195,9 @@ func TestScenario_Vacuum_Interrupt_PasserByDoesNotPause(t *testing.T) {
 
 // GIVEN a run of the kitchen and the hall; the robot finished the kitchen and cleans the hall
 // WHEN a person comes into the hall and stays
-// THEN the robot is paused once the camera has kept seeing them for 15 seconds, waits 3 minutes, and then
-// goes home; the kitchen keeps its credit and only the hall backs off
+// THEN the robot is paused once the camera has seen them without a break for 20 seconds (the robot is in
+// view of that camera: interrupt.robot_view_confirm), waits 3 minutes, and then goes home; the kitchen keeps
+// its credit and only the hall backs off
 func TestScenario_Vacuum_Interrupt_PersonStaysPausesThenHome(t *testing.T) {
 	v := setupInterruptScenario(t, proximityControl)
 	v.markDirty("kitchen", "hall")
@@ -210,10 +213,10 @@ func TestScenario_Vacuum_Interrupt_PersonStaysPausesThenHome(t *testing.T) {
 
 	t.Log("WHEN: a person comes into the hall")
 	v.enterHall()
-	v.stayInHall(10 * time.Second)
-	assert.Empty(t, v.basicActions(), "seen for 10 seconds: they may be walking through")
+	v.stayInHall(15 * time.Second)
+	assert.Empty(t, v.basicActions(), "seen for 15 seconds: they may be walking through")
 
-	t.Log("THEN: once the camera has seen them for 15 seconds, the robot is paused, quietly")
+	t.Log("THEN: once the camera has seen them for 20 seconds without a break, the robot is paused, quietly")
 	v.stayInHall(5 * time.Second)
 	require.Equal(t, []string{"pause"}, v.basicActions())
 	pausedAt := v.clk.Now()

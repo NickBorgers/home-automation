@@ -1382,6 +1382,9 @@ type VacuumListener struct {
 	Note   string `json:"note,omitempty"`
 	// Fresh is true for a confirmed listener a camera saw a moment ago.
 	Fresh bool `json:"fresh,omitempty"`
+	// Held is true while interrupt.robot_view_confirm holds the sighting back: the robot is in view of the
+	// camera, and the sighting has not gone on for long enough. Note says so.
+	Held bool `json:"held,omitempty"`
 }
 
 // VacuumRoomVerdict is the proximity model's verdict for one room.
@@ -1790,6 +1793,9 @@ type RoomPresenceArea struct {
 	// Unknown is true while every camera that sees the area is offline. Its tokens do not expire.
 	Unknown      bool      `json:"unknown,omitempty"`
 	LastPersonAt time.Time `json:"lastPersonAt,omitempty"`
+	// PersonSince is when the unbroken sighting began that LastPersonAt ends. Short sightings with breaks
+	// between them do not add up.
+	PersonSince time.Time `json:"personSince,omitempty"`
 }
 
 // RoomPresenceToken is one anonymous person.

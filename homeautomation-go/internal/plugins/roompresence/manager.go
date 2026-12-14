@@ -504,7 +504,7 @@ func (m *Manager) publishOccupancy(areas map[string]shadowstate.RoomPresenceArea
 	out := make(map[string]occupancy.Status, len(areas))
 	for name, a := range areas {
 		out[name] = occupancy.Status{Occupied: a.Occupied, Unknown: a.Unknown, Seen: a.Seen,
-			LastSeen: a.LastPersonAt}
+			LastSeen: a.LastPersonAt, SeenSince: a.PersonSince}
 	}
 	m.occupancy.Publish(out)
 }

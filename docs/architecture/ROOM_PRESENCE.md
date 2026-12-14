@@ -495,13 +495,21 @@ mode. For each area the hub carries:
 | `Unknown` | Every camera that sees the area is offline. |
 | `Seen` | A camera looks at the area's floor (`seen: true` in the config). A token in an area that is not seen is a person who went in through a doorway and was not seen to come out. |
 | `LastSeen` | The last time a camera saw a confirmed person in a seen area. It is the same value as `lastPersonAt` in shadow state. It stays after the area empties. |
+| `SeenSince` | When the unbroken sighting began that `LastSeen` ends. It is the same value as `personSince` in shadow state. |
 
 A reader can use `Seen` and `LastSeen` to grade a token. A token in a seen area with a recent `LastSeen` is a
 person a camera sees now. A token with an old `LastSeen` is a person who sits still, or a token that is no
 longer true.
 
-Hub subscribers run when an area becomes occupied, empty or unknown. They do not run when only `LastSeen`
-changes, because that happens on every camera frame. A reader that needs the time reads it when it needs it.
+`LastSeen` minus `SeenSince` is how long a camera saw a person in the area without a break. One Frigate track
+is one unbroken sighting, from its first message, also while it sends nothing and when the person walks into
+another area. A sighting goes on across tracks when a track is still in the area, or when the next track
+begins no later than 2 seconds after the last message from the area. Otherwise a new sighting begins.
+So many short sightings with breaks between them stay short: a reader can tell a person who stays from a
+detection that flickers.
+
+Hub subscribers run when an area becomes occupied, empty or unknown. They do not run when only `LastSeen` or
+`SeenSince` changes, because that happens on every camera frame. A reader that needs the time reads it when it needs it.
 
 ### Off delay
 

@@ -27,6 +27,11 @@ type Status struct {
 	// not reset when the area empties. A change of LastSeen alone does not run subscribers; read it when
 	// you need it.
 	LastSeen time.Time
+	// SeenSince is when the unbroken sighting began that LastSeen ends. LastSeen minus SeenSince is how long
+	// a camera saw a person there without a break: short sightings with breaks between them do not add up.
+	// It is zero when the publisher does not tell; a reader then cannot know how long the sighting went on.
+	// Like LastSeen, a change of SeenSince alone does not run subscribers.
+	SeenSince time.Time
 }
 
 // Hub holds the latest area states. The zero value is not usable; use NewHub.
@@ -71,8 +76,8 @@ func (h *Hub) Publish(areas map[string]Status) {
 	if !changed {
 		for k, v := range next {
 			old, ok := h.areas[k]
-			// Compare everything but LastSeen.
-			old.LastSeen = v.LastSeen
+			// Compare everything but LastSeen and SeenSince.
+			old.LastSeen, old.SeenSince = v.LastSeen, v.SeenSince
 			if !ok || old != v {
 				changed = true
 				break

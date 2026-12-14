@@ -80,6 +80,7 @@ type track struct {
 	tokenID     string
 	startArea   string
 	area        string // area at the last message
+	seenArea    string // seen area of the last message that counted as a sighting; see refresh
 	rule        string
 	confirmed   bool
 	outcome     string
@@ -119,7 +120,9 @@ type Tracker struct {
 	removed []shadowstate.RoomPresenceRemoval
 
 	areaLastSeen map[string]time.Time // last time a confirmed track was in a seen area
-	frozenSince  map[string]time.Time // areas that are unknown because their cameras are offline
+	// areaSeenSince is when the unbroken sighting began that areaLastSeen ends. See sightingStart.
+	areaSeenSince map[string]time.Time
+	frozenSince   map[string]time.Time // areas that are unknown because their cameras are offline
 
 	cameras     map[string]*camera
 	cameraAreas map[string]map[string]bool // camera -> areas it sees, from config and from zones
@@ -177,6 +180,7 @@ func NewTracker(cfg *Config) *Tracker {
 		tokens:        make(map[string]*token),
 		active:        make(map[string]*track),
 		areaLastSeen:  make(map[string]time.Time),
+		areaSeenSince: make(map[string]time.Time),
 		frozenSince:   make(map[string]time.Time),
 		cameras:       make(map[string]*camera),
 		cameraAreas:   make(map[string]map[string]bool),
@@ -1027,12 +1031,41 @@ func (t *Tracker) nearbyUnheldToken(area string) *token {
 // refresh records that a camera sees a person in the track's area.
 func (t *Tracker) refresh(now time.Time, tr *track) {
 	if tr.area != "" && t.cfg.Areas[tr.area].Seen {
+		t.areaSeenSince[tr.area] = t.sightingStart(tr)
 		t.areaLastSeen[tr.area] = now
+		tr.seenArea = tr.area
 	}
 	if tok := t.tokens[tr.tokenID]; tok != nil {
 		tok.lastSeen = now
 		tok.camera = tr.camera
 	}
+}
+
+// sightingGap is the longest break between the end of one track and the start of the next that still counts
+// as one unbroken sighting. Frigate sometimes ends a track and finds the same person again at once.
+const sightingGap = 2 * time.Second
+
+// sightingStart is when the unbroken sighting began that this message of a confirmed track adds to, in the
+// track's area. A track is one unbroken sighting from its first message, also when it sends nothing for a
+// while and when it walks into another area. The sighting that was going on in the area goes on when this
+// track was already part of it, when another track is still in the area, or when this track began no later
+// than sightingGap after the last message from the area. Otherwise a new sighting begins with this track:
+// short sightings with breaks between them do not add up.
+func (t *Tracker) sightingStart(tr *track) time.Time {
+	area := tr.area
+	goesOn := tr.seenArea == area
+	if last, ok := t.areaLastSeen[area]; ok && !tr.start.After(last.Add(sightingGap)) {
+		goesOn = true
+	}
+	for _, o := range t.active {
+		if o != tr && o.confirmed && o.seenArea == area {
+			goesOn = true
+		}
+	}
+	if since, ok := t.areaSeenSince[area]; ok && goesOn && since.Before(tr.start) {
+		return since
+	}
+	return tr.start
 }
 
 // endTrack applies the end rules.
@@ -1272,6 +1305,9 @@ func (t *Tracker) updateUnknownAreas(now time.Time) {
 			if seen, ok := t.areaLastSeen[area]; ok {
 				t.areaLastSeen[area] = seen.Add(pause)
 			}
+			if since, ok := t.areaSeenSince[area]; ok {
+				t.areaSeenSince[area] = since.Add(pause)
+			}
 		}
 	}
 }
@@ -1314,6 +1350,7 @@ func (t *Tracker) Snapshot() shadowstate.RoomPresenceOutputs {
 			Seen:         a.Seen,
 			Unknown:      t.unknown(name),
 			LastPersonAt: t.areaLastSeen[name],
+			PersonSince:  t.areaSeenSince[name],
 		}
 	}
 	for _, id := range sortedKeys(t.tokens) {

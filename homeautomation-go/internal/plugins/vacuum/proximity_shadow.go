@@ -30,6 +30,8 @@ type proximityState struct {
 	asleepSince time.Time
 	// logged is the last pair of allowed-room lists that was logged.
 	logged string
+	// heldLogged holds the listeners the robot-in-view rule holds back now, so each hold is logged once.
+	heldLogged map[string]bool
 	// view is this tick's answer. It is dropped when the tick publishes.
 	view *proximityView
 	// wakeAt is the next moment the answer changes with no input change: a listener stops counting, or a room
@@ -74,7 +76,7 @@ func (s *Scheduler) proximity() *proximityState {
 	if s.prox != nil {
 		return s.prox
 	}
-	p := &proximityState{eligibleSince: map[string]time.Time{}}
+	p := &proximityState{eligibleSince: map[string]time.Time{}, heldLogged: map[string]bool{}}
 	s.prox = p
 	if p.problem = s.cfg.checkProximity(s.graph); p.problem != "" {
 		s.logger.Warn("Vacuum proximity config does not fit the house map; the proximity model is off",
@@ -258,6 +260,21 @@ func (s *Scheduler) logProximityDifference(o *shadowstate.VacuumProximity) {
 		zap.Strings("only_legacy", difference(o.LegacyWouldAllow, o.ProximityWouldAllow)))
 }
 
+// logRobotViewHold logs once each time the robot-in-view rule begins to hold a listener back, so the logs
+// show how often the rule fires.
+func (s *Scheduler) logRobotViewHold(l Listener) {
+	p := s.prox
+	switch {
+	case !l.Held:
+		delete(p.heldLogged, l.Source)
+	case !p.heldLogged[l.Source]:
+		p.heldLogged[l.Source] = true
+		s.logger.Info("Vacuum holds back a camera sighting while the robot is in view",
+			zap.String("listener", l.Source), zap.String("robot_room", s.run.lastKnownRoom),
+			zap.Duration("seen_for", l.SeenFor), zap.Duration("robot_view_confirm", s.cfg.Interrupt.RobotViewConfirm))
+	}
+}
+
 // difference lists what is in a and not in b. Both are sorted.
 func difference(a, b []string) []string {
 	out := []string{}
@@ -281,7 +298,7 @@ func listenerView(l Listener, e *Earshot) shadowstate.VacuumListener {
 	}
 	v := shadowstate.VacuumListener{
 		Source: l.Source, Areas: append([]string(nil), l.Areas...), Rooms: append([]string{}, l.Rooms...),
-		Confidence: string(l.Confidence), Counts: l.Counts, Fresh: l.Fresh, Note: l.Note,
+		Confidence: string(l.Confidence), Counts: l.Counts, Fresh: l.Fresh, Note: l.Note, Held: l.Held,
 		Hears: sortedKeys(hears),
 	}
 	if !l.Since.IsZero() {

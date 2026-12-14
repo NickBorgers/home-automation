@@ -762,7 +762,8 @@ space.
 **A person in the space of the room being cleaned pauses the robot.** The person must be sure enough:
 
 - a listener a camera sees must be `confirmed` and `fresh`. A person who walks through in less than
-  `presence.confirm_span` never pauses the robot;
+  `presence.confirm_span` never pauses the robot. The camera of that space has the robot in view, so the
+  sighting must also pass the robot-in-view rule below;
 - a `presumed` listener, in a space no camera sees, counts when the token came after the robot began the room
   and has stayed for `confirm_span`. A token that was there before says nothing new.
 
@@ -777,6 +778,37 @@ The scheduler sends `pause`. With quiet travel on, it also lowers the fan to `tr
 - After the run ends, the rooms the robot finished and left keep their credit (see
   [Interrupted runs](#interrupted-runs)). Only the room in progress waits for its
   [backoff](#room-backoff). The rooms the robot did not reach do not back off.
+
+**A camera that has the robot in view can report a person who is not there.** In the dark, the robot's
+lights make motion in a still scene, and the camera's detector can then find a "person" for a few seconds.
+Such sightings are short and come in bursts. While a run is tracked, a camera sighting in the robot's own
+space counts only when one of these is true (`robotViewHold` in `interrupt.go`):
+
+- The sighting has gone on **without a break** for `interrupt.robot_view_confirm` (default 20 seconds). Room
+  presence says when the unbroken sighting began (see [Listeners](#listeners)). Short sightings with breaks
+  between them do not add up, however many there are.
+- A camera also saw a person in an area **outside** that space, after the robot came into the space and no
+  longer than `presence.fresh_for` ago. A person who walks in from another room was seen on the way. Room
+  presence does not say which person a sighting belongs to, so any such sighting counts.
+
+The robot's space is the room it was last seen in and the rooms joined to it by openings. A door ends it. The
+rule is narrow on purpose: a person one door from the robot counts as before.
+
+A sighting that is held back does not count: it does not pause the robot, does not shorten the run and is not
+a listener for any room. Shadow state shows it with `held: true` and a `note`. The scheduler logs "Vacuum
+holds back a camera sighting while the robot is in view" each time a hold begins, so the logs show how often
+the rule fires. The robot is polled every `travel_track_interval` while a sighting in its room's space is
+held back.
+
+- A sleeper, a `listeners` variable and a token no camera sees are not changed. A sighting in another space is
+  not changed.
+- With no run, the rule does not apply: a start is judged as before.
+- `robot_view_confirm: 0` turns the rule off.
+- `interrupt.robot_view_only_when: {variable: <name>, value: <bool>}` limits the rule to the time a boolean
+  state variable has that value, for example `{variable: isDarkOutside, value: true}`. Without it, the rule
+  always applies. A variable that cannot be read turns the rule off, with a warning.
+- With the rule on, a person who comes into the robot's space and was not seen elsewhere first pauses the
+  robot after `robot_view_confirm` of unbroken sighting, when that is longer than `presence.confirm_span`.
 
 **A person who hears the room, but is not in its space, does not stop the robot.** This is a fresh listener
 one door away, or a `listeners` variable such as a TV that turns on. The robot finishes the room in progress.
@@ -864,6 +896,9 @@ A listener is a person, or a possible person, who would hear the robot (`listene
 Room presence shares, for each area, whether a camera sees it and when a camera last saw a person there
 (see [ROOM_PRESENCE.md](../architecture/ROOM_PRESENCE.md#what-other-plugins-read)). The scheduler remembers
 when each open space became occupied. The time between that moment and the last sighting is the **span**.
+Room presence also shares when the unbroken sighting began that the last sighting ends. The span grows over
+many short sightings while the token stays. The unbroken sighting does not. Only the
+[robot-in-view rule](#in-run-rules-with-control-proximity) reads it.
 
 - `sighted`: the span is shorter than `presence.confirm_span` (15 s). This can be a person who walks
   through, or a false detection. It counts for `presence.single_sighting_ttl` (60 s) after the last sighting.
@@ -1014,7 +1049,7 @@ the rooms a listener who counts is in.
 | `householdState`, `cameraTrust` | The state now and its trust in room presence |
 | `nearSleeperDelayUntil` | When `household.asleep.near_sleeper_delay` ends. Until then `ignore_for` takes nothing away from a sleeper. Not there when the household is not asleep or the delay is over |
 | `offLimits` | Rooms the robot must not clean or drive through now |
-| `listeners` | Each listener: `source`, `areas`, `rooms`, the rooms it `hears`, `confidence`, `since`, `lastSeen`, whether it `counts` (with a `note` when it does not), and `fresh` |
+| `listeners` | Each listener: `source`, `areas`, `rooms`, the rooms it `hears`, `confidence`, `since`, `lastSeen`, whether it `counts` (with a `note` when it does not), `fresh`, and `held` while `interrupt.robot_view_confirm` holds the sighting back |
 | `rooms` | Each configured room: `eligible`, the `reason` when not, `heardBy`, and `eligibleSince`. With `control: proximity` the room may start `settle` after `eligibleSince` |
 | `proximityWouldAllow` | The rooms the model allows now, before `settle` |
 | `legacyWouldAllow` | The rooms the legacy rules 1 and 2 allow now: not `noClean`, and the shortest way from the dock enters no `noEnter` room |
@@ -1100,6 +1135,9 @@ shadow state. It never stops the error announcer.
   has no run. It is sent home as a [stranded robot](#stranded-robot).
 - With `control: proximity`, "the room is finished" still needs `next_room_dwell` in the next room. When the
   rest of a run is dropped, the robot cleans in the next room for that long before it is sent home.
+- With `control: proximity`, the robot-in-view rule knows areas, not people. A sighting in another space lets
+  a sighting in the robot's space count at once, also when the two are not the same person. A false sighting
+  that goes on for longer than `robot_view_confirm` counts like a person.
 - The battery margin is one number. The scheduler does not count cost samples, so it cannot lower the margin
   for rooms whose cost is well known.
 - The run cooldown is kept in memory. A restart forgets it, so a run may start sooner after a restart.
