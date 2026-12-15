@@ -915,7 +915,13 @@ func (m *Manager) prepareSkippedRoomHandoff(room *RoomConfig, dayPhase string) b
 			if held {
 				m.setLuxHoldHelper(room, true)
 			}
-			m.doEvaluateAndActivateRoom(room, dayPhase, "TV handoff confirmed")
+			// Read dayPhase fresh: a schedule tick during the confirmation window would
+			// otherwise recall the wrong scene and leave the room on a stale phase.
+			freshPhase, phErr := m.stateManager.GetString("dayPhase")
+			if phErr != nil {
+				freshPhase = dayPhase
+			}
+			m.doEvaluateAndActivateRoom(room, freshPhase, "TV handoff confirmed")
 		})
 	}
 	m.luxMu.Unlock()
@@ -1632,6 +1638,11 @@ func (m *Manager) clearLuxHold(room *RoomConfig, reason string) {
 	wasHeld := st.held
 	st.held, st.heldReason, st.heldSince = false, "", time.Time{}
 	st.cancelHoldCheck()
+	if st.handoffTimer != nil {
+		st.handoffTimer.Stop()
+		st.handoffTimer = nil
+	}
+	st.skippedReport = nil
 	st.cmd = nil
 	st.previous = nil
 	st.earlier = nil
@@ -1663,6 +1674,11 @@ func (m *Manager) forgetLuxCommand(room *RoomConfig) {
 	defer m.luxMu.Unlock()
 	st := m.luxRoom(room.HueGroup)
 	st.cancelHoldCheck()
+	if st.handoffTimer != nil {
+		st.handoffTimer.Stop()
+		st.handoffTimer = nil
+	}
+	st.skippedReport = nil
 	st.cmd = nil
 	st.previous = nil
 	st.earlier = nil
