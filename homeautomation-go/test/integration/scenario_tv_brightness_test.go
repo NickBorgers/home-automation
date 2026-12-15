@@ -94,7 +94,7 @@ func TestScenario_UserStory_TVBrightnessWaitsForStartupReadiness(t *testing.T) {
 	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50))
 	server.SetState(tv.SyncBoxLightSyncEntity, "on", nil)
 	client.WaitForHandlers()
-	time.Sleep(100 * time.Millisecond) // The startup gate has not opened, so absence is the assertion.
+	time.Sleep(100 * time.Millisecond) // 100ms < 250ms gate; absence is the assertion.
 
 	t.Log("THEN: no trigger bypasses the startup gate")
 	require.Empty(t, fake.writtenValues())

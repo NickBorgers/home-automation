@@ -299,7 +299,7 @@ func TestApplyBrightness_ManualChangeHoldsUntilPowerOff(t *testing.T) {
 	assert.Equal(t, "found 40, last set 50", got.TV.HeldReason)
 	assert.True(t, got.TV.Observed)
 	assert.Equal(t, 40, got.TV.Current, "held shadow state must retain the last direct observation")
-	assert.Equal(t, 0, got.TV.Goal, "held shadow state must retain the calculated goal")
+	assert.Equal(t, 0, got.TV.Goal, "calculated goal at pct=20 is 0 (below BraviaDarkHueSyncPct threshold)")
 	assert.Equal(t, []int{50, 40}, pic.sets, "only a same-value confirmation write while held")
 	assert.Equal(t, "set 20", got.SyncBox.Decision, "the sync box is held separately")
 
