@@ -694,6 +694,17 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 	}
 
 	// A held room keeps the person's setting. Day phase and sun events do not undo it.
+	if action == "on" {
+		m.lastRoomActionMu.Lock()
+		wasSkipped := m.lastRoomAction[room.HueGroup] == "skip"
+		m.lastRoomActionMu.Unlock()
+		if wasSkipped && !m.prepareSkippedRoomHandoff(room, dayPhase) {
+			m.logger.Info("Waiting to resolve lighting state before external-control handoff",
+				zap.String("room", room.HueGroup))
+			return
+		}
+	}
+
 	if action == "on" && m.luxHeld(room) {
 		m.logger.Info("Skipping scene activation - room held after manual change",
 			zap.String("room", room.HueGroup),
@@ -731,6 +742,7 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			zap.String("room", room.HueGroup),
 			zap.String("matched_condition", matchedVar))
 		m.forgetLuxCommand(room)
+		m.setLastRoomAction(room.HueGroup, "skip")
 	default:
 		m.logger.Debug("No action needed for room",
 			zap.String("room", room.HueGroup))

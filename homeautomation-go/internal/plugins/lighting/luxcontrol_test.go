@@ -468,6 +468,50 @@ func TestLux_ManualChangeWhileTVHasTheLightsIsIgnored(t *testing.T) {
 	assert.False(t, f.manager.luxHeld(f.room))
 }
 
+func TestLux_ExistingHoldSurvivesTVSkipToOnTransition(t *testing.T) {
+	t.Parallel()
+	f := heldFixtureAfterCommand(t)
+	f.changeByHand(canReport("on", 45, 3000))
+	require.True(t, f.manager.luxHeld(f.room))
+	f.env.MockHA.ClearServiceCalls()
+	f.room.Conditions = append([]LightingCondition{{Action: "skip", Variable: "isTVPlaying", Value: true}}, f.room.Conditions...)
+
+	require.NoError(t, f.env.StateMgr.SetBool("isTVPlaying", true))
+	f.manager.activateScenesForAllRooms("dusk", "isTVPlaying")
+	require.NoError(t, f.env.StateMgr.SetBool("isTVPlaying", false))
+	f.manager.activateScenesForAllRooms("dusk", "isTVPlaying")
+
+	assert.True(t, f.manager.luxHeld(f.room))
+	assert.Empty(t, f.lightCalls(), "the handoff must not clear or override an existing hold")
+}
+
+func TestLux_TVHandoffResumesAfterHueSyncRestoresTheRoom(t *testing.T) {
+	t.Parallel()
+	f := heldFixtureAfterCommand(t)
+	f.room.Conditions = append([]LightingCondition{{Action: "skip", Variable: "isTVPlaying", Value: true}}, f.room.Conditions...)
+	require.NoError(t, f.env.StateMgr.SetBool("isTVPlaying", true))
+	f.manager.activateScenesForAllRooms("dusk", "isTVPlaying")
+	f.env.MockHA.ClearServiceCalls()
+
+	// Hue Sync publishes an ordinary origin-less update just before playback ends.
+	report := canReport("on", 70, 2700)
+	f.env.MockHA.SetState(luxTestCans, report.State, report.Attributes)
+	f.manager.handleCansChange(f.room, report)
+	require.NoError(t, f.env.StateMgr.SetBool("isTVPlaying", false))
+	f.manager.activateScenesForAllRooms("dusk", "isTVPlaying")
+	assert.Empty(t, f.lightCalls(), "the handoff waits before writing")
+
+	// Hue Sync restores a different state during the confirmation window. That proves the
+	// earlier report was external-control activity, not a stable manual choice.
+	f.env.MockHA.SetState(luxTestCans, "on", map[string]interface{}{
+		"brightness": 112.0, "color_temp_kelvin": 3000.0,
+	})
+	f.clock.Advance(luxHoldConfirmDelay)
+
+	assert.False(t, f.manager.luxHeld(f.room))
+	assert.NotEmpty(t, f.lightCalls(), "normal lux control resumes after the restored state")
+}
+
 func TestLux_HoldSurvivesDayPhaseAndSunEventChanges(t *testing.T) {
 	t.Parallel()
 	// USER STORY: I turned the lights up in the evening. The system must not turn them back
