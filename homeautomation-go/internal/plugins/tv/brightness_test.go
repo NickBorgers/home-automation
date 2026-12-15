@@ -76,6 +76,7 @@ func newBrightnessManager(
 	m := NewManager(context.Background(), mockHA, stateMgr, zap.NewNop(), readOnly, nil)
 	m.tvRemoteOn = true
 	m.bright.powerSessionVerified = true
+	m.bright.startupReady = true
 	if pic != nil {
 		m.SetPictureClient(pic)
 	}
@@ -228,16 +229,16 @@ func TestBrightnessOnPowerOn_StaleGoroutineDoesNotClearHold(t *testing.T) {
 	m.applyBrightness("first")
 	require.Equal(t, []int{50}, pic.sets)
 
-	// The first power-on apply waits while a manual change is detected.
-	m.SetBrightnessPowerOnDelay(g1Delay)
-	m.brightnessOnPowerOn(true) // G1
-
-	// A person changes brightness: manual hold detected.
+	// A person changes brightness before G1 starts: manual hold detected.
 	pic.mu.Lock()
 	pic.setting.Current = 40
 	pic.mu.Unlock()
 	m.applyBrightness("manual_detected")
 	require.True(t, m.GetShadowState().Outputs.Brightness.TV.Held, "must be held before G1 fires")
+
+	// The first power-on apply waits behind its readiness gate.
+	m.SetBrightnessPowerOnDelay(g1Delay)
+	m.brightnessOnPowerOn(true) // G1
 
 	// Wait for G1 to be blocked, then end that session and start the next one.
 	require.Eventually(t, func() bool {
@@ -296,6 +297,9 @@ func TestApplyBrightness_ManualChangeHoldsUntilPowerOff(t *testing.T) {
 	got := m.GetShadowState().Outputs.Brightness
 	assert.True(t, got.TV.Held)
 	assert.Equal(t, "found 40, last set 50", got.TV.HeldReason)
+	assert.True(t, got.TV.Observed)
+	assert.Equal(t, 40, got.TV.Current, "held shadow state must retain the last direct observation")
+	assert.Equal(t, 0, got.TV.Goal, "held shadow state must retain the calculated goal")
 	assert.Equal(t, []int{50, 40}, pic.sets, "only a same-value confirmation write while held")
 	assert.Equal(t, "set 20", got.SyncBox.Decision, "the sync box is held separately")
 
