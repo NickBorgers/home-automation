@@ -3,6 +3,7 @@ package lighting
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -140,6 +141,10 @@ type luxRoomState struct {
 	// (luxFadeExplains). For a light group that lists its members, the check uses each member's
 	// own report time instead.
 	lastReportAt time.Time
+	// skippedReport is the last cans report without an automation parent while another
+	// controller owned the room. It is checked before control is handed back.
+	skippedReport *ha.State
+	handoffTimer  clock.Timer
 }
 
 // pushLuxCommand makes cmd the latest command. The command it replaces becomes previous and the
@@ -365,6 +370,15 @@ func (m *Manager) stopLux() {
 	close(m.luxStop)
 	<-m.luxDone
 	m.luxStop = nil
+	m.luxMu.Lock()
+	for _, st := range m.luxRooms {
+		st.cancelHoldCheck()
+		if st.handoffTimer != nil {
+			st.handoffTimer.Stop()
+			st.handoffTimer = nil
+		}
+	}
+	m.luxMu.Unlock()
 }
 
 func (m *Manager) runLuxLoop(tick time.Duration) {
@@ -779,6 +793,9 @@ func (m *Manager) handleCansChange(room *RoomConfig, newState *ha.State) {
 	// Every report counts toward freshness, also one that arrives while a check runs (the check
 	// reads the light itself) or while another plugin owns the lights.
 	st.lastReportAt = now
+	if action == "skip" && (newState.Context == nil || newState.Context.ParentID == "") {
+		st.skippedReport = newState
+	}
 	// Hue Sync and other plugins own the lights when the room is not "on".
 	if action != "on" || st.held || st.cmd == nil || st.checking != nil {
 		m.luxMu.Unlock()
@@ -851,6 +868,76 @@ func (m *Manager) handleCansChange(room *RoomConfig, newState *ha.State) {
 			m.logger.Error("Failed to stabilize manual turn-on", zap.String("room", room.HueGroup), zap.Error(err))
 		}
 	}
+}
+
+// prepareSkippedRoomHandoff resolves a possible manual choice before a skipped room is allowed
+// to recall scenes or resume lux control. A quiet report is preserved. A recent ambiguous report
+// gets one confirmation interval: if Hue Sync restores a different state, normal control resumes;
+// if the same choice remains, the room is held.
+func (m *Manager) prepareSkippedRoomHandoff(room *RoomConfig, dayPhase string) bool {
+	if !luxManaged(room) {
+		return true
+	}
+	now := m.clock.Now()
+	m.luxMu.Lock()
+	st := m.luxRoom(room.HueGroup)
+	report := st.skippedReport
+	if st.held {
+		st.skippedReport = nil
+		m.luxMu.Unlock()
+		return true
+	}
+	if report == nil {
+		m.luxMu.Unlock()
+		return true
+	}
+	if report.Context != nil && report.Context.UserID != "" || now.Sub(st.lastReportAt) >= luxHoldConfirmDelay {
+		st.held, st.heldSince, st.heldReason = true, now, "manual choice while external control was active"
+		st.skippedReport = nil
+		m.luxMu.Unlock()
+		m.setLuxHoldHelper(room, true)
+		return true
+	}
+	if st.handoffTimer == nil {
+		candidate := report
+		st.handoffTimer = m.clock.AfterFunc(luxHoldConfirmDelay, func() {
+			current, err := m.haClient.GetState(room.LuxControl.Cans)
+			m.luxMu.Lock()
+			state := m.luxRoom(room.HueGroup)
+			state.handoffTimer = nil
+			if err != nil || sameLightChoice(candidate, current) {
+				state.held, state.heldSince, state.heldReason = true, m.clock.Now(),
+					"manual choice while external control was active"
+			}
+			held := state.held
+			state.skippedReport = nil
+			m.luxMu.Unlock()
+			if held {
+				m.setLuxHoldHelper(room, true)
+			}
+			// Read dayPhase fresh: a schedule tick during the confirmation window would
+			// otherwise recall the wrong scene and leave the room on a stale phase.
+			freshPhase, phErr := m.stateManager.GetString("dayPhase")
+			if phErr != nil {
+				freshPhase = dayPhase
+			}
+			m.doEvaluateAndActivateRoom(room, freshPhase, "TV handoff confirmed")
+		})
+	}
+	m.luxMu.Unlock()
+	return false
+}
+
+func sameLightChoice(a, b *ha.State) bool {
+	if a == nil || b == nil || a.State != b.State {
+		return false
+	}
+	for _, key := range []string{"brightness", "color_temp_kelvin", "xy_color", "hs_color", "rgb_color", "effect"} {
+		if !reflect.DeepEqual(a.Attributes[key], b.Attributes[key]) {
+			return false
+		}
+	}
+	return true
 }
 
 // cansChangeReason is manualChangeReason for the cans, with the previous command's guard.
@@ -1551,6 +1638,11 @@ func (m *Manager) clearLuxHold(room *RoomConfig, reason string) {
 	wasHeld := st.held
 	st.held, st.heldReason, st.heldSince = false, "", time.Time{}
 	st.cancelHoldCheck()
+	if st.handoffTimer != nil {
+		st.handoffTimer.Stop()
+		st.handoffTimer = nil
+	}
+	st.skippedReport = nil
 	st.cmd = nil
 	st.previous = nil
 	st.earlier = nil
@@ -1582,6 +1674,11 @@ func (m *Manager) forgetLuxCommand(room *RoomConfig) {
 	defer m.luxMu.Unlock()
 	st := m.luxRoom(room.HueGroup)
 	st.cancelHoldCheck()
+	if st.handoffTimer != nil {
+		st.handoffTimer.Stop()
+		st.handoffTimer = nil
+	}
+	st.skippedReport = nil
 	st.cmd = nil
 	st.previous = nil
 	st.earlier = nil
