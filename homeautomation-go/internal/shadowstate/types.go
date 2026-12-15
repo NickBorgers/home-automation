@@ -822,6 +822,7 @@ type TVBrightnessState struct {
 	SessionGeneration    uint64                `json:"sessionGeneration"`
 	PowerState           string                `json:"powerState"`
 	PowerSessionVerified bool                  `json:"powerSessionVerified"`
+	StartupReady         bool                  `json:"startupReady"`
 	TargetLux            float64               `json:"targetLux"` // tvRoomTargetLux from the lighting plugin
 	Fraction             float64               `json:"fraction"`  // 0 = dimmest, 1 = brightest, log scale on lux
 	Decision             string                `json:"decision"`
@@ -834,6 +835,7 @@ type TVBrightnessState struct {
 type DeviceBrightnessState struct {
 	Goal         int    `json:"goal"`
 	Current      int    `json:"current"`
+	Observed     bool   `json:"observed"`
 	Held         bool   `json:"held"`
 	HeldReason   string `json:"heldReason,omitempty"`
 	Decision     string `json:"decision"`

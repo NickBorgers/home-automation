@@ -33,7 +33,9 @@ The plugin acts only while the TV is on (`media_player.sony_xr_65a80k`). It chan
 
 ## Turning on
 
-When the TV turns off or enters standby, the plugin immediately ends the brightness session and clears both devices' independent holds and remembered values. When the TV turns on, the plugin waits 10 seconds. The Bravia API answers "not power-on" while the panel starts. Then it sets both devices to the current target. A delayed apply from an older power session cannot affect the new session. A session is verified for manual-hold purposes only after the process observes an off-to-on edge; an initial Home Assistant `on` snapshot may be stale.
+When the TV turns off or enters standby, the plugin immediately ends the brightness session and clears both devices' independent holds and remembered values. When the TV turns on, one per-session readiness gate waits 10 seconds. The Bravia API answers "not power-on" while the panel starts. Target changes and Hue Sync activation during that window do not bypass the gate or queue separate writes. When the gate opens, one apply uses the latest target for both devices. Power-off and a newer on-session invalidate older delayed work.
+
+The first apply after readiness establishes the controller's baseline, so a startup-transition value (including zero) is not treated as a manual choice. A session is verified for later manual-hold purposes only after the process observes an off-to-on edge; an initial Home Assistant `on` snapshot may be stale.
 
 ## Display off while Home Assistant says the TV is on
 
@@ -46,6 +48,7 @@ A person can change the TV brightness with the remote, or the sync box brightnes
 - Before each change, the plugin reads the device. For the TV, an unexpected value is checked with a same-value picture-setting write. This no-op establishes only whether the display accepts picture writes; it does not establish who or what changed the value. If the display accepts it during a verified power session, the plugin holds. During an unverified session, the mismatch is recorded as `cause unknown` and calculated control continues. If Bravia rejects it as display-off, the plugin waits without creating a hold. The sync box continues to use its Home Assistant reading and one-point rounding tolerance.
 - The TV and the sync box are held separately.
 - A picture mode change can also change the TV brightness. For example, Dolby Vision content uses its own picture mode. During a verified session the plugin holds the mismatch without claiming its cause. This is on purpose: the plugin does not fight the TV.
+- After the readiness apply succeeds, Bravia exposes no authorship for later setting changes. A persistent zero or nonzero mismatch is therefore held in a verified session. This protects a genuine remote choice but can also hold a picture-mode or external-device change; turning the TV off ends that hold.
 
 ## Setup
 
@@ -76,11 +79,11 @@ Hue Sync uses the Living calibration curve directly. Bravia clamps below the dar
 
 | Field | Meaning |
 |-------|---------|
-| `trigger` | `target_lux`, `tv_power_on`, or `tv_power_off` |
-| `sessionGeneration`, `powerState`, `powerSessionVerified` | Brightness-session identity, raw TV power state, and whether an off-to-on edge established the session |
+| `trigger` | `target_lux`, `sync_active`, `tv_power_on`, or `tv_power_off` |
+| `sessionGeneration`, `powerState`, `powerSessionVerified`, `startupReady` | Brightness-session identity, raw TV power state, verification, and readiness-gate state |
 | `targetLux`, `fraction` | The target and its share on the log scale |
 | `decision` | `applied`, `TV off` or `no target lux yet` |
-| `tv`, `syncBox` | Per device: `goal`, `current`, `held`, `heldReason`, `decision`, `readSource`, and `holdEvidence` |
+| `tv`, `syncBox` | Per device: `goal`, `current`, `observed`, `held`, `heldReason`, `decision`, `readSource`, and `holdEvidence`. While held, the TV retains its last direct observation instead of presenting a default zero as a live read. |
 
 ## Debugging
 

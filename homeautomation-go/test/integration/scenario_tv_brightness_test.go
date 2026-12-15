@@ -56,6 +56,82 @@ func (f *fakeBraviaTV) writeCount() int {
 	return len(f.writes)
 }
 
+func (f *fakeBraviaTV) writtenValues() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int(nil), f.writes...)
+}
+
+// TestScenario_UserStory_TVBrightnessWaitsForStartupReadiness covers issue #1613.
+//
+// Story: "When the TV starts and its picture settings briefly report zero, wait for startup to
+// settle and apply the latest room target without treating the transient as my choice."
+//
+// INVARIANTS:
+//   - Every automatic trigger waits for the current power session's startup gate.
+//   - Concurrent startup triggers collapse into one apply using the latest target.
+//   - A first zero at readiness cannot create a manual hold; later manual changes still can.
+func TestScenario_UserStory_TVBrightnessWaitsForStartupReadiness(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: the TV is off with an old picture value and Hue Sync inactive")
+	server.SetState(tv.TVRemoteEntity, "off", nil)
+	server.SetState(tv.SyncBoxLightSyncEntity, "off", nil)
+	server.SetState(tv.SyncBoxBrightnessEntity, "60", nil)
+	require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 100))
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 60.96))
+	fake := &fakeBraviaTV{current: 35}
+	mgr := tv.NewManager(context.Background(), client, stateManager, testlogger.New(), false, nil)
+	mgr.SetPictureClient(fake)
+	mgr.SetBrightnessPowerOnDelay(250 * time.Millisecond)
+	require.NoError(t, mgr.Start())
+	defer mgr.Stop()
+
+	t.Log("WHEN: the TV turns on, then target and sync triggers arrive during startup")
+	server.SetState(tv.TVRemoteEntity, "on", nil)
+	client.WaitForHandlers()
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50))
+	server.SetState(tv.SyncBoxLightSyncEntity, "on", nil)
+	client.WaitForHandlers()
+	time.Sleep(100 * time.Millisecond) // 100ms < 250ms gate; absence is the assertion.
+
+	t.Log("THEN: no trigger bypasses the startup gate")
+	require.Empty(t, fake.writtenValues())
+	require.Zero(t, syncBoxBrightnessWrites(server))
+
+	t.Log("WHEN: the startup read becomes a transient zero before readiness")
+	fake.pressRemote(0)
+
+	t.Log("THEN: readiness applies the latest target once and does not hold the transient")
+	require.Eventually(t, func() bool {
+		return len(fake.writtenValues()) == 1 && fake.brightness() == 26
+	}, stateWaitTimeout, statePollInterval)
+	brightness := mgr.GetShadowState().Outputs.Brightness
+	require.NotNil(t, brightness)
+	require.Equal(t, "tv_power_on", brightness.Trigger)
+	require.Equal(t, 0, brightness.TV.Current)
+	require.Equal(t, 26, brightness.TV.Goal)
+	require.False(t, brightness.TV.Held)
+	require.Equal(t, "set 26", brightness.TV.Decision)
+	require.Equal(t, 50, syncBoxBrightness(server))
+	require.Equal(t, 1, syncBoxBrightnessWrites(server))
+
+	t.Log("WHEN: a persistent zero appears after the readiness apply has settled")
+	fake.pressRemote(0)
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 49))
+
+	t.Log("THEN: the later ambiguous change is held because Bravia cannot identify its author")
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return brightness != nil && brightness.TV.Held
+	}, stateWaitTimeout, statePollInterval)
+	brightness = mgr.GetShadowState().Outputs.Brightness
+	require.True(t, brightness.TV.Observed)
+	require.Zero(t, brightness.TV.Current)
+	require.NotZero(t, brightness.TV.Goal)
+}
+
 func syncBoxBrightness(server *MockHAServer) int {
 	st := server.GetState(tv.SyncBoxBrightnessEntity)
 	if st == nil {

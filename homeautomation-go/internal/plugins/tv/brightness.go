@@ -55,6 +55,10 @@ type deviceBrightness struct {
 	// last is the value the plugin last sent, or the value it found and accepted. A different
 	// reading later means a person changed it. Nil means unknown (after start or power-on).
 	last *int
+	// observed values keep held shadow state from presenting a default zero as a fresh read.
+	current     int
+	goal        int
+	hasObserved bool
 }
 
 // brightnessControl holds the TV and sync box brightness state. mu serializes every apply, so the
@@ -69,8 +73,10 @@ type brightnessControl struct {
 	// powerSessionVerified is true only after this process observes an off-to-on edge. An initial
 	// HA "on" snapshot may be stale and cannot establish that brightness readings share a session.
 	powerSessionVerified bool
-	tv                   deviceBrightness
-	syncBox              deviceBrightness
+	// startupReady gates every automatic trigger until the current power session's delay ends.
+	startupReady bool
+	tv           deviceBrightness
+	syncBox      deviceBrightness
 }
 
 // SetPictureClient enables TV brightness control. Without it, only the sync box follows the target.
@@ -111,6 +117,7 @@ func (m *Manager) brightnessOnPowerOn(powerSessionVerified bool) {
 	delay := m.bright.powerOnDelay
 	m.bright.powerOnGen++
 	m.bright.powerSessionVerified = powerSessionVerified
+	m.bright.startupReady = false
 	gen := m.bright.powerOnGen
 	m.bright.mu.Unlock()
 	go func() {
@@ -122,6 +129,7 @@ func (m *Manager) brightnessOnPowerOn(powerSessionVerified bool) {
 		if m.bright.powerOnGen != gen {
 			return // superseded by a later power-on
 		}
+		m.bright.startupReady = true
 		m.applyBrightnessLocked("tv_power_on")
 	}()
 }
@@ -133,6 +141,7 @@ func (m *Manager) brightnessOnPowerOff(powerState string) {
 	defer m.bright.mu.Unlock()
 	m.bright.powerOnGen++
 	m.bright.powerSessionVerified = false
+	m.bright.startupReady = false
 	m.bright.tv = deviceBrightness{}
 	m.bright.syncBox = deviceBrightness{}
 	m.shadowTracker.UpdateBrightness(shadowstate.TVBrightnessState{
@@ -164,7 +173,7 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 	m.tvRemoteMu.RUnlock()
 	rec := shadowstate.TVBrightnessState{
 		Trigger: trigger, SessionGeneration: m.bright.powerOnGen, PowerState: powerState,
-		PowerSessionVerified: m.bright.powerSessionVerified,
+		PowerSessionVerified: m.bright.powerSessionVerified, StartupReady: m.bright.startupReady,
 	}
 	defer func() {
 		rec.LastUpdate = m.timeNow()
@@ -179,6 +188,10 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 
 	if !on {
 		rec.Decision = "TV off"
+		return
+	}
+	if !m.bright.startupReady {
+		rec.Decision = "waiting for TV startup readiness"
 		return
 	}
 	lux, err := m.stateManager.GetNumber("tvRoomTargetLux")
@@ -237,6 +250,7 @@ func (m *Manager) applySyncBoxBrightness() shadowstate.DeviceBrightnessState {
 	}
 	cur := int(math.Round(v))
 	out.Current = cur
+	out.Observed = true
 	return m.decideAndSend(dev, out, cur, syncBoxManualTolerance, syncBoxMinStep, "sync box", func() error {
 		return m.haClient.CallService(m.ctx, "number", "set_value", map[string]interface{}{
 			"entity_id": SyncBoxBrightnessEntity,
@@ -258,8 +272,7 @@ func (m *Manager) applyTVBrightness(frac float64) shadowstate.DeviceBrightnessSt
 		return out
 	}
 	if dev.held {
-		// Goal is not set here: computing it requires a live read of the TV's range (Min/Max),
-		// which costs a network round-trip. Shadow state shows Goal=0 while held.
+		out.Current, out.Goal, out.Observed = dev.current, dev.goal, dev.hasObserved
 		out.Held, out.HeldReason, out.HoldEvidence, out.Decision =
 			true, dev.heldReason, dev.holdEvidence, "held: brightness mismatch"
 		return out
@@ -279,6 +292,8 @@ func (m *Manager) applyTVBrightness(frac float64) shadowstate.DeviceBrightnessSt
 	}
 	out.Goal = s.Min + int(math.Round(frac*float64(s.Max-s.Min)))
 	out.Current = s.Current
+	out.Observed = true
+	dev.current, dev.goal, dev.hasObserved = out.Current, out.Goal, true
 	goal := out.Goal
 	if dev.last != nil && s.Current != *dev.last && !m.readOnly {
 		lastSet := *dev.last
