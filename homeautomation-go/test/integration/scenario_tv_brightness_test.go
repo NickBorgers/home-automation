@@ -197,7 +197,9 @@ func TestScenario_UserStory_TVBrightnessRecoversFromAmbiguousStartupMismatch(t *
 	}, stateWaitTimeout, statePollInterval, "held shadow state must keep fresh observations and goals")
 
 	t.Log("THEN: bounded recovery converges to the latest target without affecting Hue Sync")
-	time.Sleep(150 * time.Millisecond)
+	// Cannot poll for recovery: heldAt is internal; wall time is the only signal. Sleep 2× the
+	// configured delay so the check that fires on the next curve event sees an elapsed hold.
+	time.Sleep(300 * time.Millisecond)
 	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 49.9))
 	require.Eventually(t, func() bool { return fake.brightness() == 26 }, stateWaitTimeout, statePollInterval)
 	brightness := mgr.GetShadowState().Outputs.Brightness
@@ -373,7 +375,8 @@ func TestScenario_UserStory_BraviaDarkEndMatchesHueBacklight(t *testing.T) {
 // INVARIANTS:
 //   - TV and sync box brightness follow the Living room's calibrated curve while the TV is on,
 //     even while the room is in `skip` because Hue Sync owns the lights.
-//   - A manual change holds that device until the TV turns off and on again.
+//   - A manual sync box change holds until the TV turns off and on again (session-long).
+//   - A manual TV change holds for a bounded grace period, then calculated control resumes.
 func TestScenario_UserStory_TVAndHueBacklightFollowRoomCurve(t *testing.T) {
 	server, client, stateManager, baseCleanup := setupTest(t)
 	defer baseCleanup()

@@ -56,7 +56,9 @@ type deviceBrightness struct {
 	held         bool
 	heldReason   string
 	holdEvidence string
-	heldAt       time.Time
+	// heldAt records when the hold started. Only the TV path checks the recovery timer;
+	// for the sync box the hold is session-long and heldAt is set but never read.
+	heldAt time.Time
 	// last is the value the plugin last sent, or the value it found and accepted. A different
 	// reading later means a person changed it. Nil means unknown (after start or power-on).
 	last *int

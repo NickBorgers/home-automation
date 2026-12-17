@@ -836,7 +836,7 @@ type DeviceBrightnessState struct {
 	Goal       int       `json:"goal"`
 	Current    int       `json:"current"`
 	Observed   bool      `json:"observed"`
-	ObservedAt time.Time `json:"observedAt,omitempty"`
+	ObservedAt time.Time `json:"observedAt"`
 	// ObservationAgeSeconds distinguishes a fresh read from a retained observation after a read failure.
 	ObservationAgeSeconds float64 `json:"observationAgeSeconds"`
 	Held                  bool    `json:"held"`
