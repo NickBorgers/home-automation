@@ -39,6 +39,10 @@ const (
 
 	// braviaCallTimeout bounds one read-then-write against the TV.
 	braviaCallTimeout = 25 * time.Second
+
+	// brightnessMismatchRecoveryDelay preserves a possibly intentional picture adjustment before
+	// calculated control resumes. Bravia reports values but not who or what changed them.
+	brightnessMismatchRecoveryDelay = 2 * time.Minute
 )
 
 // PictureClient reads and sets the TV's picture brightness. *bravia.Client implements it.
@@ -52,6 +56,7 @@ type deviceBrightness struct {
 	held         bool
 	heldReason   string
 	holdEvidence string
+	heldAt       time.Time
 	// last is the value the plugin last sent, or the value it found and accepted. A different
 	// reading later means a person changed it. Nil means unknown (after start or power-on).
 	last *int
@@ -59,14 +64,16 @@ type deviceBrightness struct {
 	current     int
 	goal        int
 	hasObserved bool
+	observedAt  time.Time
 }
 
 // brightnessControl holds the TV and sync box brightness state. mu serializes every apply, so the
 // TV never gets two overlapping read-then-write sequences.
 type brightnessControl struct {
-	mu           sync.Mutex
-	client       PictureClient
-	powerOnDelay time.Duration
+	mu                    sync.Mutex
+	client                PictureClient
+	powerOnDelay          time.Duration
+	mismatchRecoveryDelay time.Duration
 	// powerOnGen is incremented each time the TV turns on, so a delayed goroutine from a prior
 	// power-on cycle can detect that it has been superseded and exit without clearing state.
 	powerOnGen uint64
@@ -91,6 +98,13 @@ func (m *Manager) SetBrightnessPowerOnDelay(d time.Duration) {
 	m.bright.mu.Lock()
 	defer m.bright.mu.Unlock()
 	m.bright.powerOnDelay = d
+}
+
+// SetBrightnessMismatchRecoveryDelay sets the grace period for an unattributed TV mismatch.
+func (m *Manager) SetBrightnessMismatchRecoveryDelay(d time.Duration) {
+	m.bright.mu.Lock()
+	defer m.bright.mu.Unlock()
+	m.bright.mismatchRecoveryDelay = d
 }
 
 // handleRoomBrightnessChange runs after lighting publishes a new curve output. At that point its
@@ -267,14 +281,12 @@ func syncBoxBrightnessGoal(pct float64) int {
 func (m *Manager) applyTVBrightness(frac float64) shadowstate.DeviceBrightnessState {
 	dev := &m.bright.tv
 	out := shadowstate.DeviceBrightnessState{ReadSource: "bravia.getPictureQualitySettings"}
+	if dev.hasObserved {
+		out.Current, out.Goal, out.Observed, out.ObservedAt = dev.current, dev.goal, true, dev.observedAt
+		out.ObservationAgeSeconds = math.Max(0, m.timeNow().Sub(dev.observedAt).Seconds())
+	}
 	if m.bright.client == nil {
 		out.Decision = "not configured (BRAVIA_IP or BRAVIA_PSK unset)"
-		return out
-	}
-	if dev.held {
-		out.Current, out.Goal, out.Observed = dev.current, dev.goal, dev.hasObserved
-		out.Held, out.HeldReason, out.HoldEvidence, out.Decision =
-			true, dev.heldReason, dev.holdEvidence, "held: brightness mismatch"
 		return out
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, braviaCallTimeout)
@@ -293,9 +305,31 @@ func (m *Manager) applyTVBrightness(frac float64) shadowstate.DeviceBrightnessSt
 	out.Goal = s.Min + int(math.Round(frac*float64(s.Max-s.Min)))
 	out.Current = s.Current
 	out.Observed = true
-	dev.current, dev.goal, dev.hasObserved = out.Current, out.Goal, true
+	out.ObservedAt = m.timeNow()
+	out.ObservationAgeSeconds = 0
+	dev.current, dev.goal, dev.hasObserved, dev.observedAt = out.Current, out.Goal, true, out.ObservedAt
 	goal := out.Goal
-	if dev.last != nil && s.Current != *dev.last && !m.readOnly {
+	if dev.held {
+		if dev.last != nil && s.Current == *dev.last {
+			dev.held, dev.heldReason, dev.holdEvidence = false, "", ""
+			dev.heldAt = time.Time{}
+			m.logger.Info("Brightness mismatch cleared after a matching observation", zap.String("device", "TV"),
+				zap.Int("current", s.Current), zap.Uint64("session_generation", m.bright.powerOnGen))
+		} else if m.timeNow().Sub(dev.heldAt) < m.bright.mismatchRecoveryDelay {
+			out.Held, out.HeldReason, out.HoldEvidence, out.Decision =
+				true, dev.heldReason, dev.holdEvidence, "bounded hold: awaiting mismatch recovery"
+			return out
+		} else {
+			m.logger.Info("Brightness mismatch recovery elapsed; resuming calculated control",
+				zap.String("device", "TV"), zap.Int("current", s.Current), zap.Int("goal", goal),
+				zap.Uint64("session_generation", m.bright.powerOnGen))
+			dev.held, dev.heldReason, dev.holdEvidence = false, "", ""
+			dev.heldAt = time.Time{}
+			dev.last = nil
+			out.Decision = "mismatch recovery elapsed"
+		}
+	}
+	if !dev.held && dev.last != nil && s.Current != *dev.last && !m.readOnly {
 		lastSet := *dev.last
 		// A successful read can still return 0 while the panel is transitioning. Writing the
 		// same value is a no-op that confirms picture settings are currently writable without
@@ -344,12 +378,13 @@ func (m *Manager) decideAndSend(dev *deviceBrightness, out shadowstate.DeviceBri
 			out.HoldEvidence = "brightness mismatch beyond device tolerance"
 		}
 		dev.held = true
+		dev.heldAt = m.timeNow()
 		dev.heldReason = fmt.Sprintf("found %d, last set %d", cur, *dev.last)
 		dev.holdEvidence = out.HoldEvidence
 		m.tvRemoteMu.RLock()
 		powerState := m.tvRemoteRawState
 		m.tvRemoteMu.RUnlock()
-		m.logger.Info("Brightness mismatch, holding until the TV turns off",
+		m.logger.Info("Brightness mismatch, starting bounded recovery hold",
 			zap.String("device", name), zap.Int("current", cur), zap.Int("last_set", *dev.last),
 			zap.Uint64("session_generation", m.bright.powerOnGen), zap.String("power_state", powerState),
 			zap.String("read_source", out.ReadSource), zap.String("hold_evidence", out.HoldEvidence))

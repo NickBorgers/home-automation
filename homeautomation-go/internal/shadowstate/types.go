@@ -833,14 +833,17 @@ type TVBrightnessState struct {
 
 // DeviceBrightnessState is the brightness decision for one device.
 type DeviceBrightnessState struct {
-	Goal         int    `json:"goal"`
-	Current      int    `json:"current"`
-	Observed     bool   `json:"observed"`
-	Held         bool   `json:"held"`
-	HeldReason   string `json:"heldReason,omitempty"`
-	Decision     string `json:"decision"`
-	ReadSource   string `json:"readSource,omitempty"`
-	HoldEvidence string `json:"holdEvidence,omitempty"`
+	Goal       int       `json:"goal"`
+	Current    int       `json:"current"`
+	Observed   bool      `json:"observed"`
+	ObservedAt time.Time `json:"observedAt,omitempty"`
+	// ObservationAgeSeconds distinguishes a fresh read from a retained observation after a read failure.
+	ObservationAgeSeconds float64 `json:"observationAgeSeconds"`
+	Held                  bool    `json:"held"`
+	HeldReason            string  `json:"heldReason,omitempty"`
+	Decision              string  `json:"decision"`
+	ReadSource            string  `json:"readSource,omitempty"`
+	HoldEvidence          string  `json:"holdEvidence,omitempty"`
 }
 
 // ============================================================================

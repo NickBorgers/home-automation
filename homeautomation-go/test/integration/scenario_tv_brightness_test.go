@@ -132,6 +132,80 @@ func TestScenario_UserStory_TVBrightnessWaitsForStartupReadiness(t *testing.T) {
 	require.NotZero(t, brightness.TV.Goal)
 }
 
+// TestScenario_UserStory_TVBrightnessRecoversFromAmbiguousStartupMismatch covers issue #1617.
+//
+// Story: "When the TV reports a different brightness shortly after automation adjusts it, keep
+// following the latest room curve instead of treating an unattributed transition as permanent."
+//
+// INVARIANTS:
+//   - An ambiguous mismatch gets a bounded grace period; it never creates a session-long hold.
+//   - Reads and live target calculations continue during the grace period.
+//   - A later curve target is the value applied when recovery expires.
+//   - Hue Sync remains independent while the TV brightness recovers.
+func TestScenario_UserStory_TVBrightnessRecoversFromAmbiguousStartupMismatch(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: a verified TV session starts at 15 and the startup apply sets 33")
+	server.SetState(tv.TVRemoteEntity, "off", nil)
+	server.SetState(tv.SyncBoxLightSyncEntity, "on", nil)
+	server.SetState(tv.SyncBoxBrightnessEntity, "70", nil)
+	require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 100))
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 60.96))
+	fake := &fakeBraviaTV{current: 15}
+	mgr := tv.NewManager(context.Background(), client, stateManager, testlogger.New(), false, nil)
+	mgr.SetPictureClient(fake)
+	mgr.SetBrightnessPowerOnDelay(10 * time.Millisecond)
+	mgr.SetBrightnessMismatchRecoveryDelay(150 * time.Millisecond)
+	require.NoError(t, mgr.Start())
+	defer mgr.Stop()
+	server.SetState(tv.TVRemoteEntity, "on", nil)
+	client.WaitForHandlers()
+	require.Eventually(t, func() bool { return fake.brightness() == 33 }, stateWaitTimeout, statePollInterval)
+
+	t.Log("WHEN: T+25s an unattributed transition reports 40 and accepts a same-value probe")
+	fake.pressRemote(40)
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 60.5))
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return brightness != nil && brightness.TV.Held
+	}, stateWaitTimeout, statePollInterval)
+	require.Equal(t, 40, fake.brightness(), "the grace period preserves a potentially intentional change")
+
+	t.Log("WHEN: a transient mismatch returns to the controller's last value")
+	fake.pressRemote(33)
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 60.4))
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return brightness != nil && !brightness.TV.Held && brightness.TV.Current == 33
+	}, stateWaitTimeout, statePollInterval, "a matching observation should cancel recovery")
+
+	t.Log("WHEN: the unattributed value returns and persists")
+	fake.pressRemote(40)
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 60.3))
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return brightness != nil && brightness.TV.Held
+	}, stateWaitTimeout, statePollInterval)
+
+	t.Log("WHEN: the room curve changes again while the mismatch persists")
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50)) // Bravia target 26.
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return brightness != nil && brightness.TV.Goal == 26 && brightness.TV.Current == 40 &&
+			!brightness.TV.ObservedAt.IsZero() && brightness.TV.ObservationAgeSeconds == 0
+	}, stateWaitTimeout, statePollInterval, "held shadow state must keep fresh observations and goals")
+
+	t.Log("THEN: bounded recovery converges to the latest target without affecting Hue Sync")
+	time.Sleep(150 * time.Millisecond)
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 49.9))
+	require.Eventually(t, func() bool { return fake.brightness() == 26 }, stateWaitTimeout, statePollInterval)
+	brightness := mgr.GetShadowState().Outputs.Brightness
+	require.False(t, brightness.TV.Held)
+	require.Contains(t, brightness.TV.Decision, "set 26")
+	require.Equal(t, 50, syncBoxBrightness(server))
+}
+
 func syncBoxBrightness(server *MockHAServer) int {
 	st := server.GetState(tv.SyncBoxBrightnessEntity)
 	if st == nil {
