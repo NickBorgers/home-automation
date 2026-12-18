@@ -139,6 +139,7 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 		lightSyncOffDebounce:  LightSyncOffDebounce,
 	}
 	m.bright.powerOnDelay = BrightnessPowerOnDelay
+	m.bright.mismatchRecoveryDelay = brightnessMismatchRecoveryDelay
 	return m
 }
 

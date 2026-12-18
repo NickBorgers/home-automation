@@ -43,12 +43,12 @@ The Bravia entity in Home Assistant can be stale. The plugin then tries the TV w
 
 ## Manual changes
 
-A person can change the TV brightness with the remote, or the sync box brightness in the Hue app. The plugin keeps that choice until the TV turns off and on again.
+A person can change the TV brightness with the remote, or the sync box brightness in the Hue app. The sync box keeps that choice until the TV turns off and on again. Because Bravia does not expose who changed a picture setting, the TV uses the bounded policy below.
 
-- Before each change, the plugin reads the device. For the TV, an unexpected value is checked with a same-value picture-setting write. This no-op establishes only whether the display accepts picture writes; it does not establish who or what changed the value. If the display accepts it during a verified power session, the plugin holds. During an unverified session, the mismatch is recorded as `cause unknown` and calculated control continues. If Bravia rejects it as display-off, the plugin waits without creating a hold. The sync box continues to use its Home Assistant reading and one-point rounding tolerance.
+- Before each change, the plugin reads the device. For the TV, an unexpected value is checked with a same-value picture-setting write. This no-op establishes only whether the display accepts picture writes; it does not establish who or what changed the value. If the display accepts it during a verified power session, the plugin starts a two-minute recovery hold. It keeps reading and recalculating the live goal during that hold. A matching observation cancels the hold; a persistent mismatch is preserved until the bound expires, then calculated control resumes at the latest target. During an unverified session, the mismatch is recorded as `cause unknown` and calculated control continues. If Bravia rejects it as display-off, the plugin waits without creating a hold. The sync box continues to use its Home Assistant reading and one-point rounding tolerance.
 - The TV and the sync box are held separately.
-- A picture mode change can also change the TV brightness. For example, Dolby Vision content uses its own picture mode. During a verified session the plugin holds the mismatch without claiming its cause. This is on purpose: the plugin does not fight the TV.
-- After the readiness apply succeeds, Bravia exposes no authorship for later setting changes. A persistent zero or nonzero mismatch is therefore held in a verified session. This protects a genuine remote choice but can also hold a picture-mode or external-device change; turning the TV off ends that hold.
+- A picture mode change can also change the TV brightness. For example, Dolby Vision content uses its own picture mode. The recovery hold does not claim whether a mismatch came from a person, picture mode, source transition, delayed state, or another actor.
+- After the readiness apply succeeds, Bravia exposes no authorship for later setting changes. The bounded policy therefore trades permanent preservation of a genuine remote choice for reliable recovery from ambiguous automatic changes. A genuine choice is preserved for the grace period and then calculated control resumes. Turning the TV off still ends the hold immediately and invalidates delayed session work.
 
 ## Setup
 
@@ -83,7 +83,7 @@ Hue Sync uses the Living calibration curve directly. Bravia clamps below the dar
 | `sessionGeneration`, `powerState`, `powerSessionVerified`, `startupReady` | Brightness-session identity, raw TV power state, verification, and readiness-gate state |
 | `targetLux`, `fraction` | The target and its share on the log scale |
 | `decision` | `applied`, `TV off` or `no target lux yet` |
-| `tv`, `syncBox` | Per device: `goal`, `current`, `observed`, `held`, `heldReason`, `decision`, `readSource`, and `holdEvidence`. While held, the TV retains its last direct observation instead of presenting a default zero as a live read. |
+| `tv`, `syncBox` | Per device: `goal`, `current`, `observed`, `observedAt`, `observationAgeSeconds`, `held`, `heldReason`, `decision`, `readSource`, and `holdEvidence`. During TV recovery, `current` and `goal` remain live rather than retaining the values that triggered the hold. A failed read retains the prior observation and exposes its age. |
 
 ## Debugging
 
