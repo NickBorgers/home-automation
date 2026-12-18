@@ -361,13 +361,29 @@ func TestManager_ClearAfterCountsFromLastEvidenceInAnyArea(t *testing.T) {
 	assert.False(t, o.value("isAOccupied"))
 }
 
-func TestManager_ClearAfterHeldTokenStaysOn(t *testing.T) {
+func TestManager_ClearAfterStillPersonWithUpdatesStaysOn(t *testing.T) {
 	o := newClearAfterManager(t)
 	o.at(0).walk("p", "a")
-	// A track that Frigate still runs holds its token. It ends only after track_silence_timeout.
-	o.at(30).tick()
+	// Frigate updates a person who sits still now and then. Each update is a new sighting.
+	for sec := 8.0; sec <= 40; sec += 8 {
+		o.at(sec).walk("p", "a")
+		o.at(sec + 7.9).tick()
+		assert.True(t, o.value("isAOccupied"))
+	}
+	assert.Equal(t, []bool{true}, o.changes())
+}
+
+func TestManager_ClearAfterCountsFromLastUpdateOfHeldTrack(t *testing.T) {
+	o := newClearAfterManager(t)
+	o.at(0).walk("p", "a")
+	o.at(3).walk("p", "a")
+	// No more updates and no end. The track stays open until track_silence_timeout, but that is not a sighting.
+	o.at(12.9).tick()
 	assert.True(t, o.value("isAOccupied"))
-	assert.Nil(t, o.m.GetShadowState().Outputs.PendingOff, "a person seen now has no pending clear")
+	assert.Equal(t, map[string]time.Time{"isAOccupied": at(13)}, o.m.GetShadowState().Outputs.PendingOff)
+	o.at(13.4).tick()
+	assert.False(t, o.value("isAOccupied"), "off 10 s after the last update")
+	assert.Len(t, o.m.GetShadowState().Outputs.ActiveTracks, 1, "the track is still open")
 }
 
 func TestManager_ClearAfterSeenAgainCancelsTheClear(t *testing.T) {
@@ -375,7 +391,7 @@ func TestManager_ClearAfterSeenAgainCancelsTheClear(t *testing.T) {
 	o.at(0).walk("p", "a")
 	o.at(1).end("p", "a")
 	o.at(8).walk("q", "a")
-	assert.Nil(t, o.m.GetShadowState().Outputs.PendingOff)
+	assert.Equal(t, map[string]time.Time{"isAOccupied": at(18)}, o.m.GetShadowState().Outputs.PendingOff)
 	o.at(9).end("q", "a")
 	o.at(18.9).tick()
 	assert.True(t, o.value("isAOccupied"), "the clear counts from the new sighting")
@@ -401,6 +417,7 @@ func TestManager_ClearAfterLeavesOtherOutputsOnOffDelay(t *testing.T) {
 	o.at(0).walk("p", "c")
 	o.at(1).walk("p", "a")
 	require.False(t, o.m.Occupied("c"))
+	o.at(30).walk("p", "a") // still seen in a
 	o.at(30.9).tick()
 	assert.True(t, o.value("isCOccupied"), "output_off_delay still holds an output without output_clear_after")
 	o.at(31.4).tick()

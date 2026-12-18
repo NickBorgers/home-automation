@@ -622,6 +622,39 @@ func TestScenario_RoomPresence_OutputClearAfterEndsOutputButKeepsToken(t *testin
 	assert.True(t, mgr.Occupied("kitchen"), "the token stays: only the output cleared")
 }
 
+// GIVEN the kitchen output sets output_clear_after, and track_silence_timeout is much longer
+// WHEN a person walks into the kitchen and Frigate stops sending updates for their track, without an end
+// THEN isKitchenOccupied turns off output_clear_after after the last update, while the track is still open
+//
+// INVARIANT: the clear counts from the last camera update. A track that is only held open, waiting for
+// track_silence_timeout, is not a new sighting.
+func TestScenario_RoomPresence_OutputClearAfterCountsFromLastUpdateOfSilentTrack(t *testing.T) {
+	const clearAfter = 1500 * time.Millisecond
+	const silence = 10 * time.Second
+	server, mgr, cleanup := setupRoomPresenceScenario(t, func(cfg *roompresence.Config) {
+		cfg.TrackSilenceTimeout = silence
+		cfg.OutputClearAfter = map[string]time.Duration{"isKitchenOccupied": clearAfter}
+	})
+	defer cleanup()
+
+	t.Log("GIVEN: a person walks into the empty kitchen")
+	server.SetState("input_boolean.kitchen_occupied", "off", nil)
+	publishFrigate(t, server, "update", "a", "cam_kitchen", []string{"kitchen_to_hall"}, "kitchen_to_hall")
+	// Taken before the last update is sent, so it is no later than the sighting the plugin records.
+	lastUpdate := time.Now()
+	publishFrigate(t, server, "update", "a", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
+	waitForServerState(t, server, "input_boolean.kitchen_occupied", "on")
+
+	t.Log("WHEN: Frigate sends nothing more for the track, not even end")
+	t.Log("THEN: isKitchenOccupied turns off output_clear_after after the last update")
+	waitForServerState(t, server, "input_boolean.kitchen_occupied", "off")
+	elapsed := time.Since(lastUpdate)
+	assert.GreaterOrEqual(t, elapsed, clearAfter, "off waits for output_clear_after")
+	assert.Less(t, elapsed, silence, "off does not wait for the silent track to end")
+	assert.Len(t, mgr.GetShadowState().Outputs.ActiveTracks, 1, "the track is still open")
+	assert.True(t, mgr.Occupied("kitchen"), "the token stays: only the output cleared")
+}
+
 // GIVEN nobody is home, has been for longer than nobody_home_delay, and no guests are flagged
 // WHEN a false detection puts a token in the kitchen, and another moves one into the bedroom, which has no
 // idle limit

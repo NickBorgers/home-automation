@@ -617,15 +617,16 @@ func (t *Tracker) Outputs() map[string]bool {
 }
 
 // OutputEvidence gives, for each output in output_clear_after that has a token in one of its areas, the last
-// time a person was seen there. A token that a track holds, or that is in an unknown area, is seen now: live.
-// Any other token gives its last evidence.
+// time a person was seen there: the token's last evidence, which for a token that a track holds is that track's
+// last update. A track held open only until track_silence_timeout is not a new sighting. A token in an unknown
+// area is seen now: live.
 func (t *Tracker) OutputEvidence(now time.Time) map[string]Evidence {
 	out := make(map[string]Evidence, len(t.cfg.OutputClearAfter))
 	for v := range t.cfg.OutputClearAfter {
 		for _, area := range t.cfg.Outputs[v] {
 			for _, tok := range t.tokensIn(area) {
 				e := Evidence{At: t.lastEvidence(tok)}
-				if t.held(tok.id) || t.unknown(area) {
+				if t.unknown(area) {
 					e = Evidence{At: now, Live: true}
 				}
 				if last, ok := out[v]; !ok || e.At.After(last.At) || (e.Live && !last.Live) {
