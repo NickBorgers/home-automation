@@ -35,8 +35,6 @@ var chandeliers = []struct {
 // Each room is on whenever someone is home and awake.
 func chandelierConfig(t *testing.T) *HueConfig {
 	t.Helper()
-	brightnessOnly := false
-	transition := 5
 	cfg := &HueConfig{LuxCurve: luxTestCurve()}
 	for _, c := range chandeliers {
 		var cal []CalibrationPoint
@@ -44,6 +42,8 @@ func chandelierConfig(t *testing.T) *HueConfig {
 			cal = append(cal, CalibrationPoint{BrightnessPct: pct, Lux: lux})
 		}
 		sort.Slice(cal, func(i, j int) bool { return cal[i].BrightnessPct < cal[j].BrightnessPct })
+		brightnessOnly := false
+		transition := 5
 		cfg.Rooms = append(cfg.Rooms, RoomConfig{
 			HueGroup:   c.room,
 			HASSAreaID: c.area,

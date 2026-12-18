@@ -323,6 +323,7 @@ func TestProductionConfig_PresenceBrightensOnlyItsOwnRoom(t *testing.T) {
 				// Presence multiplies the curve's brightness by the configured multiplier, capped at 100%.
 				// The expectation comes from the loaded config, so a deployment's own multiplier holds too.
 				kitchen := findRoom(m.config, "Kitchen")
+				require.NotNil(t, kitchen, "Kitchen must exist in the loaded config")
 				boosted := m.GetShadowState().Outputs.LuxControl["Kitchen"].GoalBrightnessPct
 				require.NoError(t, env.StateMgr.SetBool(tc.variable, false))
 				m.luxEvaluate(kitchen, "test")
