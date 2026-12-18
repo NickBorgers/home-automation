@@ -602,8 +602,9 @@ func TestScenario_RoomPresence_OutputClearAfterEndsOutputButKeepsToken(t *testin
 	waitForServerState(t, server, "input_boolean.kitchen_occupied", "on")
 
 	t.Log("WHEN: they stand still and Frigate ends their track in the kitchen")
-	publishFrigate(t, server, "end", "a", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
+	// Taken before the end is sent, so it is no later than the sighting the plugin records.
 	lastSeen := time.Now()
+	publishFrigate(t, server, "end", "a", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
 	require.Eventually(t, func() bool { return len(mgr.GetShadowState().Outputs.ActiveTracks) == 0 },
 		5*time.Second, 10*time.Millisecond)
 

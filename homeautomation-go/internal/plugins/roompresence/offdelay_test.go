@@ -415,7 +415,7 @@ func TestManager_ClearAfterWaitsWhileCameraIsOffline(t *testing.T) {
 	o.walk("p", "a")
 	o.at(1).end("p", "a")
 
-	o.at(6).tick() // no heartbeat for camera_heartbeat_timeout: a and b are unknown
+	o.at(6).tick() // no heartbeat for camera_heartbeat_timeout: a, where the camera saw the person, is unknown
 	o.at(20).tick()
 	assert.True(t, o.value("isAOccupied"), "a token in an unknown area counts as seen")
 	assert.Nil(t, o.m.GetShadowState().Outputs.PendingOff)
