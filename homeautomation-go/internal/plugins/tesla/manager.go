@@ -36,11 +36,9 @@ type authChecker interface {
 	Authorized() bool
 }
 
-// energyCommander is the Powerwall control surface. Telemetry is deliberately
-// not part of it: Powerwall data is meant to come from the gateways on the LAN,
-// which is free and higher resolution, so nothing here polls Tesla's cloud for
-// it. BackupReserve exists only to confirm a command took effect, and
-// EnergySites only so an operator can look up a site id.
+// energyCommander is the Powerwall control surface. BackupReserve exists only
+// to confirm a command took effect, and EnergySites only so an operator can
+// look up a site id. Power flow readings are separate: see powerwallReader.
 type energyCommander interface {
 	SetBackupReserve(ctx context.Context, siteID int64, percent int) error
 	BackupReserve(ctx context.Context, siteID int64) (int, error)
@@ -61,6 +59,22 @@ type Manager struct {
 	client     fleetReader
 	energy     energyCommander
 	commander  *teslaapi.Commander
+
+	// Powerwall live status. publisher is nil when values reach shadow state
+	// only. powerwallMu admits one read at a time and guards the site lookup.
+	powerwall        powerwallReader
+	publisher        statePublisher
+	powerwallMu      sync.Mutex
+	powerwallSiteID  int64
+	powerwallSiteErr error
+	// powerwallSiteErrAt is when the lookup last found no usable site.
+	powerwallSiteErrAt time.Time
+	// powerwallLastGood is when the last good reading arrived, for the log.
+	// powerwallFailedReads counts reads in a row that gave no usable reading.
+	// powerwallMarkedStale is true once the sensors were marked unavailable.
+	powerwallLastGood    time.Time
+	powerwallFailedReads int
+	powerwallMarkedStale bool
 
 	shadowTracker *shadowstate.TeslaTracker
 
@@ -142,6 +156,7 @@ func NewManager(
 		authorized:    auth,
 		client:        client,
 		energy:        client,
+		powerwall:     client,
 		commander:     teslaapi.NewCommander(auth, cfg.PrivateKeyPath),
 		shadowTracker: tracker,
 		homeLat:       homeLat,
@@ -280,6 +295,8 @@ func (m *Manager) Start() error {
 		zap.Duration("pollInterval", m.cfg.PollInterval),
 		zap.Bool("authorized", m.authorized.Authorized()),
 		zap.Bool("energyCharging", m.charger != nil),
+		zap.Duration("powerwallPollInterval", m.cfg.EnergyPollInterval),
+		zap.Bool("powerwallPublishes", m.publisher != nil),
 	)
 
 	if m.subHelper != nil {
@@ -297,6 +314,9 @@ func (m *Manager) Start() error {
 	m.mu.Unlock()
 
 	go m.pollLoop(stop, pollChanged)
+	if m.cfg.EnergyPollInterval > 0 && m.powerwall != nil {
+		go m.powerwallLoop(stop)
+	}
 	return nil
 }
 
@@ -316,7 +336,8 @@ func (m *Manager) Stop() {
 	m.logger.Info("Tesla manager stopped")
 }
 
-// Reset re-polls immediately. There are no rate limiters or timers to clear.
+// Reset re-polls the car immediately. There are no rate limiters or timers to
+// clear. It leaves the Powerwall alone, which its own timer reads.
 func (m *Manager) Reset() error {
 	if !m.enabled {
 		return nil

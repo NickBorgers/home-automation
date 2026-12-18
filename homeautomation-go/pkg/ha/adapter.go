@@ -2,6 +2,7 @@ package ha
 
 import (
 	"context"
+	"fmt"
 
 	"homeautomation/internal/ha"
 )
@@ -105,6 +106,18 @@ func (a *ClientAdapter) SetInputNumber(name string, value float64) error {
 
 func (a *ClientAdapter) SetInputText(name string, value string) error {
 	return a.internal.SetInputText(name, value)
+}
+
+// PublishState implements StatePublisher. It fails when the wrapped client cannot set states directly.
+func (a *ClientAdapter) PublishState(ctx context.Context, entityID, state string,
+	attributes map[string]interface{}) error {
+	publisher, ok := a.internal.(interface {
+		PublishState(ctx context.Context, entityID, state string, attributes map[string]interface{}) error
+	})
+	if !ok {
+		return fmt.Errorf("home assistant client cannot publish states")
+	}
+	return publisher.PublishState(ctx, entityID, state, attributes)
 }
 
 // SubscribeMQTT implements MQTTSubscriber.

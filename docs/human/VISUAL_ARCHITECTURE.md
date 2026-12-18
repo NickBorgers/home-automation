@@ -212,7 +212,7 @@ graph TB
     OccupancyHub -->|Robot vacuum area| RoomPresence
     RoomPresence -.->|Register Shadow| ShadowTracker
 
-    Tesla -->|Poll Fleet API / Signed Vehicle Commands<br/>Powerwall Backup Reserve| TeslaCloud[Tesla Fleet API<br/>outbound HTTPS only]
+    Tesla -->|Poll Fleet API / Signed Vehicle Commands<br/>Powerwall Backup Reserve and Live Status| TeslaCloud[Tesla Fleet API<br/>outbound HTTPS only]
     Tesla -->|Subscribe currentEnergyLevel| StateManager
     Tesla -.->|Register Shadow| ShadowTracker
 
@@ -1163,6 +1163,7 @@ graph LR
 
     CurrentEnergy --> TeslaPlugin
     TeslaPlugin -.->|Charge start/stop/amps| TeslaCar[Tesla vehicle]
+    TeslaPlugin -->|Powerwall live status| PowerwallSensors[sensor.tesla_fleet_powerwall_*]
 
     FrigateNVR[Frigate NVR MQTT] -->|Person events| RoomPresencePlugin
     AnyoneHome --> RoomPresencePlugin
