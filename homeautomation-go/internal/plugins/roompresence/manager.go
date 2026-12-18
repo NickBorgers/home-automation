@@ -46,7 +46,7 @@ type Manager struct {
 	// mu guards tracker, offDelay, written and entryHandlers.
 	mu            sync.Mutex
 	tracker       *Tracker
-	offDelay      *offDelay       // applies output_off_delay to the tracker's outputs
+	offDelay      *offDelay       // applies output_off_delay and output_clear_after to the tracker's outputs
 	written       map[string]bool // last value written per output, in active mode
 	entryHandlers []func(area string)
 
@@ -91,7 +91,7 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 	}
 	if cfg != nil {
 		m.tracker = NewTracker(cfg)
-		m.offDelay = newOffDelay(cfg.OutputOffDelay)
+		m.offDelay = newOffDelay(cfg.OutputOffDelay, cfg.OutputClearAfter)
 	}
 	return m
 }
@@ -225,16 +225,18 @@ func (m *Manager) Start() error {
 		zap.Int("areas", len(m.cfg.Areas)),
 		zap.Int("outputs", len(m.cfg.Outputs)),
 		zap.Duration("output_off_delay", m.cfg.OutputOffDelay),
+		zap.Any("output_clear_after", m.cfg.OutputClearAfter),
 		zap.Duration("departure_window", m.cfg.DepartureWindow))
 	return nil
 }
 
 // holdWrittenOutputs starts a pending off for each output that Home Assistant shows true at startup, when
 // the plugin writes outputs. Cameras find people in seen areas again only when Frigate next reports them,
-// so without this a restart would turn such an output off at once. In log_only mode the helper's value is
-// not the plugin's, so it is not read.
+// so without this a restart would turn such an output off at once. An output in output_clear_after counts
+// the startup as its last evidence. In log_only mode the helper's value is not the plugin's, so it is not
+// read.
 func (m *Manager) holdWrittenOutputs() {
-	if m.cfg.OutputOffDelay <= 0 || m.cfg.Mode != ModeActive || m.readOnly {
+	if (m.cfg.OutputOffDelay <= 0 && len(m.cfg.OutputClearAfter) == 0) || m.cfg.Mode != ModeActive || m.readOnly {
 		return
 	}
 	m.mu.Lock()
@@ -374,9 +376,11 @@ func (m *Manager) apply(op func(t *Tracker, now time.Time)) {
 	entries := m.tracker.DrainEntries()
 	kept := m.tracker.UnseenTokens()
 	snapshot := m.tracker.Snapshot()
-	outputs := m.offDelay.apply(now, snapshot.Outputs) // a new map; nothing below changes it
+	// apply returns a new map; nothing below changes it.
+	outputs := m.offDelay.apply(now, snapshot.Outputs, m.tracker.OutputEvidence(now))
 	snapshot.Outputs = outputs
 	snapshot.PendingOff = m.offDelay.pending()
+	snapshot.OutputLastEvidence = m.offDelay.lastEvidence()
 	handlers := append([]func(string){}, m.entryHandlers...)
 	writes := m.pendingWrites(outputs)
 	m.mu.Unlock()

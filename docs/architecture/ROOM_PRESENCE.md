@@ -534,13 +534,44 @@ For example, with `outputs: {isAOccupied: [a]}` and `output_off_delay: 30s`, a t
 and back 10 s later leaves `isAOccupied` true. A token that goes to `b` and stays turns it false 30 s later.
 In a replay of real logs, a delay of this size removed most output changes.
 
+### Clear after
+
+A token stays until its area's idle limit, so a missed exit keeps an output on for that long. In a room where
+lights that stay on matter more than a person who stands still and is not seen, the idle limit is too long.
+A shorter idle limit would shorten the output, but it would also remove the token: other plugins read the token
+as a person, and the next sighting would make a new one. `output_clear_after` shortens only the output:
+
+- It maps an output to a time. The output is true while a person was seen in one of its areas within that time.
+  It turns false once no person has been seen in any of its areas for that long, even while a token stays.
+- A token that a track holds counts as seen now. So does a token in an area whose cameras are all offline, as
+  for the idle limit. Any other token counts from its last evidence: the last time a track holding it reported,
+  or its arrival in the area.
+- The time counts from the last sighting in any of the output's areas. A person who walks from one of its areas
+  to another keeps it on. A person who walks out of all of them turns it off that long after they were last seen
+  in one, so the output does not follow each move across a border.
+- `output_off_delay` does not apply to such an output. The time is the whole wait from the last sighting to
+  off, so the two do not add up. Other outputs keep `output_off_delay`.
+- True is reported and written at once. A person seen again before the time is over cancels the clear.
+- Tokens, area occupancy, the occupancy hub, entry signals and the idle limit do not change.
+- After a restart in `active` mode, an output that Home Assistant shows true counts the startup as its last
+  sighting.
+- Every area of the output must be seen, and must have no `bed_sensors` or `presence_sensors`. Those keep a
+  person whom no camera sees, and the clear would override them.
+
+For example, with `outputs: {isAOccupied: [a, b]}` and `output_clear_after: {isAOccupied: 2m}`, a person who
+stands still in `a` until Frigate loses them turns `isAOccupied` false 2 minutes after the last sighting. Their
+token stays in `a` until the idle limit.
+
 The plugin also reports, in shadow state only (query in real time with `curl /api/shadow/roompresence`):
 
 - Tokens: area, when last seen, which camera, confirmed or not, and why each one last moved.
 - Recent tracks with their zone order.
 - Camera health.
 - Zones that match no area.
-- `pendingOff`: for each output that `output_off_delay` holds true, when it turns false if it stays false.
+- `pendingOff`: for each output that `output_off_delay` or `output_clear_after` holds true, when it turns false
+  if nothing turns it true before then.
+- `outputLastEvidence`: for each output in `output_clear_after`, the last time a person was seen in one of its
+  areas.
 - `bedOn`: map of bed sensor entity ID → bool; true while the sensor reports on.
 - `bedOff`: map of bed sensor entity ID → last-off time; populated once the sensor has reported off at least once.
 
@@ -615,6 +646,7 @@ room_presence:
   outputs:                    # only written in active mode
     isKitchenOccupied: [kitchen]
   output_off_delay: 0s        # optional; 0s = off
+  output_clear_after: {}      # optional; output -> time after the last sighting
   departure_window: 0s        # optional; 0s = off
   zone_overrides:             # zone name -> area, <area>_to_<area>, or ignore
     hall_doormat: hall
@@ -632,6 +664,8 @@ room_presence:
   must be longer than `handoff_window`. See "Silent tracks" under [When a track ends](#when-a-track-ends).
 - `output_off_delay` (optional, default 0s = off) is how long an output must stay false before it turns from
   true to false. It must not be negative. See [Off delay](#off-delay).
+- `output_clear_after` (optional) maps an output to how long after the last sighting in its areas it turns
+  false, even while a token stays. The time must be positive. See [Clear after](#clear-after).
 - `departure_window` (optional, default 0s = off) is how long before a home flag turns off a token may have
   reached an outside door and still be the person who left. It must not be negative. See "Departures" under
   [How a token goes away](#how-a-token-goes-away).
@@ -669,7 +703,8 @@ One line per change. A token whose `lastSeen` only moves logs nothing.
 - `Room presence output changed`: `key`, `value`, `previous` (absent on the first value), `mode`, and
   `written`. `written` is true only in `active` mode without read-only. In `log_only` it shows what the
   output would have been. The first value of an output is logged only when it is true. With
-  `output_off_delay`, the line gives the delayed value, so an off that is cancelled logs nothing.
+  `output_off_delay` or `output_clear_after`, the line gives the delayed value, so an off that is cancelled
+  logs nothing.
 - `Room presence output`: an output was written to Home Assistant (active mode).
 - `Person entered area` stays at Debug. It is the entry signal for lux control, not a state change.
 

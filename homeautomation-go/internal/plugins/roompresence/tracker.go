@@ -616,6 +616,33 @@ func (t *Tracker) Outputs() map[string]bool {
 	return out
 }
 
+// OutputEvidence gives, for each output in output_clear_after that has a token in one of its areas, the last
+// time a person was seen there. A token that a track holds, or that is in an unknown area, is seen now: live.
+// Any other token gives its last evidence.
+func (t *Tracker) OutputEvidence(now time.Time) map[string]Evidence {
+	out := make(map[string]Evidence, len(t.cfg.OutputClearAfter))
+	for v := range t.cfg.OutputClearAfter {
+		for _, area := range t.cfg.Outputs[v] {
+			for _, tok := range t.tokensIn(area) {
+				e := Evidence{At: t.lastEvidence(tok)}
+				if t.held(tok.id) || t.unknown(area) {
+					e = Evidence{At: now, Live: true}
+				}
+				if last, ok := out[v]; !ok || e.At.After(last.At) || (e.Live && !last.Live) {
+					out[v] = e
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Evidence is the last time a person was seen in an output's areas. Live means a person is seen now.
+type Evidence struct {
+	At   time.Time
+	Live bool
+}
+
 // KeptToken is a token in an unseen area, as kept across a restart.
 type KeptToken struct {
 	Area  string

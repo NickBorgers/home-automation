@@ -105,6 +105,14 @@ type Config struct {
 	// occupancy, entry signals and tokens are not delayed. 0 (the default) turns it off.
 	OutputOffDelay time.Duration `yaml:"output_off_delay"`
 
+	// OutputClearAfter gives some outputs a shorter clear: such an output turns false once no camera has seen a
+	// person in any of its areas for this long, even while a token stays in one of them. A token that a track
+	// holds, or that is in an area whose cameras are all offline, counts as seen now. The time counts from the
+	// last sighting, also when the person walked out, so output_off_delay does not apply to these outputs and
+	// the two do not add up. Tokens, area occupancy and entry signals do not change. Every area of such an
+	// output must be seen and have no bed or presence sensors, because those keep a person without a camera.
+	OutputClearAfter map[string]time.Duration `yaml:"output_clear_after"`
+
 	// ZoneOverrides maps a Frigate zone name to an area, to a boundary written as <area>_to_<area>, or to
 	// "ignore". Use it for zone names that break the naming convention.
 	ZoneOverrides map[string]string `yaml:"zone_overrides"`
@@ -331,6 +339,24 @@ func (c *Config) validate() error {
 		for _, a := range areas {
 			if _, ok := c.Areas[a]; !ok {
 				errs = append(errs, fmt.Sprintf("output %q: unknown area %q", v, a))
+			}
+		}
+	}
+	for _, v := range sortedKeys(c.OutputClearAfter) {
+		areas, ok := c.Outputs[v]
+		if !ok {
+			errs = append(errs, fmt.Sprintf("output_clear_after %q: not an output", v))
+			continue
+		}
+		if c.OutputClearAfter[v] <= 0 {
+			errs = append(errs, fmt.Sprintf("output_clear_after %q: must be positive", v))
+		}
+		for _, name := range areas {
+			// A bed or presence sensor, or an unseen area, keeps a person no camera sees. Clearing the output
+			// for want of a sighting would override them.
+			if a := c.Areas[name]; a != nil && (!a.Seen || len(a.BedSensors) > 0 || len(a.PresenceSensors) > 0) {
+				errs = append(errs, fmt.Sprintf(
+					"output_clear_after %q: area %q must be seen and have no bed_sensors or presence_sensors", v, name))
 			}
 		}
 	}

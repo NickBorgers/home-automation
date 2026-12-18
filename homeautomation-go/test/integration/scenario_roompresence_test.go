@@ -579,6 +579,47 @@ func TestScenario_RoomPresence_OutputOffDelayIgnoresBorderFlicker(t *testing.T) 
 	assert.GreaterOrEqual(t, time.Since(movedAt), delay, "off waits for the delay")
 }
 
+// GIVEN the kitchen output sets output_clear_after, and a long output_off_delay holds the other outputs
+// WHEN a person walks into the kitchen and stands still until Frigate loses them
+// THEN isKitchenOccupied turns off output_clear_after after the camera last saw them, and the kitchen token
+// stays until its own idle limit
+//
+// INVARIANT: output_clear_after is the whole time from the last sighting to off. output_off_delay does not add
+// to it. The rule changes only the output: the token, which other plugins read as a person, stays.
+func TestScenario_RoomPresence_OutputClearAfterEndsOutputButKeepsToken(t *testing.T) {
+	const clearAfter = 1500 * time.Millisecond
+	const offDelay = 5 * time.Second
+	server, mgr, cleanup := setupRoomPresenceScenario(t, func(cfg *roompresence.Config) {
+		cfg.OutputOffDelay = offDelay
+		cfg.OutputClearAfter = map[string]time.Duration{"isKitchenOccupied": clearAfter}
+	})
+	defer cleanup()
+
+	t.Log("GIVEN: a person walks into the empty kitchen")
+	server.SetState("input_boolean.kitchen_occupied", "off", nil)
+	publishFrigate(t, server, "update", "a", "cam_kitchen", []string{"kitchen_to_hall"}, "kitchen_to_hall")
+	publishFrigate(t, server, "update", "a", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
+	waitForServerState(t, server, "input_boolean.kitchen_occupied", "on")
+
+	t.Log("WHEN: they stand still and Frigate ends their track in the kitchen")
+	publishFrigate(t, server, "end", "a", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
+	lastSeen := time.Now()
+	require.Eventually(t, func() bool { return len(mgr.GetShadowState().Outputs.ActiveTracks) == 0 },
+		5*time.Second, 10*time.Millisecond)
+
+	t.Log("THEN: at first the output stays on, with a pending clear")
+	time.Sleep(300 * time.Millisecond)
+	assert.Equal(t, "on", server.GetState("input_boolean.kitchen_occupied").State)
+	assert.Contains(t, mgr.GetShadowState().Outputs.PendingOff, "isKitchenOccupied")
+
+	t.Log("THEN: a tick turns isKitchenOccupied off once output_clear_after is over, without output_off_delay")
+	waitForServerState(t, server, "input_boolean.kitchen_occupied", "off")
+	elapsed := time.Since(lastSeen)
+	assert.GreaterOrEqual(t, elapsed, clearAfter, "off waits for output_clear_after")
+	assert.Less(t, elapsed, clearAfter+offDelay, "output_off_delay does not add to output_clear_after")
+	assert.True(t, mgr.Occupied("kitchen"), "the token stays: only the output cleared")
+}
+
 // GIVEN nobody is home, has been for longer than nobody_home_delay, and no guests are flagged
 // WHEN a false detection puts a token in the kitchen, and another moves one into the bedroom, which has no
 // idle limit
