@@ -656,6 +656,8 @@ jobs:
             REPO=${{ github.repository }}
             TRIGGERING_SHA=${{ needs.get-context.outputs.triggering_sha }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
+            AI_TOOL=codex
+            CODEX_MODEL=gpt-6.2-sol
           pre_script: |
             # Actual attempt number (current + 1)
             ATTEMPT=$((ATTEMPT_NUM + 1))
@@ -852,6 +854,8 @@ jobs:
             REPO=${{ github.repository }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
+            AI_TOOL=codex
+            CODEX_MODEL=gpt-6.2-sol
           pre_script: |
             CROSS_PR_CONTEXT=$(echo "$CROSS_PR_CONTEXT_B64" | base64 -d 2>/dev/null || echo "")
             export CROSS_PR_CONTEXT
@@ -951,6 +955,8 @@ jobs:
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
+            AI_TOOL=codex
+            CODEX_MODEL=gpt-6.2-sol
           pre_script: |
             PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
             ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
@@ -1049,6 +1055,8 @@ jobs:
             PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
+            AI_TOOL=codex
+            CODEX_MODEL=gpt-6.2-sol
 
       - name: Upload test review output
         uses: actions/upload-artifact@v4
@@ -1138,6 +1146,8 @@ jobs:
             PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
+            AI_TOOL=codex
+            CODEX_MODEL=gpt-6.2-sol
 
       - name: Upload concurrency review output
         uses: actions/upload-artifact@v4
@@ -1231,6 +1241,8 @@ jobs:
             ISSUE_TITLE=${{ needs.get-context.outputs.issue_title }}
             ISSUE_BODY_B64=${{ needs.get-context.outputs.issue_body_b64 }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
+            AI_TOOL=codex
+            CODEX_MODEL=gpt-6.2-sol
           pre_script: |
             PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
             ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
@@ -1301,7 +1313,7 @@ jobs:
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
             AI_TOOL=codex
-            CODEX_MODEL=gpt-5.6-terra
+            CODEX_MODEL=gpt-6.2-sol
           pre_script: |
             PR_JSON=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
             PR_TITLE=$(echo "$PR_JSON" | jq -r '.title')
@@ -1443,6 +1455,8 @@ jobs:
             DOCS_REVIEW_RESULT=${{ needs.docs-review.result }}
             CONFIG_ONLY=${{ needs.get-context.outputs.config_only }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
+            AI_TOOL=codex
+            CODEX_MODEL=gpt-6.2-sol
           pre_script: |
             if [ "${CONFIG_ONLY}" = "true" ]; then
               PR_TYPE_DESC="Config-only (reviews were streamlined)"
