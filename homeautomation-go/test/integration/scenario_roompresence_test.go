@@ -608,6 +608,7 @@ func TestScenario_RoomPresence_OutputClearAfterEndsOutputButKeepsToken(t *testin
 		5*time.Second, 10*time.Millisecond)
 
 	t.Log("THEN: at first the output stays on, with a pending clear")
+	// Give a write time to happen. require.Eventually cannot prove that nothing was written.
 	time.Sleep(300 * time.Millisecond)
 	assert.Equal(t, "on", server.GetState("input_boolean.kitchen_occupied").State)
 	assert.Contains(t, mgr.GetShadowState().Outputs.PendingOff, "isKitchenOccupied")
