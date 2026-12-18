@@ -8,6 +8,8 @@ This repository contains a home automation system implemented in Golang. The sys
 
 **Important:** This is a public repository that contains the core automation framework and most plugins. Some plugins (e.g., `security-private`) live in a separate private downstream repository that extends this codebase. If you encounter log entries, state variables, or entity references that don't exist in this repo, they likely belong to a private downstream plugin — do NOT assume they are from a legacy system.
 
+Home Assistant dashboard definitions also live in the private repo, under `homeassistant/dashboards/`. For example, the SPAN panel dashboard is `homeassistant/dashboards/usable-energy.yaml`. Their entity IDs carry room and circuit names, so they stay private.
+
 ## Public Text Describes Mechanisms, Not the Deployment
 
 Everything in this repository is public: code, docs, config comments, commit messages, issues, PRs and
