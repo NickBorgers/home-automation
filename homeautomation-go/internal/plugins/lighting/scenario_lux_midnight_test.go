@@ -31,8 +31,8 @@ func TestScenario_UserStory_MidnightDoesNotBrightenTheLights(t *testing.T) {
 	t.Parallel()
 	tz := mustChicago(t)
 
-	// GIVEN: it is 23:59 on Oct 30, Living and Kitchen lux control is active (production
-	// config), someone is home and awake, and it is dark outside.
+	// GIVEN: it is 23:59 on Oct 30, the production config's lux rooms are active, someone is home
+	// and awake, and it is dark outside.
 	t.Log("GIVEN: 23:59 CDT, production lux rooms active, dark outside")
 	site := newMidnightSite(t, time.Date(2026, 10, 30, 23, 59, 0, 0, tz))
 	env := testutil.NewEnv(t)
@@ -51,10 +51,14 @@ func TestScenario_UserStory_MidnightDoesNotBrightenTheLights(t *testing.T) {
 	phaseCalc.SetClock(site.clk)
 	require.NoError(t, phaseCalc.UpdateSunTimes())
 
+	// Every lux room in the config, whatever the deployment names or splits them.
 	cans := map[string]bool{}
-	for _, name := range []string{"Living", "Kitchen", "Entryway", "Sitting Chandelier"} {
-		cans[findRoom(site.cfg, name).LuxControl.Cans] = true
+	for _, room := range site.cfg.Rooms {
+		if room.LuxControl != nil && room.LuxControl.Mode == LuxModeActive {
+			cans[room.LuxControl.Cans] = true
+		}
 	}
+	require.NotEmpty(t, cans, "the config has no active lux room")
 	maxPct := map[string]float64{} // highest brightness sent per entity
 	record := func() {
 		for _, c := range env.MockHA.GetServiceCalls() {

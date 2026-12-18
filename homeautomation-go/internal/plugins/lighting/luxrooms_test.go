@@ -2,6 +2,7 @@ package lighting
 
 import (
 	"context"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -94,8 +95,13 @@ func TestProductionConfig_LivingAccentSceneIDs(t *testing.T) {
 // newProductionRoomFixture builds a manager from the production config at noon with 7,500 outdoor lux.
 func newProductionRoomFixture(t *testing.T) (*Manager, *testutil.Env, *clock.MockClock) {
 	t.Helper()
+	return newRoomFixture(t, loadProductionConfig(t))
+}
+
+// newRoomFixture builds a manager from cfg at noon with 7,500 outdoor lux.
+func newRoomFixture(t *testing.T, cfg *HueConfig) (*Manager, *testutil.Env, *clock.MockClock) {
+	t.Helper()
 	env := testutil.NewEnv(t)
-	cfg := loadProductionConfig(t)
 	m := NewManager(context.Background(), env.MockHA, env.StateMgr, cfg, env.Logger, false, nil)
 	m.luxOutdoor = &smoother{window: luxDefaultSmoothing}
 	clk := clock.NewMockClock(at(12, 0))
@@ -314,8 +320,17 @@ func TestProductionConfig_PresenceBrightensOnlyItsOwnRoom(t *testing.T) {
 				assert.Equal(t, want, st.TargetSource, room.HueGroup)
 			}
 			if tc.name == "kitchen night occupied" {
-				// The night curve puts the Kitchen cans at about 8%. 200% of that is 17%.
-				assert.InDelta(t, 17, m.GetShadowState().Outputs.LuxControl["Kitchen"].GoalBrightnessPct, 1)
+				// Presence multiplies the curve's brightness by the configured multiplier, capped at 100%.
+				// The expectation comes from the loaded config, so a deployment's own multiplier holds too.
+				kitchen := findRoom(m.config, "Kitchen")
+				boosted := m.GetShadowState().Outputs.LuxControl["Kitchen"].GoalBrightnessPct
+				require.NoError(t, env.StateMgr.SetBool(tc.variable, false))
+				m.luxEvaluate(kitchen, "test")
+				curve := m.GetShadowState().Outputs.LuxControl["Kitchen"].GoalBrightnessPct
+				require.Greater(t, curve, 0.0, "the night curve keeps the Kitchen cans on")
+				want := math.Min(100, curve*kitchen.LuxControl.PresenceOverride.BrightnessMultiplierPct/100)
+				assert.InDelta(t, want, boosted, 1)
+				assert.Greater(t, boosted, curve, "presence brightens the Kitchen")
 			}
 		})
 	}

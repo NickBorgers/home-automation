@@ -1,17 +1,22 @@
 package lighting
 
 import (
+	"sort"
 	"testing"
 	"time"
 
+	"homeautomation/internal/clock"
 	"homeautomation/internal/ha"
+	"homeautomation/pkg/testutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// Tests for the brightness-only Lutron Diva chandeliers (Entryway, Sitting Chandelier).
-// The lux numbers come from a handheld lux meter (2026-10-31/11-01); see docs/flows/LUX_LIGHTING.md.
+// Tests for brightness-only rooms (color_temp: false), such as a Lutron Diva chandelier.
+// The rooms are built here, not read from configs/hue_config.yaml, so a deployment that names or
+// splits its rooms differently does not change these tests. The tables are handheld-meter readings
+// (2026-10-31/11-01); see docs/flows/LUX_LIGHTING.md.
 
 var chandeliers = []struct {
 	room   string
@@ -26,33 +31,45 @@ var chandeliers = []struct {
 	{"Sitting Chandelier", "light.sitting_chandelier", 0.027, map[int]float64{5: 0.8, 10: 3.9, 25: 23, 50: 99, 100: 155}, ""},
 }
 
-func TestProductionConfig_ChandeliersAreBrightnessOnlyAndMeasured(t *testing.T) {
-	t.Parallel()
-	cfg := loadProductionConfig(t)
-	for _, want := range chandeliers {
-		t.Run(want.room, func(t *testing.T) {
-			room := findRoom(cfg, want.room)
-			require.NotNil(t, room, "room missing from hue_config.yaml")
-			lc := room.LuxControl
-			require.NotNil(t, lc)
-			assert.Equal(t, LuxModeActive, lc.Mode)
-			assert.Equal(t, want.light, lc.Cans)
-			assert.True(t, lc.Calibrated)
-			assert.False(t, lc.HasColorTemp(), "Diva dimmers have no color temperature")
-			assert.InDelta(t, 0.2, lc.LuxScale, 1e-9)
-			assert.InDelta(t, want.factor, lc.DaylightFactor, 1e-9)
-			assert.Equal(t, want.area, room.HASSAreaID)
-			assert.Empty(t, lc.AccentSceneGroup)
-			require.Len(t, lc.Calibration, len(want.points))
-			for _, cp := range lc.Calibration {
-				assert.InDelta(t, want.points[cp.BrightnessPct], cp.Lux, 1e-9, "point %d%%", cp.BrightnessPct)
-			}
-			assert.Equal(t, []LightingCondition{
+// chandelierConfig returns a config with one active, brightness-only room per entry in chandeliers.
+// Each room is on whenever someone is home and awake.
+func chandelierConfig(t *testing.T) *HueConfig {
+	t.Helper()
+	brightnessOnly := false
+	transition := 5
+	cfg := &HueConfig{LuxCurve: luxTestCurve()}
+	for _, c := range chandeliers {
+		var cal []CalibrationPoint
+		for pct, lux := range c.points {
+			cal = append(cal, CalibrationPoint{BrightnessPct: pct, Lux: lux})
+		}
+		sort.Slice(cal, func(i, j int) bool { return cal[i].BrightnessPct < cal[j].BrightnessPct })
+		cfg.Rooms = append(cfg.Rooms, RoomConfig{
+			HueGroup:   c.room,
+			HASSAreaID: c.area,
+			Conditions: []LightingCondition{
 				{Action: "off", Variable: "isAnyoneHomeAndAwake", Value: false},
 				{Action: "on", Variable: "isAnyoneHomeAndAwake", Value: true},
-			}, room.Conditions)
+			},
+			TransitionSeconds: &transition,
+			LuxControl: &LuxControlConfig{
+				Mode:           LuxModeActive,
+				Cans:           c.light,
+				ColorTemp:      &brightnessOnly,
+				DaylightFactor: c.factor,
+				LuxScale:       0.2,
+				Calibrated:     true,
+				Calibration:    cal,
+			},
 		})
 	}
+	require.NoError(t, cfg.validateLux())
+	return cfg
+}
+
+func newChandelierFixture(t *testing.T) (*Manager, *testutil.Env, *clock.MockClock) {
+	t.Helper()
+	return newRoomFixture(t, chandelierConfig(t))
 }
 
 func TestProductionConfig_OtherRoomsKeepColorTemp(t *testing.T) {
@@ -63,9 +80,9 @@ func TestProductionConfig_OtherRoomsKeepColorTemp(t *testing.T) {
 	}
 }
 
-func TestProductionConfig_ChandelierCalibrationMapsSanely(t *testing.T) {
+func TestChandelierCalibrationMapsSanely(t *testing.T) {
 	t.Parallel()
-	cfg := loadProductionConfig(t)
+	cfg := chandelierConfig(t)
 	for _, want := range chandeliers {
 		t.Run(want.room, func(t *testing.T) {
 			cal := findRoom(cfg, want.room).LuxControl.Calibration
@@ -95,7 +112,7 @@ func TestProductionConfig_ChandelierCalibrationMapsSanely(t *testing.T) {
 // needed lux still maps to a small, nonzero brightness (clamped to at least 1% when sent).
 func TestChandelierBelowFirstPointInterpolatesFromZero(t *testing.T) {
 	t.Parallel()
-	cfg := loadProductionConfig(t)
+	cfg := chandelierConfig(t)
 	entryway := findRoom(cfg, "Entryway").LuxControl.Calibration
 	assert.InDelta(t, 2.5, luxToBrightness(entryway, 1), 0.001, "half of 2 lux at 5%")
 	room := findRoom(cfg, "Sitting Chandelier").LuxControl.Calibration
@@ -111,7 +128,7 @@ func TestLuxRooms_ChandeliersSendBrightnessOnlyInTheEvening(t *testing.T) {
 	t.Parallel()
 	for _, want := range chandeliers {
 		t.Run(want.room, func(t *testing.T) {
-			m, env, clk := newProductionRoomFixture(t)
+			m, env, clk := newChandelierFixture(t)
 			clk.Set(at(20, 0))
 			env.MockHA.SetState(m.config.LuxCurve.OutdoorSensor, "0", nil)
 			room := findRoom(m.config, want.room)
@@ -140,7 +157,7 @@ func TestLuxRooms_ChandeliersGoOffWhenDaylightCoversTheTarget(t *testing.T) {
 	t.Parallel()
 	for _, want := range chandeliers {
 		t.Run(want.room, func(t *testing.T) {
-			m, env, _ := newProductionRoomFixture(t) // noon, 7,500 outdoor lux
+			m, env, _ := newChandelierFixture(t) // noon, 7,500 outdoor lux
 			// Daylight estimate = 7,500 x factor: Entryway 46 lux (below the 60 lux target), Sitting Chandelier 202 lux
 			// (above). Raise to 20,000 so the Entryway's factor covers it too (20,000 x 0.0061 = 122 lux > 60).
 			env.MockHA.SetState(m.config.LuxCurve.OutdoorSensor, "20000", nil)
@@ -157,7 +174,7 @@ func TestLuxRooms_ChandeliersFollowAwakeAndHome(t *testing.T) {
 	t.Parallel()
 	for _, want := range chandeliers {
 		t.Run(want.room, func(t *testing.T) {
-			m, env, _ := newProductionRoomFixture(t)
+			m, env, _ := newChandelierFixture(t)
 			room := findRoom(m.config, want.room)
 			action, _ := m.evaluateConditions(room)
 			assert.Equal(t, "on", action)
@@ -183,7 +200,7 @@ func TestLuxRooms_ChandeliersFollowAwakeAndHome(t *testing.T) {
 
 func TestLuxRooms_ChandelierManualChangeHoldsOnBrightnessOnly(t *testing.T) {
 	t.Parallel()
-	m, env, clk := newProductionRoomFixture(t)
+	m, env, clk := newChandelierFixture(t)
 	clk.Set(at(20, 0))
 	env.MockHA.SetState(m.config.LuxCurve.OutdoorSensor, "0", nil)
 	room := findRoom(m.config, "Sitting Chandelier")
