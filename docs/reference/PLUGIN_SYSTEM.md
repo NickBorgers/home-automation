@@ -885,6 +885,24 @@ if p.mqttSub != nil {
 MQTT adds a `SubscribeMQTT` method. In tests with `testutil.TestEnv`, publish with
 `env.Server.PublishMQTT(topic, payload)`.
 
+### Reading Service Responses From an External Plugin
+
+Some services return data, such as `weather.get_forecasts`. To read it, assert `ha.ServiceResponseCaller`
+on the public client. The client from `WrapClient` implements it.
+
+```go
+caller, ok := ctx.HAClient.(ha.ServiceResponseCaller)
+if !ok {
+    return fmt.Errorf("Home Assistant client does not return service responses")
+}
+result, err := caller.CallServiceWithResponse(callCtx, "weather", "get_forecasts",
+    map[string]interface{}{"entity_id": "weather.home", "type": "hourly"})
+// result is Home Assistant's result object. The service's data is under "response".
+```
+
+Like `MQTTSubscriber`, it is separate from `Client`. In tests with `testutil.TestEnv`, set the data or the
+error a service returns with `env.Server.SetServiceResponder(domain, service, responder)`.
+
 ---
 
 ## Testing Plugins
@@ -1227,7 +1245,7 @@ The plugin system has been fully implemented with the following components:
 | `pkg/plugin/context.go` | Context struct for plugin initialization |
 | `pkg/plugin/registry.go` | Global registry with priority-based override |
 | `pkg/plugin/registry_test.go` | Comprehensive tests (98.4% coverage) |
-| `pkg/ha/interfaces.go` | Public HA client interface, and `MQTTSubscriber` for MQTT topics |
+| `pkg/ha/interfaces.go` | Public HA client interface, `MQTTSubscriber` for MQTT topics, and `ServiceResponseCaller` for service responses |
 | `pkg/ha/adapter.go` | Adapter wrapping internal ha.Client |
 | `pkg/state/interfaces.go` | Public state manager interface |
 | `pkg/state/adapter.go` | Adapter wrapping internal state.Manager |
