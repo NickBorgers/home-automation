@@ -221,22 +221,23 @@ func (m *Manager) setLuxHoldHelper(room *RoomConfig, held bool) {
 
 // restoreLuxHold reads a room's stored hold at startup. It runs before the startup darkness
 // sample, so a darkness change that sample publishes finds the room already held.
-func (m *Manager) restoreLuxHold(room *RoomConfig) {
+func (m *Manager) restoreLuxHold(room *RoomConfig) time.Time {
 	helper := luxHoldHelper(room)
 	st, err := m.haClient.GetState(helper)
 	if err != nil || st == nil {
 		m.logger.Warn("Manual hold helper not found; holds in this room will not survive a restart",
 			zap.String("room", room.HueGroup), zap.String("entity_id", helper), zap.Error(err))
-		return
+		return time.Time{}
 	}
 	if st.State != "on" {
-		return
+		return st.LastUpdated
 	}
 	m.luxMu.Lock()
 	rs := m.luxRoom(room.HueGroup)
 	rs.held, rs.heldSince, rs.heldReason = true, st.LastChanged, "restored from "+helper
 	m.luxMu.Unlock()
 	m.logger.Info("Restored manual hold", zap.String("room", room.HueGroup), zap.Time("held_since", st.LastChanged))
+	return st.LastUpdated
 }
 
 // dropRestoredLuxHoldIfOff keeps a restored hold only while the room's conditions still turn it
@@ -331,14 +332,30 @@ func (m *Manager) startLux() error {
 		window = time.Duration(mins) * time.Minute
 	}
 	m.luxOutdoor = &smoother{window: window}
-	// Restore stored holds first: the darkness sample below can re-evaluate rooms through the
-	// condition subscriptions Start() has already registered, and a held room must be skipped.
+	// Subscribe before reading each helper. Queue callbacks until every snapshot has been
+	// restored, then ignore events already reflected in that room's cached snapshot.
+	holdsRestored := make(chan struct{})
 	for _, room := range rooms {
-		if luxActive(room) {
-			m.restoreLuxHold(room)
+		if !luxActive(room) {
+			continue
 		}
+		r := room
+		var snapshotTime time.Time
+		if err := m.subHelper.SubscribeToEntity(luxHoldHelper(r), func(_ string, _, newState *ha.State) {
+			<-holdsRestored
+			if newState != nil && !newState.LastUpdated.IsZero() && !newState.LastUpdated.After(snapshotTime) {
+				return
+			}
+			m.handleLuxHoldHelperChange(r, newState)
+		}); err != nil {
+			close(holdsRestored)
+			return fmt.Errorf("failed to subscribe to %s: %w", luxHoldHelper(r), err)
+		}
+		snapshotTime = m.restoreLuxHold(r)
 	}
-	// Publish darkness synchronously so subscribers never observe the stale helper value at startup.
+	close(holdsRestored)
+
+	// Darkness can re-evaluate rooms through the condition subscriptions registered by Start.
 	m.sampleOutdoor(m.clock.Now())
 
 	for _, room := range rooms {
@@ -347,11 +364,6 @@ func (m *Manager) startLux() error {
 		}
 		r := room
 		m.dropRestoredLuxHoldIfOff(r)
-		if err := m.subHelper.SubscribeToEntity(luxHoldHelper(r), func(_ string, _, newState *ha.State) {
-			m.handleLuxHoldHelperChange(r, newState)
-		}); err != nil {
-			return fmt.Errorf("failed to subscribe to %s: %w", luxHoldHelper(r), err)
-		}
 		if err := m.subHelper.SubscribeToEntity(r.LuxControl.Cans, func(_ string, _, newState *ha.State) {
 			m.handleCansChange(r, newState)
 		}); err != nil {

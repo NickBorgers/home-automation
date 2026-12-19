@@ -6,11 +6,13 @@ import (
 	"time"
 
 	"homeautomation/internal/clock"
+	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/lighting"
 	"homeautomation/internal/state"
 	"homeautomation/internal/testlogger"
 	"homeautomation/pkg/testutil"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,6 +23,7 @@ const kitchenHoldHelper = "input_boolean.lux_hold_kitchen"
 type luxHoldFixture struct {
 	t            *testing.T
 	server       *testutil.MockHAServer
+	client       *ha.Client
 	stateManager *state.Manager
 	start        func() *lighting.Manager
 	clock        *clock.MockClock
@@ -30,6 +33,7 @@ type luxHoldFixture struct {
 func newLuxHoldFixture(t *testing.T) *luxHoldFixture {
 	t.Helper()
 	server, client, stateManager, cleanup := setupTest(t)
+	server.SetEventDelay(0)
 	t.Cleanup(cleanup)
 
 	t0 := time.Date(2026, 11, 18, 22, 0, 0, 0, time.UTC)
@@ -78,7 +82,7 @@ func newLuxHoldFixture(t *testing.T) *luxHoldFixture {
 		require.NoError(t, m.Start())
 		return m
 	}
-	return &luxHoldFixture{t: t, server: server, stateManager: stateManager, start: start, clock: mockClock,
+	return &luxHoldFixture{t: t, server: server, client: client, stateManager: stateManager, start: start, clock: mockClock,
 		config: config}
 }
 
@@ -236,4 +240,39 @@ func TestScenario_LuxHoldRestoredBeforeStartupDarknessSample(t *testing.T) {
 	require.Empty(t, filterServiceCalls(calls, "hue", "activate_scene"), "no scene may override the held room")
 	require.Empty(t, filterServiceCalls(calls, "scene", "turn_on"), "no scene may override the held room")
 	require.Empty(t, f.lightCommands(snapshot), "a restored hold leaves the lights alone")
+}
+
+// A helper turned off during the startup sample must release the hold even if the room stays on.
+func TestScenario_LuxHoldReleasedDuringStartupDarknessSample(t *testing.T) {
+	f := newLuxHoldFixture(t)
+	t.Log("GIVEN: a stored hold and stale darkness")
+	f.server.SetState(kitchenHoldHelper, "on", nil)
+	require.Eventually(t, func() bool {
+		st, err := f.client.GetState(kitchenHoldHelper)
+		return err == nil && st != nil && st.State == "on"
+	}, time.Second, time.Millisecond)
+	require.NoError(t, f.stateManager.SetBool("isDarkOutside", false))
+
+	t.Log("WHEN: the startup sample publishes darkness and someone releases the hold")
+	sub, err := f.stateManager.Subscribe("isDarkOutside", func(_ string, _, value interface{}) {
+		if value == true {
+			f.server.SetState(kitchenHoldHelper, "off", nil)
+			assert.Eventually(t, func() bool {
+				st, err := f.client.GetState(kitchenHoldHelper)
+				return err == nil && st != nil && st.State == "off"
+			}, time.Second, time.Millisecond, "HA cache sees the release during the sample")
+		}
+	})
+	require.NoError(t, err)
+	defer sub.Unsubscribe()
+	snapshot := f.server.ServiceCallCount()
+	m := f.start()
+	defer m.Stop()
+
+	t.Log("THEN: the room resumes automated lighting")
+	require.Eventually(t, func() bool {
+		f.clock.AdvanceAndProcess(time.Minute)
+		lux, ok := m.GetShadowState().Outputs.LuxControl["Kitchen"]
+		return ok && !lux.Held && len(f.lightCommands(snapshot)) > 0
+	}, 2*time.Second, 10*time.Millisecond)
 }
