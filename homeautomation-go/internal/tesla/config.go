@@ -71,9 +71,9 @@ type Config struct {
 	// Zero turns those reads off.
 	EnergyPollInterval time.Duration
 
-	// EnergySiteID names the Powerwall system to read. Zero means "find it":
-	// the plugin uses the only battery site on the account.
-	EnergySiteID int64
+	// EnergySiteIDs names the Powerwall systems to read. Empty means "find
+	// them": the plugin reads every battery site on the account.
+	EnergySiteIDs []int64
 }
 
 // ConfigFromEnv builds a Config from environment variables. It returns
@@ -128,11 +128,14 @@ func ConfigFromEnv() (cfg Config, enabled bool, err error) {
 		cfg.EnergyPollInterval = time.Duration(minutes) * time.Minute
 	}
 	if raw := strings.TrimSpace(os.Getenv("TESLA_ENERGY_SITE_ID")); raw != "" {
-		siteID, convErr := strconv.ParseInt(raw, 10, 64)
-		if convErr != nil || siteID < 1 {
-			return Config{}, false, fmt.Errorf("TESLA_ENERGY_SITE_ID must be a positive integer, got %q", raw)
+		for _, part := range strings.Split(raw, ",") {
+			siteID, convErr := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
+			if convErr != nil || siteID < 1 {
+				return Config{}, false, fmt.Errorf(
+					"TESLA_ENERGY_SITE_ID must be positive integers separated by commas, got %q", raw)
+			}
+			cfg.EnergySiteIDs = append(cfg.EnergySiteIDs, siteID)
 		}
-		cfg.EnergySiteID = siteID
 	}
 
 	if err := cfg.validate(); err != nil {

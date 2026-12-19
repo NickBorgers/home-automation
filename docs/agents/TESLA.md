@@ -68,9 +68,15 @@ any other sensor. The `tesla_fleet` prefix keeps them apart from entities a Powe
 | `sensor.tesla_fleet_powerwall_grid_power` | W | Positive while importing |
 | `sensor.tesla_fleet_powerwall_charge` | % | |
 
-- Each read is one billed request. `TESLA_ENERGY_POLL_MINUTES` sets the interval (default 15, `0` turns it off).
-- The plugin looks the site up once at start. With several battery sites, or none, it reads nothing and looks again
-  after 24 hours. `TESLA_ENERGY_SITE_ID` names a site and skips the lookup.
+- Each read is one billed request per site. `TESLA_ENERGY_POLL_MINUTES` sets the interval (default 15, `0` turns it
+  off).
+- The plugin looks the sites up once at start and reads every battery site. With none, it reads nothing and looks
+  again after 24 hours. `TESLA_ENERGY_SITE_ID` takes one site id or a comma-separated list, and skips the lookup.
+- With several sites, the entities above show the whole property: power values are summed, and charge is weighted by
+  battery size. Each site also gets the same five entities, named from its Tesla site name the way Home Assistant
+  names entities. For example, a site named "Garage - East" (a made-up name) gets
+  `sensor.tesla_fleet_powerwall_garage_east_solar_power`. A site from `TESLA_ENERGY_SITE_ID` has no name, so its
+  entities use `site_<id>`. If any site's read fails, nothing is published, because a partial sum would be wrong.
 - A failed read publishes no number, so a zero never enters history. A reading that is missing a value, or that Tesla
   dated more than 30 minutes ago, counts as a failed read. After three failed reads in a row, including while the
   account is not authorized, the sensors become `unavailable`. They return at the next good read.

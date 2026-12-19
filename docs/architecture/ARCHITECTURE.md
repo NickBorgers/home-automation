@@ -601,13 +601,15 @@ scheduler also reads `house_map.yaml`.
   hold SOC, the session is ambiguous and normal charging policy resumes. See
   [TESLA_ENERGY_CHARGING.md](../flows/TESLA_ENERGY_CHARGING.md)
 - **Powerwall Live Status**: On its own timer (`TESLA_ENERGY_POLL_MINUTES`,
-  default 15), the plugin reads the site's `live_status` and publishes solar,
+  default 15), the plugin reads each battery site's `live_status` and publishes solar,
   home, battery, and grid power and battery charge as `sensor.tesla_fleet_powerwall_*`.
+  With several sites these show the sum, and each site also gets its own
+  entities, named from its Tesla site name.
   A failed read publishes no number. A reading that is missing a value, or
   that Tesla dated more than 30 minutes ago, counts as a failed read. After
-  three failed reads in a row the sensors become `unavailable`. With several battery sites, or
-  none, it reads nothing and looks again after 24 hours.
-  `TESLA_ENERGY_SITE_ID` names a site and skips the lookup
+  three failed reads in a row the sensors become `unavailable`. A failure at
+  any site publishes nothing. With no battery site, it reads nothing and looks
+  again after 24 hours. `TESLA_ENERGY_SITE_ID` lists sites and skips the lookup
 - **Other Commands On Request Only**: Apart from energy-level charging, the
   plugin issues no commands by itself. Charge limit, wake, and flash-lights are
   available through the Commander for callers acting on a person's request

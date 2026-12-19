@@ -49,7 +49,7 @@ func TestConfigFromEnvAppliesDefaults(t *testing.T) {
 	assert.Equal(t, "/app/state/tesla-tokens.json", cfg.TokenStorePath)
 	assert.Equal(t, DefaultPollInterval, cfg.PollInterval)
 	assert.Equal(t, DefaultEnergyPollInterval, cfg.EnergyPollInterval)
-	assert.Zero(t, cfg.EnergySiteID, "no site id means the plugin finds the site")
+	assert.Empty(t, cfg.EnergySiteIDs, "no site id means the plugin finds the sites")
 }
 
 func TestConfigFromEnvOverrides(t *testing.T) {
@@ -59,7 +59,7 @@ func TestConfigFromEnvOverrides(t *testing.T) {
 	t.Setenv("TESLA_VIN", "5YJ3E1EA1JF000000")
 	t.Setenv("TESLA_POLL_MINUTES", "15")
 	t.Setenv("TESLA_ENERGY_POLL_MINUTES", "10")
-	t.Setenv("TESLA_ENERGY_SITE_ID", "1234567890")
+	t.Setenv("TESLA_ENERGY_SITE_ID", "1234567890, 987")
 
 	cfg, enabled, err := ConfigFromEnv()
 
@@ -70,7 +70,7 @@ func TestConfigFromEnvOverrides(t *testing.T) {
 	assert.Equal(t, "5YJ3E1EA1JF000000", cfg.VIN)
 	assert.Equal(t, 15*time.Minute, cfg.PollInterval)
 	assert.Equal(t, 10*time.Minute, cfg.EnergyPollInterval)
-	assert.Equal(t, int64(1234567890), cfg.EnergySiteID)
+	assert.Equal(t, []int64{1234567890, 987}, cfg.EnergySiteIDs)
 }
 
 func TestConfigFromEnvEnergyPollZeroTurnsItOff(t *testing.T) {
@@ -90,6 +90,7 @@ func TestConfigFromEnvRejectsBadEnergySettings(t *testing.T) {
 		{"word poll", "TESLA_ENERGY_POLL_MINUTES", "often"},
 		{"zero site", "TESLA_ENERGY_SITE_ID", "0"},
 		{"word site", "TESLA_ENERGY_SITE_ID", "home"},
+		{"empty site in list", "TESLA_ENERGY_SITE_ID", "1,,2"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

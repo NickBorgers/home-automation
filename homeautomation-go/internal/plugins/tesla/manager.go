@@ -65,7 +65,7 @@ type Manager struct {
 	powerwall        powerwallReader
 	publisher        statePublisher
 	powerwallMu      sync.Mutex
-	powerwallSiteID  int64
+	powerwallSites   []teslaapi.EnergySite
 	powerwallSiteErr error
 	// powerwallSiteErrAt is when the lookup last found no usable site.
 	powerwallSiteErrAt time.Time
