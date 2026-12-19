@@ -58,4 +58,4 @@ stronger evidence about that command than a stale or unavailable Home Assistant 
 5. Check the active integration's device state; use Home Assistant state only when it is the current read path or useful
    corroboration.
 
-See [`AGENTS.md`](../AGENTS.md#production-debugging) for production endpoints and Loki query examples.
+See [`docs/agents/PRODUCTION_DEBUGGING.md`](agents/PRODUCTION_DEBUGGING.md) for production endpoints and Loki query examples.
