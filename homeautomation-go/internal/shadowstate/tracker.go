@@ -2745,6 +2745,15 @@ func (tt *TeslaTracker) UpdateUsage(requests, commands int64) {
 	tt.State().Metadata.LastUpdated = time.Now()
 }
 
+// UpdatePowerwall replaces the Powerwall live status record.
+func (tt *TeslaTracker) UpdatePowerwall(pw TeslaPowerwall) {
+	tt.Lock()
+	defer tt.Unlock()
+
+	tt.State().Outputs.Powerwall = pw
+	tt.State().Metadata.LastUpdated = time.Now()
+}
+
 // UpdateLastError records the most recent failure, or clears it when message is
 // empty.
 func (tt *TeslaTracker) UpdateLastError(message string) {

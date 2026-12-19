@@ -30,6 +30,10 @@ const (
 	// a small monthly credit, so polling is a cost, not a free read.
 	DefaultPollInterval = 5 * time.Minute
 
+	// DefaultEnergyPollInterval sets how often the Powerwall live status is
+	// read. Each read is one billed request, about 2,900 a month at this rate.
+	DefaultEnergyPollInterval = 15 * time.Minute
+
 	// UserAgent identifies this client to Tesla.
 	UserAgent = "nickborgers-home-automation/1.0"
 )
@@ -62,6 +66,14 @@ type Config struct {
 	AuthBase     string
 	Audience     string
 	PollInterval time.Duration
+
+	// EnergyPollInterval sets how often the Powerwall live status is read.
+	// Zero turns those reads off.
+	EnergyPollInterval time.Duration
+
+	// EnergySiteID names the Powerwall system to read. Zero means "find it":
+	// the plugin uses the only battery site on the account.
+	EnergySiteID int64
 }
 
 // ConfigFromEnv builds a Config from environment variables. It returns
@@ -79,6 +91,8 @@ func ConfigFromEnv() (cfg Config, enabled bool, err error) {
 		AuthBase:       strings.TrimSpace(os.Getenv("TESLA_AUTH_BASE")),
 		Audience:       strings.TrimSpace(os.Getenv("TESLA_AUDIENCE")),
 		PollInterval:   DefaultPollInterval,
+
+		EnergyPollInterval: DefaultEnergyPollInterval,
 	}
 
 	if cfg.ClientID == "" {
@@ -103,6 +117,22 @@ func ConfigFromEnv() (cfg Config, enabled bool, err error) {
 			return Config{}, false, fmt.Errorf("TESLA_POLL_MINUTES must be a positive integer, got %q", raw)
 		}
 		cfg.PollInterval = time.Duration(minutes) * time.Minute
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("TESLA_ENERGY_POLL_MINUTES")); raw != "" {
+		minutes, convErr := strconv.Atoi(raw)
+		if convErr != nil || minutes < 0 {
+			return Config{}, false, fmt.Errorf(
+				"TESLA_ENERGY_POLL_MINUTES must be a whole number of minutes, 0 to turn it off, got %q", raw)
+		}
+		cfg.EnergyPollInterval = time.Duration(minutes) * time.Minute
+	}
+	if raw := strings.TrimSpace(os.Getenv("TESLA_ENERGY_SITE_ID")); raw != "" {
+		siteID, convErr := strconv.ParseInt(raw, 10, 64)
+		if convErr != nil || siteID < 1 {
+			return Config{}, false, fmt.Errorf("TESLA_ENERGY_SITE_ID must be a positive integer, got %q", raw)
+		}
+		cfg.EnergySiteID = siteID
 	}
 
 	if err := cfg.validate(); err != nil {

@@ -14,7 +14,7 @@ recurring class of host-vs-runner-filesystem-namespace bugs.
 | File | Purpose |
 |---|---|
 | `Dockerfile` | CI agent image recipe. Installs Go, Node, `gh`, Claude Code, Codex, Crush, yamllint, ripgrep, playwright-skill, etc. Built as the UID-1000 `ci` user; callers run it with `--user` set to the runner's uid. No sudo. |
-| `versions.env` | Single source of truth for CLI version pins (Claude Code, Codex, Crush, Node major). Loaded into `.github/workflows/ci-image.yml` and passed as `--build-arg`s. |
+| `versions.env` | Single source of truth for CLI version pins (Claude Code, Codex, Crush, Node major, staticcheck and goimports; the Makefile includes it too). Loaded into `.github/workflows/ci-image.yml` and passed as `--build-arg`s. |
 | `README.md` | This file. |
 
 ## Relationship to `.devcontainer/`
@@ -98,6 +98,8 @@ docker build \
   --build-arg CODEX_CLI_VERSION="$CODEX_CLI_VERSION" \
   --build-arg CRUSH_CLI_VERSION="$CRUSH_CLI_VERSION" \
   --build-arg NODE_MAJOR="$NODE_MAJOR" \
+  --build-arg STATICCHECK_VERSION="$STATICCHECK_VERSION" \
+  --build-arg GOIMPORTS_VERSION="$GOIMPORTS_VERSION" \
   -t home-automation-ci-local .
 
 # Verify the toolchain:
@@ -108,6 +110,8 @@ docker run --rm home-automation-ci-local -lc '
   crush --version
   gh --version
   go version
+  staticcheck -version
+  command -v goimports
   node --version
   yamllint --version
   rg --version | head -1

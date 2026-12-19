@@ -1,3 +1,7 @@
+# Tool version pins (STATICCHECK_VERSION, GOIMPORTS_VERSION) live in
+# .github/ci/versions.env, which the CI image build also reads.
+include .github/ci/versions.env
+
 .DEFAULT_GOAL := help
 
 help:
@@ -224,7 +228,7 @@ pre-commit: ## Run fast pre-commit checks (style, format, lint, build)
 	@cd homeautomation-go && \
 	  if ! command -v goimports >/dev/null 2>&1; then \
 	    echo "⚠️  goimports not installed. Installing..."; \
-	    go install golang.org/x/tools/cmd/goimports@v0.33.0; \
+	    go install golang.org/x/tools/cmd/goimports@$(GOIMPORTS_VERSION); \
 	  fi && \
 	  GOIMPORTS=$$(command -v goimports 2>/dev/null || echo "$(HOME)/go/bin/goimports") && \
 	  unformatted=$$($$GOIMPORTS -l .) && \
@@ -245,7 +249,7 @@ pre-commit: ## Run fast pre-commit checks (style, format, lint, build)
 	@cd homeautomation-go && \
 	  if ! command -v staticcheck >/dev/null 2>&1; then \
 	    echo "⚠️  staticcheck not installed. Installing..."; \
-	    go install honnef.co/go/tools/cmd/staticcheck@latest; \
+	    go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION); \
 	  fi && \
 	  STATICCHECK=$$(command -v staticcheck 2>/dev/null || echo "$(HOME)/go/bin/staticcheck") && \
 	  $$STATICCHECK ./...
@@ -350,7 +354,7 @@ format-go: ## Format Go code with gofmt and goimports
 	@cd homeautomation-go && \
 	  if ! command -v goimports >/dev/null 2>&1; then \
 	    echo "⚠️  goimports not installed. Installing..."; \
-	    go install golang.org/x/tools/cmd/goimports@v0.33.0; \
+	    go install golang.org/x/tools/cmd/goimports@$(GOIMPORTS_VERSION); \
 	  fi && \
 	  (command -v goimports >/dev/null 2>&1 && goimports -w . || $(HOME)/go/bin/goimports -w .)
 	@echo "✅ Code formatted successfully"
@@ -361,7 +365,7 @@ lint-go: ## Run all Go linters (go vet, staticcheck)
 	@cd homeautomation-go && \
 	  if ! command -v staticcheck >/dev/null 2>&1; then \
 	    echo "⚠️  staticcheck not installed. Installing..."; \
-	    go install honnef.co/go/tools/cmd/staticcheck@latest; \
+	    go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION); \
 	  fi && \
 	  (command -v staticcheck >/dev/null 2>&1 && staticcheck ./... || $(HOME)/go/bin/staticcheck ./...)
 	@echo "✅ All linters passed"

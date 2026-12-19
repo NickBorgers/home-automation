@@ -175,8 +175,9 @@ func newOAuthState() (string, error) {
 // system decides its own behavior, so a reserve change belongs to an
 // automation, not to a request from outside.
 //
-// There is no telemetry endpoint either. Powerwall data is meant to come from
-// the gateways on the LAN, not from Tesla's cloud.
+// There is no telemetry endpoint either. The plugin reads Powerwall power
+// flows on its own timer and publishes them to Home Assistant; see
+// internal/plugins/tesla/powerwall.go.
 type TeslaEnergyController interface {
 	// EnergySites lists the Powerwall systems on the account, so a site id can
 	// be looked up when configuring an automation.

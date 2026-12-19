@@ -199,6 +199,7 @@ runs:
         # with "detected dubious ownership". The image no longer has sudo.
         DOCKER_EXIT=0
         # LOKI_URL is an optional override from the calling workflow (vars.LOKI_URL).
+        # GITHUB_ACTIONS: configure-ai.sh sets the bot git identity only when it is "true".
         docker run --rm \
           --name "$CI_AGENT_CONTAINER_NAME" \
           --init \
@@ -206,6 +207,7 @@ runs:
           --user "$(id -u):$(id -g)" \
           -e HOME=/home/ci \
           -e LOKI_URL \
+          -e GITHUB_ACTIONS \
           --workdir /workspace \
           -v "${{ github.workspace }}:/workspace" \
           -v "$OUTPUT_STAGING_DIR:$OUTPUT_STAGING_DIR" \

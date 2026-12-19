@@ -22,6 +22,8 @@ ARG CLAUDE_CODE_VERSION
 ARG CODEX_CLI_VERSION
 ARG CRUSH_CLI_VERSION
 ARG NODE_MAJOR=20
+ARG STATICCHECK_VERSION
+ARG GOIMPORTS_VERSION
 
 # System packages: CLIs + libraries the agents' toolchain needs.
 # Intentionally missing from the devcontainer list: zsh, fonts-noto-color-emoji,
@@ -81,6 +83,17 @@ RUN groupadd --gid 1000 ci \
     && useradd --uid 1000 --gid ci --shell /bin/bash --create-home ci \
     && echo 'ci ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ci \
     && chmod 0440 /etc/sudoers.d/ci
+
+# Go lint tools used by `make pre-commit` / `make lint-go`, pinned in
+# .github/ci/versions.env (the Makefile reads the same file). Installed to
+# /usr/local/bin, which is on PATH for any runtime uid. The module and build
+# caches are removed so they do not bloat the image.
+RUN set -eux; \
+    GOTOOLCHAIN=local GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
+        go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"; \
+    GOTOOLCHAIN=local GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
+        go install "golang.org/x/tools/cmd/goimports@${GOIMPORTS_VERSION}"; \
+    chmod -R u+w /tmp/gopath; rm -rf /tmp/gopath /tmp/gocache
 
 # Login shells re-source /etc/profile, which on Debian-based images resets
 # PATH to the minimal set and drops /go/bin:/usr/local/go/bin (inherited

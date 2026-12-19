@@ -1,6 +1,7 @@
 package ha
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1763,15 +1764,7 @@ func (c *Client) reloadConfigEntryWebSocket(entryID string) error {
 
 // reloadConfigEntryREST reloads a config entry via the REST API.
 func (c *Client) reloadConfigEntryREST(ctx context.Context, entryID string) error {
-	// Derive REST API base URL from WebSocket URL
-	// wss://host/api/websocket -> https://host
-	// ws://host/api/websocket -> http://host
-	restBase := c.url
-	restBase = strings.Replace(restBase, "wss://", "https://", 1)
-	restBase = strings.Replace(restBase, "ws://", "http://", 1)
-	restBase = strings.TrimSuffix(restBase, "/api/websocket")
-
-	endpoint := fmt.Sprintf("%s/api/config/config_entries/entry/%s/reload", restBase, entryID)
+	endpoint := fmt.Sprintf("%s/api/config/config_entries/entry/%s/reload", c.restBaseURL(), entryID)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
@@ -1790,6 +1783,49 @@ func (c *Client) reloadConfigEntryREST(ctx context.Context, entryID string) erro
 		return fmt.Errorf("failed to reload config entry %s: HTTP %d", entryID, resp.StatusCode)
 	}
 
+	return nil
+}
+
+// restBaseURL derives the REST API base URL from the WebSocket URL:
+// wss://host/api/websocket becomes https://host, and ws:// becomes http://.
+// A trailing slash on the WebSocket URL is ignored.
+func (c *Client) restBaseURL() string {
+	base := strings.TrimSuffix(c.url, "/")
+	base = strings.Replace(base, "wss://", "https://", 1)
+	base = strings.Replace(base, "ws://", "http://", 1)
+	base = strings.TrimSuffix(base, "/api/websocket")
+	return strings.TrimSuffix(base, "/")
+}
+
+// PublishState sets an entity's state and attributes through the REST API
+// (POST /api/states/<entity_id>). Home Assistant creates the entity if it
+// does not exist. Such an entity is not saved across a Home Assistant restart:
+// it reappears at the next publish. The WebSocket API has no command for this.
+func (c *Client) PublishState(ctx context.Context, entityID, state string, attributes map[string]interface{}) error {
+	body, err := json.Marshal(map[string]interface{}{"state": state, "attributes": attributes})
+	if err != nil {
+		return fmt.Errorf("encode state for %s: %w", entityID, err)
+	}
+
+	endpoint := fmt.Sprintf("%s/api/states/%s", c.restBaseURL(), entityID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("create state request for %s: %w", entityID, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("publish state for %s: %w", entityID, err)
+	}
+	defer resp.Body.Close()
+
+	// 201 means Home Assistant created the entity, 200 that it updated it.
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return fmt.Errorf("publish state for %s: HTTP %d", entityID, resp.StatusCode)
+	}
 	return nil
 }
 

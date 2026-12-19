@@ -77,3 +77,13 @@ type MQTTSubscriber interface {
 	// subscribes again after every reconnect, then sends each handler a message with Resubscribed set.
 	SubscribeMQTT(topic string, handler MQTTHandler) (Subscription, error)
 }
+
+// StatePublisher sets an entity's state directly, the way an integration does. Use it to make values that
+// do not come from a Home Assistant integration visible there, and so in history. The entity is created if
+// it does not exist, and it is not saved across a Home Assistant restart. The Client from WrapClient
+// implements it when the underlying client does. Check for it with a type assertion:
+//
+//	pub, ok := client.(ha.StatePublisher)
+type StatePublisher interface {
+	PublishState(ctx context.Context, entityID, state string, attributes map[string]interface{}) error
+}

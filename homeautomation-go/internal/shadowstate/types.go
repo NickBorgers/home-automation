@@ -1650,6 +1650,27 @@ type TeslaOutputs struct {
 	ChargeAmpsMax int `json:"chargeAmpsMax"`
 
 	EnergyCharging TeslaEnergyCharging `json:"energyCharging"`
+
+	Powerwall TeslaPowerwall `json:"powerwall"`
+}
+
+// TeslaPowerwall records the last Powerwall live status read from Tesla's
+// cloud. Power values are in watts. BatteryPower is positive while the
+// Powerwalls discharge. GridPower is positive while the house imports.
+// LastError stays empty while reads and publishes succeed.
+type TeslaPowerwall struct {
+	SiteID       int64   `json:"siteId,omitempty"`
+	SolarPower   float64 `json:"solarPower"`
+	HomePower    float64 `json:"homePower"`
+	BatteryPower float64 `json:"batteryPower"`
+	GridPower    float64 `json:"gridPower"`
+	Charge       float64 `json:"charge"`
+	GridStatus   string  `json:"gridStatus,omitempty"`
+	// LastReading is Tesla's own timestamp for the reading. LastUpdate is when
+	// this process received it.
+	LastReading string    `json:"lastReading,omitempty"`
+	LastUpdate  time.Time `json:"lastUpdate,omitempty"`
+	LastError   string    `json:"lastError,omitempty"`
 }
 
 // TeslaEnergyCharging records what the energy-level charging control decided,

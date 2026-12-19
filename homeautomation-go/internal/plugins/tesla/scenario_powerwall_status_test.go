@@ -1,0 +1,570 @@
+package tesla
+
+// Scenario tests for Powerwall live status, told from the household's point of
+// view.
+//
+// Story: "When no other source gives Home Assistant trustworthy Powerwall
+// numbers, I want the numbers Tesla reports to show up there, so its history,
+// and anyone who queries that history, sees them."
+//
+// Invariants:
+//
+//  1. Every successful read publishes solar, home, battery, and grid power and
+//     the battery charge as sensor entities with units.
+//  2. A failed read publishes no number. A wrong zero must never enter
+//     history. A reading Tesla dated long ago counts as a failed read. After
+//     three failed reads in a row, the sensors become unavailable, so a frozen
+//     value does not enter history either.
+//  3. The site is looked up once, not on every read. Each lookup is billed.
+//  4. When the site cannot be chosen, the plugin spends nothing more on live
+//     status until a daily retry, and says how to fix it.
+//  5. READ_ONLY=true publishes nothing, and an unauthorized account spends
+//     nothing.
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"homeautomation/internal/shadowstate"
+	teslaapi "homeautomation/internal/tesla"
+	"homeautomation/internal/testlogger"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+)
+
+// fakePowerwallCloud plays Tesla's cloud for an account with Powerwall sites.
+type fakePowerwallCloud struct {
+	mu          sync.Mutex
+	sites       []teslaapi.EnergySite
+	status      teslaapi.SiteLiveStatus
+	statusErr   error
+	siteCalls   int
+	statusCalls int
+	statusSites []int64
+	// clock dates each reading that has no timestamp of its own, as a live
+	// Tesla reading would be dated.
+	clock *fakeClock
+}
+
+func (f *fakePowerwallCloud) EnergySites(context.Context) ([]teslaapi.EnergySite, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.siteCalls++
+	return f.sites, nil
+}
+
+func (f *fakePowerwallCloud) LiveStatus(_ context.Context, siteID int64) (*teslaapi.SiteLiveStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statusCalls++
+	f.statusSites = append(f.statusSites, siteID)
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
+	status := f.status
+	if status.Timestamp == "" && f.clock != nil {
+		status.Timestamp = f.clock.now().Format(time.RFC3339)
+	}
+	return &status, nil
+}
+
+// publishedState is one state Home Assistant received.
+type publishedState struct {
+	state      string
+	attributes map[string]interface{}
+}
+
+// fakeHomeAssistant records the entity states the plugin publishes.
+type fakeHomeAssistant struct {
+	mu      sync.Mutex
+	states  map[string]publishedState
+	writes  int
+	failFor string
+}
+
+func newFakeHomeAssistant() *fakeHomeAssistant {
+	return &fakeHomeAssistant{states: map[string]publishedState{}}
+}
+
+func (f *fakeHomeAssistant) PublishState(_ context.Context, entityID, state string,
+	attributes map[string]interface{}) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if entityID == f.failFor {
+		return errors.New("home assistant unavailable")
+	}
+	f.writes++
+	f.states[entityID] = publishedState{state: state, attributes: attributes}
+	return nil
+}
+
+func (f *fakeHomeAssistant) get(entityID string) (publishedState, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.states[entityID]
+	return s, ok
+}
+
+// fakeClock is a settable clock for the manager.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+func newPowerwallManager(cloud *fakePowerwallCloud, ha *fakeHomeAssistant, siteID int64,
+	authorized, readOnly bool) (*Manager, *fakeClock) {
+	clock := &fakeClock{t: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)}
+	cloud.clock = clock
+	return &Manager{
+		ctx:           context.Background(),
+		logger:        testlogger.New(),
+		cfg:           teslaapi.Config{EnergySiteID: siteID, EnergyPollInterval: teslaapi.DefaultEnergyPollInterval},
+		enabled:       true,
+		readOnly:      readOnly,
+		authorized:    fakeAuth{authorized: authorized},
+		client:        &fakeFleet{},
+		powerwall:     cloud,
+		publisher:     ha,
+		shadowTracker: shadowstate.NewTeslaTracker(),
+		now:           clock.now,
+	}, clock
+}
+
+var middayStatus = teslaapi.SiteLiveStatus{
+	SolarPower:        5210.4,
+	BatteryPower:      -1800,
+	LoadPower:         2100.2,
+	GridPower:         -1310.2,
+	PercentageCharged: 87.25,
+	GridStatus:        "Active",
+}
+
+func TestScenario_PowerwallStatus_RealSolarReachesHomeAssistant(t *testing.T) {
+	// GIVEN: one Powerwall system on the account, producing solar at midday
+	t.Log("GIVEN: one Powerwall system, sun up, battery charging, house exporting")
+	cloud := &fakePowerwallCloud{
+		sites:  []teslaapi.EnergySite{{ID: 42, ResourceType: "battery"}},
+		status: middayStatus,
+	}
+	ha := newFakeHomeAssistant()
+	m, _ := newPowerwallManager(cloud, ha, 0, true, false)
+
+	// WHEN: the first read runs
+	t.Log("WHEN: T+0 the first live-status read runs")
+	m.PollPowerwall()
+
+	// THEN: every value is in Home Assistant, with units for history
+	t.Log("THEN: solar, home, battery, grid power and charge are published")
+	want := map[string]struct{ state, unit, class string }{
+		"sensor.tesla_fleet_powerwall_solar_power":   {"5210", "W", "power"},
+		"sensor.tesla_fleet_powerwall_home_power":    {"2100", "W", "power"},
+		"sensor.tesla_fleet_powerwall_battery_power": {"-1800", "W", "power"},
+		"sensor.tesla_fleet_powerwall_grid_power":    {"-1310", "W", "power"},
+		"sensor.tesla_fleet_powerwall_charge":        {"87.3", "%", "battery"},
+	}
+	for entityID, w := range want {
+		got, ok := ha.get(entityID)
+		require.True(t, ok, "%s must be published", entityID)
+		assert.Equal(t, w.state, got.state, entityID)
+		assert.Equal(t, w.unit, got.attributes["unit_of_measurement"], entityID)
+		assert.Equal(t, w.class, got.attributes["device_class"], entityID)
+		assert.Equal(t, "measurement", got.attributes["state_class"], entityID)
+	}
+	assert.Equal(t, []int64{42}, cloud.statusSites, "the only battery site is read")
+
+	pw := m.GetShadowState().Outputs.Powerwall
+	assert.Equal(t, int64(42), pw.SiteID)
+	assert.InDelta(t, 5210.4, pw.SolarPower, 0.01)
+	assert.Equal(t, "Active", pw.GridStatus)
+	assert.False(t, pw.LastUpdate.IsZero())
+	assert.Empty(t, pw.LastError)
+
+	// WHEN: the sun goes behind a cloud and the next read runs
+	t.Log("WHEN: T+15min solar drops and the next read runs")
+	cloud.mu.Lock()
+	cloud.status.SolarPower = 800
+	cloud.mu.Unlock()
+	m.PollPowerwall()
+
+	// THEN: the new value is published, and the site was not looked up again
+	t.Log("THEN: solar updates; the site lookup is not repeated")
+	got, _ := ha.get("sensor.tesla_fleet_powerwall_solar_power")
+	assert.Equal(t, "800", got.state)
+	assert.Equal(t, 1, cloud.siteCalls, "the site lookup is billed, so it happens once")
+	assert.Equal(t, 2, cloud.statusCalls)
+}
+
+func TestScenario_PowerwallStatus_FailedReadPublishesNothing(t *testing.T) {
+	// GIVEN: a successful read already published midday values
+	t.Log("GIVEN: midday values are in Home Assistant")
+	cloud := &fakePowerwallCloud{status: middayStatus}
+	ha := newFakeHomeAssistant()
+	m, _ := newPowerwallManager(cloud, ha, 42, true, false)
+	m.PollPowerwall()
+	writesBefore := ha.writes
+
+	// WHEN: Tesla's cloud fails the next read
+	t.Log("WHEN: T+15min the live-status read fails")
+	cloud.mu.Lock()
+	cloud.statusErr = errors.New("tesla unavailable")
+	cloud.mu.Unlock()
+	m.PollPowerwall()
+
+	// THEN: Home Assistant keeps the last real values, and shadow state says why
+	t.Log("THEN: nothing is published; the error is recorded")
+	assert.Equal(t, writesBefore, ha.writes, "a failed read must not write zeros into history")
+	got, _ := ha.get("sensor.tesla_fleet_powerwall_solar_power")
+	assert.Equal(t, "5210", got.state)
+	assert.Contains(t, m.GetShadowState().Outputs.Powerwall.LastError, "tesla unavailable")
+
+	// WHEN: the cloud recovers
+	t.Log("WHEN: T+30min the read succeeds again")
+	cloud.mu.Lock()
+	cloud.statusErr = nil
+	cloud.mu.Unlock()
+	m.PollPowerwall()
+
+	// THEN: the error clears
+	t.Log("THEN: the error is cleared")
+	assert.Empty(t, m.GetShadowState().Outputs.Powerwall.LastError)
+	assert.Equal(t, 0, cloud.siteCalls, "a configured site id needs no lookup")
+}
+
+func TestScenario_PowerwallStatus_OnePublishFailureDoesNotBlockTheRest(t *testing.T) {
+	cloud := &fakePowerwallCloud{status: middayStatus}
+	ha := newFakeHomeAssistant()
+	ha.failFor = "sensor.tesla_fleet_powerwall_home_power"
+	m, _ := newPowerwallManager(cloud, ha, 42, true, false)
+
+	m.PollPowerwall()
+
+	_, ok := ha.get("sensor.tesla_fleet_powerwall_solar_power")
+	assert.True(t, ok, "solar is still published")
+	assert.Contains(t, m.GetShadowState().Outputs.Powerwall.LastError, "sensor.tesla_fleet_powerwall_home_power")
+}
+
+func TestScenario_PowerwallStatus_AmbiguousSiteStopsSpending(t *testing.T) {
+	// GIVEN: two Powerwall systems and no site id configured
+	t.Log("GIVEN: two battery sites on the account, TESLA_ENERGY_SITE_ID unset")
+	cloud := &fakePowerwallCloud{
+		sites: []teslaapi.EnergySite{
+			{ID: 1, ResourceType: "battery"},
+			{ID: 2, ResourceType: "battery"},
+		},
+		status: middayStatus,
+	}
+	ha := newFakeHomeAssistant()
+	m, _ := newPowerwallManager(cloud, ha, 0, true, false)
+
+	// WHEN: reads run over time
+	t.Log("WHEN: T+0, T+15min, T+30min reads are due")
+	m.PollPowerwall()
+	m.PollPowerwall()
+	m.PollPowerwall()
+
+	// THEN: no live status is read, the lookup is not repeated, and the error says what to set
+	t.Log("THEN: nothing more is spent; the error names TESLA_ENERGY_SITE_ID")
+	assert.Zero(t, cloud.statusCalls)
+	assert.Equal(t, 1, cloud.siteCalls)
+	for _, sensor := range powerwallSensors {
+		got, ok := ha.get(sensor.entityID)
+		require.True(t, ok, "values an earlier process left must not stay frozen")
+		assert.Equal(t, "unavailable", got.state, sensor.entityID)
+	}
+	assert.Contains(t, m.GetShadowState().Outputs.Powerwall.LastError, "TESLA_ENERGY_SITE_ID")
+}
+
+func TestScenario_PowerwallStatus_NoBatterySiteStopsSpending(t *testing.T) {
+	// The client already drops sites without a battery, so the plugin sees none.
+	cloud := &fakePowerwallCloud{}
+	m, _ := newPowerwallManager(cloud, newFakeHomeAssistant(), 0, true, false)
+
+	m.PollPowerwall()
+	m.PollPowerwall()
+
+	assert.Zero(t, cloud.statusCalls)
+	assert.Equal(t, 1, cloud.siteCalls)
+	assert.Contains(t, m.GetShadowState().Outputs.Powerwall.LastError, "no Powerwall")
+}
+
+func TestScenario_PowerwallStatus_ReadOnlyPublishesNothing(t *testing.T) {
+	// GIVEN: READ_ONLY=true
+	cloud := &fakePowerwallCloud{status: middayStatus}
+	ha := newFakeHomeAssistant()
+	m, _ := newPowerwallManager(cloud, ha, 42, true, true)
+
+	// WHEN: a read runs
+	m.PollPowerwall()
+
+	// THEN: shadow state shows the values, but Home Assistant gets nothing
+	assert.Zero(t, ha.writes)
+	assert.InDelta(t, 5210.4, m.GetShadowState().Outputs.Powerwall.SolarPower, 0.01)
+}
+
+func TestScenario_PowerwallStatus_UnauthorizedSpendsNothing(t *testing.T) {
+	cloud := &fakePowerwallCloud{status: middayStatus}
+	ha := newFakeHomeAssistant()
+	m, _ := newPowerwallManager(cloud, ha, 42, false, false)
+
+	m.PollPowerwall()
+
+	assert.Zero(t, cloud.statusCalls)
+	assert.Zero(t, cloud.siteCalls)
+	assert.Zero(t, ha.writes)
+	assert.Contains(t, m.GetShadowState().Outputs.Powerwall.LastError, "not authorized",
+		"shadow state must not look healthy while nothing is read")
+}
+
+func TestScenario_PowerwallStatus_SiteLookupRecoversWithoutRestart(t *testing.T) {
+	// GIVEN: the account lists no Powerwall, as with a token issued without energy access
+	t.Log("GIVEN: the site lookup finds no Powerwall")
+	cloud := &fakePowerwallCloud{status: middayStatus}
+	ha := newFakeHomeAssistant()
+	m, clock := newPowerwallManager(cloud, ha, 0, true, false)
+	m.PollPowerwall()
+	require.Equal(t, 1, cloud.siteCalls)
+
+	// WHEN: someone fixes the account, and reads continue through the day
+	t.Log("WHEN: the account is fixed; reads continue for most of a day")
+	cloud.mu.Lock()
+	cloud.sites = []teslaapi.EnergySite{{ID: 42, ResourceType: "battery"}}
+	cloud.mu.Unlock()
+	clock.advance(12 * time.Hour)
+	m.PollPowerwall()
+
+	// THEN: the lookup is not repeated within the day
+	t.Log("THEN: no second lookup within 24 hours")
+	assert.Equal(t, 1, cloud.siteCalls)
+	assert.Zero(t, cloud.statusCalls)
+
+	// WHEN: a day has passed since the failed lookup
+	t.Log("WHEN: T+25h the next read runs")
+	clock.advance(13 * time.Hour)
+	m.PollPowerwall()
+
+	// THEN: the lookup runs again, finds the site, and values flow without a restart
+	t.Log("THEN: the site is found and values are published")
+	assert.Equal(t, 2, cloud.siteCalls)
+	assert.Equal(t, []int64{42}, cloud.statusSites)
+	got, ok := ha.get("sensor.tesla_fleet_powerwall_solar_power")
+	require.True(t, ok)
+	assert.Equal(t, "5210", got.state)
+	assert.Empty(t, m.GetShadowState().Outputs.Powerwall.LastError)
+}
+
+func TestScenario_PowerwallStatus_StaleValuesBecomeUnavailable(t *testing.T) {
+	// GIVEN: midday values are in Home Assistant
+	t.Log("GIVEN: a good reading at T+0")
+	cloud := &fakePowerwallCloud{status: middayStatus}
+	ha := newFakeHomeAssistant()
+	m, clock := newPowerwallManager(cloud, ha, 42, true, false)
+	m.PollPowerwall()
+
+	// WHEN: reads fail for two intervals
+	t.Log("WHEN: reads fail at T+15min and T+30min")
+	cloud.mu.Lock()
+	cloud.statusErr = errors.New("tesla unavailable")
+	cloud.mu.Unlock()
+	for range 2 {
+		clock.advance(15 * time.Minute)
+		m.PollPowerwall()
+	}
+
+	// THEN: the last real value stays; a short outage is not a gap
+	t.Log("THEN: the last value stays while the outage is short")
+	got, _ := ha.get("sensor.tesla_fleet_powerwall_solar_power")
+	assert.Equal(t, "5210", got.state)
+
+	// WHEN: the third interval passes without a good reading
+	t.Log("WHEN: T+45min the read fails again")
+	clock.advance(15 * time.Minute)
+	m.PollPowerwall()
+
+	// THEN: every sensor becomes unavailable, never a number
+	t.Log("THEN: all sensors are unavailable")
+	for _, sensor := range powerwallSensors {
+		got, ok := ha.get(sensor.entityID)
+		require.True(t, ok)
+		assert.Equal(t, "unavailable", got.state, sensor.entityID)
+	}
+	writes := ha.writes
+
+	// WHEN: the outage continues
+	clock.advance(15 * time.Minute)
+	m.PollPowerwall()
+
+	// THEN: unavailable is written once, not on every failed read
+	assert.Equal(t, writes, ha.writes)
+
+	// WHEN: the cloud recovers
+	t.Log("WHEN: T+75min the read succeeds")
+	cloud.mu.Lock()
+	cloud.statusErr = nil
+	cloud.mu.Unlock()
+	clock.advance(15 * time.Minute)
+	m.PollPowerwall()
+
+	// THEN: real values return
+	t.Log("THEN: real values are published again")
+	got, _ = ha.get("sensor.tesla_fleet_powerwall_solar_power")
+	assert.Equal(t, "5210", got.state)
+}
+
+func TestScenario_PowerwallStatus_LostLoginMarksValuesUnavailable(t *testing.T) {
+	// GIVEN: midday values are in Home Assistant
+	cloud := &fakePowerwallCloud{status: middayStatus}
+	ha := newFakeHomeAssistant()
+	m, clock := newPowerwallManager(cloud, ha, 42, true, false)
+	m.PollPowerwall()
+
+	// WHEN: the login is lost and an hour passes
+	t.Log("WHEN: the token is lost at midday and reads stop")
+	m.authorized = fakeAuth{authorized: false}
+	for range powerwallStaleAfterReads {
+		clock.advance(15 * time.Minute)
+		m.PollPowerwall()
+	}
+
+	// THEN: the midday value does not stay in history overnight
+	t.Log("THEN: the sensors become unavailable and shadow state names the cause")
+	got, _ := ha.get("sensor.tesla_fleet_powerwall_solar_power")
+	assert.Equal(t, "unavailable", got.state)
+	assert.Contains(t, m.GetShadowState().Outputs.Powerwall.LastError, "not authorized")
+	assert.Equal(t, 1, cloud.statusCalls, "nothing is spent without a login")
+}
+
+func TestPowerwallPublishCarriesTeslaTimestamp(t *testing.T) {
+	status := middayStatus
+	status.Timestamp = "2026-06-01T06:58:00-05:00" // two minutes before the manager's clock
+	cloud := &fakePowerwallCloud{status: status}
+	ha := newFakeHomeAssistant()
+	m, _ := newPowerwallManager(cloud, ha, 42, true, false)
+
+	m.PollPowerwall()
+
+	got, _ := ha.get("sensor.tesla_fleet_powerwall_grid_power")
+	assert.Equal(t, "2026-06-01T06:58:00-05:00", got.attributes["last_reading"])
+	assert.Equal(t, "2026-06-01T06:58:00-05:00", m.GetShadowState().Outputs.Powerwall.LastReading)
+}
+
+func TestScenario_PowerwallStatus_FrozenCloudReadingIsNotPublished(t *testing.T) {
+	// GIVEN: a fresh reading is in Home Assistant
+	t.Log("GIVEN: a good reading at T+0")
+	cloud := &fakePowerwallCloud{status: middayStatus}
+	ha := newFakeHomeAssistant()
+	m, clock := newPowerwallManager(cloud, ha, 42, true, false)
+	m.PollPowerwall()
+	writes := ha.writes
+
+	// WHEN: Tesla's cloud keeps answering with the same reading, dated T+0
+	t.Log("WHEN: from T+15min Tesla keeps returning the T+0 reading")
+	cloud.mu.Lock()
+	cloud.status.Timestamp = clock.now().Format(time.RFC3339)
+	cloud.mu.Unlock()
+	clock.advance(15 * time.Minute)
+	m.PollPowerwall()
+
+	// THEN: a reading still within its age limit is published
+	t.Log("THEN: a reading 15 minutes old still counts")
+	assert.Greater(t, ha.writes, writes)
+	writes = ha.writes
+
+	// WHEN: the reading grows older than the age limit
+	t.Log("WHEN: the same reading is 45 minutes old")
+	clock.advance(30 * time.Minute)
+	m.PollPowerwall()
+
+	// THEN: it is not published as new, and shadow state says why
+	t.Log("THEN: the old reading is rejected")
+	assert.Equal(t, writes, ha.writes, "an old reading must not enter history as a new one")
+	assert.Contains(t, m.GetShadowState().Outputs.Powerwall.LastError, "too old")
+
+	// WHEN: the cloud stays frozen
+	for range powerwallStaleAfterReads - 1 {
+		clock.advance(15 * time.Minute)
+		m.PollPowerwall()
+	}
+
+	// THEN: the sensors become unavailable, as for any other failed read
+	t.Log("THEN: after three rejected reads the sensors are unavailable")
+	got, _ := ha.get("sensor.tesla_fleet_powerwall_solar_power")
+	assert.Equal(t, "unavailable", got.state)
+}
+
+func TestScenario_PowerwallStatus_StalenessCountsReadsNotClockDrift(t *testing.T) {
+	// GIVEN: a good reading, then reads that fail slightly less than an interval apart
+	cloud := &fakePowerwallCloud{status: middayStatus}
+	ha := newFakeHomeAssistant()
+	m, clock := newPowerwallManager(cloud, ha, 42, true, false)
+	m.PollPowerwall()
+	cloud.mu.Lock()
+	cloud.statusErr = errors.New("tesla unavailable")
+	cloud.mu.Unlock()
+
+	// WHEN: three reads in a row fail, each a little early, as a ticker may fire
+	t.Log("WHEN: three failed reads at T+14m59s, T+29m58s, T+44m57s")
+	for range powerwallStaleAfterReads {
+		clock.advance(15*time.Minute - time.Second)
+		m.PollPowerwall()
+	}
+
+	// THEN: the sensors are unavailable after the third failed read, not a fourth
+	got, _ := ha.get("sensor.tesla_fleet_powerwall_solar_power")
+	assert.Equal(t, "unavailable", got.state)
+}
+
+func TestScenario_PowerwallStatus_ReadOnlyDoesNotClaimUnavailable(t *testing.T) {
+	// GIVEN: READ_ONLY=true and an account whose reads all fail
+	cloud := &fakePowerwallCloud{statusErr: errors.New("tesla unavailable")}
+	ha := newFakeHomeAssistant()
+	m, clock := newPowerwallManager(cloud, ha, 42, true, true)
+	core, logs := observer.New(zapcore.DebugLevel)
+	m.logger = zap.New(core)
+
+	// WHEN: enough reads fail to make the values stale
+	for range powerwallStaleAfterReads + 1 {
+		m.PollPowerwall()
+		clock.advance(15 * time.Minute)
+	}
+
+	// THEN: nothing is written, and no log line says the sensors were marked unavailable
+	assert.Zero(t, ha.writes)
+	assert.Zero(t, logs.FilterMessageSnippet("marked unavailable").Len(),
+		"the log must not claim a write that read-only mode skipped")
+}
+
+func TestFormatReading(t *testing.T) {
+	cases := []struct {
+		value    float64
+		decimals int
+		want     string
+	}{
+		{5210.4, 0, "5210"},
+		{-0.4, 0, "0"},
+		{-1310.6, 0, "-1311"},
+		{87.25, 1, "87.3"},
+		{100, 1, "100.0"},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, formatReading(tc.value, tc.decimals), "%v", tc.value)
+	}
+}
