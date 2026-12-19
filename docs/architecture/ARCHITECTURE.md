@@ -32,7 +32,7 @@
 ✅ **Phase 1-5: MVP Implementation (COMPLETE)**
 - ✅ Project setup with Go modules and dependencies
 - ✅ Home Assistant WebSocket client implementation
-- ✅ State Manager with 40 state variables
+- ✅ State Manager with 52 state variables
 - ✅ Demo application with monitoring
 - ✅ Comprehensive unit test suite
 - ✅ Integration test suite with mock HA server
@@ -99,7 +99,7 @@ This document describes the architecture for a Golang-based home automation syst
 ### Goals
 
 1. **1:1 Functional Migration** - Replicate all active Node-RED flows exactly as they currently behave
-2. **Home Assistant as State Store** - Use HA input helpers (40 variables) as the persistent data store
+2. **Home Assistant as State Store** - Use HA input helpers (47 synchronized variables) as the persistent data store
 3. **Modular Architecture** - Plugin-based design allows independent development and testing
 4. **Configuration Compatibility** - Reuse existing YAML configuration files without modification
 5. **Seamless Transition** - Successfully migrated from Node-RED
@@ -166,12 +166,12 @@ This document describes the architecture for a Golang-based home automation syst
 │                                                                     │
 │  ┌──────────────────┐  ┌──────────────┐  ┌───────────────────┐   │
 │  │  Input Helpers   │  │   Devices    │  │   Services        │   │
-│  │  (40 variables)  │  │              │  │                   │   │
+│  │  (47 variables)  │  │              │  │                   │   │
 │  │                  │  │ - Sonos      │  │ - call_service    │   │
-│  │ - Booleans (27)  │  │ - Hue        │  │ - set_value       │   │
+│  │ - Booleans (36)  │  │ - Hue        │  │ - set_value       │   │
 │  │ - Numbers (3)    │  │ - Apple TV   │  │ - turn_on/off     │   │
 │  │ - Text (8)       │  │ - Bravia TV  │  │ - media_player.*  │   │
-│  │ - Local-only (5) │  │ - Lutron     │  │                   │   │
+│  │                  │  │ - Lutron     │  │                   │   │
 │  │                  │  │ - Roborock   │  │                   │   │
 │  └──────────────────┘  │ - Thermostat │  └───────────────────┘   │
 │                        └──────────────┘                           │
@@ -196,7 +196,7 @@ Available diagrams:
 
 ### 1. State Manager
 
-**Responsibility:** Manages the 41 state variables (38 synchronized + 3 local-only) and provides thread-safe access.
+**Responsibility:** Manages the 52 state variables (47 synchronized + 5 local-only) and provides thread-safe access.
 
 **Key Features:**
 - In-memory cache of all HA input helpers
@@ -226,7 +226,7 @@ type StateManager interface {
 
 See **[docs/reference/migration_mapping.md](../reference/migration_mapping.md)** for complete mapping.
 
-- **Boolean (27):** isNickHome, isCarolineHome, isAssistantHere, isAnyOwnerHome, isAnyoneHome, isAnyoneHomeAndAwake, isMasterAsleep, isGuestAsleep, isAnyoneAsleep, isEveryoneAsleep, isGuestBedroomDoorOpen, isHaveGuests, isAppleTVPlaying, isTVPlaying, isTVon, isFadeOutInProgress, isFreeEnergyAvailable, isGridAvailable, isExpectingSomeone, isNickOfficeOccupied, isKitchenOccupied, isPantryOccupied, isNickNearHome, isCarolineNearHome, isLockdown, reset, isFrontOfHousePersonPresent
+- **Boolean (36), examples:** isAnyoneHome, isEveryoneAsleep, isTVPlaying, isDarkOutside
 - **Number (3):** alarmTime, remainingSolarGeneration, thisHourSolarGeneration
 - **Text (8):** dayPhase, sunevent, musicPlaybackType, currentlyPlayingMusicUri, musicPlaylistRotation, batteryEnergyLevel, currentEnergyLevel, solarProductionEnergyLevel
 - **Local-only (5):** didOwnerJustReturnHome (bool), currentlyPlayingMusic (JSON), tvRoomTargetLux (number), tvRoomBrightnessPct (number), isFrontDoorSuspect (bool)
@@ -699,7 +699,7 @@ passes one per call, since a property can have several systems. Look them up wit
    ↓
 5. Initialize State Manager
    ↓
-6. Sync State from HA (read all 40 state variables)
+6. Sync State from HA (read all 47 synchronized state variables)
    ↓
 7. Load and Initialize Plugins
    ↓
@@ -835,7 +835,7 @@ homeautomation-go/
 │   ├── state/                       # ✅ State Manager
 │   │   ├── manager.go               # ✅ State manager implementation
 │   │   ├── manager_test.go          # ✅ Unit tests
-│   │   └── variables.go             # ✅ 40 state variable definitions
+│   │   └── variables.go             # ✅ 52 state variable definitions
 │   ├── alert/                       # ✅ Unified alert dispatcher (ntfy + TTS)
 │   │   ├── alert.go                 # ✅ Alerter interface and Manager implementation
 │   │   ├── alert_test.go            # ✅ Unit tests
@@ -890,7 +890,7 @@ homeautomation-go/
 
 - ✅ Project setup with Go modules
 - ✅ Home Assistant WebSocket client
-- ✅ State Manager with 40 variables
+- ✅ State Manager with 52 variables
 - ✅ Demo application
 - ✅ Comprehensive test suite
 - ✅ Integration tests with mock HA server
@@ -917,7 +917,7 @@ homeautomation-go/
 
 ### Success Criteria for MVP ✅ ACHIEVED
 
-1. ✅ All 40 state variables sync from HA to Golang on startup
+1. ✅ All 47 Home Assistant-backed variables sync from HA to Golang on startup
 2. ✅ State changes in HA reflected in Golang cache within 1 second
 3. ✅ State changes in Golang written to HA successfully
 4. ✅ WebSocket reconnection works with exponential backoff
