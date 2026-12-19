@@ -98,6 +98,8 @@ docker build \
   --build-arg CODEX_CLI_VERSION="$CODEX_CLI_VERSION" \
   --build-arg CRUSH_CLI_VERSION="$CRUSH_CLI_VERSION" \
   --build-arg NODE_MAJOR="$NODE_MAJOR" \
+  --build-arg STATICCHECK_VERSION="$STATICCHECK_VERSION" \
+  --build-arg GOIMPORTS_VERSION="$GOIMPORTS_VERSION" \
   -t home-automation-ci-local .
 
 # Verify the toolchain:
@@ -108,6 +110,8 @@ docker run --rm home-automation-ci-local -lc '
   crush --version
   gh --version
   go version
+  staticcheck -version
+  command -v goimports
   node --version
   yamllint --version
   rg --version | head -1
