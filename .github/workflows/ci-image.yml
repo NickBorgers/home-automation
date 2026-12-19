@@ -85,6 +85,8 @@ jobs:
             CODEX_CLI_VERSION=${{ env.CODEX_CLI_VERSION }}
             CRUSH_CLI_VERSION=${{ env.CRUSH_CLI_VERSION }}
             NODE_MAJOR=${{ env.NODE_MAJOR }}
+            STATICCHECK_VERSION=${{ env.STATICCHECK_VERSION }}
+            GOIMPORTS_VERSION=${{ env.GOIMPORTS_VERSION }}
           cache-from: |
             type=gha
             type=registry,ref=${{ env.IMAGE_NAME }}:buildcache
