@@ -69,7 +69,7 @@ LogQL basics: `|=` contains, `!=` excludes, `|~` regex (`(?i)` for case-insensit
 {"level":"info","ts":"2026-01-01T12:00:00.000Z","logger":"energy","msg":"Determined battery energy level","percentage":83,"level":"green"}
 ```
 
-**Example output (home-assistant):** Entity state changes from Home Assistant (excludes `sensor.*`)
+**Synthetic example (home-assistant):** State changes for fictional entities (excludes `sensor.*`)
 ```
 2026-01-01T12:00:05Z light.example_room: on -> off
 2026-01-01T12:00:40Z light.example_room_ceiling: off -> on
@@ -112,4 +112,3 @@ scripts/influx-query.sh 'from(bucket: "homeassistant")
 - `limit(n:)` counts per table. Add `|> group() |> limit(n: N)` to cap the whole result.
 - Only numeric values are stored for sure. Check before you rely on text states.
 - `INFLUX_URL` and `INFLUX_ORG` override the server and organization for the helper.
-

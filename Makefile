@@ -94,6 +94,7 @@ validate-mermaid: ## Validate all Mermaid diagrams in documentation
 	@echo ""
 	@echo "✅ All Mermaid diagrams validated successfully"
 
+.PHONY: validate-agents-md
 validate-agents-md: ## Fail if AGENTS.md is missing or over the 32768-byte Codex instruction budget
 	@file="$${AGENTS_MD_FILE:-AGENTS.md}"; \
 	  [ -r "$$file" ] || { echo "❌ $$file is missing or unreadable"; exit 1; }; \

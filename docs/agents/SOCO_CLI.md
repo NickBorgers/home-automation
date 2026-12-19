@@ -86,4 +86,3 @@ Run `curl -s https://soco-cli.featherback-mermaid.ts.net/speakers | jq` to see w
 - **Timeouts:** soco-cli waits up to 20s for a speaker and keeps running a command whose request was abandoned. So each attempt waits longer: standard operations 25s, `sharelink` and `add_uri_to_queue` 30s. A caller's context (best-effort unjoin) can stop a request only before it is sent.
 - **Retries:** Up to 3 total attempts with 500ms delay, only when the request surely did not run: connection refused or DNS failure, and HTTP 502, 503 or 429 (soco-cli never ran the command; a proxy, if one is deployed, sends these). A client-side timeout is not retried, because the command may still be running in soco-cli. HTTP 500 and 504, other HTTP errors, application errors (`exit_code != 0`) and unreadable responses are not retried.
 - **Read-only mode:** When `READ_ONLY=true`, all SoCo commands are logged but not executed.
-

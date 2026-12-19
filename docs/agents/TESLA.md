@@ -105,4 +105,3 @@ With `TESLA_CLIENT_ID` unset the plugin starts, records that it is unconfigured,
 - **Otherwise read-only:** Apart from energy-level charging, the plugin issues no commands on its own. Its only
   writes to Home Assistant are the `sensor.tesla_fleet_powerwall_*` entities. `Commander` and the reserve capability are only reachable by callers acting on a person's request. `READ_ONLY=true` blocks every command, including energy-level charging, and logs what it would have sent.
 - **Energy vs vehicle commands:** Energy commands need no signing and no virtual key. They are plain authenticated REST, and only need a token carrying `energy_cmds`.
-

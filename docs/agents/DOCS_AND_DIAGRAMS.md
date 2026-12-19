@@ -45,4 +45,3 @@ A Claude Code hook (`.claude/hooks/check-diagrams.sh`) reminds you when plugin c
 - **State Variable Dependency Graph** - Which plugins read/write which variables
 - **Individual Logic Flows** - Decision trees for Music, Lighting, Energy, etc.
 - **Automation Flows** (`docs/flows/`) - Detailed behavior documentation with Mermaid diagrams
-

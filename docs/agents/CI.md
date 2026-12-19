@@ -28,4 +28,3 @@ scripts/loki-query.sh '{service="ci-runner"}' 1h
 | Test timeout/deadlock | Missing mutex | Review with `-race` flag |
 | Tests pass locally, fail CI | Race condition or env diff | `make unit-tests && make integration-tests` locally |
 | Test timeout after 5m/10m | CI under heavy load, or infinite loop | Set `TEST_WAIT_TIMEOUT=5s`, check for deadlocks with `go test -race -v` |
-

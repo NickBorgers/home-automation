@@ -130,4 +130,3 @@ git commit -m "docs: Add screenshot of [feature]"
 # 3. Reference in PR comment with raw GitHub URL
 # ![Description](https://raw.githubusercontent.com/OWNER/REPO/BRANCH/docs/screenshots/your-screenshot.png)
 ```
-
