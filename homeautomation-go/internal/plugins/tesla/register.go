@@ -4,6 +4,7 @@ import (
 	"context"
 
 	teslaapi "homeautomation/internal/tesla"
+	pkgha "homeautomation/pkg/ha"
 	"homeautomation/pkg/plugin"
 	"homeautomation/pkg/shadowstate"
 	pkgstate "homeautomation/pkg/state"
@@ -12,21 +13,24 @@ import (
 func init() {
 	plugin.Register(plugin.PluginInfo{
 		Name:        "tesla",
-		Description: "Tesla Fleet API: polls vehicle and charge state, and signs vehicle commands",
+		Description: "Tesla Fleet API: polls vehicle and Powerwall state, and signs vehicle commands",
 		Priority:    plugin.PriorityDefault,
 		Order:       96, // No other plugin reads anything this one produces
 		Factory:     createPlugin,
 	})
 }
 
-// createPlugin builds the Tesla plugin. It needs no Home Assistant: it talks
-// straight to Tesla and keeps what it learns in shadow state. It reads the
-// state manager only for currentEnergyLevel, which drives energy-level
-// charging.
+// createPlugin builds the Tesla plugin. It talks straight to Tesla and keeps
+// what it learns in shadow state. It reads the state manager only for
+// currentEnergyLevel, which drives energy-level charging. It writes to Home
+// Assistant only to publish Powerwall power flows as sensor entities.
 func createPlugin(ctx *plugin.Context) (plugin.Plugin, error) {
 	stateManager := pkgstate.UnwrapManager(ctx.StateManager)
 	manager := NewManager(ctx.ShutdownCtx, ctx.Logger, ctx.ReadOnly, stateManager, ctx.Registry,
 		ctx.Latitude, ctx.Longitude)
+	if publisher, ok := ctx.HAClient.(pkgha.StatePublisher); ok {
+		manager.SetStatePublisher(publisher)
+	}
 	return &pluginAdapter{manager: manager}, nil
 }
 
