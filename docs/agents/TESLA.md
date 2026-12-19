@@ -83,6 +83,10 @@ any other sensor. The `tesla_fleet` prefix keeps them apart from entities a Powe
   account is not authorized, the sensors become `unavailable`. They return at the next good read.
 - Per-site sensors carry their own `last_reading` timestamp when supplied. Aggregate sensors use the oldest
   parseable reading timestamp when combining sites.
+- The charge entities omit `device_class` because low Powerwall charge is normal operation.
+  These entities belong to no device, so the `monitoring_ignore` label cannot exclude them.
+  Sensor health skips Fleet Powerwall charge at discovery, including when Home Assistant still holds
+  the previous battery class after an app-only restart.
 - Home Assistant does not keep these entities across its own restart. They come back at the next read.
 - `READ_ONLY=true` publishes nothing. Shadow state still shows the values under `powerwall`.
 

@@ -734,3 +734,33 @@ func TestScenario_SensorHealth_NodeStatusMonitoring(t *testing.T) {
 	t.Log("✓ Device recovery detected and notification sent")
 	t.Log("✓ Node status monitoring complete")
 }
+
+// An app-only restart can discover the old charge attributes before Tesla publishes again.
+func TestScenario_SensorMonitoring_PowerwallChargeAtStartup(t *testing.T) {
+	t.Parallel()
+	env, cleanup := setupSensorMonitoringTest(t)
+	defer cleanup()
+
+	batteryAttributes := map[string]interface{}{
+		"device_class":        "battery",
+		"unit_of_measurement": "%",
+	}
+	const siteCharge = "sensor.tesla_fleet_powerwall_garage_east_charge"
+	const totalCharge = "sensor.tesla_fleet_powerwall_charge"
+	const deviceBattery = "sensor.example_motion_battery"
+
+	// GIVEN Home Assistant still holds the charge readings from the previous app version.
+	env.server.SetState(siteCharge, "15", batteryAttributes)
+	env.server.SetState(totalCharge, "18", batteryAttributes)
+	env.server.SetState(deviceBattery, "85", batteryAttributes)
+
+	// WHEN sensor health starts before the next Tesla poll.
+	require.NoError(t, env.sensorHealth.Start())
+
+	// THEN startup discovery monitors device batteries and excludes Powerwall charge.
+	batteries := env.sensorHealth.GetBatterySensors()
+	assert.Contains(t, batteries, deviceBattery)
+	assert.NotContains(t, batteries, siteCharge)
+	assert.NotContains(t, batteries, totalCharge)
+	assert.Empty(t, env.mockAlerter.Calls(), "Powerwall charge must not trigger a startup alert")
+}
