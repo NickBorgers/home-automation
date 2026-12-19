@@ -1,6 +1,7 @@
 package shadowstate
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -2750,6 +2751,7 @@ func (tt *TeslaTracker) UpdatePowerwall(pw TeslaPowerwall) {
 	tt.Lock()
 	defer tt.Unlock()
 
+	pw.Sites = slices.Clone(pw.Sites)
 	tt.State().Outputs.Powerwall = pw
 	tt.State().Metadata.LastUpdated = time.Now()
 }
@@ -2765,18 +2767,19 @@ func (tt *TeslaTracker) UpdateLastError(message string) {
 }
 
 // GetState returns the current shadow state (thread-safe copy).
-// TeslaOutputs holds only value types, so copying the struct is enough.
 func (tt *TeslaTracker) GetState() *TeslaShadowState {
 	tt.RLock()
 	defer tt.RUnlock()
 
 	s := tt.State()
+	outputs := s.Outputs
+	outputs.Powerwall.Sites = slices.Clone(outputs.Powerwall.Sites)
 	return &TeslaShadowState{
 		Plugin: s.Plugin,
 		Inputs: ReadOnlyInputs{
 			Current: copyInputMap(s.Inputs.Current),
 		},
-		Outputs:  s.Outputs,
+		Outputs:  outputs,
 		Metadata: s.Metadata,
 	}
 }

@@ -1659,7 +1659,7 @@ type TeslaOutputs struct {
 // Powerwalls discharge. GridPower is positive while the house imports.
 // LastError stays empty while reads and publishes succeed.
 type TeslaPowerwall struct {
-	SiteID       int64   `json:"siteId,omitempty"`
+	// The power values and Charge cover every site in Sites together.
 	SolarPower   float64 `json:"solarPower"`
 	HomePower    float64 `json:"homePower"`
 	BatteryPower float64 `json:"batteryPower"`
@@ -1671,6 +1671,21 @@ type TeslaPowerwall struct {
 	LastReading string    `json:"lastReading,omitempty"`
 	LastUpdate  time.Time `json:"lastUpdate,omitempty"`
 	LastError   string    `json:"lastError,omitempty"`
+
+	Sites []TeslaPowerwallSite `json:"sites,omitempty"`
+}
+
+// TeslaPowerwallSite is one Powerwall system's part of the last good reading.
+type TeslaPowerwallSite struct {
+	SiteID       int64   `json:"siteId"`
+	Name         string  `json:"name,omitempty"`
+	SolarPower   float64 `json:"solarPower"`
+	HomePower    float64 `json:"homePower"`
+	BatteryPower float64 `json:"batteryPower"`
+	GridPower    float64 `json:"gridPower"`
+	Charge       float64 `json:"charge"`
+	GridStatus   string  `json:"gridStatus,omitempty"`
+	LastReading  string  `json:"lastReading,omitempty"`
 }
 
 // TeslaEnergyCharging records what the energy-level charging control decided,

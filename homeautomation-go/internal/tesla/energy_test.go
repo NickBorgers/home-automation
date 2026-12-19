@@ -88,7 +88,7 @@ func TestParseCommandResult(t *testing.T) {
 }
 
 func TestParseLiveStatus(t *testing.T) {
-	body := []byte(`{"response":{"solar_power":5210.5,"energy_left":30000,"percentage_charged":87.25,
+	body := []byte(`{"response":{"solar_power":5210.5,"energy_left":30000,"total_pack_energy":40500,"percentage_charged":87.25,
 		"battery_power":-1800,"load_power":2100,"grid_status":"Active","grid_power":-1310.5,
 		"timestamp":"2026-12-13T12:00:00-06:00"}}`)
 
@@ -100,6 +100,9 @@ func TestParseLiveStatus(t *testing.T) {
 		LoadPower:         2100,
 		GridPower:         -1310.5,
 		PercentageCharged: 87.25,
+		EnergyLeft:        30000,
+		HasEnergyLeft:     true,
+		TotalPackEnergy:   40500,
 		GridStatus:        "Active",
 		Timestamp:         "2026-12-13T12:00:00-06:00",
 	}, status)
@@ -130,4 +133,13 @@ func TestLiveStatusRequiresAuthorization(t *testing.T) {
 	_, err := client.LiveStatus(t.Context(), 123)
 	assert.ErrorContains(t, err, "not authorized")
 	assert.Zero(t, client.RequestCount())
+}
+
+func TestParseLiveStatusEnergyLeftPresence(t *testing.T) {
+	for _, field := range []string{"", `,"energy_left":null`, `,"energy_left":0`} {
+		status, err := parseLiveStatus([]byte(`{"response":{"solar_power":1,"battery_power":1,
+			"load_power":1,"grid_power":1,"percentage_charged":1,"total_pack_energy":100` + field + "}}"))
+		require.NoError(t, err)
+		assert.Equal(t, field == `,"energy_left":0`, status.HasEnergyLeft)
+	}
 }

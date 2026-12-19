@@ -601,13 +601,16 @@ scheduler also reads `house_map.yaml`.
   hold SOC, the session is ambiguous and normal charging policy resumes. See
   [TESLA_ENERGY_CHARGING.md](../flows/TESLA_ENERGY_CHARGING.md)
 - **Powerwall Live Status**: On its own timer (`TESLA_ENERGY_POLL_MINUTES`,
-  default 15), the plugin reads the site's `live_status` and publishes solar,
+  default 15), the plugin reads each battery site's `live_status` and publishes solar,
   home, battery, and grid power and battery charge as `sensor.tesla_fleet_powerwall_*`.
+  With several sites the four power readings are summed. Aggregate charge is total
+  remaining energy divided by total capacity when every site reports remaining energy
+  and positive capacity. Otherwise, it is the arithmetic mean of the site percentages.
   A failed read publishes no number. A reading that is missing a value, or
   that Tesla dated more than 30 minutes ago, counts as a failed read. After
-  three failed reads in a row the sensors become `unavailable`. With several battery sites, or
-  none, it reads nothing and looks again after 24 hours.
-  `TESLA_ENERGY_SITE_ID` names a site and skips the lookup
+  three failed reads in a row the sensors become `unavailable`. A failure at
+  any site publishes nothing. With no battery site, it reads nothing and looks
+  again after 24 hours. `TESLA_ENERGY_SITE_ID` lists sites and skips the lookup
 - **Other Commands On Request Only**: Apart from energy-level charging, the
   plugin issues no commands by itself. Charge limit, wake, and flash-lights are
   available through the Commander for callers acting on a person's request
@@ -618,8 +621,11 @@ charging.
 
 **Entities Published:** `sensor.tesla_fleet_powerwall_solar_power`, `sensor.tesla_fleet_powerwall_home_power`,
 `sensor.tesla_fleet_powerwall_battery_power`, `sensor.tesla_fleet_powerwall_grid_power`, and
-`sensor.tesla_fleet_powerwall_charge`, through the Home Assistant REST API. Not written in
-`READ_ONLY` mode.
+`sensor.tesla_fleet_powerwall_charge`, through the Home Assistant REST API. These five entities show aggregate readings.
+With multiple sites, each site also gets `sensor.tesla_fleet_powerwall_<site_slug>_<metric>` for
+`solar_power`, `home_power`, `battery_power`, `grid_power`, and `charge`. Configured sites and sites
+without usable names use `site_<id>` as the slug. Colliding names get a site ID suffix.
+Publishing is disabled in `READ_ONLY` mode.
 
 **Endpoints:** `/api/tesla/login` starts authorization, `/api/tesla/callback`
 completes it, `/api/shadow/tesla` shows what the plugin knows, and
@@ -648,8 +654,9 @@ state reports the running request and command counts.
 
 **Configuration:** environment only — `TESLA_CLIENT_ID`, `TESLA_CLIENT_SECRET`,
 `TESLA_DOMAIN`, `TESLA_REDIRECT_URI`, `TESLA_PRIVATE_KEY`, `TESLA_TOKEN_STORE`,
-`TESLA_VIN`, `TESLA_POLL_MINUTES`. Powerwall site ids are not configured: the caller
-passes one per call, since a property can have several systems. Look them up with
+`TESLA_VIN`, and `TESLA_POLL_MINUTES`. The optional polling override
+`TESLA_ENERGY_SITE_ID` accepts one ID or a comma-separated list and bypasses discovery.
+Backup reserve callers supply one site ID per call. Look up IDs with
 `GET /api/tesla/energy/sites`, which costs one billed request.
 
 ### 18. Picos Plugin ✅
