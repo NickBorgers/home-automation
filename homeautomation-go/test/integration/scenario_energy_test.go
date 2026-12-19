@@ -109,50 +109,60 @@ func TestScenario_BatteryLevelChanges_UpdateEnergyLevels(t *testing.T) {
 	waitForStringState(t, manager, "batteryEnergyLevel", "red", "Battery level should be red at 10%")
 }
 
-// TestScenario_BatteryLevel_FollowsPowerwallCharge_NotSpanSensor validates the
-// battery source. Story: "A SPAN panel stopped publishing its battery value, and
-// the energy level kept using the frozen number." The energy plugin now reads the
-// whole-house Powerwall charge that the Tesla plugin publishes.
-//
-// Invariant: batteryEnergyLevel follows sensor.tesla_fleet_powerwall_charge, and a
-// SPAN battery sensor has no effect on it.
-func TestScenario_BatteryLevel_FollowsPowerwallCharge_NotSpanSensor(t *testing.T) {
+// TestScenario_BatteryLevel_FollowsPowerwallCharge replays a SPAN battery
+// reading going quiet while Fleet keeps reporting within the same energy tier.
+// The fixture uses synthetic readings.
+func TestScenario_BatteryLevel_FollowsPowerwallCharge(t *testing.T) {
 	t.Parallel()
-	server, _, manager, _, cleanup := setupEnergyScenarioTest(t)
+	server, energyMgr, manager, _, cleanup := setupEnergyScenarioTest(t)
 	defer cleanup()
 
-	// GIVEN: The Powerwall charge is 85% (white)
-	t.Log("GIVEN: Powerwall charge is 85%")
-	server.SetState("sensor.tesla_fleet_powerwall_charge", "85.0", map[string]interface{}{
-		"unit_of_measurement": "%",
-	})
-	waitForStringState(t, manager, "batteryEnergyLevel", "white", "Battery level should follow the Powerwall charge")
+	// GIVEN: SPAN reports its last battery reading.
+	attributes := map[string]interface{}{"unit_of_measurement": "%"}
+	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "28.0", attributes)
 
-	// WHEN: The Powerwall charge drops to 10%, while a SPAN battery sensor still shows a frozen 25.3%
-	t.Log("WHEN: Powerwall charge drops to 10%; SPAN sensor is frozen at 25.3%")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "25.3", map[string]interface{}{
-		"unit_of_measurement": "%",
-	})
-	server.SetState("sensor.tesla_fleet_powerwall_charge", "10.0", map[string]interface{}{
-		"unit_of_measurement": "%",
-	})
+	// WHEN: Fleet issues successive readings while SPAN stays quiet.
+	// THEN: The shadow reading follows Fleet even though the tier stays yellow.
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "42.0", attributes)
+	require.Eventually(t, func() bool {
+		return energyMgr.GetShadowState().Outputs.SensorReadings.BatteryPercentage == 42
+	}, 5*time.Second, 20*time.Millisecond)
+	waitForStringState(t, manager, "batteryEnergyLevel", "yellow", "Fleet charge should set the battery tier")
 
-	// THEN: The level is red, from the Powerwall charge
-	t.Log("THEN: Battery level is red")
-	waitForStringState(t, manager, "batteryEnergyLevel", "red", "Battery level should follow the Powerwall charge")
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "41.0", attributes)
+	require.Eventually(t, func() bool {
+		return energyMgr.GetShadowState().Outputs.SensorReadings.BatteryPercentage == 41
+	}, 5*time.Second, 20*time.Millisecond)
 
-	// WHEN: The SPAN sensor reports 90%
-	t.Log("WHEN: SPAN battery sensor reports 90%")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "90.0", map[string]interface{}{
-		"unit_of_measurement": "%",
-	})
-
-	// THEN: The level stays red
-	t.Log("THEN: Battery level stays red")
+	// A later SPAN update must still leave Fleet in control.
+	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "90.0", attributes)
 	assert.Never(t, func() bool {
-		v, err := manager.GetString("batteryEnergyLevel")
-		return err == nil && v != "red"
-	}, 500*time.Millisecond, 50*time.Millisecond, "SPAN battery sensor must not change the battery level")
+		return energyMgr.GetShadowState().Outputs.SensorReadings.BatteryPercentage != 41
+	}, 500*time.Millisecond, 50*time.Millisecond)
+}
+
+func TestScenario_BatteryLevel_FleetOutageAndRecovery(t *testing.T) {
+	t.Parallel()
+	server, energyMgr, manager, _, cleanup := setupEnergyScenarioTest(t)
+	defer cleanup()
+
+	// GIVEN: Startup has no Fleet reading, so the battery tier starts at red.
+	waitForStringState(t, manager, "batteryEnergyLevel", "red", "Missing charge should set the battery tier to red")
+
+	// WHEN: Fleet reports a healthy battery.
+	attributes := map[string]interface{}{"unit_of_measurement": "%"}
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "85.0", attributes)
+	waitForStringState(t, manager, "batteryEnergyLevel", "white", "Fleet charge should set the battery tier")
+
+	// WHEN: The publisher marks Fleet charge unavailable.
+	// THEN: The battery tier is conservative and the last measured charge is preserved.
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "unavailable", attributes)
+	waitForStringState(t, manager, "batteryEnergyLevel", "red", "Unavailable charge should set the battery tier to red")
+	assert.Equal(t, 85.0, energyMgr.GetShadowState().Outputs.SensorReadings.BatteryPercentage)
+
+	// WHEN: Fleet recovers, the next valid charge drives the tier again.
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "70.0", attributes)
+	waitForStringState(t, manager, "batteryEnergyLevel", "green", "Battery tier should recover with Fleet charge")
 }
 
 // TestScenario_SolarProductionUpdates_CalculatesEnergyLevel validates that

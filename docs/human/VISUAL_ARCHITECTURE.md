@@ -893,7 +893,7 @@ Battery level calculation and energy state management (matches Node-RED Energy S
 flowchart TD
     Start([HA Sensor Update:<br/>sensor.tesla_fleet_powerwall_charge]) --> GetBatteryPercent[Get Battery Charge %]
 
-    GetBatteryPercent --> LoadConfig[Load energy_config.yaml<br/>Battery Level Thresholds]
+    GetBatteryPercent -->|Missing or unavailable uses the 0% tier| LoadConfig[Load energy_config.yaml<br/>Battery Level Thresholds]
 
     LoadConfig --> UpdateShadow1[Update Shadow State:<br/>Sensor Readings]
 

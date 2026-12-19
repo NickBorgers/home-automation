@@ -31,7 +31,7 @@ flowchart TD
         overallLevel["currentEnergyLevel"]
     end
 
-    battery --> batteryLevel
+    battery -->|Missing or unavailable uses the 0% tier| batteryLevel
     thisHourSolar --> solarLevel
     remainingSolar --> solarLevel
 
@@ -208,7 +208,7 @@ The Tesla plugin also reads `currentEnergyLevel`. It holds the car's charging at
 
 | Variable | Source Entity | Description |
 |----------|---------------|-------------|
-| Battery % | `sensor.tesla_fleet_powerwall_charge` | Whole-house Powerwall charge, published by the Tesla plugin from the Fleet API (weighted by battery size across sites) |
+| Battery % | `sensor.tesla_fleet_powerwall_charge` | Whole-house Powerwall charge, published by the Tesla plugin from the Fleet API (weighted by battery size across sites when capacity data is complete, otherwise averaged) |
 | This Hour Solar | `sensor.energy_next_hour` | Current solar production (kW) |
 | Remaining Solar | `sensor.energy_production_today_remaining` | Solar remaining today (kWh) |
 
