@@ -1,4 +1,4 @@
-package testutil
+package integration
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	pkgha "homeautomation/pkg/ha"
+	"homeautomation/pkg/testutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,7 +19,7 @@ import (
 // read data that a service returns, such as weather.get_forecasts.
 func TestScenario_ExternalPlugin_GetsServiceResponseThroughPublicClient(t *testing.T) {
 	t.Log("GIVEN: an external plugin with only the public Home Assistant client")
-	env, err := NewTestEnv("localhost:18392", "test_token")
+	env, err := testutil.NewTestEnv("localhost:18392", "test_token")
 	require.NoError(t, err)
 	defer env.Cleanup()
 
@@ -26,8 +27,12 @@ func TestScenario_ExternalPlugin_GetsServiceResponseThroughPublicClient(t *testi
 	require.True(t, ok, "the public client must offer service responses")
 
 	t.Log("GIVEN: one weather entity returns a forecast and another fails")
-	env.Server.SetServiceResponder("weather", "get_forecasts", func(call ServiceCall) (interface{}, error) {
+	env.Server.SetServiceResponder("weather", "get_forecasts", func(call testutil.ServiceCall) (interface{}, error) {
 		entity, _ := call.ServiceData["entity_id"].(string)
+		call.ServiceData["entity_id"] = "weather.changed"
+		if entity == "weather.invalid" {
+			return make(chan int), nil
+		}
 		if entity != "weather.home" {
 			return nil, errors.New("entity not found")
 		}
@@ -65,4 +70,11 @@ func TestScenario_ExternalPlugin_GetsServiceResponseThroughPublicClient(t *testi
 	assert.Contains(t, err.Error(), "entity not found")
 	assert.Nil(t, result)
 	assert.Equal(t, 2, env.Server.CountServiceCalls("weather", "get_forecasts"))
+
+	t.Log("WHEN: the fixture returns data that cannot be encoded")
+	result, err = caller.CallServiceWithResponse(context.Background(), "weather", "get_forecasts",
+		map[string]interface{}{"entity_id": "weather.invalid"})
+	t.Log("THEN: the plugin receives a fixture error")
+	require.ErrorContains(t, err, "encode mock service response")
+	assert.Nil(t, result)
 }

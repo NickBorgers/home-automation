@@ -704,24 +704,43 @@ func (s *MockHAServer) handleCallService(wrapper *connWrapper, msg json.RawMessa
 	s.respondersMu.RUnlock()
 	var result json.RawMessage
 	if responder != nil {
-		response, err := responder(call)
+		// Decode separate request maps so the responder can edit them without changing call history.
+		var responderRequest CallServiceRequest
+		err := json.Unmarshal(msg, &responderRequest)
+		if err == nil {
+			responderCall := call
+			responderCall.ServiceData = responderRequest.ServiceData
+			responderCall.Target = responderRequest.Target
+			var response interface{}
+			response, err = responder(responderCall)
+			if err == nil {
+				body := map[string]interface{}{
+					"context": map[string]interface{}{"id": fmt.Sprintf("mock-%d", req.ID)},
+				}
+				if req.ReturnResponse {
+					body["response"] = response
+				}
+				result, err = json.Marshal(body)
+				if err != nil {
+					err = fmt.Errorf("encode mock service response: %w", err)
+				}
+			}
+		}
 		if err != nil {
 			failed := false
 			wrapper.writeMu.Lock()
-			wrapper.conn.WriteJSON(Message{
+			writeErr := wrapper.conn.WriteJSON(Message{
 				ID:      req.ID,
 				Type:    "result",
 				Success: &failed,
 				Error:   &MessageError{Code: "home_assistant_error", Message: err.Error()},
 			})
 			wrapper.writeMu.Unlock()
+			if writeErr != nil {
+				log.Printf("mock HA: write service error: %v", writeErr)
+			}
 			return
 		}
-		body := map[string]interface{}{"context": map[string]interface{}{"id": fmt.Sprintf("mock-%d", req.ID)}}
-		if req.ReturnResponse {
-			body["response"] = response
-		}
-		result, _ = json.Marshal(body)
 	}
 
 	// Update state based on service call

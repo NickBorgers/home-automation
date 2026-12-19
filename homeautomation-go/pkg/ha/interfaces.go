@@ -86,3 +86,13 @@ type ServiceResponseCaller interface {
 	// result unchanged: an object whose "response" key holds the service's data.
 	CallServiceWithResponse(ctx context.Context, domain, service string, data map[string]interface{}) (json.RawMessage, error)
 }
+
+// StatePublisher sets an entity's state directly, the way an integration does. Use it to make values that
+// do not come from a Home Assistant integration visible there, and so in history. The entity is created if
+// it does not exist, and it is not saved across a Home Assistant restart. The Client from WrapClient
+// implements it when the underlying client does. Check for it with a type assertion:
+//
+//	pub, ok := client.(ha.StatePublisher)
+type StatePublisher interface {
+	PublishState(ctx context.Context, entityID, state string, attributes map[string]interface{}) error
+}
