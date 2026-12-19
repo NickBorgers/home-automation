@@ -1250,7 +1250,7 @@ graph LR
 | **Number** | 3 | alarmTime, remainingSolarGeneration, thisHourSolarGeneration |
 | **String (computed)** | 5 | dayPhase, sunevent, batteryEnergyLevel, currentEnergyLevel, solarProductionEnergyLevel |
 | **String (output)** | 3 | musicPlaybackType, currentlyPlayingMusicUri, musicPlaylistRotation |
-| **Local-only** | 2 | didOwnerJustReturnHome (bool), currentlyPlayingMusic (JSON) |
+| **Local-only** | 5 | didOwnerJustReturnHome (bool), currentlyPlayingMusic (JSON), tvRoomTargetLux (number), tvRoomBrightnessPct (number), isFrontDoorSuspect (bool) |
 
 ---
 

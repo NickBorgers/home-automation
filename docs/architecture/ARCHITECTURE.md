@@ -171,7 +171,7 @@ This document describes the architecture for a Golang-based home automation syst
 │  │ - Booleans (27)  │  │ - Hue        │  │ - set_value       │   │
 │  │ - Numbers (3)    │  │ - Apple TV   │  │ - turn_on/off     │   │
 │  │ - Text (8)       │  │ - Bravia TV  │  │ - media_player.*  │   │
-│  │ - Local-only (3) │  │ - Lutron     │  │                   │   │
+│  │ - Local-only (5) │  │ - Lutron     │  │                   │   │
 │  │                  │  │ - Roborock   │  │                   │   │
 │  └──────────────────┘  │ - Thermostat │  └───────────────────┘   │
 │                        └──────────────┘                           │
@@ -229,7 +229,7 @@ See **[docs/reference/migration_mapping.md](../reference/migration_mapping.md)**
 - **Boolean (27):** isNickHome, isCarolineHome, isAssistantHere, isAnyOwnerHome, isAnyoneHome, isAnyoneHomeAndAwake, isMasterAsleep, isGuestAsleep, isAnyoneAsleep, isEveryoneAsleep, isGuestBedroomDoorOpen, isHaveGuests, isAppleTVPlaying, isTVPlaying, isTVon, isFadeOutInProgress, isFreeEnergyAvailable, isGridAvailable, isExpectingSomeone, isNickOfficeOccupied, isKitchenOccupied, isPantryOccupied, isNickNearHome, isCarolineNearHome, isLockdown, reset, isFrontOfHousePersonPresent
 - **Number (3):** alarmTime, remainingSolarGeneration, thisHourSolarGeneration
 - **Text (8):** dayPhase, sunevent, musicPlaybackType, currentlyPlayingMusicUri, musicPlaylistRotation, batteryEnergyLevel, currentEnergyLevel, solarProductionEnergyLevel
-- **Local-only (3):** didOwnerJustReturnHome (bool), currentlyPlayingMusic (JSON), tvRoomTargetLux (number)
+- **Local-only (5):** didOwnerJustReturnHome (bool), currentlyPlayingMusic (JSON), tvRoomTargetLux (number), tvRoomBrightnessPct (number), isFrontDoorSuspect (bool)
 
 ### 2. Home Assistant Client
 

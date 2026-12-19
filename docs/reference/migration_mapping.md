@@ -6,9 +6,9 @@ This document maps Node Red global state variables to their Home Assistant entit
 
 ## Migration Summary
 
-- **Total state variables in Go implementation**: 51
+- **Total state variables in Go implementation**: 52
 - **Synced with Home Assistant**: 47
-- **Local-only (memory only)**: 4
+- **Local-only (memory only)**: 5
 - **Booleans**: 36
 - **Numbers**: 3
 - **Text/String**: 8
@@ -18,7 +18,7 @@ This document maps Node Red global state variables to their Home Assistant entit
 
 ## Complete State Variable Reference
 
-All 51 state variables currently implemented in the Go application, organized by type.
+All 52 state variables currently implemented in the Go application, organized by type.
 
 ### Boolean Variables (36)
 
@@ -82,7 +82,7 @@ All 51 state variables currently implemented in the Go application, organized by
 | currentEnergyLevel | input_text.current_energy_level | Overall energy level | ComputedOutput |
 | solarProductionEnergyLevel | input_text.solar_production_energy_level | Solar production level | ComputedOutput |
 
-### Local-Only Variables (4)
+### Local-Only Variables (5)
 
 These variables exist only in memory and are not synced with Home Assistant.
 
@@ -92,6 +92,7 @@ These variables exist only in memory and are not synced with Home Assistant.
 | currentlyPlayingMusic | JSON | Current music playback metadata |
 | tvRoomTargetLux | Number | Target lux of the lux room marked `tv_room` (Living). Written by lighting, read by tv. See [TV_BRIGHTNESS.md](../flows/TV_BRIGHTNESS.md) |
 | tvRoomBrightnessPct | Number | Calibrated post-ambient brightness percentage of the `tv_room`. Written by lighting, read by tv for Hue Sync brightness. See [TV_BRIGHTNESS.md](../flows/TV_BRIGHTNESS.md) |
+| isFrontDoorSuspect | Boolean | A possible, unconfirmed person at the front door. Written by a downstream security plugin, which clears it after a hold. A lighting room condition may read it |
 
 ---
 

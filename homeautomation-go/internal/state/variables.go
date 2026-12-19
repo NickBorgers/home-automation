@@ -90,6 +90,10 @@ var AllVariables = []StateVariable{
 	{Key: "tvRoomTargetLux", EntityID: "", Type: TypeNumber, Default: 0.0, LocalOnly: true},
 	// tvRoomBrightnessPct is that room's calibrated brightness after ambient light is subtracted.
 	{Key: "tvRoomBrightnessPct", EntityID: "", Type: TypeNumber, Default: 0.0, LocalOnly: true},
+	// isFrontDoorSuspect is true while a downstream security plugin suspects, but has not
+	// confirmed, a person at the front door. That plugin sets it and clears it after a hold.
+	// No plugin in this repo writes it. Lighting configs may name it in a room condition.
+	{Key: "isFrontDoorSuspect", EntityID: "", Type: TypeBool, Default: false, LocalOnly: true},
 }
 
 // keyAliases maps deprecated state keys to their canonical replacements.
