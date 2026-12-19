@@ -162,11 +162,14 @@ jobs:
           # the model.
           # Run as the runner's uid so workspace writes stay owned by the
           # runner. See run-ci-agent/action.yml for why.
+          # GITHUB_ACTIONS: configure-ai.sh sets the bot git identity only
+          # when it is "true".
           docker run --rm \
             --network host \
             --user "$(id -u):$(id -g)" \
             -e HOME=/home/ci \
             -e LOKI_URL \
+            -e GITHUB_ACTIONS \
             --workdir /workspace \
             -v "${{ github.workspace }}:/workspace" \
             -v "$OUTPUT_DIR:/tmp/diagnose-output" \
