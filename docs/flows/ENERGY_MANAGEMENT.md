@@ -17,7 +17,7 @@ The system combines battery level and solar production to determine overall ener
 ```mermaid
 flowchart TD
     subgraph Inputs["Sensor Inputs"]
-        battery["Battery %<br/>(SPAN Panel)"]
+        battery["Battery %<br/>(Powerwall, Fleet API)"]
         thisHourSolar["This Hour Solar<br/>(kW)"]
         remainingSolar["Remaining Solar<br/>(kWh today)"]
     end
@@ -31,7 +31,7 @@ flowchart TD
         overallLevel["currentEnergyLevel"]
     end
 
-    battery --> batteryLevel
+    battery -->|Missing or unavailable uses the 0% tier| batteryLevel
     thisHourSolar --> solarLevel
     remainingSolar --> solarLevel
 
@@ -208,7 +208,7 @@ The Tesla plugin also reads `currentEnergyLevel`. It holds the car's charging at
 
 | Variable | Source Entity | Description |
 |----------|---------------|-------------|
-| Battery % | `sensor.span_panel_span_storage_battery_percentage_2` | SPAN panel battery level |
+| Battery % | `sensor.tesla_fleet_powerwall_charge` | Whole-house Powerwall charge, published by the Tesla plugin from the Fleet API (weighted by battery size across sites when capacity data is complete, otherwise averaged) |
 | This Hour Solar | `sensor.energy_next_hour` | Current solar production (kW) |
 | Remaining Solar | `sensor.energy_production_today_remaining` | Solar remaining today (kWh) |
 

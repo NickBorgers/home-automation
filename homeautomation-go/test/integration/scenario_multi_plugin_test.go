@@ -476,7 +476,7 @@ func TestScenario_SimultaneousStateChanges_NoRaceConditions(t *testing.T) {
 	// This tests that plugins handle concurrent events without race conditions
 	env.server.SetState("input_text.day_phase", "evening", map[string]interface{}{})
 	env.server.SetState("media_player.big_beautiful_oled", "playing", map[string]interface{}{})
-	env.server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "35.0", map[string]interface{}{
+	env.server.SetState("sensor.tesla_fleet_powerwall_charge", "35.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 	env.server.SetState("input_boolean.master_asleep", "on", map[string]interface{}{})

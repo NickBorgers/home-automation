@@ -137,7 +137,7 @@ func TestScenario_BatteryDropsDuringWakeSequence(t *testing.T) {
 	env.server.SetState("input_text.day_phase", "morning", map[string]interface{}{})
 
 	// Battery starts at healthy level
-	env.server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "65.0", map[string]interface{}{
+	env.server.SetState("sensor.tesla_fleet_powerwall_charge", "65.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -152,7 +152,7 @@ func TestScenario_BatteryDropsDuringWakeSequence(t *testing.T) {
 	// ========== WHEN ==========
 	t.Log("WHEN: Battery drops to critical level (10%) during wake sequence")
 
-	env.server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "10.0", map[string]interface{}{
+	env.server.SetState("sensor.tesla_fleet_powerwall_charge", "10.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -209,7 +209,7 @@ func TestScenario_WakeSequenceStartsWithLowBattery(t *testing.T) {
 	env.server.SetState("input_text.music_playback_type", "sleep", map[string]interface{}{})
 
 	// Battery already low
-	env.server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "10.0", map[string]interface{}{
+	env.server.SetState("sensor.tesla_fleet_powerwall_charge", "10.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -287,7 +287,7 @@ func TestScenario_EnergyTransitions_SleepStateUnaffected(t *testing.T) {
 	env.server.SetState("input_text.music_playback_type", "sleep", map[string]interface{}{})
 
 	// Battery starts healthy
-	env.server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "70.0", map[string]interface{}{
+	env.server.SetState("sensor.tesla_fleet_powerwall_charge", "70.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -305,7 +305,7 @@ func TestScenario_EnergyTransitions_SleepStateUnaffected(t *testing.T) {
 	// Simulate battery draining overnight
 	batteryLevels := []string{"50.0", "20.0", "10.0"}
 	for _, level := range batteryLevels {
-		env.server.SetState("sensor.span_panel_span_storage_battery_percentage_2", level, map[string]interface{}{
+		env.server.SetState("sensor.tesla_fleet_powerwall_charge", level, map[string]interface{}{
 			"unit_of_measurement": "%",
 		})
 		waitForProcessing(t, env.manager)

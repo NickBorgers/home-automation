@@ -891,9 +891,9 @@ Battery level calculation and energy state management (matches Node-RED Energy S
 
 ```mermaid
 flowchart TD
-    Start([HA Sensor Update:<br/>sensor.span_battery_charge_percent]) --> GetBatteryPercent[Get Battery Charge %]
+    Start([HA Sensor Update:<br/>sensor.tesla_fleet_powerwall_charge]) --> GetBatteryPercent[Get Battery Charge %]
 
-    GetBatteryPercent --> LoadConfig[Load energy_config.yaml<br/>Battery Level Thresholds]
+    GetBatteryPercent -->|Missing or unavailable uses the 0% tier| LoadConfig[Load energy_config.yaml<br/>Battery Level Thresholds]
 
     LoadConfig --> UpdateShadow1[Update Shadow State:<br/>Sensor Readings]
 
@@ -954,7 +954,7 @@ graph LR
         GuestAsleep[isGuestAsleep]
         TVPlaying[isTVPlaying]
         AlarmTime[alarmTime]
-        BatteryPercent[sensor.span_battery_*]
+        BatteryPercent[sensor.tesla_fleet_powerwall_charge]
         GuestDoor[isGuestBedroomDoorOpen]
         HaveGuests[isHaveGuests]
         Reset[reset]

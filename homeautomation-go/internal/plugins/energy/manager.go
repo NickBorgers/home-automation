@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -119,14 +120,15 @@ func (m *Manager) GetShadowState() *shadowstate.EnergyShadowState {
 	return m.shadowTracker.GetState()
 }
 
+// batteryChargeEntityID is the whole-house Powerwall charge that the Tesla
+// plugin publishes from the Fleet API. With several Powerwall sites it is
+// weighted by each site's battery size when capacity data is complete,
+// and averaged otherwise.
+const batteryChargeEntityID = "sensor.tesla_fleet_powerwall_charge"
+
 // Start begins monitoring energy state
 func (m *Manager) Start() error {
 	m.logger.Info("Starting Energy State Manager")
-
-	// Subscribe to battery level changes (shadow inputs captured automatically)
-	if err := m.subHelper.SubscribeToSensor("sensor.span_panel_span_storage_battery_percentage_2", m.handleBatteryChange); err != nil {
-		return fmt.Errorf("failed to subscribe to battery sensor: %w", err)
-	}
 
 	// Subscribe to this hour solar generation
 	if err := m.subHelper.SubscribeToSensor("sensor.energy_next_hour", m.handleThisHourSolarChange); err != nil {
@@ -164,6 +166,16 @@ func (m *Manager) Start() error {
 	// Subscribe to lux sensor changes (if adaptive brightness is enabled)
 	if err := m.subscribeLuxSensors(); err != nil {
 		return fmt.Errorf("failed to subscribe to lux sensors: %w", err)
+	}
+
+	// Initialize the battery tier after indicator discovery and energy level subscriptions.
+	initialCharge, err := m.haClient.GetState(batteryChargeEntityID)
+	if err != nil && !errors.Is(err, ha.ErrEntityNotFound) {
+		m.logger.Warn("Failed to read initial Powerwall charge", zap.Error(err))
+	}
+	m.handleBatterySensorChange(batteryChargeEntityID, nil, initialCharge)
+	if err := m.subHelper.SubscribeToEntity(batteryChargeEntityID, m.handleBatterySensorChange); err != nil {
+		return fmt.Errorf("failed to subscribe to battery sensor: %w", err)
 	}
 
 	// Scheduled free metered grid energy has been retired. Clear the legacy
@@ -220,6 +232,20 @@ func (m *Manager) WaitForStartup() {
 	m.startupWg.Wait()
 }
 
+func (m *Manager) handleBatterySensorChange(_ string, _, newState *ha.State) {
+	if newState == nil || newState.State == "unavailable" || newState.State == "unknown" {
+		m.setBatteryEnergyLevel(m.determineBatteryEnergyLevel(0))
+		return
+	}
+
+	percentage, err := strconv.ParseFloat(newState.State, 64)
+	if err != nil {
+		m.logger.Warn("Failed to parse Powerwall charge", zap.Error(err))
+		return
+	}
+	m.handleBatteryChange(percentage)
+}
+
 // handleBatteryChange processes battery percentage changes
 func (m *Manager) handleBatteryChange(percentage float64) {
 	m.logger.Info("Battery level changed",
@@ -247,7 +273,13 @@ func (m *Manager) handleBatteryChange(percentage float64) {
 		zap.Float64("percentage", percentage),
 		zap.String("level", level))
 
-	// Update state variable
+	m.setBatteryEnergyLevel(level)
+}
+
+func (m *Manager) setBatteryEnergyLevel(level string) {
+	if level == "" {
+		return
+	}
 	if err := m.stateManager.SetString("batteryEnergyLevel", level); err != nil {
 		if errors.Is(err, state.ErrReadOnlyMode) {
 			m.logger.Debug("Skipping batteryEnergyLevel update in read-only mode",
