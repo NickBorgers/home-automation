@@ -8,6 +8,7 @@ package ha
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -76,4 +77,12 @@ type MQTTSubscriber interface {
 	// SubscribeMQTT registers a handler for a topic filter, such as "sensors/+/state". The client
 	// subscribes again after every reconnect, then sends each handler a message with Resubscribed set.
 	SubscribeMQTT(topic string, handler MQTTHandler) (Subscription, error)
+}
+
+// ServiceResponseCaller calls a service that returns data, such as weather.get_forecasts. The Client from
+// WrapClient implements it. It is a separate interface, so existing Client implementations keep compiling.
+type ServiceResponseCaller interface {
+	// CallServiceWithResponse calls the service with return_response set. It returns Home Assistant's
+	// result unchanged: an object whose "response" key holds the service's data.
+	CallServiceWithResponse(ctx context.Context, domain, service string, data map[string]interface{}) (json.RawMessage, error)
 }

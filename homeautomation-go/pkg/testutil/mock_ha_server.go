@@ -53,7 +53,15 @@ type MockHAServer struct {
 	entityRegistry json.RawMessage // Returned by config/entity_registry/list; empty list when nil
 	deviceRegistry json.RawMessage // Returned by config/device_registry/list; empty list when nil
 	registryMu     sync.RWMutex
+
+	responders   map[string]ServiceResponder // "domain.service" -> responder
+	respondersMu sync.RWMutex
 }
+
+// ServiceResponder answers one call_service request. Return the service's response data, which the server
+// sends under "response" when the caller set return_response. Return an error to fail the call, as Home
+// Assistant does for an unknown entity.
+type ServiceResponder func(call ServiceCall) (interface{}, error)
 
 // ConfigEntryReload records a config_entries/reload request received by the mock.
 type ConfigEntryReload struct {
@@ -87,7 +95,14 @@ type Message struct {
 	Type    string          `json:"type"`
 	Success *bool           `json:"success,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *MessageError   `json:"error,omitempty"`
 	Event   *Event          `json:"event,omitempty"`
+}
+
+// MessageError is the error of a failed result message.
+type MessageError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // Event represents a Home Assistant event
@@ -123,6 +138,8 @@ type CallServiceRequest struct {
 	Service     string                 `json:"service"`
 	ServiceData map[string]interface{} `json:"service_data,omitempty"`
 	Target      map[string]interface{} `json:"target,omitempty"`
+	// ReturnResponse asks for the service's response data, as for weather.get_forecasts.
+	ReturnResponse bool `json:"return_response,omitempty"`
 }
 
 // GetStatesRequest represents a get_states request
@@ -232,6 +249,22 @@ func (s *MockHAServer) SetCurrentUserID(userID string) {
 	s.userMu.Lock()
 	defer s.userMu.Unlock()
 	s.currentUserID = userID
+}
+
+// SetServiceResponder sets how the server answers calls to domain.service. Pass nil to remove it. Calls
+// without a responder succeed with no result.
+func (s *MockHAServer) SetServiceResponder(domain, service string, responder ServiceResponder) {
+	s.respondersMu.Lock()
+	defer s.respondersMu.Unlock()
+	if s.responders == nil {
+		s.responders = make(map[string]ServiceResponder)
+	}
+	key := domain + "." + service
+	if responder == nil {
+		delete(s.responders, key)
+		return
+	}
+	s.responders[key] = responder
 }
 
 // SetRegistries sets what the entity and device registry list requests return.
@@ -655,15 +688,41 @@ func (s *MockHAServer) handleCallService(wrapper *connWrapper, msg json.RawMessa
 	}
 
 	// Track the service call for test verification
-	s.callsMu.Lock()
-	s.serviceCalls = append(s.serviceCalls, ServiceCall{
+	call := ServiceCall{
 		Timestamp:   time.Now(),
 		Domain:      req.Domain,
 		Service:     req.Service,
 		ServiceData: req.ServiceData,
 		Target:      req.Target,
-	})
+	}
+	s.callsMu.Lock()
+	s.serviceCalls = append(s.serviceCalls, call)
 	s.callsMu.Unlock()
+
+	s.respondersMu.RLock()
+	responder := s.responders[req.Domain+"."+req.Service]
+	s.respondersMu.RUnlock()
+	var result json.RawMessage
+	if responder != nil {
+		response, err := responder(call)
+		if err != nil {
+			failed := false
+			wrapper.writeMu.Lock()
+			wrapper.conn.WriteJSON(Message{
+				ID:      req.ID,
+				Type:    "result",
+				Success: &failed,
+				Error:   &MessageError{Code: "home_assistant_error", Message: err.Error()},
+			})
+			wrapper.writeMu.Unlock()
+			return
+		}
+		body := map[string]interface{}{"context": map[string]interface{}{"id": fmt.Sprintf("mock-%d", req.ID)}}
+		if req.ReturnResponse {
+			body["response"] = response
+		}
+		result, _ = json.Marshal(body)
+	}
 
 	// Update state based on service call
 	entityID, _ := req.ServiceData["entity_id"].(string)
@@ -760,6 +819,7 @@ func (s *MockHAServer) handleCallService(wrapper *connWrapper, msg json.RawMessa
 		ID:      req.ID,
 		Type:    "result",
 		Success: &success,
+		Result:  result,
 	})
 	wrapper.writeMu.Unlock()
 }
