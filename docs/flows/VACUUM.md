@@ -820,7 +820,8 @@ space.
   `presence.confirm_span` never pauses the robot. The camera of that space has the robot in view, so the
   sighting must also pass the robot-in-view rule below;
 - a `presumed` listener, in a space no camera sees, counts when the token came after the robot began the room
-  and has stayed for `confirm_span`. A token that was there before says nothing new.
+  and has stayed for `confirm_span`. A token that was there before says nothing new. A token that a camera
+  sighting at the doorway sent in must also pass the robot-in-view rule below.
 
 The scheduler sends `pause`. With quiet travel on, it also lowers the fan to `travel_fan_speed`. Then:
 
@@ -849,15 +850,48 @@ space counts only when one of these is true (`robotViewHold` in `interrupt.go`):
 The robot's space is the room it was last seen in and the rooms joined to it by openings. A door ends it. The
 rule is narrow on purpose: a person one door from the robot counts as before.
 
+**A camera in the next room can have the robot in view too**, through the doorway of a room no camera sees.
+Room presence reads a sighting that ends at that doorway as a person who went in, and puts a token in the
+robot's room. No camera can see that token again. So time alone must not make it count: a short false
+sighting would then pause the robot `confirm_span` later, and end the run after `pause_wait`, with nobody
+there. While a run is tracked, a `presumed` listener in the robot's space counts only when one of these is
+true:
+
+- The sighting that sent the token in went on **without a break** for `robot_view_confirm`. Room presence
+  keeps that sighting with the area (see
+  [ROOM_PRESENCE.md](../architecture/ROOM_PRESENCE.md#what-other-plugins-read)). It does not grow while the
+  token stays.
+- A camera saw a person in an area **outside** the robot's space, after the robot came into the space,
+  before that sighting ended and no longer than `presence.fresh_for` before. A person who walks in from
+  another room was seen on the way. The camera at the doorway is outside the robot's space too, but its own
+  sighting does not pass: it is not older than itself. The sighting elsewhere ages and the token cannot be
+  seen again, so a listener that passed this way goes on counting while the token stays.
+- Something other than a camera sighting stands behind the token: a door or another sensor made it, or a
+  bed or presence sensor of the area is on. Room presence then gives no sighting, and the rule does not
+  apply.
+
+```mermaid
+flowchart TD
+    A[Token in the robot's space,<br/>in a room no camera sees] --> B{Did a camera sighting<br/>at the doorway send it in?}
+    B -- no, or not known --> C[Counts, as before]
+    B -- yes --> D{Did that sighting go on for<br/>robot_view_confirm without a break?}
+    D -- yes --> C
+    D -- no --> E{Did a camera see a person outside the<br/>robot's space, up to fresh_for before?}
+    E -- yes --> F[Counts, and goes on counting<br/>while the token stays]
+    E -- no --> G[Held back: held true, with a note.<br/>Time does not change it]
+```
+
 A sighting that is held back does not count: it does not pause the robot, does not shorten the run and is not
 a listener for any room. Shadow state shows it with `held: true` and a `note`. The scheduler logs "Vacuum
 holds back a camera sighting while the robot is in view" each time a hold begins, so the logs show how often
 the rule fires. The robot is polled every `travel_track_interval` while a sighting in its room's space is
 held back.
 
-- A sleeper, a `listeners` variable and a token no camera sees are not changed. A sighting in another space is
-  not changed.
-- With no run, the rule does not apply: a start is judged as before.
+- A sleeper and a `listeners` variable are not changed. A sighting in another space is not changed. A token
+  no camera sees that is not in the robot's space is not changed.
+- With no run, the rule does not apply: a start is judged as before. A token that was held back during a run
+  counts again when the run has ended. Rooms it is in earshot of then wait until room presence removes it.
+- A token that is held back is not polled for: time does not change it.
 - `robot_view_confirm: 0` turns the rule off.
 - `interrupt.robot_view_only_when: {variable: <name>, value: <bool>}` limits the rule to the time a boolean
   state variable has that value, for example `{variable: isDarkOutside, value: true}`. Without it, the rule
@@ -953,7 +987,8 @@ Room presence shares, for each area, whether a camera sees it and when a camera 
 when each open space became occupied. The time between that moment and the last sighting is the **span**.
 Room presence also shares when the unbroken sighting began that the last sighting ends. The span grows over
 many short sightings while the token stays. The unbroken sighting does not. Only the
-[robot-in-view rule](#in-run-rules-with-control-proximity) reads it.
+[robot-in-view rule](#in-run-rules-with-control-proximity) reads it. For a `presumed` listener, room presence
+shares the sighting at the doorway that sent the token in, if a sighting did. `lastSeen` shows when it ended.
 
 - `sighted`: the span is shorter than `presence.confirm_span` (15 s). This can be a person who walks
   through, or a false detection. It counts for `presence.single_sighting_ttl` (60 s) after the last sighting.
@@ -1200,6 +1235,12 @@ shadow state. It never stops the error announcer.
 - With `control: proximity`, the robot-in-view rule knows areas, not people. A sighting in another space lets
   a sighting in the robot's space count at once, also when the two are not the same person. A false sighting
   that goes on for longer than `robot_view_confirm` counts like a person.
+- With `control: proximity`, a person who goes into the room the robot cleans, where no camera sees, does not
+  pause the robot when the camera at the doorway saw them for less than `robot_view_confirm` and no camera saw
+  a person elsewhere shortly before. The scheduler cannot tell that person from a false sighting of the robot
+  at the doorway. A false sighting at the doorway still leaves a token in the room. After the run it counts
+  again, and the rooms in its earshot wait until room presence removes it, for example by the area's
+  `idle_limit`.
 - The battery margin is one number. The scheduler does not count cost samples, so it cannot lower the margin
   for rooms whose cost is well known.
 - The run cooldown is kept in memory. A restart forgets it, so a run may start sooner after a restart.

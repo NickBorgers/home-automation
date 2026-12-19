@@ -179,6 +179,11 @@ func TestInterruptPollsFastWhileAPersonIsOnlySighted(t *testing.T) {
 	assert.Equal(t, 5*time.Second, e.interval(), "a paused robot is polled fast, to resume soon")
 }
 
+// doorwayToken is an area no camera sees, with a token that a camera sighting of seenFor sent in at at.
+func doorwayToken(at time.Time, seenFor time.Duration) occupancy.Status {
+	return occupancy.Status{Occupied: true, LastSeen: at, SeenSince: at.Add(-seenFor)}
+}
+
 // A token in a space no camera sees pauses the robot only when it came after the robot began the room, and
 // has stayed for confirm_span.
 func TestInterruptPresumedToken(t *testing.T) {
@@ -208,6 +213,50 @@ func TestInterruptPresumedToken(t *testing.T) {
 		e.advance(5 * time.Second)
 		assert.Equal(t, []string{cmdPause}, e.commandPaths())
 		assert.Equal(t, "presence:kitchen", e.sched().Run.Pause.Listener)
+	})
+	// A camera in the next room can have the robot in view through the doorway. Room presence then says a
+	// person went in. No camera can see that token again, so time must not make it count.
+	t.Run("sent in by a short sighting at the doorway", func(t *testing.T) {
+		e := newInterruptEnv(t)
+		e.areas(map[string]occupancy.Status{"kitchen": {}})
+		e.cleaning("kitchen")
+		now := e.clk.Now()
+		e.areas(map[string]occupancy.Status{"kitchen": doorwayToken(now, 3*time.Second)})
+		e.tick()
+		l := e.listener("presence:kitchen")
+		require.Equal(t, "presumed", l.Confidence)
+		assert.True(t, l.Held)
+		assert.False(t, l.Counts)
+		assert.Contains(t, l.Note, "robot_view_confirm")
+		assert.Equal(t, 30*time.Second, e.interval(), "time does not change the token: no fast polls")
+		for i := 0; i < 10; i++ {
+			e.advance(30 * time.Second)
+		}
+		assert.Empty(t, e.commandPaths())
+		assert.Equal(t, phaseCleaning, e.sched().Run.Phase)
+		assert.True(t, e.listener("presence:kitchen").Held)
+	})
+	t.Run("sent in by a sighting that went on for robot_view_confirm", func(t *testing.T) {
+		e := newInterruptEnv(t)
+		e.areas(map[string]occupancy.Status{"kitchen": {}})
+		e.cleaning("kitchen")
+		now := e.clk.Now()
+		e.areas(map[string]occupancy.Status{"kitchen": doorwayToken(now, 20*time.Second)})
+		e.tick()
+		assert.False(t, e.listener("presence:kitchen").Held)
+		e.advance(15 * time.Second)
+		assert.Equal(t, []string{cmdPause}, e.commandPaths())
+	})
+	t.Run("robot_view_confirm 0 turns the rule off", func(t *testing.T) {
+		e := newInterruptEnv(t, func(cfg *SchedulerConfig, _ *housemap.Map) { cfg.Interrupt.RobotViewConfirm = 0 })
+		e.areas(map[string]occupancy.Status{"kitchen": {}})
+		e.cleaning("kitchen")
+		now := e.clk.Now()
+		e.areas(map[string]occupancy.Status{"kitchen": doorwayToken(now, 3*time.Second)})
+		e.tick()
+		assert.False(t, e.listener("presence:kitchen").Held)
+		e.advance(15 * time.Second)
+		assert.Equal(t, []string{cmdPause}, e.commandPaths())
 	})
 }
 

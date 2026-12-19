@@ -1454,3 +1454,89 @@ func TestSighting_WalksIntoAnotherArea(t *testing.T) {
 	assert.Equal(t, 10.0, start)
 	assert.Equal(t, 30.0, length)
 }
+
+// A token that a track's end sent into an unseen area keeps the sighting that sent it in: no camera can see
+// it again, so that sighting is all a camera said about it.
+func TestSighting_DoorwaySightingStaysWithUnseenArea(t *testing.T) {
+	s := newScene(t)
+	s.event(10, "new", "a", "cam_lounge", nil)
+	s.event(10, "update", "a", "cam_lounge", []string{"lounge_to_study"}, "lounge_to_study")
+	s.event(13, "end", "a", "cam_lounge", []string{"lounge_to_study"}, "lounge_to_study")
+	s.occupied("study")
+	start, length := s.sighting("study")
+	assert.Equal(t, 10.0, start)
+	assert.Equal(t, 3.0, length, "the camera saw the person for 3 seconds before they went in")
+	assert.Equal(t, at(13), s.tr.Snapshot().Areas["study"].LastPersonAt)
+
+	t.Log("time does not make the sighting longer")
+	s.tick(600)
+	_, length = s.sighting("study")
+	assert.Equal(t, 3.0, length)
+
+	t.Log("a second person the camera watched for longer goes in: the longest sighting is given")
+	s.tr.SetPeople(at(700), 2, false, true)
+	s.event(700, "new", "b", "cam_lounge", nil)
+	s.event(701, "update", "b", "cam_lounge", []string{"kitchen", "lounge"}, "lounge")
+	s.event(730, "update", "b", "cam_lounge", []string{"kitchen", "lounge", "lounge_to_study"}, "lounge_to_study")
+	s.event(731, "end", "b", "cam_lounge", []string{"kitchen", "lounge", "lounge_to_study"}, "lounge_to_study")
+	s.tokens(2)
+	start, length = s.sighting("study")
+	assert.Equal(t, 700.0, start)
+	assert.Equal(t, 31.0, length)
+
+	t.Log("a token comes out: it is in a seen area again, and has no doorway sighting")
+	s.event(800, "update", "c", "cam_lounge", []string{"lounge_to_study"}, "lounge_to_study")
+	for _, tok := range s.tr.tokensIn("lounge") {
+		assert.True(t, tok.seenSince.IsZero())
+	}
+}
+
+// When something other than a camera sighting says a person is in an unseen area, the area has no doorway
+// sighting: a reader must not judge the person by a short sighting.
+func TestSighting_NoDoorwaySightingWithOtherEvidence(t *testing.T) {
+	blipInto := func(s *scene, sec float64, cam, zone string) {
+		s.event(sec, "update", "blip", cam, []string{zone}, zone)
+		s.event(sec+2, "end", "blip", cam, []string{zone}, zone)
+	}
+
+	t.Run("an empty area", func(t *testing.T) {
+		s := newScene(t)
+		a := s.tr.Snapshot().Areas["study"]
+		assert.True(t, a.LastPersonAt.IsZero() && a.PersonSince.IsZero(), "%+v", a)
+	})
+	t.Run("a token no sighting sent in", func(t *testing.T) {
+		s := newScene(t)
+		s.seed(0, "study")
+		a := s.tr.Snapshot().Areas["study"]
+		assert.True(t, a.LastPersonAt.IsZero() && a.PersonSince.IsZero(), "%+v", a)
+	})
+	t.Run("two tokens, one of them with no sighting", func(t *testing.T) {
+		s := newScene(t)
+		blipInto(s, 10, "cam_lounge", "lounge_to_study")
+		_, length := s.sighting("study")
+		assert.Equal(t, 2.0, length)
+
+		s.seed(20, "study")
+		a := s.tr.Snapshot().Areas["study"]
+		assert.Equal(t, 2, a.Tokens)
+		assert.True(t, a.LastPersonAt.IsZero() && a.PersonSince.IsZero(), "%+v", a)
+	})
+	t.Run("a presence sensor that is on", func(t *testing.T) {
+		s := newScene(t)
+		blipInto(s, 10, "cam_hall", "hall_to_bedroom")
+		s.occupied("bedroom")
+		_, length := s.sighting("bedroom")
+		assert.Equal(t, 2.0, length)
+
+		s.tr.PresenceOn(at(20), "bedroom", doNotDisturb)
+		a := s.tr.Snapshot().Areas["bedroom"]
+		assert.True(t, a.LastPersonAt.IsZero() && a.PersonSince.IsZero(), "%+v", a)
+	})
+	t.Run("a bed sensor that is on", func(t *testing.T) {
+		s := newScene(t)
+		blipInto(s, 10, "cam_hall", "hall_to_bedroom")
+		s.tr.BedOccupied(at(20), "bedroom", "binary_sensor.example_bed_presence")
+		a := s.tr.Snapshot().Areas["bedroom"]
+		assert.True(t, a.LastPersonAt.IsZero() && a.PersonSince.IsZero(), "%+v", a)
+	})
+}

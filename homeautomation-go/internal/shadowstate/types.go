@@ -1823,7 +1823,10 @@ type RoomPresenceArea struct {
 	Tokens   int  `json:"tokens"`
 	Seen     bool `json:"seen"`
 	// Unknown is true while every camera that sees the area is offline. Its tokens do not expire.
-	Unknown      bool      `json:"unknown,omitempty"`
+	Unknown bool `json:"unknown,omitempty"`
+	// LastPersonAt is the last time a camera saw a person in the area. For an area no camera sees, it is
+	// when a camera last saw, at the doorway, the person who then went in. It is then zero when something
+	// other than that sighting says a person is there, and when the area is empty.
 	LastPersonAt time.Time `json:"lastPersonAt,omitempty"`
 	// PersonSince is when the unbroken sighting began that LastPersonAt ends. Short sightings with breaks
 	// between them do not add up.
