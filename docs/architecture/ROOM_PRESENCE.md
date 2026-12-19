@@ -546,8 +546,9 @@ as a person, and the next sighting would make a new one. `output_clear_after` sh
 - Each token counts from its last evidence: the last update of a track holding it, or its arrival in the area.
   A track that Frigate stops updating stays open until `track_silence_timeout`, but that wait is not a sighting:
   the clear still counts from its last update. Frigate updates a person who sits still now and then, so each
-  update keeps the output on. A token in an area whose cameras are all offline counts as seen now, as for the
-  idle limit.
+  update keeps the output on. Set the clear time longer than the expected gap between stationary updates,
+  with margin for delivery delays, to avoid cycling the output off and back on. As with the idle limit, a
+  token in an area whose cameras are all offline counts as seen now.
 - The time counts from the last sighting in any of the output's areas. A person who walks from one of its areas
   to another keeps it on. A person who walks out of all of them turns it off that long after they were last seen
   in one, so the output does not follow each move across a border.

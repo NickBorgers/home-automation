@@ -309,6 +309,11 @@ func (m *Manager) tickLoop(ctx context.Context) {
 	}
 }
 
+// TickForTest runs one tracker tick using the manager clock. Tests only.
+func (m *Manager) TickForTest() {
+	m.apply(func(t *Tracker, now time.Time) { t.Tick(now) })
+}
+
 // handleMQTT applies one Frigate message.
 func (m *Manager) handleMQTT(msg ha.MQTTMessage) {
 	if msg.Resubscribed {

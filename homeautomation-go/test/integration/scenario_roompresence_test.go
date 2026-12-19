@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"homeautomation/internal/clock"
 	"homeautomation/internal/plugins/roompresence"
 	"homeautomation/internal/testlogger"
 	"homeautomation/pkg/occupancy"
@@ -26,6 +27,13 @@ import (
 
 func setupRoomPresenceScenario(t *testing.T, cfgFn ...func(*roompresence.Config)) (*MockHAServer, *roompresence.Manager, func()) {
 	t.Helper()
+	return setupRoomPresenceScenarioWithClock(t, nil, cfgFn...)
+}
+
+func setupRoomPresenceScenarioWithClock(t *testing.T, now func() time.Time,
+	cfgFn ...func(*roompresence.Config),
+) (*MockHAServer, *roompresence.Manager, func()) {
+	t.Helper()
 	server, client, stateMgr, baseCleanup := setupTest(t)
 
 	cfg, err := roompresence.LoadConfig(filepath.Join("..", "..", "internal", "plugins", "roompresence",
@@ -38,6 +46,9 @@ func setupRoomPresenceScenario(t *testing.T, cfgFn ...func(*roompresence.Config)
 	}
 
 	mgr := roompresence.NewManager(context.Background(), client, stateMgr, cfg, "", testlogger.New(), false, nil)
+	if now != nil {
+		mgr.SetNowForTest(now)
+	}
 	require.NoError(t, mgr.Start())
 	require.Eventually(t, func() bool { return server.MQTTSubscriptionCount() == 2 }, 5*time.Second,
 		10*time.Millisecond, "plugin subscribes to frigate/events and the camera heartbeats")
@@ -631,7 +642,8 @@ func TestScenario_RoomPresence_OutputClearAfterEndsOutputButKeepsToken(t *testin
 func TestScenario_RoomPresence_OutputClearAfterCountsFromLastUpdateOfSilentTrack(t *testing.T) {
 	const clearAfter = 1500 * time.Millisecond
 	const silence = 10 * time.Second
-	server, mgr, cleanup := setupRoomPresenceScenario(t, func(cfg *roompresence.Config) {
+	clk := clock.NewMockClock(time.Now())
+	server, mgr, cleanup := setupRoomPresenceScenarioWithClock(t, clk.Now, func(cfg *roompresence.Config) {
 		cfg.TrackSilenceTimeout = silence
 		cfg.OutputClearAfter = map[string]time.Duration{"isKitchenOccupied": clearAfter}
 	})
@@ -639,18 +651,25 @@ func TestScenario_RoomPresence_OutputClearAfterCountsFromLastUpdateOfSilentTrack
 
 	t.Log("GIVEN: a person walks into the empty kitchen")
 	server.SetState("input_boolean.kitchen_occupied", "off", nil)
-	publishFrigate(t, server, "update", "a", "cam_kitchen", []string{"kitchen_to_hall"}, "kitchen_to_hall")
-	// Taken before the last update is sent, so it is no later than the sighting the plugin records.
-	lastUpdate := time.Now()
 	publishFrigate(t, server, "update", "a", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
 	waitForServerState(t, server, "input_boolean.kitchen_occupied", "on")
 
+	clk.Advance(time.Second)
+	lastUpdate := clk.Now()
+	publishFrigate(t, server, "update", "a", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
+	require.Eventually(t, func() bool {
+		return mgr.GetShadowState().Outputs.LastEventAt.Equal(lastUpdate)
+	}, 5*time.Second, 10*time.Millisecond, "the plugin recorded the second sighting")
+
 	t.Log("WHEN: Frigate sends nothing more for the track, not even end")
-	t.Log("THEN: isKitchenOccupied turns off output_clear_after after the last update")
+	clk.Advance(clearAfter - time.Millisecond)
+	mgr.TickForTest()
+	assert.True(t, mgr.GetShadowState().Outputs.Outputs["isKitchenOccupied"], "on just before the deadline")
+
+	t.Log("THEN: isKitchenOccupied turns off just after the last sighting's deadline")
+	clk.Advance(2 * time.Millisecond)
+	mgr.TickForTest()
 	waitForServerState(t, server, "input_boolean.kitchen_occupied", "off")
-	elapsed := time.Since(lastUpdate)
-	assert.GreaterOrEqual(t, elapsed, clearAfter, "off waits for output_clear_after")
-	assert.Less(t, elapsed, silence, "off does not wait for the silent track to end")
 	assert.Len(t, mgr.GetShadowState().Outputs.ActiveTracks, 1, "the track is still open")
 	assert.True(t, mgr.Occupied("kitchen"), "the token stays: only the output cleared")
 }
