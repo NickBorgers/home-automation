@@ -178,6 +178,7 @@ Each room in `active` mode stores its hold in a Home Assistant helper, `input_bo
 
 - The plugin turns the helper on when the room becomes held. It turns the helper off when the hold clears.
 - At startup, the plugin reads the helper. If the helper is on and the room's conditions still turn the room on, the hold comes back and the lights get no command. If the room's conditions say anything else, an event that ends a hold happened while the app was down, so the plugin turns the helper off.
+- The plugin reads every helper before its startup darkness sample. That sample can change `isDarkOutside` and re-evaluate rooms, and a held room must already be held then, so it gets no scene and no lux command. The check against the room's conditions runs after the sample, so a condition on `isDarkOutside` sees the fresh value.
 - Turning the helper off in Home Assistant releases the hold, and the next command follows the curve. Turning it on holds the room.
 - A missing helper only logs a warning. The hold still works in memory, but a restart forgets it.
 - In `READ_ONLY` mode the plugin reads the helper but never writes it.

@@ -24,6 +24,7 @@ type luxHoldFixture struct {
 	stateManager *state.Manager
 	start        func() *lighting.Manager
 	clock        *clock.MockClock
+	config       *lighting.HueConfig // start reads it, so a test may change it first
 }
 
 func newLuxHoldFixture(t *testing.T) *luxHoldFixture {
@@ -77,7 +78,8 @@ func newLuxHoldFixture(t *testing.T) *luxHoldFixture {
 		require.NoError(t, m.Start())
 		return m
 	}
-	return &luxHoldFixture{t: t, server: server, stateManager: stateManager, start: start, clock: mockClock}
+	return &luxHoldFixture{t: t, server: server, stateManager: stateManager, start: start, clock: mockClock,
+		config: config}
 }
 
 // lightCommands returns the light.turn_on calls to the Kitchen cans and strip since index.
@@ -191,4 +193,47 @@ func TestScenario_LuxHoldClearedAtStartupWhenTheRoomIsOff(t *testing.T) {
 		f.clock.AdvanceAndProcess(time.Minute)
 		return f.helperState() == "off" && !m.GetShadowState().Outputs.LuxControl["Kitchen"].Held
 	}, 2*time.Second, 50*time.Millisecond)
+}
+
+// User story: "If we set a scene in the kitchen and the automation restarts after dark, our scene stays."
+// Invariant: at startup, every stored hold is restored before the plugin publishes darkness or
+// evaluates any room. A darkness change found by the startup sample must not reach a held room.
+//
+// Regression: the startup darkness sample published isDarkOutside before the stored holds were
+// read. The change re-evaluated the room, which activated the phase scene and sent lux commands
+// to a room that was about to be restored as held.
+func TestScenario_LuxHoldRestoredBeforeStartupDarknessSample(t *testing.T) {
+	f := newLuxHoldFixture(t)
+	f.config.Rooms[0].Conditions = []lighting.LightingCondition{
+		{Action: "off", Variable: "isAnyoneHomeAndAwake", Value: false},
+		{Action: "on", Variable: "isDarkOutside", Value: true},
+	}
+	f.config.Rooms[0].LuxControl.AccentSceneGroup = "Kitchen Accent"
+	f.server.SetState("scene.kitchen_accent_night", "scening", nil)
+
+	t.Log("GIVEN: a stored Kitchen hold, and it got dark while the automation was down")
+	f.server.SetState(kitchenHoldHelper, "on", nil)
+	f.server.SetState("sensor.outdoor_lux", "0", nil)
+	require.NoError(t, f.stateManager.SetBool("isDarkOutside", false))
+
+	t.Log("WHEN: the automation starts")
+	snapshot := f.server.ServiceCallCount()
+	m := f.start()
+	defer m.Stop()
+
+	t.Log("THEN: the startup sample finds it dark, and the Kitchen is still held")
+	dark, err := f.stateManager.GetBool("isDarkOutside")
+	require.NoError(t, err)
+	require.True(t, dark, "the startup sample publishes darkness")
+	require.Eventually(t, func() bool {
+		f.clock.AdvanceAndProcess(time.Minute)
+		return m.GetShadowState().Outputs.LuxControl["Kitchen"].Held
+	}, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, "on", f.helperState(), "the stored hold is kept")
+
+	t.Log("AND: no scene and no lux command reached the held Kitchen")
+	calls := f.server.GetServiceCallsSince(snapshot)
+	require.Empty(t, filterServiceCalls(calls, "hue", "activate_scene"), "no scene may override the held room")
+	require.Empty(t, filterServiceCalls(calls, "scene", "turn_on"), "no scene may override the held room")
+	require.Empty(t, f.lightCommands(snapshot), "a restored hold leaves the lights alone")
 }

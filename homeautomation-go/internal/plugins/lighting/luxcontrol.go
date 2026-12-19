@@ -219,12 +219,8 @@ func (m *Manager) setLuxHoldHelper(room *RoomConfig, held bool) {
 	}
 }
 
-// restoreLuxHold reads a room's stored hold at startup. The hold comes back only while the
-// room's conditions still turn it on. Otherwise an event that ends a hold (everyone asleep,
-// nobody home, the room off) happened while the app was down, so the stored hold is cleared.
-// Assumes: called from startLux before subHelper.CaptureInitialInputs(), so the state manager
-// must already hold condition variables (e.g. isAnyoneHomeAndAwake). Start() guarantees this:
-// it populates the state manager from HA before calling startLux().
+// restoreLuxHold reads a room's stored hold at startup. It runs before the startup darkness
+// sample, so a darkness change that sample publishes finds the room already held.
 func (m *Manager) restoreLuxHold(room *RoomConfig) {
 	helper := luxHoldHelper(room)
 	st, err := m.haClient.GetState(helper)
@@ -236,17 +232,29 @@ func (m *Manager) restoreLuxHold(room *RoomConfig) {
 	if st.State != "on" {
 		return
 	}
-	if action, _ := m.evaluateConditions(room); action != "on" {
-		m.logger.Info("Clearing stored manual hold: the room is not on",
-			zap.String("room", room.HueGroup), zap.String("action", action))
-		m.setLuxHoldHelper(room, false)
-		return
-	}
 	m.luxMu.Lock()
 	rs := m.luxRoom(room.HueGroup)
 	rs.held, rs.heldSince, rs.heldReason = true, st.LastChanged, "restored from "+helper
 	m.luxMu.Unlock()
 	m.logger.Info("Restored manual hold", zap.String("room", room.HueGroup), zap.Time("held_since", st.LastChanged))
+}
+
+// dropRestoredLuxHoldIfOff keeps a restored hold only while the room's conditions still turn it
+// on. Otherwise an event that ends a hold (everyone asleep, nobody home, the room off) happened
+// while the app was down, so the stored hold is cleared. It runs after the startup darkness
+// sample, so conditions on isDarkOutside see the fresh value.
+// Assumes: called from startLux before subHelper.CaptureInitialInputs(), so the state manager
+// must already hold condition variables (e.g. isAnyoneHomeAndAwake). Start() guarantees this:
+// it populates the state manager from HA before calling startLux().
+func (m *Manager) dropRestoredLuxHoldIfOff(room *RoomConfig) {
+	if !m.luxHeld(room) {
+		return
+	}
+	if action, _ := m.evaluateConditions(room); action != "on" {
+		m.logger.Info("Clearing stored manual hold: the room is not on",
+			zap.String("room", room.HueGroup), zap.String("action", action))
+		m.clearLuxHold(room, "room not on at startup")
+	}
 }
 
 // handleLuxHoldHelperChange follows a person's change to the hold helper in Home Assistant:
@@ -323,6 +331,13 @@ func (m *Manager) startLux() error {
 		window = time.Duration(mins) * time.Minute
 	}
 	m.luxOutdoor = &smoother{window: window}
+	// Restore stored holds first: the darkness sample below can re-evaluate rooms through the
+	// condition subscriptions Start() has already registered, and a held room must be skipped.
+	for _, room := range rooms {
+		if luxActive(room) {
+			m.restoreLuxHold(room)
+		}
+	}
 	// Publish darkness synchronously so subscribers never observe the stale helper value at startup.
 	m.sampleOutdoor(m.clock.Now())
 
@@ -331,7 +346,7 @@ func (m *Manager) startLux() error {
 			continue
 		}
 		r := room
-		m.restoreLuxHold(r)
+		m.dropRestoredLuxHoldIfOff(r)
 		if err := m.subHelper.SubscribeToEntity(luxHoldHelper(r), func(_ string, _, newState *ha.State) {
 			m.handleLuxHoldHelperChange(r, newState)
 		}); err != nil {
