@@ -2,6 +2,7 @@ package ha
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"homeautomation/internal/ha"
@@ -86,6 +87,11 @@ func (a *ClientAdapter) CallServiceWithTarget(ctx context.Context, domain, servi
 		}
 	}
 	return a.internal.CallServiceWithTarget(ctx, domain, service, internalTarget, data)
+}
+
+// CallServiceWithResponse implements ServiceResponseCaller.
+func (a *ClientAdapter) CallServiceWithResponse(ctx context.Context, domain, service string, data map[string]interface{}) (json.RawMessage, error) {
+	return a.internal.CallServiceWithResponse(ctx, domain, service, data)
 }
 
 func (a *ClientAdapter) SubscribeStateChanges(entityID string, handler StateChangeHandler) (Subscription, error) {
