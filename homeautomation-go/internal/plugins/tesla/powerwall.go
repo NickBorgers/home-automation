@@ -98,14 +98,28 @@ func powerwallEntities(sites []teslaapi.EnergySite, total teslaapi.SiteLiveStatu
 	if len(sites) < 2 {
 		return entities
 	}
+	slugCounts := make(map[string]int, len(sites))
+	for _, site := range sites {
+		slugCounts[entitySlug(site.Name, site.ID)]++
+	}
 	for i, site := range sites {
+		slug := entitySlug(site.Name, site.ID)
+		if slugCounts[slug] > 1 && slug != entitySlug("", site.ID) {
+			id := strconv.FormatInt(site.ID, 10)
+			if slugCounts[slug+"_"+id] > 0 {
+				// Normalized names never contain consecutive underscores.
+				slug += "__" + id
+			} else {
+				slug += "_" + id
+			}
+		}
 		var status teslaapi.SiteLiveStatus
 		if i < len(perSite) {
 			status = perSite[i]
 		}
 		for _, sensor := range powerwallSensors {
 			entities = append(entities, powerwallEntity{sensor,
-				powerwallEntityPrefix + entitySlug(site.Name, site.ID) + "_" + sensor.suffix,
+				powerwallEntityPrefix + slug + "_" + sensor.suffix,
 				"Powerwall " + siteLabel(site) + " " + sensor.label + " (Fleet API)", status})
 		}
 	}
@@ -244,8 +258,7 @@ func (m *Manager) PollPowerwall() {
 	publishCtx, cancelPublish := context.WithTimeout(m.ctx, powerwallTimeout)
 	defer cancelPublish()
 	record.LastError = m.publishPowerwall(publishCtx, powerwallEntities(sites, total, readings),
-		func(e powerwallEntity) string { return formatReading(e.sensor.value(e.status), e.sensor.decimals) },
-		total.Timestamp)
+		func(e powerwallEntity) string { return formatReading(e.sensor.value(e.status), e.sensor.decimals) })
 	m.shadowTracker.UpdatePowerwall(record)
 
 	m.logger.Debug("Powerwall live status read",
@@ -265,30 +278,30 @@ func combineReadings(readings []teslaapi.SiteLiveStatus, now time.Time) teslaapi
 		return readings[0]
 	}
 	var total teslaapi.SiteLiveStatus
-	var chargeSum float64
+	var chargeSum, energyLeft, capacity float64
 	weighted := true
-	var oldest time.Duration = -1
+	var oldest time.Duration
 	for _, r := range readings {
 		total.SolarPower += r.SolarPower
 		total.LoadPower += r.LoadPower
 		total.BatteryPower += r.BatteryPower
 		total.GridPower += r.GridPower
-		total.EnergyLeft += r.EnergyLeft
-		total.TotalPackEnergy += r.TotalPackEnergy
+		energyLeft += r.EnergyLeft
+		capacity += r.TotalPackEnergy
 		chargeSum += r.PercentageCharged
-		if r.TotalPackEnergy <= 0 {
+		if !r.HasEnergyLeft || r.TotalPackEnergy <= 0 {
 			weighted = false
 		}
 		if total.GridStatus == "" || (total.GridStatus == "Active" && r.GridStatus != "Active") {
 			total.GridStatus = r.GridStatus
 		}
-		if age, ok := readingAge(r.Timestamp, now); ok && age > oldest {
+		if age, ok := readingAge(r.Timestamp, now); ok && (total.Timestamp == "" || age > oldest) {
 			oldest = age
 			total.Timestamp = r.Timestamp
 		}
 	}
 	if weighted {
-		total.PercentageCharged = total.EnergyLeft / total.TotalPackEnergy * 100
+		total.PercentageCharged = energyLeft / capacity * 100
 	} else {
 		total.PercentageCharged = chargeSum / float64(len(readings))
 	}
@@ -309,7 +322,7 @@ func (m *Manager) powerwallFailed(record shadowstate.TeslaPowerwall, message str
 		ctx, cancel := context.WithTimeout(m.ctx, powerwallTimeout)
 		defer cancel()
 		entities := powerwallEntities(m.knownPowerwallSites(), teslaapi.SiteLiveStatus{}, nil)
-		failures := m.publishPowerwall(ctx, entities, func(powerwallEntity) string { return "unavailable" }, "")
+		failures := m.publishPowerwall(ctx, entities, func(powerwallEntity) string { return "unavailable" })
 		if failures == "" {
 			m.powerwallMarkedStale = true
 			m.logger.Warn("Powerwall values are stale, marked unavailable",
@@ -373,6 +386,10 @@ func (m *Manager) powerwallSitesToRead(ctx context.Context) ([]teslaapi.EnergySi
 	}
 
 	m.powerwallSites = sites
+	if len(sites) > 1 {
+		// Earlier failures could only mark the aggregate entities unavailable.
+		m.powerwallMarkedStale = false
+	}
 	m.powerwallSiteErr = nil
 	names := make([]string, len(sites))
 	for i, site := range sites {
@@ -383,11 +400,11 @@ func (m *Manager) powerwallSitesToRead(ctx context.Context) ([]teslaapi.EnergySi
 }
 
 // publishPowerwall sends one state per entity to Home Assistant. One failure
-// does not stop the others. lastReading is Tesla's timestamp for the reading,
+// does not stop the others. Each entity carries Tesla's timestamp for its reading,
 // added as an attribute when known. It returns the failures, or "" when all
 // succeeded or there was nothing to do.
 func (m *Manager) publishPowerwall(ctx context.Context, entities []powerwallEntity,
-	state func(powerwallEntity) string, lastReading string) string {
+	state func(powerwallEntity) string) string {
 	if !m.canPublish() {
 		if m.publisher != nil {
 			m.logger.Debug("Read-only mode: not publishing Powerwall values",
@@ -404,8 +421,8 @@ func (m *Manager) publishPowerwall(ctx context.Context, entities []powerwallEnti
 			"device_class":        entity.sensor.deviceClass,
 			"state_class":         "measurement",
 		}
-		if lastReading != "" {
-			attributes["last_reading"] = lastReading
+		if entity.status.Timestamp != "" {
+			attributes["last_reading"] = entity.status.Timestamp
 		}
 		if err := m.publisher.PublishState(ctx, entity.entityID, state(entity), attributes); err != nil {
 			m.logger.Warn("Publishing a Powerwall value failed",

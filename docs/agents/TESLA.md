@@ -72,15 +72,17 @@ any other sensor. The `tesla_fleet` prefix keeps them apart from entities a Powe
   off).
 - The plugin looks the sites up once at start and reads every battery site. With none, it reads nothing and looks
   again after 24 hours. `TESLA_ENERGY_SITE_ID` takes one site id or a comma-separated list, and skips the lookup.
-- With several sites, the entities above show the whole property: power values are summed, and charge is weighted by
-  battery size. Each site also gets the same five entities, named from its Tesla site name the way Home Assistant
+- With several sites, the entities above show the whole property: power values are summed, and charge is total remaining energy divided
+  by total capacity. If any site omits remaining energy or lacks positive capacity, charge is the arithmetic mean
+  of the reported site percentages. Each site also gets the same five entities, named from its Tesla site name the way Home Assistant
   names entities. For example, a site named "Garage - East" (a made-up name) gets
-  `sensor.tesla_fleet_powerwall_garage_east_solar_power`. A site from `TESLA_ENERGY_SITE_ID` has no name, so its
-  entities use `site_<id>`. If any site's read fails, nothing is published, because a partial sum would be wrong.
+  `sensor.tesla_fleet_powerwall_garage_east_solar_power`. Configured sites and sites without a usable name use
+  `site_<id>`. Colliding names get a site ID suffix. If any site's read fails, nothing is published, because a partial sum would be wrong.
 - A failed read publishes no number, so a zero never enters history. A reading that is missing a value, or that Tesla
   dated more than 30 minutes ago, counts as a failed read. After three failed reads in a row, including while the
   account is not authorized, the sensors become `unavailable`. They return at the next good read.
-- Each value carries Tesla's own reading time in the `last_reading` attribute.
+- Per-site sensors carry their own `last_reading` timestamp when supplied. Aggregate sensors use the oldest
+  parseable reading timestamp when combining sites.
 - Home Assistant does not keep these entities across its own restart. They come back at the next read.
 - `READ_ONLY=true` publishes nothing. Shadow state still shows the values under `powerwall`.
 

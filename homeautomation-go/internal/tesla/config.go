@@ -128,12 +128,17 @@ func ConfigFromEnv() (cfg Config, enabled bool, err error) {
 		cfg.EnergyPollInterval = time.Duration(minutes) * time.Minute
 	}
 	if raw := strings.TrimSpace(os.Getenv("TESLA_ENERGY_SITE_ID")); raw != "" {
+		seen := make(map[int64]struct{})
 		for _, part := range strings.Split(raw, ",") {
 			siteID, convErr := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
 			if convErr != nil || siteID < 1 {
 				return Config{}, false, fmt.Errorf(
 					"TESLA_ENERGY_SITE_ID must be positive integers separated by commas, got %q", raw)
 			}
+			if _, duplicate := seen[siteID]; duplicate {
+				return Config{}, false, fmt.Errorf("TESLA_ENERGY_SITE_ID repeats site ID %d", siteID)
+			}
+			seen[siteID] = struct{}{}
 			cfg.EnergySiteIDs = append(cfg.EnergySiteIDs, siteID)
 		}
 	}

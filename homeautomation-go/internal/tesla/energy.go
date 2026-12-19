@@ -64,8 +64,8 @@ func parseEnergySites(body []byte) ([]EnergySite, error) {
 // them. Power values are in watts. BatteryPower is positive while the
 // Powerwalls discharge and negative while they charge. GridPower is positive
 // while the house imports from the grid and negative while it exports.
-// EnergyLeft and TotalPackEnergy are in watt-hours. They are optional: zero
-// means Tesla did not report them.
+// EnergyLeft and TotalPackEnergy are optional watt-hour values. HasEnergyLeft
+// distinguishes a reported zero from an absent reading.
 type SiteLiveStatus struct {
 	SolarPower        float64 `json:"solar_power"`
 	BatteryPower      float64 `json:"battery_power"`
@@ -73,6 +73,7 @@ type SiteLiveStatus struct {
 	GridPower         float64 `json:"grid_power"`
 	PercentageCharged float64 `json:"percentage_charged"`
 	EnergyLeft        float64 `json:"energy_left"`
+	HasEnergyLeft     bool    `json:"-"`
 	TotalPackEnergy   float64 `json:"total_pack_energy"`
 	GridStatus        string  `json:"grid_status"`
 	Timestamp         string  `json:"timestamp"`
@@ -115,6 +116,9 @@ func parseLiveStatus(body []byte) (*SiteLiveStatus, error) {
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("parse live status: missing %s", strings.Join(missing, ", "))
+	}
+	if raw, ok := present.Response["energy_left"]; ok && string(raw) != "null" {
+		parsed.Response.HasEnergyLeft = true
 	}
 	return parsed.Response, nil
 }

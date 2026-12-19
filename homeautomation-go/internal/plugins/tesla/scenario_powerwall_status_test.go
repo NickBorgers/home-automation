@@ -289,14 +289,16 @@ func TestScenario_PowerwallStatus_TwoSystemsPublishTotalsAndEachSystem(t *testin
 	t.Log("GIVEN: two battery sites, named Left and Right, TESLA_ENERGY_SITE_ID unset")
 	cloud := &fakePowerwallCloud{
 		sites: []teslaapi.EnergySite{
-			{ID: 1, Name: "Left - Most of House", ResourceType: "battery"},
-			{ID: 2, Name: "Right - HVAC and Well", ResourceType: "battery"},
+			{ID: 1, Name: "Garage - East", ResourceType: "battery"},
+			{ID: 2, Name: "Garden - West", ResourceType: "battery"},
 		},
 		bySite: map[int64]teslaapi.SiteLiveStatus{
 			1: {SolarPower: 3000, LoadPower: 1500, BatteryPower: -1000, GridPower: -500,
-				PercentageCharged: 80, EnergyLeft: 10800, TotalPackEnergy: 13500, GridStatus: "Active"},
+				PercentageCharged: 80, EnergyLeft: 10800, HasEnergyLeft: true,
+				TotalPackEnergy: 13500, GridStatus: "Active", Timestamp: "2026-06-01T11:55:00Z"},
 			2: {SolarPower: 2000, LoadPower: 700, BatteryPower: -800, GridPower: -500,
-				PercentageCharged: 40, EnergyLeft: 10800, TotalPackEnergy: 27000, GridStatus: "Active"},
+				PercentageCharged: 40, EnergyLeft: 10800, HasEnergyLeft: true,
+				TotalPackEnergy: 27000, GridStatus: "Active", Timestamp: "2026-06-01T11:59:00Z"},
 		},
 	}
 	ha := newFakeHomeAssistant()
@@ -320,24 +322,27 @@ func TestScenario_PowerwallStatus_TwoSystemsPublishTotalsAndEachSystem(t *testin
 		got, ok := ha.get(entityID)
 		require.True(t, ok, entityID)
 		assert.Equal(t, want, got.state, entityID)
+		assert.Equal(t, cloud.bySite[1].Timestamp, got.attributes["last_reading"], entityID)
 	}
 
 	// THEN: each system has its own sensors, named after the system
 	t.Log("THEN: each system's sensors carry the system's name")
-	left, ok := ha.get("sensor.tesla_fleet_powerwall_left_most_of_house_solar_power")
+	left, ok := ha.get("sensor.tesla_fleet_powerwall_garage_east_solar_power")
 	require.True(t, ok)
 	assert.Equal(t, "3000", left.state)
-	assert.Equal(t, "Powerwall Left - Most of House Solar Power (Fleet API)", left.attributes["friendly_name"])
-	right, ok := ha.get("sensor.tesla_fleet_powerwall_right_hvac_and_well_charge")
+	assert.Equal(t, "Powerwall Garage - East Solar Power (Fleet API)", left.attributes["friendly_name"])
+	right, ok := ha.get("sensor.tesla_fleet_powerwall_garden_west_charge")
 	require.True(t, ok)
 	assert.Equal(t, "40.0", right.state)
+	assert.Equal(t, cloud.bySite[1].Timestamp, left.attributes["last_reading"])
+	assert.Equal(t, cloud.bySite[2].Timestamp, right.attributes["last_reading"])
 
 	// THEN: the sites were looked up once, and each read covers both
 	assert.Equal(t, 1, cloud.siteCalls, "the site lookup is billed, so it happens once")
 	assert.Equal(t, []int64{1, 2, 1, 2}, cloud.statusSites)
 	pw := m.GetShadowState().Outputs.Powerwall
 	require.Len(t, pw.Sites, 2)
-	assert.Equal(t, "Right - HVAC and Well", pw.Sites[1].Name)
+	assert.Equal(t, "Garden - West", pw.Sites[1].Name)
 	assert.InDelta(t, 2000, pw.Sites[1].SolarPower, 0.01)
 	assert.Empty(t, pw.LastError)
 }
@@ -402,8 +407,8 @@ func TestScenario_PowerwallStatus_StaleSystemsAllBecomeUnavailable(t *testing.T)
 }
 
 func TestPowerwallEntitySlug(t *testing.T) {
-	assert.Equal(t, "left_most_of_house", entitySlug("Left - Most of House", 1))
-	assert.Equal(t, "right_hvac_and_well", entitySlug("Right - HVAC and Well", 2))
+	assert.Equal(t, "garage_east", entitySlug("Garage - East", 1))
+	assert.Equal(t, "garden_west", entitySlug("Garden - West", 2))
 	assert.Equal(t, "site_42", entitySlug("", 42), "a site without a name is named by its id")
 	assert.Equal(t, "site_42", entitySlug(" - ", 42))
 }
@@ -682,4 +687,78 @@ func TestFormatReading(t *testing.T) {
 	for _, tc := range cases {
 		assert.Equal(t, tc.want, formatReading(tc.value, tc.decimals), "%v", tc.value)
 	}
+}
+
+func TestScenario_PowerwallStatus_DelayedAuthorizationMarksDiscoveredSitesUnavailable(t *testing.T) {
+	cloud := &fakePowerwallCloud{
+		sites: []teslaapi.EnergySite{
+			{ID: 1, Name: "Garden - East"},
+			{ID: 2, Name: "Garden East"},
+			{ID: 3},
+			{ID: 4, Name: "Site 3"},
+		},
+		status: middayStatus,
+	}
+	ha := newFakeHomeAssistant()
+	previous, _ := newPowerwallManager(cloud, ha, 0, true, false)
+	cloud.bySite = make(map[int64]teslaapi.SiteLiveStatus)
+	for _, site := range cloud.sites {
+		status := middayStatus
+		status.SolarPower = float64(site.ID) * 100
+		cloud.bySite[site.ID] = status
+	}
+	previous.PollPowerwall()
+	siteSlugs := []string{"garden_east_1", "garden_east_2", "site_3", "site_3_4"}
+	for i, slug := range siteSlugs {
+		entity := powerwallEntityPrefix + slug + "_solar_power"
+		got, ok := ha.get(entity)
+		assert.True(t, ok, entity)
+		assert.Equal(t, formatReading(float64(i+1)*100, 0), got.state, entity)
+	}
+
+	// Restart without authorization while Home Assistant retains its last values.
+	cloud.statusErr = errors.New("live status unavailable")
+	restarted, _ := newPowerwallManager(cloud, ha, 0, false, false)
+	for range powerwallStaleAfterReads {
+		restarted.PollPowerwall()
+	}
+
+	// Discovery succeeds after authorization, but live status still fails.
+	restarted.authorized = fakeAuth{authorized: true}
+	restarted.PollPowerwall()
+	for _, slug := range siteSlugs {
+		for _, sensor := range powerwallSensors {
+			entity := powerwallEntityPrefix + slug + "_" + sensor.suffix
+			got, ok := ha.get(entity)
+			assert.True(t, ok, entity)
+			assert.Equal(t, "unavailable", got.state, entity)
+		}
+	}
+}
+
+func TestPowerwallCombinedChargeUsesReportedEnergy(t *testing.T) {
+	first := teslaapi.SiteLiveStatus{PercentageCharged: 80, HasEnergyLeft: true, EnergyLeft: 80, TotalPackEnergy: 100}
+	second := teslaapi.SiteLiveStatus{PercentageCharged: 0, TotalPackEnergy: 300}
+	assert.Equal(t, 40.0, combineReadings([]teslaapi.SiteLiveStatus{first, second}, time.Time{}).PercentageCharged)
+	second.HasEnergyLeft = true
+	assert.Equal(t, 20.0, combineReadings([]teslaapi.SiteLiveStatus{first, second}, time.Time{}).PercentageCharged)
+}
+
+func TestScenario_PowerwallStatus_DuplicateOverrideDisablesPolling(t *testing.T) {
+	t.Setenv("TESLA_CLIENT_ID", "example-client")
+	t.Setenv("TESLA_CLIENT_SECRET", "example-secret")
+	t.Setenv("TESLA_DOMAIN", "example.invalid")
+	t.Setenv("TESLA_REDIRECT_URI", "https://example.invalid/api/tesla/callback")
+	t.Setenv("TESLA_ENERGY_POLL_MINUTES", "15")
+	t.Setenv("TESLA_ENERGY_SITE_ID", "42,042")
+
+	m := NewManager(context.Background(), testlogger.New(), false, nil, nil, 0, 0)
+	cloud := &fakePowerwallCloud{status: middayStatus}
+	m.powerwall = cloud
+	m.authorized = fakeAuth{authorized: true}
+	m.PollPowerwall()
+
+	assert.Contains(t, m.GetShadowState().Outputs.LastError, "repeats site ID")
+	assert.Zero(t, cloud.siteCalls)
+	assert.Zero(t, cloud.statusCalls)
 }

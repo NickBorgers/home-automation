@@ -90,6 +90,7 @@ func TestConfigFromEnvRejectsBadEnergySettings(t *testing.T) {
 		{"word poll", "TESLA_ENERGY_POLL_MINUTES", "often"},
 		{"zero site", "TESLA_ENERGY_SITE_ID", "0"},
 		{"word site", "TESLA_ENERGY_SITE_ID", "home"},
+		{"duplicate site", "TESLA_ENERGY_SITE_ID", "42,042"},
 		{"empty site in list", "TESLA_ENERGY_SITE_ID", "1,,2"},
 	}
 	for _, tc := range cases {
