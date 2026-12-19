@@ -65,13 +65,18 @@ type powerwallSensor struct {
 // prefix keeps these apart from entities a Powerwall integration in Home
 // Assistant would create. state_class "measurement" lets Home Assistant keep
 // long-term statistics for them.
+//
+// Charge has no device class. Sensor health alerts on every "battery" sensor
+// whose device lacks the monitoring_ignore label. These entities belong to no
+// device, so no label can exclude them, and a Powerwall running low is normal
+// operation, not a battery to replace.
 var powerwallSensors = []powerwallSensor{
 	{"solar_power", "Solar Power", "W", "power", 0, func(s teslaapi.SiteLiveStatus) float64 { return s.SolarPower }},
 	{"home_power", "Home Power", "W", "power", 0, func(s teslaapi.SiteLiveStatus) float64 { return s.LoadPower }},
 	{"battery_power", "Battery Power", "W", "power", 0,
 		func(s teslaapi.SiteLiveStatus) float64 { return s.BatteryPower }},
 	{"grid_power", "Grid Power", "W", "power", 0, func(s teslaapi.SiteLiveStatus) float64 { return s.GridPower }},
-	{"charge", "Charge", "%", "battery", 1, func(s teslaapi.SiteLiveStatus) float64 { return s.PercentageCharged }},
+	{"charge", "Charge", "%", "", 1, func(s teslaapi.SiteLiveStatus) float64 { return s.PercentageCharged }},
 }
 
 const powerwallEntityPrefix = "sensor.tesla_fleet_powerwall_"
@@ -418,8 +423,10 @@ func (m *Manager) publishPowerwall(ctx context.Context, entities []powerwallEnti
 		attributes := map[string]interface{}{
 			"friendly_name":       entity.name,
 			"unit_of_measurement": entity.sensor.unit,
-			"device_class":        entity.sensor.deviceClass,
 			"state_class":         "measurement",
+		}
+		if entity.sensor.deviceClass != "" {
+			attributes["device_class"] = entity.sensor.deviceClass
 		}
 		if entity.status.Timestamp != "" {
 			attributes["last_reading"] = entity.status.Timestamp

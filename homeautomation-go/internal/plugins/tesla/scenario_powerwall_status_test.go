@@ -24,6 +24,9 @@ package tesla
 //     live status until a daily retry.
 //  6. READ_ONLY=true publishes nothing, and an unauthorized account spends
 //     nothing.
+//  7. Charge sensors carry no device_class "battery". These entities belong to
+//     no Home Assistant device, so a device label cannot exclude them from
+//     low-battery alerts, and a Powerwall running low is normal operation.
 
 import (
 	"context"
@@ -200,14 +203,18 @@ func TestScenario_PowerwallStatus_RealSolarReachesHomeAssistant(t *testing.T) {
 		"sensor.tesla_fleet_powerwall_home_power":    {"2100", "W", "power"},
 		"sensor.tesla_fleet_powerwall_battery_power": {"-1800", "W", "power"},
 		"sensor.tesla_fleet_powerwall_grid_power":    {"-1310", "W", "power"},
-		"sensor.tesla_fleet_powerwall_charge":        {"87.3", "%", "battery"},
+		"sensor.tesla_fleet_powerwall_charge":        {"87.3", "%", ""},
 	}
 	for entityID, w := range want {
 		got, ok := ha.get(entityID)
 		require.True(t, ok, "%s must be published", entityID)
 		assert.Equal(t, w.state, got.state, entityID)
 		assert.Equal(t, w.unit, got.attributes["unit_of_measurement"], entityID)
-		assert.Equal(t, w.class, got.attributes["device_class"], entityID)
+		if w.class == "" {
+			assert.NotContains(t, got.attributes, "device_class", entityID)
+		} else {
+			assert.Equal(t, w.class, got.attributes["device_class"], entityID)
+		}
 		assert.Equal(t, "measurement", got.attributes["state_class"], entityID)
 	}
 	assert.Equal(t, []int64{42}, cloud.statusSites, "the only battery site is read")
@@ -333,6 +340,8 @@ func TestScenario_PowerwallStatus_TwoSystemsPublishTotalsAndEachSystem(t *testin
 	assert.Equal(t, "Powerwall Garage - East Solar Power (Fleet API)", left.attributes["friendly_name"])
 	right, ok := ha.get("sensor.tesla_fleet_powerwall_garden_west_charge")
 	require.True(t, ok)
+	assert.NotContains(t, right.attributes, "device_class",
+		"a site's charge must not trigger low-battery alerts meant for device batteries")
 	assert.Equal(t, "40.0", right.state)
 	assert.Equal(t, cloud.bySite[1].Timestamp, left.attributes["last_reading"])
 	assert.Equal(t, cloud.bySite[2].Timestamp, right.attributes["last_reading"])
