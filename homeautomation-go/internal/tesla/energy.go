@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/teslamotors/vehicle-command/pkg/account"
@@ -29,9 +30,8 @@ func (s EnergySite) Battery() bool { return s.ResourceType == "battery" }
 
 // EnergySites lists the Powerwall systems on the account.
 //
-// This is one billed request for the whole account. It exists so an operator
-// can look up a site id, not so anything can poll it: Powerwall telemetry
-// comes from the gateways on the LAN, which is free.
+// This is one billed request for the whole account. Callers look a site id up
+// once and keep it; nothing should poll this.
 func (c *Client) EnergySites(ctx context.Context) ([]EnergySite, error) {
 	body, err := c.get(ctx, "api/1/products")
 	if err != nil {
@@ -59,6 +59,64 @@ func parseEnergySites(body []byte) ([]EnergySite, error) {
 	}
 	return sites, nil
 }
+
+// SiteLiveStatus is a site's power flows right now, as Tesla's cloud reports
+// them. Power values are in watts. BatteryPower is positive while the
+// Powerwalls discharge and negative while they charge. GridPower is positive
+// while the house imports from the grid and negative while it exports.
+type SiteLiveStatus struct {
+	SolarPower        float64 `json:"solar_power"`
+	BatteryPower      float64 `json:"battery_power"`
+	LoadPower         float64 `json:"load_power"`
+	GridPower         float64 `json:"grid_power"`
+	PercentageCharged float64 `json:"percentage_charged"`
+	GridStatus        string  `json:"grid_status"`
+	Timestamp         string  `json:"timestamp"`
+}
+
+// LiveStatus reads a site's current power flows. It costs one billed request.
+func (c *Client) LiveStatus(ctx context.Context, siteID int64) (*SiteLiveStatus, error) {
+	body, err := c.get(ctx, fmt.Sprintf("api/1/energy_sites/%d/live_status", siteID))
+	if err != nil {
+		return nil, err
+	}
+
+	return parseLiveStatus(body)
+}
+
+// parseLiveStatus unwraps Tesla's response envelope.
+func parseLiveStatus(body []byte) (*SiteLiveStatus, error) {
+	var parsed struct {
+		Response *SiteLiveStatus `json:"response"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("parse live status: %w", err)
+	}
+	if parsed.Response == nil {
+		return nil, errors.New("parse live status: response is empty")
+	}
+
+	// A missing number decodes as 0, which would pass for a real reading.
+	var present struct {
+		Response map[string]json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal(body, &present); err != nil {
+		return nil, fmt.Errorf("parse live status: %w", err)
+	}
+	var missing []string
+	for _, key := range liveStatusValues {
+		if raw, ok := present.Response[key]; !ok || string(raw) == "null" {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("parse live status: missing %s", strings.Join(missing, ", "))
+	}
+	return parsed.Response, nil
+}
+
+// liveStatusValues are the numbers a live status must carry to be used.
+var liveStatusValues = []string{"solar_power", "battery_power", "load_power", "grid_power", "percentage_charged"}
 
 // BackupReserve reads the site's configured backup reserve percentage. This
 // lives in site_info rather than live_status, so reading it costs its own

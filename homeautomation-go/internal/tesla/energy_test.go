@@ -86,3 +86,48 @@ func TestParseCommandResult(t *testing.T) {
 
 	assert.Error(t, parseCommandResult([]byte("not json")))
 }
+
+func TestParseLiveStatus(t *testing.T) {
+	body := []byte(`{"response":{"solar_power":5210.5,"energy_left":30000,"percentage_charged":87.25,
+		"battery_power":-1800,"load_power":2100,"grid_status":"Active","grid_power":-1310.5,
+		"timestamp":"2026-12-13T12:00:00-06:00"}}`)
+
+	status, err := parseLiveStatus(body)
+	require.NoError(t, err)
+	assert.Equal(t, &SiteLiveStatus{
+		SolarPower:        5210.5,
+		BatteryPower:      -1800,
+		LoadPower:         2100,
+		GridPower:         -1310.5,
+		PercentageCharged: 87.25,
+		GridStatus:        "Active",
+		Timestamp:         "2026-12-13T12:00:00-06:00",
+	}, status)
+}
+
+func TestParseLiveStatusRejectsEmptyResponse(t *testing.T) {
+	_, err := parseLiveStatus([]byte(`{"response":null}`))
+	assert.ErrorContains(t, err, "empty")
+
+	_, err = parseLiveStatus([]byte(`not json`))
+	assert.ErrorContains(t, err, "parse live status")
+}
+
+func TestParseLiveStatusRejectsMissingValues(t *testing.T) {
+	// A missing number would otherwise decode as 0 and be published as a real reading.
+	body := []byte(`{"response":{"solar_power":5210.5,"battery_power":-1800,"load_power":2100,
+		"grid_power":null,"timestamp":"2026-12-13T12:00:00-06:00"}}`)
+
+	_, err := parseLiveStatus(body)
+	assert.ErrorContains(t, err, "grid_power")
+	assert.ErrorContains(t, err, "percentage_charged")
+}
+
+func TestLiveStatusRequiresAuthorization(t *testing.T) {
+	client := NewClient(NewAuthenticator(Config{ClientID: "id", AuthBase: DefaultAuthBase},
+		NewTokenStore(t.TempDir()+"/tokens.json")))
+
+	_, err := client.LiveStatus(t.Context(), 123)
+	assert.ErrorContains(t, err, "not authorized")
+	assert.Zero(t, client.RequestCount())
+}

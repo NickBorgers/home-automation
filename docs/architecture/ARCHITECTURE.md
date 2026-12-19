@@ -576,6 +576,7 @@ scheduler also reads `house_map.yaml`.
 
 **Responsibilities:**
 - Poll the Tesla Fleet API for the car's sleep state and charge state
+- Poll the Powerwall live status and publish it to Home Assistant as sensors
 - Hold the OAuth tokens, refreshing them before they expire
 - Sign vehicle commands with the EC key Tesla registered for our domain
 
@@ -599,6 +600,14 @@ scheduler also reads `house_map.yaml`.
   unread interval ends with charging at least five percentage points below the verified
   hold SOC, the session is ambiguous and normal charging policy resumes. See
   [TESLA_ENERGY_CHARGING.md](../flows/TESLA_ENERGY_CHARGING.md)
+- **Powerwall Live Status**: On its own timer (`TESLA_ENERGY_POLL_MINUTES`,
+  default 15), the plugin reads the site's `live_status` and publishes solar,
+  home, battery, and grid power and battery charge as `sensor.tesla_fleet_powerwall_*`.
+  A failed read publishes no number. A reading that is missing a value, or
+  that Tesla dated more than 30 minutes ago, counts as a failed read. After
+  three failed reads in a row the sensors become `unavailable`. With several battery sites, or
+  none, it reads nothing and looks again after 24 hours.
+  `TESLA_ENERGY_SITE_ID` names a site and skips the lookup
 - **Other Commands On Request Only**: Apart from energy-level charging, the
   plugin issues no commands by itself. Charge limit, wake, and flash-lights are
   available through the Commander for callers acting on a person's request
@@ -606,6 +615,11 @@ scheduler also reads `house_map.yaml`.
 **Entities Monitored:** None in Home Assistant. This plugin talks to Tesla
 directly. It reads one state variable, `currentEnergyLevel`, for energy-level
 charging.
+
+**Entities Published:** `sensor.tesla_fleet_powerwall_solar_power`, `sensor.tesla_fleet_powerwall_home_power`,
+`sensor.tesla_fleet_powerwall_battery_power`, `sensor.tesla_fleet_powerwall_grid_power`, and
+`sensor.tesla_fleet_powerwall_charge`, through the Home Assistant REST API. Not written in
+`READ_ONLY` mode.
 
 **Endpoints:** `/api/tesla/login` starts authorization, `/api/tesla/callback`
 completes it, `/api/shadow/tesla` shows what the plugin knows, and
@@ -617,12 +631,12 @@ This system decides its own behavior, so a reserve change belongs to an
 automation rather than to a request from outside. `READ_ONLY=true` refuses the
 change and logs what it would have sent.
 
-**Powerwall control (cloud) vs Powerwall data (local).** Reserve changes are the one
-Powerwall operation with no local path: the gateway API on the LAN is read-only, so
-commands must go through Tesla's cloud. Data is the opposite — the local gateways are
-free, higher resolution, and independent of Tesla's cloud, so this plugin deliberately
-does **not** poll Tesla for energy data. Powerwall telemetry belongs to whatever reads
-the gateways directly once they are back on the house LAN.
+**Powerwall control and Powerwall data.** Reserve changes are the one Powerwall
+operation with no local path: the gateway API on the LAN is read-only, so commands
+must go through Tesla's cloud. For data, a local gateway reader is free, has higher
+resolution, and does not depend on Tesla's cloud. That reader needs the gateway
+password, though. Without it, the plugin's live-status read is the source of
+Powerwall power flows. Each read is billed, so it runs on a slow timer.
 
 Energy commands need no signing and no virtual key, unlike vehicle commands, but they do
 need a token carrying `energy_cmds`. Scopes are fixed at token issue, so adding energy
