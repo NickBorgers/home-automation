@@ -66,10 +66,9 @@ type powerwallSensor struct {
 // Assistant would create. state_class "measurement" lets Home Assistant keep
 // long-term statistics for them.
 //
-// Charge has no device class. Sensor health alerts on every "battery" sensor
-// whose device lacks the monitoring_ignore label. These entities belong to no
-// device, so no label can exclude them, and a Powerwall running low is normal
-// operation, not a battery to replace.
+// Charge has no device class because a Powerwall running low is normal operation.
+// These entities have no device for a monitoring_ignore label. Sensor health
+// skips charge entities whose old battery class persists across an app restart.
 var powerwallSensors = []powerwallSensor{
 	{"solar_power", "Solar Power", "W", "power", 0, func(s teslaapi.SiteLiveStatus) float64 { return s.SolarPower }},
 	{"home_power", "Home Power", "W", "power", 0, func(s teslaapi.SiteLiveStatus) float64 { return s.LoadPower }},

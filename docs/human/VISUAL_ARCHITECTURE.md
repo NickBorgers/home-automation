@@ -1182,7 +1182,7 @@ graph LR
     FreezeWatchSensors --> EnvironmentalPlugin
     EnvironmentalPlugin -.->|"Notifications (leak alerts repeat every 15 min while wet; freeze alerts below 33°F repeat hourly until 36°F)"| Ntfy[ntfy.sh]
 
-    BatteryStateSensors --> SensorHealthPlugin
+    BatteryStateSensors -->|Excludes Fleet Powerwall charge| SensorHealthPlugin
     NodeStatusSensors --> SensorHealthPlugin
     SensorHealthPlugin -.->|Notifications| Ntfy
 

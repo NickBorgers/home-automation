@@ -245,6 +245,11 @@ func (m *Manager) discoverBatterySensors() error {
 		if !strings.HasPrefix(state.EntityID, "sensor.") {
 			continue
 		}
+		// Home Assistant can retain the old battery class until Tesla polls after an app restart.
+		if strings.HasPrefix(state.EntityID, "sensor.tesla_fleet_powerwall_") &&
+			strings.HasSuffix(state.EntityID, "_charge") {
+			continue
+		}
 		// Check device_class
 		deviceClass, hasDeviceClass := state.Attributes["device_class"].(string)
 		if !hasDeviceClass || deviceClass != "battery" {
