@@ -481,26 +481,27 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 
 **Responsibilities**:
 1. Reads all previous review comments on the PR
-2. **Addresses all findings**: Tests every "Blocking Issues" item against the blocking bar (below) and writes `Downgraded:` for one that fails it. Fixes every blocker that meets the bar. For every "Worth Considering" item, either fixes it, accepts it with justification, or creates a tracking issue
+2. **Addresses all findings** by applying the blocking bar and its explicit rules. Writes `Downgraded:` for an item that fails a condition and is subject to no explicit blocking rule. Fixes blockers where possible. For each "Worth Considering" item, either accepts it with justification, creates a tracking issue, or applies a small fix that adds no new mechanism alongside a blocker fix.
 3. **Spot checks** the 2-3 most-changed files to verify reviewers addressed significant changes
 4. **Cross-PR check**: Verifies the PR doesn't conflict with or undermine recently merged changes
 5. Checks for merge conflicts with main branch
 6. Resolves merge conflicts if the PR should be merged
 7. Makes a GO/NO-GO decision based on all review results and its own verification
 
-**Blocking bar**: The five review prompts and `merge-decision.md` carry the same `BLOCKING BAR` block. A finding blocks only when it is in the PR, normal operation reaches it, and the result matters. Everything else is "Worth Considering". Edit the block in all six prompts together.
+**Blocking bar.** The five review prompts and `merge-decision.md` carry the same `BLOCKING BAR` block. A finding blocks when it is in the PR, normal operation reaches it, and the result matters. Explicit blocking rules also apply, subject to their stated exceptions. Edit the block in all six prompts together.
 
-**Override Rule**: If the merge-decision agent finds a concrete issue that reviewers missed and it meets the blocking bar, its verdict is NO-GO regardless of individual approvals. It is the last line of defense. It does not add blockers of its own that are below the bar.
+**Override rule.** The merge-decision agent applies the same conditions and explicit rules to its own findings. An unfixed blocker requires NO-GO regardless of individual approvals.
 
-**Decision Criteria** (judged on the branch after the agent's fixes):
-- **GO**: No finding that meets the blocking bar is left unfixed, no merge conflicts (or resolved them), and spot check found no missed blocker
-- **NO-GO**: A finding that meets the blocking bar is left unfixed, unresolvable merge conflicts, tests are failing, or the spot check found a blocker that the agent could not fix
+**Decision criteria** apply to the branch after the agent's fixes.
+
+- **GO** when all blockers are fixed, any required evidence check passed, tests pass, and the branch has no unresolved merge conflicts.
+- **NO-GO** when a blocker remains unfixed, a required evidence check fails, tests fail, or merge conflicts cannot be resolved.
 
 **Replay rule scope**: Reviewers ask a code bug fix to replay the first wrong production event and the path the fix changes, not the whole incident. They do not ask a config-only change for a replay.
 
 **Actions**: Applies fixes identified by reviewers, resolves merge conflicts, and posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes every fix it makes, on GO and on NO-GO: the container is deleted at the end of the job, so an unpushed fix is lost and the next round repeats the same findings. This is the **only agent that pushes commits** in the review pipeline.
 
-**Output**: The job outputs the actual decision (`GO` or `NO-GO`) which is used by `all-reviews-passed` to determine the overall workflow result
+**Output.** The parser reads every page of PR comments and uses the last comment that matches the Merge Decision heading. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`.
 
 #### Agent containers and timeouts
 
