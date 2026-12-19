@@ -94,13 +94,15 @@ validate-mermaid: ## Validate all Mermaid diagrams in documentation
 	@echo ""
 	@echo "✅ All Mermaid diagrams validated successfully"
 
-validate-agents-md: ## Fail if AGENTS.md is over the 32768-byte Codex instruction budget
-	@size=$$(wc -c < AGENTS.md); \
+validate-agents-md: ## Fail if AGENTS.md is missing or over the 32768-byte Codex instruction budget
+	@file="$${AGENTS_MD_FILE:-AGENTS.md}"; \
+	  [ -r "$$file" ] || { echo "❌ $$file is missing or unreadable"; exit 1; }; \
+	  size=$$(wc -c < "$$file") || { echo "❌ cannot read $$file"; exit 1; }; \
 	  if [ "$$size" -gt 32768 ]; then \
-	    echo "❌ AGENTS.md is $$size bytes; Codex loads only 32768. Move detail into docs/agents/."; \
+	    echo "❌ $$file is $$size bytes; Codex loads only 32768. Move detail into docs/agents/."; \
 	    exit 1; \
 	  fi; \
-	  echo "✅ AGENTS.md is $$size bytes (limit 32768)"
+	  echo "✅ $$file is $$size bytes (limit 32768)"
 
 validate-docs: validate-mermaid validate-agents-md ## Validate all documentation (Mermaid diagrams, AGENTS.md size, etc.)
 	@echo ""

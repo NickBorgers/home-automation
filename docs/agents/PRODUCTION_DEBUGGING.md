@@ -35,7 +35,7 @@ scripts/loki-query.sh '{service="home-automation"} |= "Home Automation starting"
 
 Example output:
 ```json
-{"level":"info","ts":"2026-03-09T00:30:56.858Z","msg":"Home Automation starting","commit":"2df98a08...","branch":"main","build_time":"2026-03-08T19:09:45Z","dirty":"false"}
+{"level":"info","ts":"2026-01-01T12:00:00.000Z","msg":"Home Automation starting","commit":"0123abcd...","branch":"main","build_time":"2026-01-01T00:00:00Z","dirty":"false"}
 ```
 
 - **`commit`**: Compare against `git log` in this repo to verify the deployed version
@@ -48,7 +48,7 @@ Example output:
 scripts/loki-query.sh '{service="home-automation"}' 1h                              # app logs
 scripts/loki-query.sh '{service="home-assistant"}' 5m                               # HA state changes
 scripts/loki-query.sh '{service="soco-cli"}' 30m                                    # SoCo-CLI logs
-scripts/loki-query.sh '{service=~"home-automation|home-assistant"} |= "Kitchen"' 2h # both sources
+scripts/loki-query.sh '{service=~"home-automation|home-assistant"} |= "Example"' 2h # both sources
 scripts/loki-query.sh '{service="home-automation"} | json | level="error"' 1h       # errors only
 scripts/loki-query.sh '{service="home-automation"} | json | correlation_id="..."' 1h # one event chain
 ```
@@ -64,22 +64,22 @@ LogQL basics: `|=` contains, `!=` excludes, `|~` regex (`(?i)` for case-insensit
 
 **Example output (home-automation):** Structured JSON logs from the Go application
 ```json
-{"level":"info","ts":"2026-01-03T16:02:18.729Z","logger":"energy","msg":"Starting calibration cycle","device_count":3}
-{"level":"info","ts":"2026-01-03T16:00:33.761Z","logger":"energy","msg":"Calibration cycle complete"}
-{"level":"info","ts":"2026-01-03T15:59:15.675Z","logger":"energy","msg":"Determined battery energy level","percentage":83,"level":"green"}
+{"level":"info","ts":"2026-01-01T12:02:00.000Z","logger":"energy","msg":"Starting calibration cycle","device_count":3}
+{"level":"info","ts":"2026-01-01T12:01:00.000Z","logger":"energy","msg":"Calibration cycle complete"}
+{"level":"info","ts":"2026-01-01T12:00:00.000Z","logger":"energy","msg":"Determined battery energy level","percentage":83,"level":"green"}
 ```
 
 **Example output (home-assistant):** Entity state changes from Home Assistant (excludes `sensor.*`)
 ```
-2026-10-14T02:17:52Z light.kitchen: on -> off
-2026-10-14T02:22:32Z light.kitchen_main_lights: off -> on
-2026-10-14T03:02:50Z input_text.day_phase: winddown -> night
+2026-01-01T12:00:05Z light.example_room: on -> off
+2026-01-01T12:00:40Z light.example_room_ceiling: off -> on
+2026-01-01T12:05:00Z input_text.example_phase: phase_a -> phase_b
 ```
 
 **Example output (soco-cli):** SoCo-CLI HTTP API server logs
 ```
-2026-10-13T14:02:46Z SoCo-CLI: Starting SoCo-CLI HTTP API Server v0.4.82
-2026-10-13T14:02:46Z SoCo-CLI: Macro: Attempting to (re)load macros from '/macros.txt'
+2026-01-01T12:00:00Z SoCo-CLI: Starting SoCo-CLI HTTP API Server v0.4.82
+2026-01-01T12:00:00Z SoCo-CLI: Macro: Attempting to (re)load macros from '/macros.txt'
 ```
 
 ## Sensor History (InfluxDB)
@@ -102,7 +102,7 @@ holds the domain (`sensor`, `binary_sensor`). `_measurement` is the unit (`%`, `
 **Example query:**
 ```bash
 scripts/influx-query.sh 'from(bucket: "homeassistant")
-  |> range(start: 2026-10-14T02:00:00Z, stop: 2026-10-14T03:00:00Z)
+  |> range(start: 2026-01-01T12:00:00Z, stop: 2026-01-01T13:00:00Z)
   |> filter(fn: (r) => r.entity_id == "example_humidity" and r._field == "value")'
 ```
 

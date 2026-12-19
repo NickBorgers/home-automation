@@ -3,7 +3,7 @@
 Read this when you change the Tesla plugin or the Fleet API client, or debug the Tesla integration.
 
 
-The Tesla plugin (`homeautomation-go/internal/plugins/tesla/`) and the Fleet API client (`homeautomation-go/internal/tesla/`) talk to Tesla directly. There is no Home Assistant involvement.
+The Tesla plugin (`homeautomation-go/internal/plugins/tesla/`) and the Fleet API client (`homeautomation-go/internal/tesla/`) talk to Tesla directly. The only Home Assistant involvement is that the plugin publishes Powerwall live-status sensors through the Home Assistant REST API (see "Powerwall" below).
 
 **Every Fleet API request costs money.** Tesla bills per request against a small monthly credit. Prefer the shadow state endpoint, which is free, over anything that reaches Tesla.
 

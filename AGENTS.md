@@ -241,7 +241,7 @@ proves only that someone typed the value twice. Every later edit must then chang
 - If a config change needs new code, such as a new key or a new loader rule, it is a code change. Test the
   code with a small fixture config. Do not assert values from the real file.
 - A test may read the real config to check a rule that spans entries, when no code check would catch a
-  break. Example: "Soundbar never leads a zone." The test asserts the rule, never a particular value.
+  break. Example: "A follower-only speaker never leads a zone." The test asserts the rule, never a particular value.
 
 This rule holds even when an issue asks for test coverage of the new values. Say "config-only change, no
 test" in the PR description.

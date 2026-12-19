@@ -364,10 +364,23 @@ jobs:
           echo "✅ DOCKER BUILD VALIDATION PASSED"
           echo "==============================================="
 
+  agents-md-size:
+    name: AGENTS.md Size Check
+    # Runs for every tier, including docs-only PRs (no code filter).
+    needs: changes
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check AGENTS.md size
+        run: make validate-agents-md
+
   all-tests-passed:
     name: All Required Tests
     runs-on: ubuntu-latest
-    needs: [changes, style-checks, unit-tests, integration-tests, config-tests, diagram-validation, docker-build]
+    needs: [changes, style-checks, unit-tests, integration-tests, config-tests, diagram-validation, docker-build, agents-md-size]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
 
     steps:
@@ -409,6 +422,11 @@ jobs:
             echo "❌ Docker Build: ${{ needs.docker-build.result }}"
             failed=true
           fi
+          # The size check never skips, so only "success" passes.
+          if [[ "${{ needs.agents-md-size.result }}" != "success" ]]; then
+            echo "❌ AGENTS.md Size: ${{ needs.agents-md-size.result }}"
+            failed=true
+          fi
 
           if [ "$failed" = true ]; then
             echo ""
@@ -426,3 +444,4 @@ jobs:
           echo "  Config Tests: ${{ needs.config-tests.result }}"
           echo "  Diagram Validation: ${{ needs.diagram-validation.result }}"
           echo "  Docker Build: ${{ needs.docker-build.result }}"
+          echo "  AGENTS.md Size: ${{ needs.agents-md-size.result }}"
