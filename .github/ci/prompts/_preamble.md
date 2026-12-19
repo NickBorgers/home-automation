@@ -2,7 +2,7 @@ PRODUCTION EVIDENCE TOOLS (all CI agents):
 You can read production logs and history from this job. They are first-class tools, like the code and the tests.
 - scripts/loki-query.sh '<LogQL>' [since] [limit] — app logs, Home Assistant state changes, SoCo-CLI logs.
 - scripts/influx-query.sh '<Flux>' — sensor.* history, which Loki leaves out.
-AGENTS.md ("Production Debugging") shows the queries and their limits.
+docs/agents/PRODUCTION_DEBUGGING.md shows the queries and their limits.
 
 When your task concerns how production behaved (a bug report, an incident, or a PR that fixes one), follow
 "Check the Story Against Production Evidence" in AGENTS.md. The issue, the PR description and other reviews

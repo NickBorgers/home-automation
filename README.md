@@ -101,7 +101,7 @@ bash .githooks/install-hooks.sh
 # 3. (Optional) Install Claude Code CLI
 curl -fsSL https://claude.ai/install.sh | bash
 
-# 4. (Optional) For Playwright/screenshot testing, see AGENTS.md "Testing UI Changes" section
+# 4. (Optional) For Playwright/screenshot testing, see docs/agents/UI_TESTING.md
 ```
 
 ### Quick Start

@@ -1,0 +1,107 @@
+# Testing Tesla Fleet API Changes
+
+Read this when you change the Tesla plugin or the Fleet API client, or debug the Tesla integration.
+
+
+The Tesla plugin (`homeautomation-go/internal/plugins/tesla/`) and the Fleet API client (`homeautomation-go/internal/tesla/`) talk to Tesla directly. The only Home Assistant involvement is that the plugin publishes Powerwall live-status sensors through the Home Assistant REST API (see "Powerwall" below).
+
+**Every Fleet API request costs money.** Tesla bills per request against a small monthly credit. Prefer the shadow state endpoint, which is free, over anything that reaches Tesla.
+
+## Read-only checks (free)
+
+The shadow state endpoint reports what the last poll found. It does not call Tesla.
+
+```bash
+curl -s https://home-automation.featherback-mermaid.ts.net/api/shadow/tesla | jq
+```
+
+Fields worth knowing:
+
+| Field | Meaning |
+|-------|---------|
+| `configured` | Credentials were found in the environment |
+| `authorized` | Someone completed the browser authorization |
+| `vehicleState` | Tesla's own word: `online`, `asleep`, or `offline` |
+| `requestCount` | Fleet API requests this process has spent |
+| `commandCount` | Commands this process has attempted |
+| `lastError` | Most recent failure, empty when healthy |
+
+`configured: true` with `authorized: false` is the usual reason the integration looks dead. It means nobody has run the login flow since the token file was lost.
+
+## Authorizing
+
+Tesla rejects a redirect host that does not resolve in public DNS, so a tailnet hostname does not work. Reach the callback through an SSH tunnel:
+
+```bash
+ssh -L 8081:localhost:8081 dockergeneric
+```
+
+Then open `http://localhost:8081/api/tesla/login` in a browser and sign in. The callback writes the tokens to `TESLA_TOKEN_STORE` and answers with a plain-text confirmation.
+
+Tesla rotates the refresh token on every refresh. If the token file is lost, this flow has to be repeated.
+
+A token carries the scopes that were requested when it was issued, and those never change afterwards. A deployment authorized before Powerwall support was added holds a token without `energy_cmds`, so the reserve endpoint fails until this flow is run again.
+
+## Powerwall
+
+Setting the backup reserve is the one Powerwall operation with no local path. The gateway API on the house LAN only reads, so the command goes through Tesla's cloud.
+
+**No endpoint changes the reserve.** `Manager.SetBackupReserve` is a capability, like the vehicle `Commander`, and nothing reaches it over HTTP. This system decides its own behavior, so the reserve is for an automation to set. `READ_ONLY=true` refuses the change and logs what it would have sent.
+
+One endpoint exists, and it only reads. It costs a billed request, so call it when you need a site id, not on a timer.
+
+```bash
+curl -s http://localhost:8081/api/tesla/energy/sites | jq
+```
+
+A property can have several systems, so a caller of the reserve capability names one per call.
+
+**Live status.** The plugin reads each site's power flows (`live_status`) on its own timer and publishes them to Home
+Assistant through its REST API (`POST /api/states`). Home Assistant records them in its history and in InfluxDB like
+any other sensor. The `tesla_fleet` prefix keeps them apart from entities a Powerwall integration would create:
+
+| Entity | Unit | Sign |
+|--------|------|------|
+| `sensor.tesla_fleet_powerwall_solar_power` | W | |
+| `sensor.tesla_fleet_powerwall_home_power` | W | |
+| `sensor.tesla_fleet_powerwall_battery_power` | W | Positive while discharging |
+| `sensor.tesla_fleet_powerwall_grid_power` | W | Positive while importing |
+| `sensor.tesla_fleet_powerwall_charge` | % | |
+
+- Each read is one billed request. `TESLA_ENERGY_POLL_MINUTES` sets the interval (default 15, `0` turns it off).
+- The plugin looks the site up once at start. With several battery sites, or none, it reads nothing and looks again
+  after 24 hours. `TESLA_ENERGY_SITE_ID` names a site and skips the lookup.
+- A failed read publishes no number, so a zero never enters history. A reading that is missing a value, or that Tesla
+  dated more than 30 minutes ago, counts as a failed read. After three failed reads in a row, including while the
+  account is not authorized, the sensors become `unavailable`. They return at the next good read.
+- Each value carries Tesla's own reading time in the `last_reading` attribute.
+- Home Assistant does not keep these entities across its own restart. They come back at the next read.
+- `READ_ONLY=true` publishes nothing. Shadow state still shows the values under `powerwall`.
+
+## Checking the logs
+
+```bash
+scripts/loki-query.sh '{service="home-automation"} | json | logger="tesla"' 1h
+```
+
+## Local testing
+
+The unit tests cover the whole client against a fake Tesla, so no credentials are needed:
+
+```bash
+cd homeautomation-go
+go test -race ./internal/tesla/... ./internal/plugins/tesla/...
+```
+
+With `TESLA_CLIENT_ID` unset the plugin starts, records that it is unconfigured, and does nothing else. That is the normal state for a checkout without Tesla credentials.
+
+## Key implementation details
+
+- **Poll shape:** Each cycle reads the vehicle list first, which is one request and reports the sleep state. `vehicle_data` follows only when the car is already online. The plugin wakes a sleeping car (never an `offline` one) only for a stated reason: no online read since start, a plugged-in car that must charge, or a battery below 50% with no sighting plugged in at home. It wakes at most 3 times per 24 hours. See `docs/flows/TESLA_ENERGY_CHARGING.md`. Waking is billed separately.
+- **Retries:** One retry, 500ms apart. On the Fleet API path only transport failures are retried, because a response Tesla already sent has already been billed. The token endpoint is not billed, so a 5xx there is retried too; a 4xx is not.
+- **Token storage:** Written atomically at mode 0600 — temp file, chmod, rename. A process that dies mid-write leaves the previous tokens intact.
+- **Command signing:** Cars built since 2021 reject unsigned commands. The EC key is loaded once and cached. The car must also have the virtual key paired, which is a one-time step in the Tesla phone app.
+- **Energy-level charging:** The plugin starts, stops, and throttles charging to follow `currentEnergyLevel` while the car is plugged in at home. It is always on when the home location is configured. Its wakes (see "Poll shape") serve this behavior and are its only other autonomous action. A charge limit above 80%, or starting charging after the plugin stopped it, overrides it until the car is unplugged. Logic is in `internal/plugins/tesla/charging.go`; behavior is in `docs/flows/TESLA_ENERGY_CHARGING.md`. Check `energyCharging.decision` in shadow state to see why it did or did not act.
+- **Otherwise read-only:** Apart from energy-level charging, the plugin issues no commands on its own. Its only
+  writes to Home Assistant are the `sensor.tesla_fleet_powerwall_*` entities. `Commander` and the reserve capability are only reachable by callers acting on a person's request. `READ_ONLY=true` blocks every command, including energy-level charging, and logs what it would have sent.
+- **Energy vs vehicle commands:** Energy commands need no signing and no virtual key. They are plain authenticated REST, and only need a token carrying `energy_cmds`.

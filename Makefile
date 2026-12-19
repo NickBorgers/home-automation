@@ -94,7 +94,18 @@ validate-mermaid: ## Validate all Mermaid diagrams in documentation
 	@echo ""
 	@echo "✅ All Mermaid diagrams validated successfully"
 
-validate-docs: validate-mermaid ## Validate all documentation (Mermaid diagrams, etc.)
+.PHONY: validate-agents-md
+validate-agents-md: ## Fail if AGENTS.md is missing or over the 32768-byte Codex instruction budget
+	@file="$${AGENTS_MD_FILE:-AGENTS.md}"; \
+	  [ -r "$$file" ] || { echo "❌ $$file is missing or unreadable"; exit 1; }; \
+	  size=$$(wc -c < "$$file") || { echo "❌ cannot read $$file"; exit 1; }; \
+	  if [ "$$size" -gt 32768 ]; then \
+	    echo "❌ $$file is $$size bytes; Codex loads only 32768. Move detail into docs/agents/."; \
+	    exit 1; \
+	  fi; \
+	  echo "✅ $$file is $$size bytes (limit 32768)"
+
+validate-docs: validate-mermaid validate-agents-md ## Validate all documentation (Mermaid diagrams, AGENTS.md size, etc.)
 	@echo ""
 	@echo "✅ All documentation validation passed"
 
@@ -270,6 +281,7 @@ pre-push: ## Run comprehensive pre-push validation (build, tests, race detector,
 	@echo ""
 	@echo "⏳ Step 2/4: Validating generated diagrams are up-to-date..."
 	@$(MAKE) validate-diagrams
+	@$(MAKE) validate-agents-md
 	@echo ""
 	@echo "✅ Step 2/4 complete: Diagrams valid"
 	@echo ""
@@ -312,6 +324,7 @@ pre-push-docs-only: ## Run lightweight pre-push validation for documentation-onl
 	@echo ""
 	@echo "⏳ Step 1/1: Validating generated diagrams are up-to-date..."
 	@$(MAKE) validate-diagrams
+	@$(MAKE) validate-agents-md
 	@echo ""
 	@echo "════════════════════════════════════════════════════════════════════════════"
 	@echo "🎉 Pre-push validation passed (docs-only)!"

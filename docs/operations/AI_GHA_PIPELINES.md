@@ -528,14 +528,13 @@ A GO verdict alone is not enough. If any review job failed or was cancelled, the
 
 ## 3. PR Tests (`pr-tests.yml`)
 
-Standard test workflow that gates merging and triggers AI reviews. Runs on the self-hosted homelab runner.
+Standard test workflow that gates merging and triggers AI reviews. Jobs run on GitHub-hosted `ubuntu-latest` runners.
 
-**Fork PR blocking:** Fork PRs are blocked at the `changes` gate job (prevents arbitrary code execution on the self-hosted runner). The `all-tests-passed` aggregator job also includes the fork check directly since it uses `if: always()` which bypasses dependency skipping. Maintainers must manually test fork contributions.
+**Fork PR blocking:** Fork PRs are blocked at the `changes` gate job. The `all-tests-passed` aggregator job also includes the fork check directly since it uses `if: always()` which bypasses dependency skipping. Maintainers must manually test fork contributions.
 
 ### Triggers
 
 - Pull requests to any branch (same-repo only; fork PRs are skipped)
-- Pushes to all branches (`**`)
 - Manual trigger with optional ref
 
 ### Jobs
@@ -547,9 +546,10 @@ Standard test workflow that gates merging and triggers AI reviews. Runs on the s
 | `unit-tests` | Unit tests with coverage (`make unit-tests-impl`) |
 | `integration-tests` | Integration test suite (`make integration-tests-impl`) |
 | `config-tests` | YAML validation, Spotify URI checks |
-| `diagram-validation` | Generated diagram freshness (`make validate-diagrams`) |
+| `diagram-validation` | Generated diagram freshness for PRs matching the code filter (`make validate-diagrams`) |
 | `docker-build` | Build validation + smoke test (DEV_MODE) |
-| `all-tests-passed` | Aggregator for branch protection |
+| `agents-md-size` | Runs `make validate-agents-md` after `changes` succeeds, for every eligible tier |
+| `all-tests-passed` | Aggregates required results for branch protection and requires the size check to succeed |
 
 ### Docker Smoke Test
 
@@ -567,7 +567,7 @@ The `changes` job runs `.githooks/classify-changes.sh` (the same script the pre-
 
 | Tier | When | What the tier skips |
 |------|------|---------------------|
-| `docs` | Only docs/markdown changed | All tests (diagram validation only) |
+| `docs` | Only docs/markdown changed | Go tests. PR CI runs the size check. The local pre-push hook runs diagram validation and the size check. |
 | `scoped` | Only config files that no integration test reads from disk changed | Full unit and integration suites; only runs unit tests of the packages that read the changed configs |
 | `full` | Anything else, or any doubt | Nothing — runs everything |
 
