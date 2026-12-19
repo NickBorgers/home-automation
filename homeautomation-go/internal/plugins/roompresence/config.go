@@ -107,9 +107,9 @@ type Config struct {
 
 	// OutputClearAfter gives some outputs a shorter clear: such an output turns false once no camera has seen a
 	// person in any of its areas for this long, even while a token stays in one of them. A token that a track
-	// holds, or that is in an area whose cameras are all offline, counts as seen now. The time counts from the
-	// last sighting, also when the person walked out, so output_off_delay does not apply to these outputs and
-	// the two do not add up. Tokens, area occupancy and entry signals do not change. Every area of such an
+	// holds counts from that track's last update. A token in an area whose cameras are all offline counts as
+	// seen now. The time counts from the last sighting, also when the person walked out. These outputs use
+	// only output_clear_after. Tokens, area occupancy and entry signals do not change. Every area of such an
 	// output must be seen and have no bed or presence sensors, because those keep a person without a camera.
 	OutputClearAfter map[string]time.Duration `yaml:"output_clear_after"`
 
