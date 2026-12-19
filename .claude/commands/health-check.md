@@ -43,9 +43,10 @@ curl -s -H "Authorization: Bearer $HA_TOKEN" \
 curl -s -H "Authorization: Bearer $HA_TOKEN" \
   "https://home-assistant.featherback-mermaid.ts.net/api/states/person.caroline" | jq '{entity_id, state}'
 
-# Energy/Solar: the battery sensor the energy plugin reads, and PV power on each SPAN panel
-for e in sensor.span_panel_span_storage_battery_percentage_2 \
-         sensor.span_panel_solar_pv_power sensor.span_panel_2_solar_pv_power; do
+# Energy/Solar: the Powerwall charge the energy plugin reads, and whole-house solar power.
+# The Tesla plugin publishes both from the Fleet API every 15 minutes. "unavailable" means
+# three reads in a row failed; check /api/shadow/tesla for lastError.
+for e in sensor.tesla_fleet_powerwall_charge sensor.tesla_fleet_powerwall_solar_power; do
   curl -s -H "Authorization: Bearer $HA_TOKEN" \
     "https://home-assistant.featherback-mermaid.ts.net/api/states/$e" | jq '{entity_id, state}'
 done

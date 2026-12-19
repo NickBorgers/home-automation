@@ -81,7 +81,7 @@ func TestScenario_BatteryLevelChanges_UpdateEnergyLevels(t *testing.T) {
 
 	// GIVEN: Battery is at 85% (white level - threshold is 80%)
 	t.Log("GIVEN: Battery is at 85% (white level)")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "85.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "85.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -90,7 +90,7 @@ func TestScenario_BatteryLevelChanges_UpdateEnergyLevels(t *testing.T) {
 
 	// WHEN: Battery drops to 30% (yellow level - threshold is 15%)
 	t.Log("WHEN: Battery drops to 30% (yellow level)")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "30.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "30.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -100,13 +100,59 @@ func TestScenario_BatteryLevelChanges_UpdateEnergyLevels(t *testing.T) {
 
 	// WHEN: Battery drops to 10% (red level - below 15% yellow threshold)
 	t.Log("WHEN: Battery drops to 10% (red level)")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "10.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "10.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
 	// THEN: Battery level should be red
 	t.Log("THEN: Battery level should be red")
 	waitForStringState(t, manager, "batteryEnergyLevel", "red", "Battery level should be red at 10%")
+}
+
+// TestScenario_BatteryLevel_FollowsPowerwallCharge_NotSpanSensor validates the
+// battery source. Story: "A SPAN panel stopped publishing its battery value, and
+// the energy level kept using the frozen number." The energy plugin now reads the
+// whole-house Powerwall charge that the Tesla plugin publishes.
+//
+// Invariant: batteryEnergyLevel follows sensor.tesla_fleet_powerwall_charge, and a
+// SPAN battery sensor has no effect on it.
+func TestScenario_BatteryLevel_FollowsPowerwallCharge_NotSpanSensor(t *testing.T) {
+	t.Parallel()
+	server, _, manager, _, cleanup := setupEnergyScenarioTest(t)
+	defer cleanup()
+
+	// GIVEN: The Powerwall charge is 85% (white)
+	t.Log("GIVEN: Powerwall charge is 85%")
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "85.0", map[string]interface{}{
+		"unit_of_measurement": "%",
+	})
+	waitForStringState(t, manager, "batteryEnergyLevel", "white", "Battery level should follow the Powerwall charge")
+
+	// WHEN: The Powerwall charge drops to 10%, while a SPAN battery sensor still shows a frozen 25.3%
+	t.Log("WHEN: Powerwall charge drops to 10%; SPAN sensor is frozen at 25.3%")
+	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "25.3", map[string]interface{}{
+		"unit_of_measurement": "%",
+	})
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "10.0", map[string]interface{}{
+		"unit_of_measurement": "%",
+	})
+
+	// THEN: The level is red, from the Powerwall charge
+	t.Log("THEN: Battery level is red")
+	waitForStringState(t, manager, "batteryEnergyLevel", "red", "Battery level should follow the Powerwall charge")
+
+	// WHEN: The SPAN sensor reports 90%
+	t.Log("WHEN: SPAN battery sensor reports 90%")
+	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "90.0", map[string]interface{}{
+		"unit_of_measurement": "%",
+	})
+
+	// THEN: The level stays red
+	t.Log("THEN: Battery level stays red")
+	assert.Never(t, func() bool {
+		v, err := manager.GetString("batteryEnergyLevel")
+		return err == nil && v != "red"
+	}, 500*time.Millisecond, 50*time.Millisecond, "SPAN battery sensor must not change the battery level")
 }
 
 // TestScenario_SolarProductionUpdates_CalculatesEnergyLevel validates that
@@ -261,7 +307,7 @@ func TestScenario_OverallEnergyLevel_ReflectsWorstState(t *testing.T) {
 
 	// GIVEN: Battery at green (65%), solar at green (2kW, 15kWh)
 	t.Log("GIVEN: Battery green, solar green")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "65.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "65.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 	server.SetState("sensor.energy_next_hour", "2.0", map[string]interface{}{
@@ -277,7 +323,7 @@ func TestScenario_OverallEnergyLevel_ReflectsWorstState(t *testing.T) {
 
 	// WHEN: Battery drops to red (10%), solar still green
 	t.Log("WHEN: Battery drops to red, solar stays green")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "10.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "10.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -350,7 +396,7 @@ func TestScenario_MeteredGridFreeEnergyWindow_DoesNotOverrideEnergyLevel(t *test
 
 	// GIVEN: Battery at red (10%) and grid available during the old free grid window
 	t.Log("GIVEN: Battery red and grid available during the old free grid window")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "10.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "10.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 	err = manager.SetBool("isGridAvailable", true)
@@ -381,7 +427,7 @@ func TestScenario_HighSolarProduction_CanStillSetWhiteEnergyLevel(t *testing.T) 
 
 	// GIVEN: Battery is green and solar production is high enough for white.
 	t.Log("GIVEN: Battery green and solar production is high enough for white")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "85.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "85.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 	server.SetState("sensor.energy_next_hour", "4.0", map[string]interface{}{
@@ -406,7 +452,7 @@ func TestScenario_HighBatteryWeakSolar_DoesNotSetWhiteEnergyLevel(t *testing.T) 
 
 	// GIVEN: Battery is at the white threshold, but solar production is only yellow.
 	t.Log("GIVEN: Battery white and solar production yellow")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "80.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "80.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 	server.SetState("sensor.energy_next_hour", "0.908", map[string]interface{}{
@@ -433,7 +479,7 @@ func TestScenario_ThresholdBoundaries_HandlesExactValues(t *testing.T) {
 
 	// Test exact boundary: 80% (white threshold)
 	t.Log("Testing exact boundary: 80% (white threshold)")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "80.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "80.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -441,7 +487,7 @@ func TestScenario_ThresholdBoundaries_HandlesExactValues(t *testing.T) {
 
 	// Test just below boundary: 79.9% (green)
 	t.Log("Testing just below boundary: 79.9% (green)")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "79.9", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "79.9", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -449,7 +495,7 @@ func TestScenario_ThresholdBoundaries_HandlesExactValues(t *testing.T) {
 
 	// Test exact boundary: 60% (green threshold)
 	t.Log("Testing exact boundary: 60% (green threshold)")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "60.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "60.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -457,7 +503,7 @@ func TestScenario_ThresholdBoundaries_HandlesExactValues(t *testing.T) {
 
 	// Test just below boundary: 59.9% (yellow)
 	t.Log("Testing just below boundary: 59.9% (yellow)")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "59.9", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "59.9", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -465,7 +511,7 @@ func TestScenario_ThresholdBoundaries_HandlesExactValues(t *testing.T) {
 
 	// Test exact boundary: 15% (yellow threshold)
 	t.Log("Testing exact boundary: 15% (yellow threshold)")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "15.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "15.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -473,7 +519,7 @@ func TestScenario_ThresholdBoundaries_HandlesExactValues(t *testing.T) {
 
 	// Test just below boundary: 14.9% (red)
 	t.Log("Testing just below boundary: 14.9% (red)")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "14.9", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "14.9", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 
@@ -489,7 +535,7 @@ func TestScenario_MultipleConcurrentChanges_HandlesCorrectly(t *testing.T) {
 
 	// GIVEN: Initial state
 	t.Log("GIVEN: Initial state - battery at 65%, solar at high production")
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "65.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "65.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 	server.SetState("sensor.energy_next_hour", "3.0", map[string]interface{}{
@@ -517,7 +563,7 @@ func TestScenario_MultipleConcurrentChanges_HandlesCorrectly(t *testing.T) {
 	t.Log("WHEN: Multiple rapid changes occur simultaneously")
 
 	// Change battery
-	server.SetState("sensor.span_panel_span_storage_battery_percentage_2", "10.0", map[string]interface{}{
+	server.SetState("sensor.tesla_fleet_powerwall_charge", "10.0", map[string]interface{}{
 		"unit_of_measurement": "%",
 	})
 

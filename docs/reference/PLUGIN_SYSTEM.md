@@ -288,7 +288,7 @@ defer stateTrackingManager.Stop()  // Stops first (registered first)
 - `isFreeEnergyAvailable` - Legacy metered-grid flag, retired (always false)
 
 **HA Entities Subscribed:**
-- `sensor.span_panel_span_storage_battery_percentage_2`
+- `sensor.tesla_fleet_powerwall_charge`
 - `sensor.energy_next_hour`
 - `sensor.energy_production_today_remaining`
 
@@ -1223,7 +1223,7 @@ Include a comment block documenting which state variables the plugin reads and w
 //   - isFreeEnergyAvailable (bool, legacy metered-grid flag, retired (always false))
 //
 // HA Entities Subscribed:
-//   - sensor.span_panel_span_storage_battery_percentage_2
+//   - sensor.tesla_fleet_powerwall_charge
 //   - sensor.energy_next_hour
 //   - sensor.energy_production_today_remaining
 type Manager struct {

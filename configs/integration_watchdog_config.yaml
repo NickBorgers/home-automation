@@ -13,8 +13,8 @@ check_interval_sec: 60
 
 watch_targets:
   # Span Panel — Most of House (the "left" / kitchen-side panel).
-  # Battery percentage feeds the energy plugin; when it goes "unknown" the energy
-  # state silently degrades to red and load shedding engages on a healthy house.
+  # The battery sensor is a health signal for the SPAN integration only. The
+  # energy plugin reads the Powerwall charge from the Tesla plugin instead.
   #
   # Entity list intentionally excludes:
   #   - cellular_link: normally off (backup radio, only powered on during outages)

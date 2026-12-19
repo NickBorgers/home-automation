@@ -119,12 +119,17 @@ func (m *Manager) GetShadowState() *shadowstate.EnergyShadowState {
 	return m.shadowTracker.GetState()
 }
 
+// batteryChargeEntityID is the whole-house Powerwall charge that the Tesla
+// plugin publishes from the Fleet API. With several Powerwall sites it is
+// weighted by each site's battery size.
+const batteryChargeEntityID = "sensor.tesla_fleet_powerwall_charge"
+
 // Start begins monitoring energy state
 func (m *Manager) Start() error {
 	m.logger.Info("Starting Energy State Manager")
 
 	// Subscribe to battery level changes (shadow inputs captured automatically)
-	if err := m.subHelper.SubscribeToSensor("sensor.span_panel_span_storage_battery_percentage_2", m.handleBatteryChange); err != nil {
+	if err := m.subHelper.SubscribeToSensor(batteryChargeEntityID, m.handleBatteryChange); err != nil {
 		return fmt.Errorf("failed to subscribe to battery sensor: %w", err)
 	}
 
