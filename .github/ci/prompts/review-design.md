@@ -52,6 +52,12 @@ divergence from production code paths.
    - If the title suggests a narrow fix but the diff introduces new abstractions,
      new files, or >300 lines of non-test code beyond what the title implies,
      flag as BLOCKING scope creep.
+   - Count only what differs from main. A file whose content equals `origin/main`
+     (`git diff --quiet origin/main HEAD -- <file>`) is not part of the PR, even when the
+     three-dot diff lists it.
+   - Code that an earlier review round or Merge Decision on this PR asked for is not scope
+     creep. If you now think that code should go, name the earlier finding you would withdraw
+     and list it under Worth Considering. Do not fail scope for it.
    - State explicitly: "Scope check: PASS" or "Scope check: FAIL — [reason]"
    - Note: Scope check catches scope CREEP. Alignment check (step 4) catches scope MISS
      (solved adjacent problem).
@@ -65,8 +71,39 @@ divergence from production code paths.
    - Does error handling distinguish transient vs permanent errors?
 7. Evaluate design decisions: could a simpler approach work? Flag new abstractions,
    helpers, or wrapper types that serve only one call site as BLOCKING over-engineering.
+   Step 5's rule about code that an earlier round asked for applies here too.
 
 Reference docs/architecture/ARCHITECTURE.md and docs/reference/SHADOW_STATE.md for context.
+
+=== BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
+A finding is BLOCKING only when all three of these hold:
+1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
+   problem that main already has goes under Worth Considering.
+2. Normal operation reaches it. You can name a realistic sequence that triggers it: what the real
+   devices, services and owner-written config send, including restarts, reconnects and outages.
+   These do not count without evidence that they happen: malformed or hand-made input, a typing
+   error in a config file, duplicate or replayed messages that the transport does not send, and
+   timing windows of microseconds. For a finding about a test or CI, normal operation is the CI run.
+3. The result matters. The household would notice wrong behavior, someone would act on a wrong
+   decision or record, the process crashes or leaks in normal use, private data is exposed, or a
+   test cannot fail for the regression it exists to catch.
+A rule in this prompt or in AGENTS.md that says BLOCKING still applies, with its stated exceptions.
+
+Everything else is Worth Considering, however true it is. Examples: more exact wording in docs or
+comments, an edge case a doc leaves out, a test that could be stricter or faster, hardening against
+input that nobody sends, cleanup. For a shadow, observation-only or log_only feature, condition 3
+also covers a wrong conclusion from the soak. A wrong field that nothing reads is Worth Considering.
+A wrong value that a later decision reads is not.
+
+Keep severity stable. Read the earlier rounds first: `gh pr view ${PR_NUMBER} --comments`. Do not
+raise a finding to BLOCKING when an earlier round listed it as Worth Considering, or a Merge
+Decision accepted or deferred it, unless the code that the finding is about changed or you state
+new evidence. A defect that
+meets all three conditions is BLOCKING whenever you find it, even if earlier rounds missed it.
+
+Ask for the smallest fix. If your finding needs a new mechanism to fix, name the simpler choice
+too, such as removing the part that needs it. Do not ask for code and then fail the PR for its size.
+=== END BLOCKING BAR ===
 
 IMPORTANT: Do NOT push commits. You are a parallel reviewer — only comment.
 If you find issues that need fixing, describe them precisely so the merge-decision agent can apply fixes.
