@@ -106,8 +106,19 @@ func (c *InterruptConfig) validate() error {
 //
 // The robot's space is the room it was last seen in and the rooms joined to it by openings. A door ends it:
 // the rule is kept narrow, so that a person one door from the robot counts as before. Sleepers, variable
-// listeners, tokens no camera sees, and sightings in other spaces are not changed. With no run tracked, and
-// with control: legacy, the rule does not apply.
+// listeners and sightings in other spaces are not changed. With no run tracked, and with control: legacy,
+// the rule does not apply.
+//
+// A camera in the next room can have the robot in view too, through the doorway of a room no camera sees.
+// Room presence then reads the short false sighting as a person who went in, and puts a token in the robot's
+// room. No camera can see that token again, so time must not make it count. A token in the robot's space that
+// no camera sees (a presumed listener) therefore counts only when one of these is true:
+//
+//   - the sighting that sent it in went on without a break for robot_view_confirm;
+//   - a camera saw a person in an area outside the robot's space, since the robot came into the space,
+//     before that sighting ended and no longer than fresh_for before. The area of the sighting itself does
+//     not pass: its last sighting is not older. The listener then goes on counting while the token stays;
+//   - something other than a camera sighting stands behind the token, such as a door or presence sensor.
 
 // robotSpace returns the room the robot of the tracked run was last seen in, and since when the robot has
 // been in that room's open space. room is "" with no run, and while the run has no position yet. It is
@@ -130,11 +141,20 @@ func (s *Scheduler) robotSpace(now time.Time) (room string, since time.Time) {
 func (s *Scheduler) robotViewHold(now time.Time, l Listener, room string, since time.Time,
 	areas map[string]occupancy.Status) string {
 	c := s.cfg.Interrupt
-	if s.cfg.Control != ControlProximity || room == "" || c.RobotViewConfirm == 0 || !l.Counts ||
-		(l.Confidence != ConfSighted && l.Confidence != ConfConfirmed) {
+	if s.cfg.Control != ControlProximity || room == "" || c.RobotViewConfirm == 0 || !l.Counts {
 		return ""
 	}
-	if !l.In(room) || l.SeenFor >= c.RobotViewConfirm {
+	presumed := l.Confidence == ConfPresumed
+	switch {
+	case l.Confidence != ConfSighted && l.Confidence != ConfConfirmed && !presumed:
+		return ""
+	case !l.In(room) || l.SeenFor >= c.RobotViewConfirm:
+		return ""
+	case presumed && l.LastSeen.IsZero():
+		return "" // no camera sighting stands behind the token
+	}
+	ir := &s.run.ir
+	if presumed && !l.Since.IsZero() && ir.viewPassed[l.Source].Equal(l.Since) {
 		return ""
 	}
 	if w := c.RobotViewOnlyWhen; w != nil {
@@ -150,10 +170,30 @@ func (s *Scheduler) robotViewHold(now time.Time, l Listener, room string, since 
 	}
 	// A sighting elsewhere from before the robot came into this space may be of the robot too.
 	for a, st := range areas {
-		if st.Seen && !st.Unknown && st.LastSeen.After(since) && now.Sub(st.LastSeen) <= s.cfg.Presence.FreshFor &&
-			!slices.Contains(s.prox.presence.RoomsOf([]string{a}), room) {
+		if !st.Seen || st.Unknown || !st.LastSeen.After(since) ||
+			slices.Contains(s.prox.presence.RoomsOf([]string{a}), room) {
+			continue
+		}
+		if !presumed {
+			if now.Sub(st.LastSeen) <= s.cfg.Presence.FreshFor {
+				return ""
+			}
+			continue
+		}
+		// The token cannot be seen again, so the sighting elsewhere is measured from the one that sent the
+		// token in, and must be older than it: the camera of that one is outside the robot's space too.
+		if st.LastSeen.Before(l.LastSeen) && l.LastSeen.Sub(st.LastSeen) <= s.cfg.Presence.FreshFor {
+			if ir.viewPassed == nil {
+				ir.viewPassed = map[string]time.Time{}
+			}
+			ir.viewPassed[l.Source] = l.Since
 			return ""
 		}
+	}
+	if presumed {
+		return fmt.Sprintf("the robot is in the space of %s: a token no camera sees there counts only when the "+
+			"sighting that sent it in went on for robot_view_confirm %s without a break", room,
+			shortDuration(c.RobotViewConfirm))
 	}
 	return fmt.Sprintf("the robot is in view in the space of %s: a sighting there counts after "+
 		"robot_view_confirm %s without a break", room, shortDuration(c.RobotViewConfirm))
@@ -168,9 +208,10 @@ func (s *Scheduler) robotViewHold(now time.Time, l Listener, room string, since 
 //
 //   - A person in the open space of the room being cleaned pauses the robot, once a camera kept seeing them
 //     (a confirmed and fresh listener), or once a token has been for confirm_span in a space no camera sees
-//     and came there after the robot began the room. The robot waits pause_wait. When the space has been
-//     without such a listener for clear_after, it resumes the same job. If not, or when the run already paused
-//     max_pauses times, it goes home, and the room in progress backs off.
+//     and came there after the robot began the room. Both must pass the robot-in-view rule above. The robot
+//     waits pause_wait. When the space has been without such a listener for clear_after, it resumes the same
+//     job. If not, or when the run already paused max_pauses times, it goes home, and the room in progress
+//     backs off.
 //   - A person who hears the room but is not in its space, and a variable listener such as a TV, do not stop
 //     the robot. It finishes the room in progress. The rooms after it are dropped: the robot goes home, and
 //     no room backs off.
@@ -219,6 +260,10 @@ type interruptRun struct {
 	// viewSpace is the open space the robot was last seen in, and viewSince is since when. See robotSpace.
 	viewSpace string
 	viewSince time.Time
+	// viewPassed maps a presumed listener that passed the robot-in-view rule, because a camera saw a person
+	// elsewhere shortly before, to its Since. The sighting elsewhere ages, but the token cannot be seen
+	// again, so the listener goes on counting while the token stays. See robotViewHold.
+	viewPassed map[string]time.Time
 }
 
 // backoffRooms narrows what a run that ended leaves to back off. todo is run.todo: the room in progress, then
@@ -410,10 +455,11 @@ func (s *Scheduler) stopAtOnce(in *proximityView, st *valetudo.State, target, ro
 //     one the robot-in-view rule holds back (robotViewHold); it does not count.
 //   - A token where no camera sees pauses the robot only in the room's own space, when it came after the
 //     robot began the room and has stayed for confirm_span. One that was there before is not new information.
+//     One the robot-in-view rule holds back does not count, and is not watched: time does not change it.
 //   - An area that is not known never counts.
 func (s *Scheduler) closeListeners(now time.Time, in *proximityView, work string) (stay, hear string) {
 	for _, l := range in.listeners {
-		if l.Held && l.In(work) {
+		if l.Held && l.In(work) && l.Confidence != ConfPresumed {
 			s.run.ir.watch = true // the sighting may soon have gone on for long enough
 		}
 		if !l.Counts || l.NoEntry {

@@ -60,6 +60,10 @@ type token struct {
 	lastSeen time.Time // when a track holding it last reported
 	camera   string
 	reason   string
+	// seenSince is set for a token that a track's end sent into an unseen area: when the unbroken sighting
+	// began that ended at the doorway. since is then when it ended. Zero for every other token. No camera
+	// can see the token again, so this sighting is all the evidence a camera gave for it. See doorwaySighting.
+	seenSince time.Time
 
 	cameIn time.Time // when an outside door let this person in; zero for other tokens
 	atDoor bool      // made by an outside door and has not moved since
@@ -1124,6 +1128,7 @@ func (t *Tracker) endTrack(now time.Time, tr *track, obj FrigateObject) {
 	}
 	if !t.cfg.Areas[last.Beyond].Seen {
 		t.moveToken(now, tok, last.Beyond, tr.camera, "went into "+last.Beyond)
+		tok.seenSince = t.sightingStart(tr)
 		tr.outcome = "went into " + last.Beyond
 		return
 	}
@@ -1186,6 +1191,7 @@ func (t *Tracker) moveToken(now time.Time, tok *token, area, cam, reason string)
 	from := tok.area
 	tok.area = area
 	tok.since = now
+	tok.seenSince = time.Time{}
 	tok.reason = reason
 	if cam != "" {
 		tok.camera = cam
@@ -1261,6 +1267,36 @@ func (t *Tracker) heldByOther(id string, self *track) bool {
 		}
 	}
 	return false
+}
+
+// doorwaySighting gives the camera sighting that is all the evidence for the tokens of an unseen area: when
+// a camera last saw the person, at the doorway, and when that unbroken sighting began. A reader can then
+// tell a person a camera watched walk in from a short sighting at the doorway, which may be false.
+//
+// Both times are zero when something else says a person is there: a token that no sighting sent in (a door
+// or another sensor made it, or it was kept across a restart), or a bed or presence sensor of the area that
+// is on. They are zero for an empty area too. With more than one token, the longest sighting is given.
+func (t *Tracker) doorwaySighting(area string) (last, since time.Time) {
+	a := t.cfg.Areas[area]
+	for _, entity := range a.BedSensors {
+		if t.bedOn[entity] {
+			return time.Time{}, time.Time{}
+		}
+	}
+	for _, entity := range a.PresenceSensors {
+		if t.presenceOn[entity] {
+			return time.Time{}, time.Time{}
+		}
+	}
+	for _, tok := range t.tokensIn(area) {
+		if tok.seenSince.IsZero() {
+			return time.Time{}, time.Time{}
+		}
+		if last.IsZero() || tok.since.Sub(tok.seenSince) > last.Sub(since) {
+			last, since = tok.since, tok.seenSince
+		}
+	}
+	return last, since
 }
 
 // lastEvidence is the time the idle limit counts from. In a seen area it is the last time a track holding
@@ -1375,7 +1411,7 @@ func (t *Tracker) Snapshot() shadowstate.RoomPresenceOutputs {
 		out.LastEntry = &e
 	}
 	for name, a := range t.cfg.Areas {
-		out.Areas[name] = shadowstate.RoomPresenceArea{
+		area := shadowstate.RoomPresenceArea{
 			Occupied:     t.Occupied(name),
 			Tokens:       len(t.tokensIn(name)),
 			Seen:         a.Seen,
@@ -1383,6 +1419,10 @@ func (t *Tracker) Snapshot() shadowstate.RoomPresenceOutputs {
 			LastPersonAt: t.areaLastSeen[name],
 			PersonSince:  t.areaSeenSince[name],
 		}
+		if !a.Seen {
+			area.LastPersonAt, area.PersonSince = t.doorwaySighting(name)
+		}
+		out.Areas[name] = area
 	}
 	for _, id := range sortedKeys(t.tokens) {
 		tok := t.tokens[id]

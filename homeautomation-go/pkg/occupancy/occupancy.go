@@ -26,6 +26,11 @@ type Status struct {
 	// LastSeen is the last time a camera saw a person in the area. It is zero when no camera has, and it is
 	// not reset when the area empties. A change of LastSeen alone does not run subscribers; read it when
 	// you need it.
+	//
+	// For an area that is not seen, it is when a camera last saw, at the doorway, the person who then went
+	// in, and SeenSince is when that sighting began. No camera can see that person again, so this sighting is
+	// all a camera ever said about them. Both are zero when the area is empty, and when something other than
+	// that sighting says a person is there, such as a door or presence sensor.
 	LastSeen time.Time
 	// SeenSince is when the unbroken sighting began that LastSeen ends. LastSeen minus SeenSince is how long
 	// a camera saw a person there without a break: short sightings with breaks between them do not add up.

@@ -132,6 +132,16 @@ func TestPresenceTrackerUnseenUnknownAndFirstLook(t *testing.T) {
 	areas["office"] = occupancy.Status{Occupied: true}
 	office := findListener(t, tr.Observe(t0.Add(time.Minute), areas, testPresence), "presence:office")
 	assert.Equal(t, t0.Add(time.Minute), office.Since)
+	assert.True(t, office.LastSeen.IsZero())
+	assert.Equal(t, spanUnknown, office.SeenFor, "no camera sighting stands behind the token")
+
+	// A token that a 3 second sighting at the doorway sent in keeps that sighting, however long it stays.
+	seen := t0.Add(2 * time.Minute)
+	areas["office"] = occupancy.Status{Occupied: true, LastSeen: seen, SeenSince: seen.Add(-3 * time.Second)}
+	office = findListener(t, tr.Observe(t0.Add(time.Hour), areas, testPresence), "presence:office")
+	assert.Equal(t, ConfPresumed, office.Confidence)
+	assert.Equal(t, seen, office.LastSeen)
+	assert.Equal(t, 3*time.Second, office.SeenFor)
 
 	// Without a hub nothing is known.
 	all := NewPresenceTracker(g).Observe(t0, nil, testPresence)

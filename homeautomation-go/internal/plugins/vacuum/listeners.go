@@ -52,13 +52,15 @@ type Listener struct {
 	Confidence Confidence
 	// Since is when the listener appeared. Zero when not known: they were there when the scheduler started.
 	Since time.Time
-	// LastSeen is the last time a camera saw a person there. Zero for listeners no camera sees.
+	// LastSeen is the last time a camera saw a person there. For a presumed listener it is when a camera last
+	// saw, at the doorway, the person who then went in; zero when no such sighting stands behind the token.
+	// Zero for the other listeners no camera sees.
 	LastSeen time.Time
 	// Span is how long sightings went on: LastSeen minus Since, or spanUnknown. Sighted and confirmed only.
 	Span time.Duration
 	// SeenFor is how long the sighting that LastSeen ends went on without a break, or spanUnknown when room
-	// presence does not say. Unlike Span, short sightings with breaks between them do not add up. Sighted
-	// and confirmed only.
+	// presence does not say. Unlike Span, short sightings with breaks between them do not add up. Sighted,
+	// confirmed and presumed only. A presumed listener's SeenFor never grows: no camera sees it again.
 	SeenFor time.Duration
 
 	// Counts says whether the listener blocks a start now. Note says why not. Grade sets both.
@@ -233,7 +235,8 @@ func (t *PresenceTracker) RoomsOf(areas []string) []string {
 // area missing from areas was never published and is unknown.
 //
 //   - An unknown area is an unknown listener in that area.
-//   - An occupied area no camera sees is a presumed listener in that area.
+//   - An occupied area no camera sees is a presumed listener in that area. When a camera sighting at the
+//     doorway is all that stands behind it, the listener has that sighting's LastSeen and SeenFor.
 //   - The occupied areas a camera sees are one listener per open space. It is confirmed once the last
 //     sighting is confirm_span or more after the space became occupied, and stays confirmed until the space
 //     is empty. A space that is occupied at the first look counts as confirmed: nothing says it is not.
@@ -252,8 +255,12 @@ func (t *PresenceTracker) Observe(now time.Time, areas map[string]occupancy.Stat
 			case !st.Seen:
 				m := t.remember("area:"+a, now, st.Occupied, time.Time{})
 				if st.Occupied {
-					out = append(out, Listener{Source: "presence:" + a, Areas: []string{a},
-						Rooms: t.RoomsOf([]string{a}), Confidence: ConfPresumed, Since: m.since})
+					l := Listener{Source: "presence:" + a, Areas: []string{a}, Rooms: t.RoomsOf([]string{a}),
+						Confidence: ConfPresumed, Since: m.since, LastSeen: st.LastSeen, SeenFor: spanUnknown}
+					if !st.LastSeen.IsZero() && !st.SeenSince.IsZero() {
+						l.SeenFor = st.LastSeen.Sub(st.SeenSince)
+					}
+					out = append(out, l)
 				}
 			default:
 				known = true

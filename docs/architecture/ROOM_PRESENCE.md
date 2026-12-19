@@ -494,7 +494,7 @@ mode. For each area the hub carries:
 | `Occupied` | The area holds a token. |
 | `Unknown` | Every camera that sees the area is offline. |
 | `Seen` | A camera looks at the area's floor (`seen: true` in the config). A token in an area that is not seen is a person who went in through a doorway and was not seen to come out. |
-| `LastSeen` | The last time a camera saw a confirmed person in a seen area. It is the same value as `lastPersonAt` in shadow state. It stays after the area empties. |
+| `LastSeen` | The last time a camera saw a confirmed person in a seen area. It is the same value as `lastPersonAt` in shadow state. It stays after the area empties. For an area that is not seen, see below. |
 | `SeenSince` | When the unbroken sighting began that `LastSeen` ends. It is the same value as `personSince` in shadow state. |
 
 A reader can use `Seen` and `LastSeen` to grade a token. A token in a seen area with a recent `LastSeen` is a
@@ -507,6 +507,17 @@ another area. A sighting goes on across tracks when a track is still in the area
 begins no later than 2 seconds after the last message from the area. Otherwise a new sighting begins.
 So many short sightings with breaks between them stay short: a reader can tell a person who stays from a
 detection that flickers.
+
+**An area that is not seen.** A token gets there when a track ends in the doorway zone: the person "went in".
+No camera can see that token again, so the sighting that sent it in is all a camera ever said about it. For
+such an area, `LastSeen` is when that sighting ended, at the doorway, and `SeenSince` is when it began. A
+reader can then tell a person a camera watched walk in from a detection of a few seconds at the doorway, which
+may be false. Time does not make the sighting longer. With more than one such token in the area, the hub gives
+the longest sighting.
+
+Both times are zero when something other than that sighting says a person is in the area: a token that a door
+or another sensor made, a token kept across a restart, or a bed or presence sensor of the area that is on.
+They are zero when the area is empty too. A reader treats zero as "not known", not as "short".
 
 Hub subscribers run when an area becomes occupied, empty or unknown. They do not run when only `LastSeen` or
 `SeenSince` changes, because that happens on every camera frame. A reader that needs the time reads it when it needs it.
