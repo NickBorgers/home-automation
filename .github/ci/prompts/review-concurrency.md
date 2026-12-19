@@ -19,6 +19,36 @@ ALSO CHECK TEST CODE (test helpers have real race conditions caught by -race):
 
 Run `make unit-tests` (uses -race flag).
 
+=== BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
+A finding is BLOCKING only when all three of these hold:
+1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
+   problem that main already has goes under Worth Considering.
+2. Normal operation reaches it. You can name a realistic sequence that triggers it: what the real
+   devices, services and owner-written config send, including restarts, reconnects and outages.
+   These do not count without evidence that they happen: malformed or hand-made input, a typing
+   error in a config file, duplicate or replayed messages that the transport does not send, and
+   timing windows of microseconds. For a finding about a test or CI, normal operation is the CI run.
+3. The result matters. The household would notice wrong behavior, someone would act on a wrong
+   decision or record, the process crashes or leaks in normal use, private data is exposed, or a
+   test cannot fail for the regression it exists to catch.
+A rule in this prompt or in AGENTS.md that says BLOCKING still applies, with its stated exceptions.
+
+Everything else is Worth Considering, however true it is. Examples: more exact wording in docs or
+comments, an edge case a doc leaves out, a test that could be stricter or faster, hardening against
+input that nobody sends, cleanup. For a shadow, observation-only or log_only feature, condition 3
+also covers a wrong conclusion from the soak. A wrong field that nothing reads is Worth Considering.
+A wrong value that a later decision reads is not.
+
+Keep severity stable. Read the earlier rounds first: `gh pr view ${PR_NUMBER} --comments`. Do not
+raise a finding to BLOCKING when an earlier round listed it as Worth Considering, or a Merge
+Decision accepted or deferred it, unless the code that the finding is about changed or you state
+new evidence. A defect that
+meets all three conditions is BLOCKING whenever you find it, even if earlier rounds missed it.
+
+Ask for the smallest fix. If your finding needs a new mechanism to fix, name the simpler choice
+too, such as removing the part that needs it. Do not ask for code and then fail the PR for its size.
+=== END BLOCKING BAR ===
+
 IMPORTANT: Do NOT push commits. You are a parallel reviewer — only comment.
 If you find issues that need fixing, describe them precisely (file:line, what to change)
 so the merge-decision agent can apply fixes.

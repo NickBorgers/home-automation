@@ -1484,9 +1484,12 @@ jobs:
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
         run: |
           # Fetch the most recent "Merge Decision" comment from the PR
-          # Look for comments containing "## 🚦 Merge Decision" posted by the workflow
-          COMMENTS=$(gh api repos/${{ github.repository }}/issues/${PR_NUMBER}/comments \
-            --jq '[.[] | select(.body | contains("## 🚦 Merge Decision"))] | last')
+          # Look for comments containing "## 🚦 Merge Decision" posted by the workflow.
+          # Page through every comment: the API returns only the first 30 by
+          # default, so a long PR would read an old decision. Each match is
+          # one compact JSON line, oldest first; keep the last.
+          COMMENTS=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
+            --jq '.[] | select(.body | contains("## 🚦 Merge Decision")) | @json' | tail -n 1)
 
           if [ -z "$COMMENTS" ] || [ "$COMMENTS" = "null" ]; then
             echo "No merge decision comment found - defaulting to NO-GO"

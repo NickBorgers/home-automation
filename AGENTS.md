@@ -220,7 +220,8 @@ logs and history record what really happened. They come first.
 3. Compare that event with the issue's story. If they disagree, follow the evidence. Say in the PR
    description that the cause differs from the issue.
 4. Find the code path that produced the first wrong event. Fix that path. Write the scenario test so it
-   replays that sequence.
+   replays that sequence. The replay needs the first wrong event and the path the fix changes, not the
+   whole incident.
 
 A reviewer runs the same check. Ask: "Does this fix explain the events that production logged?"
 A review that checks the code only against the PR's own story can approve a fix to the wrong path.
@@ -244,7 +245,8 @@ proves only that someone typed the value twice. Every later edit must then chang
   break. Example: "A follower-only speaker never leads a zone." The test asserts the rule, never a particular value.
 
 This rule holds even when an issue asks for test coverage of the new values. Say "config-only change, no
-test" in the PR description.
+test" in the PR description. The production-replay rule does not apply to a config-only change, even one
+that adds a test.
 
 **Other exceptions.** Skip the scenario test when a change has no runtime behavior: docs, comments,
 CI and tooling, or a refactor that existing tests already cover. Say which exception applies in the
