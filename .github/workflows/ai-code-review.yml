@@ -1590,22 +1590,24 @@ jobs:
             exit 0
           fi
 
-          # If reviews already passed, signal success but still create commit status
-          REVIEWS_ALREADY_PASSED="${{ needs.get-context.outputs.reviews_already_passed }}"
-          if [ "$REVIEWS_ALREADY_PASSED" = "true" ]; then
-            echo "Reviews already passed for this PR - skipping re-review"
-            echo "To re-run reviews: close and reopen the PR"
-            echo "skipped_with_success=true" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          # Skip reviews for draft PRs (TDD workflow support)
+          # Skip reviews for draft PRs (TDD workflow support). This check must come
+          # before the "already passed" check: a PR can carry the agent-reviews-passed
+          # label and later be converted back to a draft, and a draft must never pass.
           IS_DRAFT="${{ needs.get-context.outputs.is_draft }}"
           if [ "$IS_DRAFT" = "true" ]; then
             echo "📝 PR is a draft - skipping auto-fix and reviews"
             echo "Draft PRs support TDD workflows where tests may intentionally fail."
             echo "Mark the PR as ready for review to enable auto-fix and agent reviews."
             echo "is_draft=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          # If reviews already passed, signal success but still create commit status
+          REVIEWS_ALREADY_PASSED="${{ needs.get-context.outputs.reviews_already_passed }}"
+          if [ "$REVIEWS_ALREADY_PASSED" = "true" ]; then
+            echo "Reviews already passed for this PR - skipping re-review"
+            echo "To re-run reviews: close and reopen the PR"
+            echo "skipped_with_success=true" >> $GITHUB_OUTPUT
             exit 0
           fi
 
@@ -1727,9 +1729,28 @@ jobs:
           # Signal that we should add the label (only when merge decision is GO)
           echo "should_label=true" >> $GITHUB_OUTPUT
 
+      # A draft gets no success status. Post a pending one so the required check
+      # explains itself; marking the PR ready for review starts a new cycle
+      # (pr-tests.yml listens for ready_for_review) that replaces it.
+      - name: Create pending commit status for draft PR
+        if: |
+          needs.get-context.outputs.pr_number != '' &&
+          steps.check-results.outputs.is_draft == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PR_NUMBER="${{ needs.get-context.outputs.pr_number }}"
+          HEAD_SHA=$(gh api "repos/${{ github.repository }}/pulls/${PR_NUMBER}" --jq '.head.sha')
+          gh api "repos/${{ github.repository }}/statuses/${HEAD_SHA}" \
+            -f state="pending" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            -f description="Draft PR: agent reviews run when it is marked ready for review" \
+            -f context="All Required Agent Reviews"
+
       - name: Create commit status for reviews
         if: |
           needs.get-context.outputs.pr_number != '' &&
+          steps.check-results.outputs.is_draft != 'true' &&
           steps.check-results.outputs.conflict_resolution_ran != 'true' &&
           (needs.get-context.outputs.tests_passed == 'true' || steps.check-results.outputs.skipped_with_success == 'true')
         env:
