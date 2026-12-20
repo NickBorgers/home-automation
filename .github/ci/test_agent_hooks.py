@@ -31,6 +31,16 @@ COMMITTING_PROMPTS = {
     "merge-decision.md",
     "fix-test-failures.md",
 }
+# Prompts whose agent only reads and comments. A new call site must be listed in
+# one of the two sets, so a new agent cannot skip the hook decision by accident.
+READ_ONLY_PROMPTS = {
+    "deprecation-check.md",
+    "review-code.md",
+    "review-concurrency.md",
+    "review-design.md",
+    "review-docs.md",
+    "review-test.md",
+}
 INSTALL_CMD = ".githooks/install-hooks.sh"
 
 
@@ -77,6 +87,12 @@ class CallSites(unittest.TestCase):
         used = {p for _, p, _ in agent_steps()}
         self.assertEqual(COMMITTING_PROMPTS - used, set(), "prompt list is stale")
 
+    def test_every_call_site_is_classified(self):
+        for wf, prompt, _ in agent_steps():
+            with self.subTest(workflow=wf, prompt=prompt):
+                self.assertIn(prompt, COMMITTING_PROMPTS | READ_ONLY_PROMPTS,
+                              "add the prompt to COMMITTING_PROMPTS or READ_ONLY_PROMPTS")
+
     def test_committing_agents_install_hooks(self):
         for wf, prompt, step in agent_steps():
             if prompt not in COMMITTING_PROMPTS:
@@ -94,12 +110,14 @@ class CallSites(unittest.TestCase):
         for name in sorted(os.listdir(WORKFLOWS)):
             if not name.endswith((".yml", ".yaml")):
                 continue
-            with self.subTest(workflow=name):
-                for line in read(os.path.join(WORKFLOWS, name)).splitlines():
-                    code = line.split("#", 1)[0]
-                    if "pre_script" in code:
+            text = read(os.path.join(WORKFLOWS, name))
+            for m in re.finditer(r"(?m)^( +)run: \|[-+]?\n((?:\1 +.*\n|\n)*)", text):
+                for line in m.group(2).splitlines():
+                    code = line.split("#", 1)[0].strip()
+                    if code.startswith(("echo ", "printf ")) and not re.search(r"[;&|]", code):
                         continue
-                    self.assertIsNone(GIT_WRITE.search(code), line)
+                    with self.subTest(workflow=name, line=line):
+                        self.assertIsNone(GIT_WRITE.search(code), line)
 
 
 class Matchers(unittest.TestCase):
@@ -124,6 +142,7 @@ class Prompts(unittest.TestCase):
                 self.assertIn("git status --porcelain", text)
                 self.assertIn("final\n  hook run", text)
                 self.assertIn("--no-verify", text)
+                self.assertIn("bash .githooks/install-hooks.sh", text)
 
     def test_conflict_prompt_runs_pre_commit_and_leases_to_original_head(self):
         text = read(os.path.join(PROMPTS, "resolve-pr-conflicts.md"))
