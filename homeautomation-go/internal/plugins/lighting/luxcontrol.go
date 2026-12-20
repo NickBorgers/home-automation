@@ -74,6 +74,9 @@ type luxCommand struct {
 	fromOn     bool
 	fromPct    float64
 	fromKelvin int
+	// A bridge can retain different starting reports for individual group members. These
+	// observations supplement the modeled group range during confirmation.
+	memberStarts []*ha.State
 	// followerKelvin is set on a cans command: the color temperature a send_kelvin follower gets.
 	// It is the cans' kelvin, or for brightness-only cans the curve's (Bright mode's) color
 	// temperature, which the cans themselves never get.
@@ -681,6 +684,12 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		return
 	}
 
+	if luxActive(room) && !m.readOnly {
+		if group, err := m.haClient.GetState(lc.Cans); err == nil && group != nil {
+			cmd.memberStarts = m.readCansMembers(room, group)
+		}
+	}
+
 	// Re-read under lock before sending: a handleCansChange between the first unlock and here
 	// may have started a hold check. Sending now would overwrite the person's change, and the
 	// confirming read would see our own command and clear the check without holding.
@@ -688,6 +697,12 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	// service call is still in flight. That report must be compared with this command, not
 	// the one before it, or it looks like a manual change.
 	m.luxMu.Lock()
+	if st.held {
+		rec.Held, rec.HeldSince, rec.HeldReason = st.held, st.heldSince, st.heldReason
+		m.luxMu.Unlock()
+		finish("held: manual change, lights left alone" + note)
+		return
+	}
 	if st.checking != nil {
 		st.checking.skipped = true
 		st.checking.targetChanged = st.checking.targetChanged || trigger != "lux_tick"
@@ -1060,7 +1075,7 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 			return
 		}
 		if members != nil {
-			offPath, unexplained = luxMembersTally(room, st, members, now)
+			offPath, unexplained = m.luxMembersTally(room, st, members, now)
 			if offPath == 0 {
 				// The group's report averaged members that have reported since.
 				m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; every group member is on the fade path")
@@ -1089,7 +1104,7 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 					return
 				}
 				if luxActive(room) && !m.readOnly {
-					m.resendLuxCommand(room, st, s, reason, now) // unlocks luxMu
+					m.resendLuxCommand(room, st, s, members, reason, now) // unlocks luxMu
 					return
 				}
 				// The plugin may not write to the lights now, so it cannot check by re-sending.
@@ -1175,15 +1190,26 @@ func (m *Manager) readCansMembers(room *RoomConfig, group *ha.State) []*ha.State
 // values within the normal tolerances, agrees however old its report is: a bulb that reached its
 // target sends no new report. A member's report time is Home Assistant's last_updated for it.
 // Caller must hold luxMu.
-func luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, now time.Time) (offPath, unexplained int) {
-	for _, s := range members {
-		if cansChangeReason(room, st, s, now) == "" {
+func (m *Manager) luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, now time.Time) (offPath, unexplained int) {
+	for i, s := range members {
+		reason := cansChangeReason(room, st, s, now)
+		if reason == "" {
 			continue
 		}
 		offPath++
-		if !luxGroupMemberFadeExplains(room, st, s, now) {
+		explained := luxGroupMemberFadeExplains(room, st, s, now)
+		level := zap.DebugLevel
+		if !explained {
 			unexplained++
+			level = zap.InfoLevel
 		}
+		m.logger.Log(level, "Off-path group member in lux hold check",
+			zap.String("room", room.HueGroup), zap.Int("member_index", i),
+			zap.String("reason", reason), zap.Bool("fade_explains_report", explained),
+			zap.String("state", s.State), zap.Time("last_updated", s.LastUpdated),
+			zap.Any("brightness", s.Attributes["brightness"]),
+			zap.Any("color_mode", s.Attributes["color_mode"]),
+			zap.Any("kelvin", s.Attributes["color_temp_kelvin"]))
 	}
 	return offPath, unexplained
 }
@@ -1193,7 +1219,11 @@ func luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, no
 // arrived is the caller's clock.Now() so the time comparison uses the same clock as the command.
 // Caller must hold luxMu.
 func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time) bool {
-	if luxFadeExplains(room, st, s, s.LastUpdated) {
+	reportAt := s.LastUpdated
+	if reportAt.IsZero() {
+		reportAt = arrived
+	}
+	if luxFadeExplains(room, st, s, reportAt) {
 		return true
 	}
 	return arrived.Before(luxLateReportEnd(st.cmd)) && st.cmd.on && !st.cmd.fromOn &&
@@ -1245,11 +1275,13 @@ func lateReportFades(st *luxRoomState, arrived time.Time) []*luxCommand {
 // bridge then reports the lights again. The new command is marked as resent, so the same mismatch
 // after it holds the room.
 // Caller must hold luxMu; it is released here. If the send fails, the room is held as before.
-func (m *Manager) resendLuxCommand(room *RoomConfig, st *luxRoomState, s *ha.State, reason string, now time.Time) {
+func (m *Manager) resendLuxCommand(
+	room *RoomConfig, st *luxRoomState, s *ha.State, members []*ha.State, reason string, now time.Time,
+) {
 	cmd := st.cmd
 	resend := &luxCommand{at: now, transition: maxReturnHomeTransition * time.Second, on: true,
 		pct: cmd.pct, kelvin: cmd.kelvin, followerKelvin: cmd.followerKelvin, fromOn: true, fromPct: cmd.pct,
-		resent: true}
+		resent: true, memberStarts: members}
 	if b, ok := numberAttr(s.Attributes, "brightness"); ok {
 		resend.fromPct = b / 255 * 100
 	}
@@ -1329,21 +1361,39 @@ func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) 
 // every fade, so it is not a light lagging a fade or a late report of one.
 func withinFades(cmds []*luxCommand, s *ha.State, colorTemp bool) bool {
 	cmd := cmds[0]
-	if b, ok := numberAttr(s.Attributes, "brightness"); ok {
-		var ends []float64
-		for _, c := range cmds {
-			from, to := 0.0, 0.0
-			if c.fromOn {
-				from = c.fromPct
-			}
-			if c.on {
-				to = c.pct
-			}
-			ends = append(ends, from, to)
+	var brightnessEnds, kelvinEnds []float64
+	for _, c := range cmds {
+		from, to := 0.0, 0.0
+		if c.fromOn {
+			from = c.fromPct
 		}
-		if !withinRange(b/255*100, ends, manualBrightnessTolerance) {
-			return false
+		if c.on {
+			to = c.pct
 		}
+		brightnessEnds = append(brightnessEnds, from, to)
+		for _, v := range []int{c.fromKelvin, c.kelvin} {
+			if v != 0 {
+				kelvinEnds = append(kelvinEnds, float64(v))
+			}
+		}
+		for _, start := range c.memberStarts {
+			if start.EntityID != s.EntityID || start.State != "on" {
+				continue
+			}
+			if b, ok := numberAttr(start.Attributes, "brightness"); ok {
+				brightnessEnds = append(brightnessEnds, b/255*100)
+			}
+			if k, ok := numberAttr(start.Attributes, "color_temp_kelvin"); ok && k > 0 {
+				if _, colored := activeColorMode(start); !colored {
+					kelvinEnds = append(kelvinEnds, k)
+				}
+			}
+			break
+		}
+	}
+	if b, ok := numberAttr(s.Attributes, "brightness"); ok &&
+		!withinRange(b/255*100, brightnessEnds, manualBrightnessTolerance) {
+		return false
 	}
 	if !colorTemp {
 		return true
@@ -1354,18 +1404,9 @@ func withinFades(cmds []*luxCommand, s *ha.State, colorTemp bool) bool {
 	if _, ok := activeColorMode(s); ok {
 		return false // a valid color representation is not on a Kelvin fade
 	}
-	if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok {
-		var ends []float64
-		for _, c := range cmds {
-			for _, v := range []int{c.fromKelvin, c.kelvin} {
-				if v != 0 { // 0 is an unknown color temperature
-					ends = append(ends, float64(v))
-				}
-			}
-		}
-		if len(ends) > 0 && !withinRange(k, ends, manualKelvinTolerance) {
-			return false
-		}
+	if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok && len(kelvinEnds) > 0 &&
+		!withinRange(k, kelvinEnds, manualKelvinTolerance) {
+		return false
 	}
 	return true
 }

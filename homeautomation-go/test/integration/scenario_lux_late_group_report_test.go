@@ -267,3 +267,157 @@ func TestScenario_LuxFollowerLaggingOverlappingFadesDoesNotHold(t *testing.T) {
 	mockClock.AdvanceAndProcess(time.Minute)
 	require.False(t, manager.GetShadowState().Outputs.LuxControl["Living Room"].Held)
 }
+
+// Each member can start its fade at a different level. A delayed report should not hold
+// the group if it fits that member's fade. The same check must still protect an override.
+func TestScenario_LuxRetainedMemberStartsDoNotHoldRoom(t *testing.T) {
+	t.Log("GIVEN: a seven-member group last commanded to 100% reports 50% before a 75% command")
+	server, client, stateManager, baseCleanup := setupTest(t)
+	defer baseCleanup()
+
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mockClock := clock.NewMockClock(t0)
+	config := &lighting.HueConfig{
+		LuxCurve: &lighting.LuxCurveConfig{
+			Points: []lighting.LuxCurvePoint{
+				{Anchor: "test.start", Lux: 50, Kelvin: 3000},
+				{Anchor: "test.before", Lux: 50, Kelvin: 3000},
+				{Anchor: "test.end", Lux: 75, Kelvin: 3000},
+			},
+			OutdoorSensor: "sensor.outdoor_lux",
+			TickSeconds:   3600,
+		},
+		Rooms: []lighting.RoomConfig{{
+			HueGroup: "Living Room",
+			Conditions: []lighting.LightingCondition{{
+				Action: "on", Variable: "isAnyoneHome", Value: true,
+			}},
+			LuxControl: &lighting.LuxControlConfig{
+				Mode:        lighting.LuxModeActive,
+				Cans:        "light.living_cans",
+				Calibrated:  true,
+				Calibration: []lighting.CalibrationPoint{{BrightnessPct: 1, Lux: 1}, {BrightnessPct: 100, Lux: 100}},
+			},
+		}},
+	}
+
+	require.NoError(t, stateManager.SetBool("isAnyoneHome", true))
+	require.NoError(t, stateManager.SetString("dayPhase", "day"))
+	server.SetState("sensor.outdoor_lux", "0", nil)
+	server.SetState("input_boolean.lux_hold_living_room", "off", nil)
+	members := []string{"light.cans_1", "light.cans_2", "light.cans_3", "light.cans_4", "light.cans_5", "light.cans_6", "light.cans_7"}
+	report := func(id string, brightness, kelvin float64) {
+		attrs := map[string]interface{}{"brightness": brightness, "color_mode": "color_temp", "color_temp_kelvin": kelvin}
+		if id == "light.living_cans" {
+			attrs["entity_id"] = members
+		}
+		server.SetStateAt(id, "on", attrs, nil, mockClock.Now())
+		client.WaitForHandlers()
+	}
+	for _, id := range members {
+		report(id, 190, 3000)
+	}
+	report("light.living_cans", 190, 3000)
+
+	manager := lighting.NewManager(context.Background(), client, stateManager, config, testlogger.New(), false, nil)
+	manager.SetClock(mockClock)
+	manager.SetAnchorResolver(func(anchor string, _ time.Time) (time.Time, bool) {
+		anchors := map[string]time.Time{
+			"test.start": t0, "test.before": t0.Add(3 * time.Minute), "test.end": t0.Add(4 * time.Minute),
+		}
+		at, ok := anchors[anchor]
+		return at, ok
+	})
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	require.Eventually(t, func() bool {
+		return len(filterServiceCalls(server.GetServiceCalls(), "light", "turn_on")) >= 1
+	}, time.Second, 10*time.Millisecond)
+	mockClock.AdvanceAndProcess(30 * time.Second)
+	calls := filterServiceCalls(server.GetServiceCalls(), "light", "turn_on")
+	for _, call := range calls {
+		require.EqualValues(t, 50, call.ServiceData["brightness_pct"])
+	}
+	initialCalls := len(calls)
+	require.NoError(t, stateManager.SetBool("isBrightMode", true))
+	require.Eventually(t, func() bool {
+		return len(filterServiceCalls(server.GetServiceCalls(), "light", "turn_on")) == initialCalls+1
+	}, time.Second, 10*time.Millisecond)
+	calls = filterServiceCalls(server.GetServiceCalls(), "light", "turn_on")
+	require.EqualValues(t, 100, calls[initialCalls].ServiceData["brightness_pct"])
+
+	// Reports from the preceding 50% fade arrive after the lights report 100%.
+	mockClock.AdvanceAndProcess(30 * time.Second)
+	for _, id := range members {
+		report(id, 255, 2700)
+	}
+	report("light.living_cans", 255, 2700)
+	mockClock.AdvanceAndProcess(60 * time.Second)
+	for _, id := range members {
+		report(id, 128, 3000)
+	}
+	report("light.living_cans", 128, 3000)
+	mockClock.AdvanceAndProcess(5 * time.Second)
+	require.Equal(t, "off", server.GetState("input_boolean.lux_hold_living_room").State,
+		"the preceding 50% fade still explains these reports")
+	mockClock.AdvanceAndProcess(114 * time.Second)
+	require.NoError(t, stateManager.SetBool("isBrightMode", false))
+	require.Eventually(t, func() bool {
+		return manager.GetShadowState().Outputs.LuxControl["Living Room"].Decision ==
+			"checking a possible manual change, lights left alone"
+	}, time.Second, 10*time.Millisecond)
+	mockClock.AdvanceAndProcess(5 * time.Second)
+	require.Eventually(t, func() bool {
+		return len(filterServiceCalls(server.GetServiceCalls(), "light", "turn_on")) == initialCalls+2
+	}, time.Second, 10*time.Millisecond)
+	calls = filterServiceCalls(server.GetServiceCalls(), "light", "turn_on")
+	require.EqualValues(t, 75, calls[initialCalls+1].ServiceData["brightness_pct"])
+	require.EqualValues(t, 60, calls[initialCalls+1].ServiceData["transition"])
+
+	t.Log("WHEN: the group reports 54%, recovers, then reports 69% during the fade")
+	mockClock.AdvanceAndProcess(500 * time.Millisecond)
+	report("light.living_cans", 138, 3000)
+	for _, id := range members {
+		report(id, 190, 3000)
+	}
+	report("light.living_cans", 190, 3000)
+	mockClock.AdvanceAndProcess(time.Second)
+	report(members[0], 129, 3000)
+	report("light.living_cans", 182, 3000)
+	mockClock.AdvanceAndProcess(4 * time.Second)
+	mockClock.AdvanceAndProcess(9800 * time.Millisecond)
+	report(members[1], 144, 3000)
+	report("light.living_cans", 175, 3000)
+	mockClock.AdvanceAndProcess(5 * time.Second)
+
+	t.Log("THEN: the reports fit the individual fades, and no hold is persisted")
+	require.Equal(t, "off", server.GetState("input_boolean.lux_hold_living_room").State)
+	t.Log("WHEN: Bright mode changes the target while those reports remain ambiguous")
+	require.NoError(t, stateManager.SetBool("isBrightMode", true))
+	require.Eventually(t, func() bool {
+		return manager.GetShadowState().Outputs.LuxControl["Living Room"].Decision ==
+			"checking a possible manual change, lights left alone"
+	}, time.Second, 10*time.Millisecond)
+	require.Len(t, filterServiceCalls(server.GetServiceCalls(), "light", "turn_on"), initialCalls+2)
+
+	t.Log("THEN: the wait ends at the current target without re-sending the 75% command")
+	mockClock.AdvanceAndProcess(220 * time.Second)
+	calls = filterServiceCalls(server.GetServiceCalls(), "light", "turn_on")
+	require.Len(t, calls, initialCalls+3)
+	require.EqualValues(t, 100, calls[initialCalls+2].ServiceData["brightness_pct"])
+	require.Equal(t, "off", server.GetState("input_boolean.lux_hold_living_room").State)
+	mockClock.AdvanceAndProcess(2 * time.Second)
+
+	t.Log("WHEN: the same two members report brightness below their starting levels")
+	for _, id := range members[:2] {
+		report(id, 51, 3000)
+	}
+	report("light.living_cans", 151, 3000)
+	mockClock.AdvanceAndProcess(5 * time.Second)
+
+	t.Log("THEN: the off-path change persists a hold")
+	require.Eventually(t, func() bool {
+		return server.GetState("input_boolean.lux_hold_living_room").State == "on"
+	}, time.Second, 10*time.Millisecond)
+}
