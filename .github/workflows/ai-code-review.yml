@@ -702,15 +702,10 @@ jobs:
             # Use only the run this dispatch created. The newest run on the
             # branch can be an older run or one started by another push, and a
             # search by SHA can match another dispatch of the same commit.
-            RUN_ID=""
-            for try in 1 2 3; do
-              RUN_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-tests.yml/dispatches" \
-                -F return_run_details=true -f ref="${{ needs.get-context.outputs.head_ref }}" --jq '.workflow_run_id // empty') || RUN_ID=""
-              [[ "$RUN_ID" =~ ^[0-9]+$ ]] && break
-              RUN_ID=""
-              sleep 10
-            done
-            if [ -z "$RUN_ID" ]; then
+            # Do not retry: a lost response may still have started a run.
+            RUN_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-tests.yml/dispatches" \
+              -F return_run_details=true -f ref="${{ needs.get-context.outputs.head_ref }}" --jq '.workflow_run_id // empty') || RUN_ID=""
+            if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
               echo "::error::The PR Tests dispatch returned no run ID. Nothing is reported for $CURRENT_HEAD."
               exit 1
             fi

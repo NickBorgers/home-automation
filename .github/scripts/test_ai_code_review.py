@@ -162,7 +162,7 @@ esac
         result, calls = self.run_step(self.run_json(SHA_A), dispatch_id="")
         self.assertEqual(result.returncode, 1)
         self.assertIn("returned no run ID", result.stdout)
-        self.assertEqual(calls.count("/dispatches"), 3)
+        self.assertEqual(calls.count("/dispatches"), 1)
         self.assertNotIn("actions/runs/", calls)
         self.assertNotIn("statuses", calls)
         self.assertNotIn("AI Code Review", calls)

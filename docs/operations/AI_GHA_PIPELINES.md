@@ -354,7 +354,7 @@ an unrelated PR conflicted with a separate fix for the same test on `main`.
 that the dispatch API returns. It never takes the newest run on the branch, which can be an older run or one
 started by another push. Before it posts the `All Required Tests` status or starts the next review or fix
 attempt, it reads the run again and checks that its repository and head SHA are this repository and the tested
-commit. If the dispatch returns no run ID after three tries, or the check fails, the job fails and reports
+commit. If the dispatch returns no run ID, or the check fails, the job fails and reports
 nothing. A cancelled or skipped run reports nothing and starts no fix attempt. A fix on a head branch in another
 repository (a fork) is not dispatched, because a dispatch here would test this repository's branch of the same
 name; the job fails and a maintainer must test that commit.
