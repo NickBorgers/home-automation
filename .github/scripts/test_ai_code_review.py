@@ -85,7 +85,7 @@ esac
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output),
                        GH_TOKEN="x", COMMENT_BODY="/review", FAKE_HEAD=SHA_A,
                        FAKE_RUNS=json.dumps({"workflow_runs": runs}))
-            result = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True,
+            result = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, env=env, capture_output=True,
                                     text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return read_outputs(output)
@@ -142,7 +142,7 @@ esac
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls),
                        GITHUB_REPOSITORY="o/r", GH_TOKEN="x", FIX_ATTEMPTS="0", HEAD_REPO=head_repo,
                        FAKE_RUN=json.dumps(run or {}), FAKE_DISPATCH_ID=dispatch_id)
-            result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True,
+            result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True,
                                     timeout=30)
             return result, calls.read_text()
 
@@ -184,6 +184,7 @@ esac
                 self.assertNotIn("statuses", calls)
                 self.assertNotIn("AI Code Review", calls)
                 self.assertNotIn("pr comment", calls)
+                self.assertIn(f"was {conclusion} - no result to report", result.stdout)
 
     def test_fix_pushed_to_another_repository_is_not_dispatched(self):
         result, calls = self.run_step(head_repo="fork/r")

@@ -585,7 +585,7 @@ Standard test workflow that gates merging and triggers AI reviews. Jobs run on G
 
 | Job | Description |
 |-----|-------------|
-| `changes` | Classifies changed files into a tier (docs/scoped/full) and detects code/docker paths |
+| `changes` | Classifies changed files into a tier (docs/scoped/full), detects code/docker paths, and runs the AI Code Review workflow-step tests for every eligible tier |
 | `style-checks` | Go formatting, linting (`make ci-style-checks`) |
 | `unit-tests` | Unit tests with coverage (`make unit-tests-impl`) |
 | `integration-tests` | Integration test suite (`make integration-tests-impl`) |
@@ -606,6 +606,8 @@ The `docker-build` job includes a container startup smoke test:
 This catches initialization panics that wouldn't be detected by unit tests alone.
 
 ### Path Filtering and Tier Classification
+
+A workflow-step test failure fails the `changes` gate. Run `make test-ai-pipeline` locally to reproduce the check.
 
 The `changes` job runs `.githooks/classify-changes.sh` (the same script the pre-push hook uses) to sort changed files into a tier:
 
