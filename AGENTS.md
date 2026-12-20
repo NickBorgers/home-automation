@@ -74,6 +74,9 @@ read by the scenario tests, so it stays `full`. To add a config to `scoped`, che
 then add a case to `.githooks/classify-changes.sh` and a row to `.githooks/test-classify-changes.sh`.
 Run `make test-classify` to check the classifier.
 
+CI agents that commit get these hooks in their own container; see "Git hooks for agents that commit" in
+[AI_GHA_PIPELINES.md](./docs/operations/AI_GHA_PIPELINES.md).
+
 **First-time contributors:** Your first push may take 15 minutes. Subsequent pushes with no code changes skip tests via caching.
 
 **Important:** Never bypass hooks without understanding the failure. The pre-push hook prevents pushing broken code. If tests fail, fix them. Use `git push --no-verify` ONLY for emergencies (production outage, urgent hotfix) and open a follow-up PR to fix tests.

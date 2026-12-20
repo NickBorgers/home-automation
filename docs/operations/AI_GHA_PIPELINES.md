@@ -330,7 +330,7 @@ Automatically fixes failing tests (up to 3 attempts).
 2. Analyzes failed test logs: `gh run view ${RUN_ID} --log-failed`
 3. Identifies root cause (failing tests, coverage < 65%, linting)
 4. Fixes issues in code
-5. Commits and pushes fix
+5. Commits and pushes fix (the pre-commit and pre-push hooks run in the agent container; see "Git hooks for agents that commit")
 6. Triggers new PR Tests run
 7. If tests pass, triggers AI Code Review
 8. If tests still fail, triggers another fix attempt (self-retry)
@@ -510,6 +510,32 @@ of the job. When a job times out or is cancelled, the runner kills only the `doc
 action names each container and stops it in an `if: always()` step. It also passes `--init`, so a forwarded
 SIGTERM reaches the agent. Without these, a timed-out reviewer keeps running and posts its review after the
 merge decision (this happened on PR #1366).
+
+#### Git hooks for agents that commit
+
+Four prompts commit or push: `resolve-issue.md`, `resolve-pr-conflicts.md` (two call sites),
+`merge-decision.md` and `fix-test-failures.md`. In every one, the agent runs `git commit` and `git push`
+itself, inside the agent container. That container has Go, so the repo's hooks can run there.
+
+- **Activation.** The `pre_script` of each of those call sites runs `bash .githooks/install-hooks.sh`.
+  If the installer fails (for example, a PR branch deleted it), the job warns and the agent still starts, so a broken branch cannot lock out the agent that would repair it. The installer links `.githooks/pre-commit` and `.githooks/pre-push` into `.git/hooks`. The agent's own commit and
+  push then run the hooks, and the agent sees the output and can fix the cause. The repo sets no
+  `core.hooksPath`; the symlinks do the job. The links live in the checkout that the runner shares, so the
+  runner can see them too.
+- **The runner never runs the hooks.** The runner container has no Go. No workflow `run:` step commits or
+  pushes, so nothing on the runner starts a hook. Publishing is the agent's push, not a runner step.
+- **What the push tests.** `pre-push` tests the working tree, not one commit. The four prompts therefore
+  require a clean tree (`git status --porcelain` prints nothing), no edit between the last rebase or merge and
+  the push, and `--no-verify` never. The push is the final hook run.
+- **Conflict jobs.** `git rebase --continue` does not run the pre-commit hook for every replayed commit. So
+  `resolve-pr-conflicts.md` requires `make pre-commit` on the final rebased tree. It pushes with
+  `--force-with-lease=refs/heads/${HEAD_REF}:${TRIGGERING_SHA}`. A rejected lease means the author pushed;
+  a hook failure means fix and push again; a network error means retry once, then report.
+- **Time.** The hooks run inside the job's existing timeout. They share the test cache with
+  `make unit-tests` and `make integration-tests`, so a run that already passed those is cheap.
+- **Guard test.** `make test-ci-agent-hooks` (`.github/ci/test_agent_hooks.py`) fails if a committing agent
+  call site skips the install, if a runner step commits or pushes, or if a prompt drops the rules above.
+  The `Detect Changes` job in `pr-tests.yml` runs it.
 
 #### 2.9 `all-reviews-passed`
 

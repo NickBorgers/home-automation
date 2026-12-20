@@ -317,6 +317,9 @@ pre-push-scoped: ## Pre-push validation for config-only changes: make pre-push-s
 test-classify: ## Test the change classifier used by the pre-push hook and CI
 	@.githooks/test-classify-changes.sh
 
+test-ci-agent-hooks: ## Test that every committing CI agent installs the git hooks in its own container
+	@python3 .github/ci/test_agent_hooks.py
+
 pre-push-docs-only: ## Run lightweight pre-push validation for documentation-only changes
 	@echo ""
 	@echo "🔍 Running pre-push validation (docs-only mode)..."
