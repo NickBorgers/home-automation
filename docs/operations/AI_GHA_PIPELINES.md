@@ -215,6 +215,10 @@ Security checks applied before the command takes effect:
 
 When all checks pass, the `agent-reviews-passed` label is removed so the full review cycle runs again.
 
+The run ID passed on to `fix-test-failures` is the newest completed PR Tests run for the PR head: its SHA, branch
+and head repository. It is not the newest run on the branch, which can be for another commit. If no such run
+exists, the run ID is empty.
+
 ### Concurrency Control
 
 ```yaml
@@ -345,6 +349,15 @@ the comment's commit marker prevents another fix attempt or re-run. If the re-ru
 in-scope failure then appears on the same commit, the guard still blocks further fix attempts — pushing a
 new commit is the only escape hatch in that case. On PR #1383, a flaky-test fix pushed into
 an unrelated PR conflicted with a separate fix for the same test on `main`.
+
+**Run correlation**: After a fix, the job dispatches PR Tests with `return_run_details` and uses only the run ID
+that the dispatch API returns. It never takes the newest run on the branch, which can be an older run or one
+started by another push. Before it posts the `All Required Tests` status or starts the next review or fix
+attempt, it reads the run again and checks that its repository and head SHA are this repository and the tested
+commit. If the dispatch returns no run ID, or the check fails, the job fails and reports
+nothing. A cancelled or skipped run reports nothing and starts no fix attempt. A fix on a head branch in another
+repository (a fork) is not dispatched, because a dispatch here would test this repository's branch of the same
+name; the job fails and a maintainer must test that commit.
 
 **Self-Retry Mechanism**: Because `workflow_run` events don't fire for workflows triggered via `workflow_dispatch`, the fix job manually triggers the next fix attempt when tests still fail. This ensures the retry loop works correctly regardless of how the workflow was initiated.
 
@@ -572,7 +585,7 @@ Standard test workflow that gates merging and triggers AI reviews. Jobs run on G
 
 | Job | Description |
 |-----|-------------|
-| `changes` | Classifies changed files into a tier (docs/scoped/full) and detects code/docker paths |
+| `changes` | Classifies changed files into a tier (docs/scoped/full), detects code/docker paths, and runs the AI Code Review workflow-step tests for every eligible tier |
 | `style-checks` | Go formatting, linting (`make ci-style-checks`) |
 | `unit-tests` | Unit tests with coverage (`make unit-tests-impl`) |
 | `integration-tests` | Integration test suite (`make integration-tests-impl`) |
@@ -593,6 +606,8 @@ The `docker-build` job includes a container startup smoke test:
 This catches initialization panics that wouldn't be detected by unit tests alone.
 
 ### Path Filtering and Tier Classification
+
+A workflow-step test failure fails the `changes` gate. Run `make test-ai-pipeline` locally to reproduce the check.
 
 The `changes` job runs `.githooks/classify-changes.sh` (the same script the pre-push hook uses) to sort changed files into a tier:
 
