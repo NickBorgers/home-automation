@@ -282,10 +282,16 @@ func (s *MockHAServer) SetRegistries(entities, devices []map[string]interface{})
 // SetStateWithContext sets a state with the given change context and
 // broadcasts the change event. A nil context sends no context.
 func (s *MockHAServer) SetStateWithContext(entityID, state string, attributes map[string]interface{}, ctx *StateContext) {
+	s.SetStateAt(entityID, state, attributes, ctx, time.Now())
+}
+
+// SetStateAt broadcasts a state change with the supplied Home Assistant timestamp.
+func (s *MockHAServer) SetStateAt(
+	entityID, state string, attributes map[string]interface{}, ctx *StateContext, now time.Time,
+) {
 	s.statesMu.Lock()
 	oldState := s.states[entityID]
 
-	now := time.Now()
 	newState := &EntityState{
 		EntityID:    entityID,
 		State:       state,
