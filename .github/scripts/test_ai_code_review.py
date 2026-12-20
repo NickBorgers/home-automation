@@ -55,16 +55,15 @@ def read_outputs(path):
     return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
 
 
-def run_json(run_id, sha, created, event="workflow_dispatch", status="completed", conclusion="success",
-             repo="o/r", head_repo="o/r"):
-    return {"id": run_id, "head_sha": sha, "created_at": created, "event": event, "status": status,
-            "conclusion": conclusion, "repository": {"full_name": repo},
+def run_json(run_id, sha, created, status="completed", repo="o/r", branch="feature", head_repo="o/r"):
+    return {"id": run_id, "head_sha": sha, "created_at": created, "event": "pull_request", "status": status,
+            "conclusion": "failure", "head_branch": branch, "repository": {"full_name": repo},
             "head_repository": {"full_name": head_repo}}
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
 class ReviewCommandRunIdTest(unittest.TestCase):
-    """/review passes on the PR Tests run for the PR head SHA, not the newest run on the branch."""
+    """/review passes on the PR Tests run for the PR head, not the newest run on the branch."""
 
     GH = """case "$*" in
   "api repos/o/r/pulls/7") printf '{"head":{"ref":"feature","repo":{"full_name":"o/r"},"sha":"%s"},"draft":false}\\n' "$FAKE_HEAD" ;;
@@ -93,10 +92,12 @@ esac
 
     def test_newest_completed_run_for_the_head_sha_is_used(self):
         runs = [
-            run_json(60, SHA_B, NEW, event="pull_request"),                  # another commit, newest
-            run_json(58, SHA_A, NEW, event="pull_request", status="in_progress"),
-            run_json(55, SHA_A, OLD, event="pull_request"),
-            run_json(50, SHA_A, OLD, event="pull_request", repo="x/y"),
+            run_json(60, SHA_B, NEW),                         # another commit, newest on the branch
+            run_json(59, SHA_A, NEW, branch="other"),         # same commit, another branch
+            run_json(58, SHA_A, NEW, head_repo="fork/r"),     # same commit, another head repository
+            run_json(57, SHA_A, NEW, status="in_progress"),
+            run_json(55, SHA_A, OLD),
+            run_json(50, SHA_A, NEW, repo="x/y"),
         ]
         outputs = self.run_step(runs)
         self.assertEqual(outputs["run_id"], "55")
@@ -108,17 +109,22 @@ esac
 
 @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
 class FixPrTestsRunTest(unittest.TestCase):
-    """After a fix push, only the run dispatched for the tested SHA counts, and nothing else is reported."""
+    """After a fix push, only the run this dispatch created counts, and only for the tested SHA."""
 
     GH = """echo "$*" >> "$CALLS"
 case "$*" in
   "api --method POST repos/o/r/actions/workflows/pr-tests.yml/dispatches -F return_run_details=true "*) printf '%s' "$FAKE_DISPATCH_ID" ;;
-  "api --method GET repos/o/r/actions/workflows/pr-tests.yml/runs"*) printf '%s\\n' "$FAKE_RUNS" ;;
   "api repos/o/r/actions/runs/"*) printf '%s\\n' "$FAKE_RUN" ;;
 esac
 """
 
-    def run_step(self, runs, run=None, head_repo="o/r", dispatch_id=""):
+    @staticmethod
+    def run_json(sha, conclusion="success", head_repo="o/r"):
+        return {"id": 55, "head_sha": sha, "event": "workflow_dispatch", "status": "completed",
+                "conclusion": conclusion, "repository": {"full_name": "o/r"},
+                "head_repository": {"full_name": head_repo}}
+
+    def run_step(self, run=None, head_repo="o/r", dispatch_id="55"):
         script = step_run_block("Trigger PR Tests and reviews after fix", {
             "github.repository": "o/r",
             "needs.get-context.outputs.head_ref": "feature",
@@ -135,53 +141,52 @@ esac
             calls.touch()
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls),
                        GITHUB_REPOSITORY="o/r", GH_TOKEN="x", FIX_ATTEMPTS="0", HEAD_REPO=head_repo,
-                       FAKE_RUNS=json.dumps({"workflow_runs": runs}), FAKE_RUN=json.dumps(run or {}),
-                       FAKE_DISPATCH_ID=dispatch_id)
+                       FAKE_RUN=json.dumps(run or {}), FAKE_DISPATCH_ID=dispatch_id)
             result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True,
                                     timeout=30)
             return result, calls.read_text()
 
-    def test_uses_the_run_for_the_tested_sha_not_the_newest_on_the_branch(self):
-        runs = [
-            run_json(60, SHA_B, NEW),                         # another commit, newest on the branch
-            run_json(58, SHA_A, NEW, event="pull_request"),
-            run_json(55, SHA_A, NEW),                         # the dispatched run
-            run_json(50, SHA_A, OLD),                         # before the dispatch
-        ]
+    def test_uses_the_run_id_returned_by_the_dispatch(self):
         for conclusion, passed in (("success", "true"), ("failure", "false")):
             with self.subTest(conclusion):
-                result, calls = self.run_step(runs, run_json(55, SHA_A, NEW, conclusion=conclusion))
+                result, calls = self.run_step(self.run_json(SHA_A, conclusion))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("actions/workflows/pr-tests.yml/dispatches -F return_run_details=true -f ref=feature", calls)
-                self.assertIn(f"head_sha={SHA_A}", calls)
+                self.assertIn("pr-tests.yml/dispatches -F return_run_details=true -f ref=feature", calls)
                 self.assertIn("-f run_id=55", calls)
                 self.assertIn(f"-f tests_passed={passed}", calls)
                 self.assertEqual(f"repos/o/r/statuses/{SHA_A}" in calls, passed == "true")
                 self.assertNotIn("run list", calls)
+                self.assertNotIn("--method GET", calls)
 
-    def test_run_id_returned_by_the_dispatch_wins(self):
-        result, calls = self.run_step([run_json(55, SHA_A, NEW)], run_json(70, SHA_A, NEW), dispatch_id="70")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("--method GET", calls)
-        self.assertIn("-f run_id=70", calls)
-
-    def test_no_run_for_the_tested_sha_fails_and_reports_nothing(self):
-        runs = [run_json(60, SHA_B, NEW), run_json(50, SHA_A, OLD), run_json(55, SHA_A, NEW, head_repo="fork/r")]
-        result, calls = self.run_step(runs)
+    def test_no_run_id_from_the_dispatch_fails_and_reports_nothing(self):
+        result, calls = self.run_step(self.run_json(SHA_A), dispatch_id="")
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f"No PR Tests run for {SHA_A} started after the dispatch", result.stdout)
+        self.assertIn("returned no run ID", result.stdout)
+        self.assertEqual(calls.count("/dispatches"), 3)
+        self.assertNotIn("actions/runs/", calls)
         self.assertNotIn("statuses", calls)
         self.assertNotIn("AI Code Review", calls)
 
-    def test_run_for_another_sha_is_not_reported(self):
-        result, calls = self.run_step([run_json(55, SHA_A, NEW)], run_json(55, SHA_B, NEW))
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Nothing is reported", result.stdout)
-        self.assertNotIn("statuses", calls)
-        self.assertNotIn("AI Code Review", calls)
+    def test_run_for_another_sha_or_repository_is_not_reported(self):
+        for run in (self.run_json(SHA_B), self.run_json(SHA_A, head_repo="fork/r")):
+            with self.subTest(run["head_sha"][:1] + run["head_repository"]["full_name"]):
+                result, calls = self.run_step(run)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Nothing is reported", result.stdout)
+                self.assertNotIn("statuses", calls)
+                self.assertNotIn("AI Code Review", calls)
+
+    def test_cancelled_run_reports_nothing_and_starts_no_fix(self):
+        for conclusion in ("cancelled", "skipped"):
+            with self.subTest(conclusion):
+                result, calls = self.run_step(self.run_json(SHA_A, conclusion))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("statuses", calls)
+                self.assertNotIn("AI Code Review", calls)
+                self.assertNotIn("pr comment", calls)
 
     def test_fix_pushed_to_another_repository_is_not_dispatched(self):
-        result, calls = self.run_step([run_json(55, SHA_A, NEW)], head_repo="fork/r")
+        result, calls = self.run_step(head_repo="fork/r")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(calls, "")
 

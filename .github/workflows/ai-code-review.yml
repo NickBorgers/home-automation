@@ -172,12 +172,13 @@ jobs:
           fi
           echo "Tests passed: $TESTS_PASSED (status: ${STATUS:-not found})"
 
-          # Look up the newest completed PR Tests run of this repository for the
-          # PR head SHA. The newest run on the branch can be for another commit.
+          # Look up the newest completed PR Tests run for the PR head: its SHA,
+          # branch and head repository. The newest run on the branch can be for
+          # another commit.
           RUN_ID=$(gh api --method GET "repos/${{ github.repository }}/actions/workflows/pr-tests.yml/runs" \
-            -f head_sha="$HEAD_SHA" -F per_page=100 2>/dev/null |
-            jq -r --arg sha "$HEAD_SHA" --arg repo "${{ github.repository }}" \
-              '[.workflow_runs[]? | select(.head_sha == $sha and .repository.full_name == $repo and .status == "completed")] | sort_by(.created_at) | last | .id // empty' 2>/dev/null || echo "")
+            -f head_sha="$HEAD_SHA" -f branch="$HEAD_REF" -F per_page=100 2>/dev/null |
+            jq -r --arg sha "$HEAD_SHA" --arg ref "$HEAD_REF" --arg head_repo "$HEAD_REPO" --arg repo "${{ github.repository }}" \
+              '[.workflow_runs[]? | select(.head_sha == $sha and .head_branch == $ref and .head_repository.full_name == $head_repo and .repository.full_name == $repo and .status == "completed")] | sort_by(.created_at) | last | .id // empty' 2>/dev/null || echo "")
           echo "PR Tests run_id: $RUN_ID"
 
           echo "valid=true" >> $GITHUB_OUTPUT
@@ -698,31 +699,22 @@ jobs:
             fi
 
             echo "Triggering PR Tests workflow..."
-            DISPATCHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-            # With return_run_details, the dispatch API returns the ID of the run it created.
-            RUN_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-tests.yml/dispatches" \
-              -F return_run_details=true -f ref="${{ needs.get-context.outputs.head_ref }}" --jq '.workflow_run_id // empty') ||
-              echo "::warning::The PR Tests dispatch reported an error - looking for the run anyway"
-            [[ "$RUN_ID" =~ ^[0-9]+$ ]] || RUN_ID=""
-            echo "PR Tests workflow triggered, waiting for it to start..."
-
-            # Without a returned ID, use only a dispatched run of this
-            # repository for the tested SHA, created after the dispatch. The
-            # newest run on the branch can be an older run or one started by
-            # an author push. Never fall back to it.
-            RUN_FILTER='[.workflow_runs[]? | select(.head_sha == $sha and .event == "workflow_dispatch" and .repository.full_name == $repo and .head_repository.full_name == $repo and .created_at >= $since)] | sort_by(.created_at) | .[0].id // empty'
-            for try in $(seq 1 12); do
-              [ -n "$RUN_ID" ] && break
+            # Use only the run this dispatch created. The newest run on the
+            # branch can be an older run or one started by another push, and a
+            # search by SHA can match another dispatch of the same commit.
+            RUN_ID=""
+            for try in 1 2 3; do
+              RUN_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-tests.yml/dispatches" \
+                -F return_run_details=true -f ref="${{ needs.get-context.outputs.head_ref }}" --jq '.workflow_run_id // empty') || RUN_ID=""
+              [[ "$RUN_ID" =~ ^[0-9]+$ ]] && break
+              RUN_ID=""
               sleep 10
-              RUN_ID=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-tests.yml/runs" \
-                -f event=workflow_dispatch -f head_sha="$CURRENT_HEAD" -F per_page=20 2>/dev/null |
-                jq -r --arg sha "$CURRENT_HEAD" --arg repo "$GITHUB_REPOSITORY" --arg since "$DISPATCHED_AT" "$RUN_FILTER" 2>/dev/null) || RUN_ID=""
             done
             if [ -z "$RUN_ID" ]; then
-              echo "::error::No PR Tests run for $CURRENT_HEAD started after the dispatch at $DISPATCHED_AT. Nothing is reported for this commit."
+              echo "::error::The PR Tests dispatch returned no run ID. Nothing is reported for $CURRENT_HEAD."
               exit 1
             fi
-            echo "Found PR Tests run: $RUN_ID"
+            echo "Dispatched PR Tests run: $RUN_ID"
 
             # Poll for completion (max 15 minutes)
             MAX_WAIT=900
@@ -755,6 +747,11 @@ jobs:
               echo "::error::PR Tests run $RUN_ID tested ${RUN_HEAD_REPO:-unknown}@${RUN_SHA:-unknown}, not $GITHUB_REPOSITORY@$CURRENT_HEAD. Nothing is reported."
               exit 1
             fi
+            case "$CONCLUSION" in
+              cancelled|skipped|stale)
+                echo "PR Tests run $RUN_ID was $CONCLUSION - no result to report and no fix attempt to start"
+                exit 0 ;;
+            esac
 
             # If tests passed, create a commit status and trigger reviews
             # (workflow_run events don't fire for workflow_dispatch-triggered runs)
