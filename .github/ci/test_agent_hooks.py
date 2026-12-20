@@ -59,6 +59,15 @@ def pre_script(step):
     return m.group(2) if m else ""
 
 
+def has_install(script):
+    """True if the script runs the installer on a line that is not a comment."""
+    for line in script.splitlines():
+        code = line.strip()
+        if not code.startswith("#") and re.match(r"(bash|sh)\s+" + re.escape(INSTALL_CMD) + r"(\s|$)", code):
+            return True
+    return False
+
+
 class CallSites(unittest.TestCase):
     def test_every_committing_prompt_has_a_call_site(self):
         used = {p for _, p, _ in agent_steps()}
@@ -69,7 +78,7 @@ class CallSites(unittest.TestCase):
             if prompt not in COMMITTING_PROMPTS:
                 continue
             with self.subTest(workflow=wf, prompt=prompt):
-                self.assertIn(INSTALL_CMD, pre_script(step))
+                self.assertTrue(has_install(pre_script(step)))
 
     def test_installed_before_the_prompt_runs(self):
         # The action sources pre_script before it expands the prompt, so a
@@ -86,7 +95,15 @@ class CallSites(unittest.TestCase):
                     code = line.split("#", 1)[0]
                     if "pre_script" in code:
                         continue
-                    self.assertIsNone(re.search(r"\bgit\s+(push|commit)\b", code), line)
+                    # Allow git global options such as -C <dir> before the subcommand.
+                    self.assertIsNone(re.search(r"\bgit\b[^;&|]*\s(push|commit)\b", code), line)
+
+
+class Matchers(unittest.TestCase):
+    def test_commented_install_does_not_count(self):
+        self.assertFalse(has_install("# bash .githooks/install-hooks.sh\n"))
+        self.assertFalse(has_install("echo bash .githooks/install-hooks.sh\n"))
+        self.assertTrue(has_install("x=1\nbash .githooks/install-hooks.sh >/dev/null\n"))
 
 
 class Prompts(unittest.TestCase):

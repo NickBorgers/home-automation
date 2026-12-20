@@ -68,8 +68,11 @@ YOUR TASK:
 7. Push the rebased branch with an explicit lease against the head you started from:
      git push --force-with-lease=refs/heads/${HEAD_REF}:${TRIGGERING_SHA} origin ${HEAD_REF}
    Read the failure before you act:
-   - The lease is rejected (the output says "stale info" or "rejected"): the author pushed newer
-     commits. Abort cleanly with a comment, as in the "author pushed newer commits" path above.
+   - The lease is rejected (the output says "stale info"): the author pushed newer commits. Abort
+     cleanly with a comment, as in the "author pushed newer commits" path above.
+   - The remote rejects the push for another reason (output says "remote rejected", for example a
+     branch rule): run `git fetch origin ${HEAD_REF}`. If `origin/${HEAD_REF}` still equals
+     ${TRIGGERING_SHA}, the author did not push. Report the rejection text in a PR comment.
    - The pre-push hook failed: fix the cause, commit, and push again with the same lease.
    - A network error: retry once. If it fails again, report it in a PR comment.
 
