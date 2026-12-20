@@ -63,9 +63,10 @@ def agent_steps():
         for step in re.split(r"(?m)^      - ", text)[1:]:
             if "uses: ./.github/actions/run-ci-agent" not in step:
                 continue
-            m = re.search(r"prompt_file:\s*\S*/prompts/(\S+\.md)", step)
-            if m:
-                yield name, m.group(1), step
+            m = re.search(r"prompt_file:\s*\S*/prompts/(\S+\.md)\s*$", step, re.M)
+            if not m:
+                raise AssertionError(f"{name}: cannot read a literal prompt_file path in a run-ci-agent step")
+            yield name, m.group(1), step
 
 
 def pre_script(step):
@@ -111,8 +112,10 @@ class CallSites(unittest.TestCase):
             if not name.endswith((".yml", ".yaml")):
                 continue
             text = read(os.path.join(WORKFLOWS, name))
-            for m in re.finditer(r"(?m)^( +)run: \|[-+]?\n((?:\1 +.*\n|\n)*)", text):
-                for line in m.group(2).splitlines():
+            scripts = [m.group(2) for m in re.finditer(r"(?m)^( +)run: \|[-+]?\n((?:\1 +.*\n|\n)*)", text)]
+            scripts += re.findall(r"(?m)^ *(?:- )?run: (?![|>])(.+)$", text)
+            for script in scripts:
+                for line in script.splitlines():
                     code = line.split("#", 1)[0].strip()
                     if code.startswith(("echo ", "printf ")) and not re.search(r"[;&|]", code):
                         continue

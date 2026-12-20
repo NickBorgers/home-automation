@@ -76,9 +76,8 @@ working tree, not the commit alone. So:
 - Make no edit between your last rebase or merge and the push. The pre-push run that `git push` starts is the final
   hook run. If you change the branch after a push failed, push again so the hook sees the final tree.
 - If the hook fails, fix the cause, commit, and push again. Never use `--no-verify`.
-- If the job log or your first commit shows that the hooks are not installed, run
-  `bash .githooks/install-hooks.sh` before you commit. It is safe to repeat. Run it again after you restore a
-  missing hook file.
+- Before your first commit, run `test -L .git/hooks/pre-commit && test -L .git/hooks/pre-push`. If it fails, run
+  `bash .githooks/install-hooks.sh`. It is safe to repeat. Run it again after you restore a missing hook file.
 
 IMPORTANT RULES FOR THIS REPOSITORY:
 - Use `make unit-tests` NOT `go test` (caching)
