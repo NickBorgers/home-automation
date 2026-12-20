@@ -136,6 +136,7 @@ type ZoneManager struct {
 	resolutionMu sync.Mutex
 	activeZones  map[string]*Zone  // keyed by zone name
 	speakerZone  map[string]string // speaker -> zone name
+	heldSpeakers map[string]string // assignments saved for cleanup when the hold ends
 
 	// resolving is set to true during ResolveZones to prevent re-entrant calls.
 	// startZone calls setMusicPlaybackType which triggers handleMusicPlaybackTypeChange,
@@ -687,7 +688,11 @@ func (zm *ZoneManager) assignSpeakersToZones() (map[string][]string, []string) {
 	// Find speakers that should be turned off (were playing but now unassigned)
 	zm.mu.RLock()
 	speakersToTurnOff := make([]string, 0)
-	for speaker := range zm.speakerZone {
+	previousAssignments := zm.speakerZone
+	if zm.heldSpeakers != nil {
+		previousAssignments = zm.heldSpeakers
+	}
+	for speaker := range previousAssignments {
 		if _, stillAssigned := assigned[speaker]; !stillAssigned {
 			speakersToTurnOff = append(speakersToTurnOff, speaker)
 		}
@@ -787,6 +792,7 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 			// Discard old assignments without fading them. Release must start
 			// fresh instead of handing off the manual stream as scheduled music.
 			zm.mu.Lock()
+			zm.heldSpeakers = zm.speakerZone
 			zm.clearActiveZones("music hold")
 			zm.mu.Unlock()
 			zm.manager.refreshZoneShadowState()
@@ -835,6 +841,14 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	}
 
 	zoneToSpeakers, speakersToTurnOff := zm.assignSpeakersToZones()
+	if held {
+		zm.mu.Lock()
+		zm.heldSpeakers = nil
+		zm.mu.Unlock()
+		for _, speaker := range speakersToTurnOff {
+			zm.manager.fadeOutSingleSpeaker(speaker)
+		}
+	}
 
 	// Determine what changed while holding the lock
 	var zonesToStop []string
@@ -1391,7 +1405,7 @@ func (zm *ZoneManager) executeSeamlessTransition(st seamlessTransition, newSpeak
 			if !sharedSet[p.PlayerName] {
 				continue
 			}
-			zm.manager.smoothVolumeAdjust(p.PlayerName, p.Volume)
+			zm.manager.smoothVolumeAdjust(newZone, p.PlayerName, p.Volume)
 		}
 	}()
 
