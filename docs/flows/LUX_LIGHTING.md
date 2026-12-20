@@ -79,6 +79,7 @@ flowchart TD
     Cond -->|off / skip| Stop[Do nothing<br/>existing logic handles it]
     Cond -->|on| Ovr{Manual override<br/>held?}
     Ovr -->|Yes| Hold[Leave lights alone]
+    Hold -.-> Nudge[Sample target and cans when due]
     Ovr -->|No| Target[Target lux + kelvin<br/>from curve]
     Target --> Day[Daylight estimate =<br/>outdoor lux, smoothed<br/>× room daylight factor]
     Day --> Need[Needed = target − daylight]
@@ -188,6 +189,12 @@ Each room in `active` mode stores its hold in a Home Assistant helper, `input_bo
 
 `LIGHTING_CONTROL.md` documents the same per-room hold behavior. Rooms in `active` mode use it. Before lux-target
 lighting, the code (`manager.go`) had no override detection.
+
+### Nudge events
+
+The plugin logs when a lux hold starts and ends, with periodic samples while the room is on
+and the cans reading is valid. The events capture the cans level and the curve's target for
+later comparison. See the [nudge event schema and restart rules](../reference/NUDGE_EVENTS.md).
 
 ## Interaction with existing behavior
 
