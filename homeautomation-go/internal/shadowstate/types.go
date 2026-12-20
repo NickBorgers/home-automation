@@ -446,6 +446,7 @@ type RoomState struct {
 
 // MusicOutputs tracks the state of music control outputs
 type MusicOutputs struct {
+	MusicHold            bool                        `json:"musicHold"`
 	CurrentMode          string                      `json:"currentMode,omitempty"` // e.g., "morning", "working", "evening"
 	ActivePlaylist       PlaylistInfo                `json:"activePlaylist,omitempty"`
 	SpeakerGroup         []SpeakerState              `json:"speakerGroup,omitempty"`

@@ -52,8 +52,15 @@ func (m *Manager) isHandsOff(speakerName string) bool {
 	return false
 }
 
-// skipHandsOff reports whether to skip a command because the speaker is hands-off, and logs the skip.
+// skipHandsOff checks the global music hold and the configured speaker rules.
 func (m *Manager) skipHandsOff(speakerName, command string) bool {
+	m.shadowMu.RLock()
+	held := m.shadowState.Outputs.MusicHold
+	m.shadowMu.RUnlock()
+	if held {
+		return true
+	}
+
 	if !m.isHandsOff(speakerName) {
 		return false
 	}

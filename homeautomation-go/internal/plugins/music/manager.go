@@ -485,7 +485,7 @@ func (m *Manager) collectMuteConditionVariables() []string {
 // resolution. musicPlaybackType is excluded because it has its own dedicated handler
 // (handleMusicPlaybackTypeChange) that should not trigger zone resolution.
 func (m *Manager) collectZoneTriggerVariables() []string {
-	varMap := make(map[string]bool)
+	varMap := map[string]bool{"isMasterAsleep": true}
 
 	// Only musicPlaybackType is excluded — it has a dedicated handler
 	// (handleMusicPlaybackTypeChange) and should not trigger zone resolution.

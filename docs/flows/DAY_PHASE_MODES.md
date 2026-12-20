@@ -138,6 +138,28 @@ flowchart TD
     style MM_sleep fill:#1a1a2e,color:#fff
 ```
 
+### Manual Music Hold
+
+Before applying a zone change, the music plugin checks the playback source on active zone leads. When it
+finds a playing source that differs from the scheduled playlist, it holds automatic playback, grouping,
+and volume changes until the primary sleep state becomes active or someone runs audio reset. The plugin
+resolves the schedule again on release. The hold is kept in memory during the plugin run.
+
+```mermaid
+flowchart TD
+    Resolve["Resolve music zones"] --> Release{"Primary sleep or audio reset?"}
+    Release -->|Yes| Resume["Clear hold and apply schedule"]
+    Release -->|No| Held{"Music hold active?"}
+    Held -->|Yes| Preserve["Leave playback alone"]
+    Held -->|No| Override{"Different playback source on an active lead?"}
+    Override -->|Yes| Enable["Enable music hold"]
+    Enable --> Preserve
+    Override -->|No| Schedule["Apply schedule"]
+```
+
+Detection uses the track URI reported by Sonos or Home Assistant. Sonos can report the same type of track
+URI for scheduled and manually selected Tidal playback, so switching between those sources can go undetected.
+
 ### Music Mode Details
 
 | Music Mode | Day Phases | Playlist Style | Notes |

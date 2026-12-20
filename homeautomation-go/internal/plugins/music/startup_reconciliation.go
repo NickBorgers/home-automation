@@ -215,9 +215,30 @@ func (m *Manager) readStartupLead(leadSpeaker string) (*startupLead, error) {
 		return &startupLead{state: state.State, uri: uri, group: m.actualGroupMembers(state, leadEntityID)}, nil
 	}
 
-	transport, err := m.socoClient.GetPlaybackState(leadSpeaker)
+	state, uri, err := m.readSoCoLeadPlayback(leadSpeaker)
 	if err != nil {
 		return nil, err
+	}
+	if state != "playing" && state != "paused" {
+		return &startupLead{state: state}, nil
+	}
+
+	members, err := m.socoClient.GetGroupMembers(leadSpeaker)
+	if err != nil {
+		return nil, err
+	}
+	group := map[string]bool{leadEntityID: true}
+	for _, member := range members {
+		group[m.getSpeakerEntityID(member)] = true
+	}
+	return &startupLead{state: state, uri: uri, group: group}, nil
+}
+
+// readSoCoLeadPlayback reads the transport state and current track without querying groups.
+func (m *Manager) readSoCoLeadPlayback(leadSpeaker string) (string, string, error) {
+	transport, err := m.socoClient.GetPlaybackState(leadSpeaker)
+	if err != nil {
+		return "", "", err
 	}
 	// TRANSITIONING counts as playing, as in the health monitor: it occurs during track changes.
 	var state string
@@ -230,22 +251,14 @@ func (m *Manager) readStartupLead(leadSpeaker string) (*startupLead, error) {
 		state = strings.ToLower(transport)
 	}
 	if state != "playing" && state != "paused" {
-		return &startupLead{state: state}, nil
+		return state, "", nil
 	}
 
 	uri, err := m.socoClient.GetCurrentURI(leadSpeaker)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	members, err := m.socoClient.GetGroupMembers(leadSpeaker)
-	if err != nil {
-		return nil, err
-	}
-	group := map[string]bool{leadEntityID: true}
-	for _, member := range members {
-		group[m.getSpeakerEntityID(member)] = true
-	}
-	return &startupLead{state: state, uri: uri, group: group}, nil
+	return state, uri, nil
 }
 
 func (m *Manager) actualGroupMembers(state *ha.State, leadEntityID string) map[string]bool {
