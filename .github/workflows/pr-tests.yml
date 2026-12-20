@@ -79,6 +79,9 @@ jobs:
             echo "tier=full" | tee -a "$GITHUB_OUTPUT"
           fi
 
+      - name: Test AI Code Review workflow steps
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+
       - name: Check for code changes
         uses: dorny/paths-filter@v3
         id: filter

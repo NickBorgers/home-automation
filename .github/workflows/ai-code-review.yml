@@ -172,8 +172,12 @@ jobs:
           fi
           echo "Tests passed: $TESTS_PASSED (status: ${STATUS:-not found})"
 
-          # Look up latest PR Tests run_id
-          RUN_ID=$(gh run list --workflow="pr-tests.yml" --branch="$HEAD_REF" --limit=1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || echo "")
+          # Look up the newest completed PR Tests run of this repository for the
+          # PR head SHA. The newest run on the branch can be for another commit.
+          RUN_ID=$(gh api --method GET "repos/${{ github.repository }}/actions/workflows/pr-tests.yml/runs" \
+            -f head_sha="$HEAD_SHA" -F per_page=100 2>/dev/null |
+            jq -r --arg sha "$HEAD_SHA" --arg repo "${{ github.repository }}" \
+              '[.workflow_runs[]? | select(.head_sha == $sha and .repository.full_name == $repo and .status == "completed")] | sort_by(.created_at) | last | .id // empty' 2>/dev/null || echo "")
           echo "PR Tests run_id: $RUN_ID"
 
           echo "valid=true" >> $GITHUB_OUTPUT
@@ -676,6 +680,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
           FIX_ATTEMPTS: ${{ needs.get-context.outputs.fix_attempts }}
+          HEAD_REPO: ${{ needs.get-context.outputs.head_repo }}
         run: |
           # Check if new commits were pushed by comparing current HEAD to triggering SHA
           git fetch origin ${{ needs.get-context.outputs.head_ref }}
@@ -684,15 +689,39 @@ jobs:
 
           if [ "$CURRENT_HEAD" != "$TRIGGERING_SHA" ]; then
             echo "Fix was pushed (HEAD changed from $TRIGGERING_SHA to $CURRENT_HEAD)"
+
+            # A dispatch runs PR Tests on a branch of this repository. For a
+            # fix pushed to another head repository it would test other code.
+            if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+              echo "::error::The fix was pushed to $HEAD_REPO, but PR Tests can only be dispatched in $GITHUB_REPOSITORY. A maintainer must test $CURRENT_HEAD."
+              exit 1
+            fi
+
             echo "Triggering PR Tests workflow..."
-
-            # Trigger PR Tests and capture the run
-            gh workflow run "PR Tests" --ref "${{ needs.get-context.outputs.head_ref }}" --repo ${{ github.repository }}
+            DISPATCHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            # With return_run_details, the dispatch API returns the ID of the run it created.
+            RUN_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-tests.yml/dispatches" \
+              -F return_run_details=true -f ref="${{ needs.get-context.outputs.head_ref }}" --jq '.workflow_run_id // empty') ||
+              echo "::warning::The PR Tests dispatch reported an error - looking for the run anyway"
+            [[ "$RUN_ID" =~ ^[0-9]+$ ]] || RUN_ID=""
             echo "PR Tests workflow triggered, waiting for it to start..."
-            sleep 10
 
-            # Find the run we just triggered
-            RUN_ID=$(gh run list --workflow="pr-tests.yml" --branch="${{ needs.get-context.outputs.head_ref }}" --limit=1 --json databaseId --jq '.[0].databaseId')
+            # Without a returned ID, use only a dispatched run of this
+            # repository for the tested SHA, created after the dispatch. The
+            # newest run on the branch can be an older run or one started by
+            # an author push. Never fall back to it.
+            RUN_FILTER='[.workflow_runs[]? | select(.head_sha == $sha and .event == "workflow_dispatch" and .repository.full_name == $repo and .head_repository.full_name == $repo and .created_at >= $since)] | sort_by(.created_at) | .[0].id // empty'
+            for try in $(seq 1 12); do
+              [ -n "$RUN_ID" ] && break
+              sleep 10
+              RUN_ID=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-tests.yml/runs" \
+                -f event=workflow_dispatch -f head_sha="$CURRENT_HEAD" -F per_page=20 2>/dev/null |
+                jq -r --arg sha "$CURRENT_HEAD" --arg repo "$GITHUB_REPOSITORY" --arg since "$DISPATCHED_AT" "$RUN_FILTER" 2>/dev/null) || RUN_ID=""
+            done
+            if [ -z "$RUN_ID" ]; then
+              echo "::error::No PR Tests run for $CURRENT_HEAD started after the dispatch at $DISPATCHED_AT. Nothing is reported for this commit."
+              exit 1
+            fi
             echo "Found PR Tests run: $RUN_ID"
 
             # Poll for completion (max 15 minutes)
@@ -701,9 +730,10 @@ jobs:
             POLL_INTERVAL=30
 
             while [ $ELAPSED -lt $MAX_WAIT ]; do
-              STATUS=$(gh run view $RUN_ID --json status,conclusion --jq '.status')
+              RUN_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID" 2>/dev/null) || RUN_JSON='{}'
+              STATUS=$(jq -r '.status // empty' <<< "$RUN_JSON" 2>/dev/null)
               if [ "$STATUS" = "completed" ]; then
-                CONCLUSION=$(gh run view $RUN_ID --json conclusion --jq '.conclusion')
+                CONCLUSION=$(jq -r '.conclusion // empty' <<< "$RUN_JSON")
                 echo "PR Tests completed with conclusion: $CONCLUSION"
                 break
               fi
@@ -715,6 +745,15 @@ jobs:
             if [ $ELAPSED -ge $MAX_WAIT ]; then
               echo "Timed out waiting for PR Tests - reviews will not run automatically"
               exit 0
+            fi
+
+            # Check the run again before acting on its result.
+            RUN_SHA=$(jq -r '.head_sha // empty' <<< "$RUN_JSON")
+            RUN_REPO=$(jq -r '.repository.full_name // empty' <<< "$RUN_JSON")
+            RUN_HEAD_REPO=$(jq -r '.head_repository.full_name // empty' <<< "$RUN_JSON")
+            if [ "$RUN_SHA" != "$CURRENT_HEAD" ] || [ "$RUN_REPO" != "$GITHUB_REPOSITORY" ] || [ "$RUN_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+              echo "::error::PR Tests run $RUN_ID tested ${RUN_HEAD_REPO:-unknown}@${RUN_SHA:-unknown}, not $GITHUB_REPOSITORY@$CURRENT_HEAD. Nothing is reported."
+              exit 1
             fi
 
             # If tests passed, create a commit status and trigger reviews

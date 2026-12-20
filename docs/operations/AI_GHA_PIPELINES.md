@@ -215,6 +215,10 @@ Security checks applied before the command takes effect:
 
 When all checks pass, the `agent-reviews-passed` label is removed so the full review cycle runs again.
 
+The run ID passed on to `fix-test-failures` is the newest completed PR Tests run of this repository whose head
+SHA is the PR head. It is not the newest run on the branch, which can be for another commit. If no such run
+exists, the run ID is empty.
+
 ### Concurrency Control
 
 ```yaml
@@ -345,6 +349,15 @@ the comment's commit marker prevents another fix attempt or re-run. If the re-ru
 in-scope failure then appears on the same commit, the guard still blocks further fix attempts — pushing a
 new commit is the only escape hatch in that case. On PR #1383, a flaky-test fix pushed into
 an unrelated PR conflicted with a separate fix for the same test on `main`.
+
+**Run correlation**: After a fix, the job dispatches PR Tests with `return_run_details` and uses the run ID that
+the dispatch API returns. If no ID comes back, it uses only a `workflow_dispatch` run of this repository whose
+head SHA is the tested commit and that was created after the dispatch. It never takes the newest run on the
+branch, which can be an older run or one started by another push. Before it posts the `All Required Tests`
+status or starts the next review or fix attempt, it reads the run again and checks its repository and head
+SHA. If no matching run appears within about two minutes, or the check fails, the job fails and reports
+nothing. A fix on a head branch in another repository (a fork) is not dispatched, because a dispatch here
+would test this repository's branch of the same name; the job fails and a maintainer must test that commit.
 
 **Self-Retry Mechanism**: Because `workflow_run` events don't fire for workflows triggered via `workflow_dispatch`, the fix job manually triggers the next fix attempt when tests still fail. This ensures the retry loop works correctly regardless of how the workflow was initiated.
 
