@@ -51,6 +51,9 @@ class DraftReviewStatus(unittest.TestCase):
         self.assertIn("steps.check-results.outputs.is_draft == 'true'", pending[0])
         self.assertIn('context="All Required Agent Reviews"', pending[0])
         self.assertNotIn('state="success"', pending[0])
+        # Re-checks the live draft flag and drops a stale approval label.
+        self.assertIn('IS_DRAFT_NOW" != "true"', pending[0])
+        self.assertIn('--remove-label "agent-reviews-passed"', pending[0])
 
     def test_label_step_cannot_fire_for_drafts(self):
         # should_label is only set after the draft early exit.

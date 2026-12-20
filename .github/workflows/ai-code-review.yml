@@ -1740,7 +1740,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           PR_NUMBER="${{ needs.get-context.outputs.pr_number }}"
-          HEAD_SHA=$(gh api "repos/${{ github.repository }}/pulls/${PR_NUMBER}" --jq '.head.sha')
+          # Re-read draft state and head together: a delayed draft run must not
+          # overwrite the result of a run that started after the PR became ready.
+          read -r IS_DRAFT_NOW HEAD_SHA < <(gh api "repos/${{ github.repository }}/pulls/${PR_NUMBER}" --jq '"\(.draft) \(.head.sha)"')
+          if [ "$IS_DRAFT_NOW" != "true" ]; then
+            echo "PR is no longer a draft - not posting a pending status"
+            exit 0
+          fi
+          # A draft invalidates earlier approval: drop the label so the
+          # ready_for_review cycle runs the full reviews on the new commits.
+          gh pr edit "$PR_NUMBER" --remove-label "agent-reviews-passed" --repo "${{ github.repository }}" 2>/dev/null || true
           gh api "repos/${{ github.repository }}/statuses/${HEAD_SHA}" \
             -f state="pending" \
             -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
