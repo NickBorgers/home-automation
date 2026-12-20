@@ -1075,7 +1075,7 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 			return
 		}
 		if members != nil {
-			offPath, unexplained = m.luxMembersTally(room, st, members, now)
+			offPath, unexplained = m.luxMembersTally(room, st, members, now, cansReportSource(s) == "home_assistant_user")
 			if offPath == 0 {
 				// The group's report averaged members that have reported since.
 				m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; every group member is on the fade path")
@@ -1083,7 +1083,7 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 			}
 		} else {
 			offPath = 1
-			if !luxFadeExplains(room, st, s, st.lastReportAt) {
+			if !luxFadeExplains(room, st, s, st.lastReportAt, false) {
 				unexplained = 1
 			}
 		}
@@ -1190,14 +1190,18 @@ func (m *Manager) readCansMembers(room *RoomConfig, group *ha.State) []*ha.State
 // values within the normal tolerances, agrees however old its report is: a bulb that reached its
 // target sends no new report. A member's report time is Home Assistant's last_updated for it.
 // Caller must hold luxMu.
-func (m *Manager) luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, now time.Time) (offPath, unexplained int) {
+func (m *Manager) luxMembersTally(
+	room *RoomConfig, st *luxRoomState, members []*ha.State, now time.Time, groupUserChange bool,
+) (offPath, unexplained int) {
 	for i, s := range members {
 		reason := cansChangeReason(room, st, s, now)
 		if reason == "" {
 			continue
 		}
 		offPath++
-		explained := luxGroupMemberFadeExplains(room, st, s, now)
+		// An attributed adjustment keeps the modeled range used before member observations.
+		useMemberStarts := !groupUserChange && cansReportSource(s) != "home_assistant_user"
+		explained := luxGroupMemberFadeExplains(room, st, s, now, useMemberStarts)
 		level := zap.DebugLevel
 		if !explained {
 			unexplained++
@@ -1218,17 +1222,17 @@ func (m *Manager) luxMembersTally(room *RoomConfig, st *luxRoomState, members []
 // command. The normal wait-and-resend path verifies that it was reporting lag rather than a person.
 // arrived is the caller's clock.Now() so the time comparison uses the same clock as the command.
 // Caller must hold luxMu.
-func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time) bool {
+func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time, useMemberStarts bool) bool {
 	reportAt := s.LastUpdated
 	if reportAt.IsZero() {
 		reportAt = arrived
 	}
-	if luxFadeExplains(room, st, s, reportAt) {
+	if luxFadeExplains(room, st, s, reportAt, useMemberStarts) {
 		return true
 	}
 	return arrived.Before(luxLateReportEnd(st.cmd)) && st.cmd.on && !st.cmd.fromOn &&
 		st.previous != nil && !st.previous.on && st.previous.fromOn &&
-		withinFades([]*luxCommand{st.previous}, s, room.LuxControl.HasColorTemp())
+		withinFades([]*luxCommand{st.previous}, s, room.LuxControl.HasColorTemp(), useMemberStarts)
 }
 
 // luxFadeExplains reports whether an off-path reading of the cans, whose report arrived at the
@@ -1242,7 +1246,7 @@ func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State,
 // not make a reading fresh. A light that reads off is never explained: a check is only started
 // for a light that reads on, and a person may turn it off while the check waits.
 // Caller must hold luxMu.
-func luxFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time) bool {
+func luxFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time, useMemberStarts bool) bool {
 	if s.State != "on" {
 		return false
 	}
@@ -1250,7 +1254,7 @@ func luxFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived ti
 		return true
 	}
 	return arrived.Before(luxLateReportEnd(st.cmd)) &&
-		withinFades(lateReportFades(st, arrived), s, room.LuxControl.HasColorTemp())
+		withinFades(lateReportFades(st, arrived), s, room.LuxControl.HasColorTemp(), useMemberStarts)
 }
 
 // lateReportFades returns the fades a report that arrived at the given time could describe: the
@@ -1349,7 +1353,7 @@ func runningFades(cmd, previous *luxCommand) []*luxCommand {
 // temperature, that the running fades (runningFades) pass through, with the normal tolerance.
 // Caller must hold luxMu.
 func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) bool {
-	return withinFades(runningFades(cmd, previous), s, colorTemp)
+	return withinFades(runningFades(cmd, previous), s, colorTemp, false)
 }
 
 // withinFades reports whether a report lies within the range of brightness, and of color
@@ -1359,7 +1363,7 @@ func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) 
 // unknown too, so color does not narrow the range. An earlier command's unknown starting
 // temperature is simply excluded from the range endpoints. A report outside the range is far off
 // every fade, so it is not a light lagging a fade or a late report of one.
-func withinFades(cmds []*luxCommand, s *ha.State, colorTemp bool) bool {
+func withinFades(cmds []*luxCommand, s *ha.State, colorTemp, useMemberStarts bool) bool {
 	cmd := cmds[0]
 	var brightnessEnds, kelvinEnds []float64
 	for _, c := range cmds {
@@ -1375,6 +1379,9 @@ func withinFades(cmds []*luxCommand, s *ha.State, colorTemp bool) bool {
 			if v != 0 {
 				kelvinEnds = append(kelvinEnds, float64(v))
 			}
+		}
+		if !useMemberStarts {
+			continue
 		}
 		for _, start := range c.memberStarts {
 			if start.EntityID != s.EntityID || start.State != "on" {

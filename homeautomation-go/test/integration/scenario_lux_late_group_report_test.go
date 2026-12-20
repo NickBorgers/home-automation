@@ -8,6 +8,7 @@ import (
 	"homeautomation/internal/clock"
 	"homeautomation/internal/plugins/lighting"
 	"homeautomation/internal/testlogger"
+	"homeautomation/pkg/testutil"
 
 	"github.com/stretchr/testify/require"
 )
@@ -271,6 +272,24 @@ func TestScenario_LuxFollowerLaggingOverlappingFadesDoesNotHold(t *testing.T) {
 // Each member can start its fade at a different level. A delayed report should not hold
 // the group if it fits that member's fade. The same check must still protect an override.
 func TestScenario_LuxRetainedMemberStartsDoNotHoldRoom(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		member     int
+		brightness float64
+		both       bool
+		user       bool
+	}{
+		{name: "below both starts", brightness: 51, both: true},
+		{name: "inside only another member's range", member: 2, brightness: 155},
+		{name: "user adjustment inside its observed range", brightness: 155, user: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runLuxRetainedMemberStarts(t, tc.member, tc.brightness, tc.both, tc.user)
+		})
+	}
+}
+
+func runLuxRetainedMemberStarts(t *testing.T, member int, brightness float64, both, user bool) {
 	t.Log("GIVEN: a seven-member group last commanded to 100% reports 50% before a 75% command")
 	server, client, stateManager, baseCleanup := setupTest(t)
 	defer baseCleanup()
@@ -306,12 +325,16 @@ func TestScenario_LuxRetainedMemberStartsDoNotHoldRoom(t *testing.T) {
 	server.SetState("sensor.outdoor_lux", "0", nil)
 	server.SetState("input_boolean.lux_hold_living_room", "off", nil)
 	members := []string{"light.cans_1", "light.cans_2", "light.cans_3", "light.cans_4", "light.cans_5", "light.cans_6", "light.cans_7"}
-	report := func(id string, brightness, kelvin float64) {
+	report := func(id string, brightness, kelvin float64, contexts ...*testutil.StateContext) {
 		attrs := map[string]interface{}{"brightness": brightness, "color_mode": "color_temp", "color_temp_kelvin": kelvin}
 		if id == "light.living_cans" {
 			attrs["entity_id"] = members
 		}
-		server.SetStateAt(id, "on", attrs, nil, mockClock.Now())
+		var ctx *testutil.StateContext
+		if len(contexts) > 0 {
+			ctx = contexts[0]
+		}
+		server.SetStateAt(id, "on", attrs, ctx, mockClock.Now())
 		client.WaitForHandlers()
 	}
 	for _, id := range members {
@@ -409,11 +432,18 @@ func TestScenario_LuxRetainedMemberStartsDoNotHoldRoom(t *testing.T) {
 	require.Equal(t, "off", server.GetState("input_boolean.lux_hold_living_room").State)
 	mockClock.AdvanceAndProcess(2 * time.Second)
 
-	t.Log("WHEN: the same two members report brightness below their starting levels")
-	for _, id := range members[:2] {
-		report(id, 51, 3000)
+	t.Log("WHEN: a member reports an off-path or user-attributed adjustment")
+	var ctx *testutil.StateContext
+	if user {
+		ctx = &testutil.StateContext{ID: "slider-change", UserID: "test-user"}
 	}
-	report("light.living_cans", 151, 3000)
+	report(members[member], brightness, 3000, ctx)
+	groupBrightness := (5*190.0 + 129 + 144 + brightness - []float64{129, 144, 190}[member]) / 7
+	if both {
+		report(members[1], brightness, 3000)
+		groupBrightness = (5*190 + 2*brightness) / 7
+	}
+	report("light.living_cans", groupBrightness, 3000, ctx)
 	mockClock.AdvanceAndProcess(5 * time.Second)
 
 	t.Log("THEN: the off-path change persists a hold")
