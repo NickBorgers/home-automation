@@ -2,11 +2,13 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,4 +135,229 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 			}
 		})
 	}
+}
+
+const tidalHoldTestConfig = `
+zones:
+  - name: "sleep-prep"
+    priority: 90
+    trigger:
+      - variable: dayPhase
+        value: night
+      - variable: isAnyoneHome
+        value: true
+  - name: "morning"
+    priority: 80
+    trigger:
+      - variable: dayPhase
+        value: morning
+      - variable: isAnyoneHome
+        value: true
+music:
+  sleep-prep:
+    participants:
+      - player_name: "Pantry"
+        base_volume: 9
+        leave_muted_if: []
+    playback_options:
+      - uri: https://tidal.com/browse/playlist/scheduled-night
+        media_type: tidal
+        volume_multiplier: 1.0
+  morning:
+    participants:
+      - player_name: "Pantry"
+        base_volume: 5
+        leave_muted_if: []
+    playback_options:
+      - uri: https://tidal.com/browse/playlist/scheduled-morning
+        media_type: tidal
+        volume_multiplier: 1.0
+`
+
+// Sonos reports the same kind of track URI for every Tidal playlist, so only the queue shows
+// that the listener picked a different one.
+func TestScenario_ManualTidalPlaylistSurvivesScheduleChange(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	var config music.MusicConfig
+	require.NoError(t, yaml.Unmarshal([]byte(tidalHoldTestConfig), &config))
+	soco := newFakeSoCoServer()
+	socoServer := httptest.NewServer(soco)
+	defer socoServer.Close()
+
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_boolean.master_asleep", "off", nil)
+	server.SetState("input_text.day_phase", "night", nil)
+	logger := testlogger.New()
+	manager := music.NewManager(context.Background(), client, stateManager, &config, logger, false, nil, nil)
+	manager.SetSleepFunc(func(time.Duration) {})
+	manager.SetSoCoClient(music.NewSoCoClient(socoServer.URL, logger, false))
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	t.Log("GIVEN the scheduled night Tidal playlist is playing")
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(manager, "sleep-prep") == music.ZonePlaybackPlaying && soco.volume("Pantry") == 9
+	}, "scheduled Tidal playback should be active")
+
+	t.Log("WHEN T+0 the listener picks another Tidal playlist in the Sonos app")
+	loads := soco.callCount("Pantry", "sharelink")
+	soco.playTidalQueue("Pantry", []string{"listener-track-1", "listener-track-2", "listener-track-3"}, 20)
+
+	t.Log("WHEN T+1min the schedule moves to morning")
+	server.SetState("input_text.day_phase", "morning", nil)
+	waitForStringState(t, stateManager, "dayPhase", "morning", "morning should be observed")
+
+	t.Log("THEN the listener's playlist and volume stay in place")
+	require.Never(t, func() bool {
+		return soco.callCount("Pantry", "sharelink") != loads || soco.volume("Pantry") != 20
+	}, time.Second, 10*time.Millisecond)
+	require.True(t, manager.GetShadowState().Outputs.MusicHold)
+}
+
+// A scheduled Tidal playlist must not trip the hold, so a schedule change still loads the next playlist.
+func TestScenario_ScheduledTidalPlaylistDoesNotTriggerHold(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	var config music.MusicConfig
+	require.NoError(t, yaml.Unmarshal([]byte(tidalHoldTestConfig), &config))
+	soco := newFakeSoCoServer()
+	socoServer := httptest.NewServer(soco)
+	defer socoServer.Close()
+
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_boolean.master_asleep", "off", nil)
+	server.SetState("input_text.day_phase", "night", nil)
+	logger := testlogger.New()
+	manager := music.NewManager(context.Background(), client, stateManager, &config, logger, false, nil, nil)
+	manager.SetSleepFunc(func(time.Duration) {})
+	manager.SetSoCoClient(music.NewSoCoClient(socoServer.URL, logger, false))
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	t.Log("GIVEN the scheduled night Tidal playlist is playing")
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(manager, "sleep-prep") == music.ZonePlaybackPlaying
+	}, "scheduled Tidal playback should be active")
+
+	t.Log("WHEN the schedule moves to morning")
+	server.SetState("input_text.day_phase", "morning", nil)
+
+	t.Log("THEN the morning playlist replaces the night playlist")
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(manager, "morning") == music.ZonePlaybackPlaying &&
+			soco.isPlaying("Pantry", "https://tidal.com/browse/playlist/scheduled-morning#track-1")
+	}, "the morning playlist should load")
+	require.False(t, manager.GetShadowState().Outputs.MusicHold)
+}
+
+const haHoldTestConfig = `
+zones:
+  - name: "sleep-prep"
+    priority: 90
+    trigger:
+      - variable: dayPhase
+        value: night
+      - variable: isAnyoneHome
+        value: true
+  - name: "morning"
+    priority: 80
+    trigger:
+      - variable: dayPhase
+        value: morning
+      - variable: isAnyoneHome
+        value: true
+music:
+  sleep-prep:
+    participants:
+      - player_name: "Pantry"
+        base_volume: 9
+        leave_muted_if: []
+    playback_options:
+      - uri: PLAYLIST_URL
+        media_type: music
+        volume_multiplier: 1.0
+  morning:
+    participants:
+      - player_name: "Pantry"
+        base_volume: 5
+        leave_muted_if: []
+    playback_options:
+      - uri: PLAYLIST_URL
+        media_type: music
+        volume_multiplier: 1.0
+`
+
+// Without SoCo-CLI, volume writes go through Home Assistant, and the client retries a write that
+// failed in a network outage. A retry that lands after the hold starts must not change the volume.
+func TestScenario_HAVolumeRetryHonorsMusicHold(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	playlist := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintln(w, "#EXTM3U\nhttps://example.test/scheduled-track")
+	}))
+	defer playlist.Close()
+	var config music.MusicConfig
+	require.NoError(t, yaml.Unmarshal([]byte(strings.ReplaceAll(haHoldTestConfig, "PLAYLIST_URL", playlist.URL)), &config))
+
+	var outage atomic.Bool
+	failed := make(chan struct{})
+	var signalFailure sync.Once
+	server.SetServiceResponder("media_player", "volume_set", func(ServiceCall) (interface{}, error) {
+		if outage.Load() {
+			signalFailure.Do(func() { close(failed) })
+			return nil, errors.New("connection reset by peer")
+		}
+		return nil, nil
+	})
+	server.SetState("media_player.pantry", "playing", map[string]interface{}{
+		"media_content_id": "https://example.test/scheduled-track",
+		"volume_level":     0.09,
+	})
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_text.day_phase", "night", nil)
+	logger := testlogger.New()
+	manager := music.NewManager(context.Background(), client, stateManager, &config, logger, false, nil, nil)
+	manager.SetSleepFunc(func(time.Duration) {})
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	t.Log("GIVEN scheduled music plays through Home Assistant")
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(manager, "sleep-prep") == music.ZonePlaybackPlaying
+	}, "scheduled playback should be active")
+
+	t.Log("WHEN T+0 the schedule lowers the volume during a network outage")
+	outage.Store(true)
+	server.SetState("input_text.day_phase", "morning", nil)
+	select {
+	case <-failed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no volume write was attempted")
+	}
+
+	t.Log("WHEN T+0.1s the listener starts other music and the hold begins before the retry")
+	server.SetState("media_player.pantry", "playing", map[string]interface{}{
+		"media_content_id": "https://example.test/manual-stream",
+		"volume_level":     0.2,
+	})
+	server.SetState("input_text.day_phase", "night", nil)
+	waitForCondition(t, func() bool {
+		return manager.GetShadowState().Outputs.MusicHold
+	}, "manual playback should start the hold")
+	mark := server.ServiceCallCount()
+	outage.Store(false)
+
+	t.Log("THEN the pending retry does not change the listener's volume")
+	require.Never(t, func() bool {
+		for _, call := range server.GetServiceCallsSince(mark) {
+			if call.Domain == "media_player" && call.Service == "volume_set" {
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second, 20*time.Millisecond)
 }

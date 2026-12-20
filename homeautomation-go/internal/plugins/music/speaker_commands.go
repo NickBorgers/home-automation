@@ -1,6 +1,7 @@
 package music
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -50,6 +51,34 @@ func (m *Manager) isHandsOff(speakerName string) bool {
 		}
 	}
 	return false
+}
+
+// serviceContext returns the context for a Home Assistant speaker command, and reports whether the
+// music hold is active. Entering the hold cancels the context.
+func (m *Manager) serviceContext() (context.Context, bool) {
+	m.shadowMu.Lock()
+	defer m.shadowMu.Unlock()
+	if m.shadowState.Outputs.MusicHold {
+		return nil, true
+	}
+	if m.holdCtx == nil {
+		parent := m.ctx
+		if parent == nil {
+			parent = context.Background()
+		}
+		m.holdCtx, m.holdCancel = context.WithCancel(parent)
+	}
+	return m.holdCtx, false
+}
+
+// setMusicHoldLocked turns the music hold on or off. Turning it on cancels the context of pending
+// Home Assistant speaker commands. The caller holds shadowMu.
+func (m *Manager) setMusicHoldLocked(held bool) {
+	m.shadowState.Outputs.MusicHold = held
+	if held && m.holdCancel != nil {
+		m.holdCancel()
+		m.holdCtx, m.holdCancel = nil, nil
+	}
 }
 
 // skipHandsOff checks the global music hold and the configured speaker rules.

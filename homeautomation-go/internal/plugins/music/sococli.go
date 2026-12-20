@@ -392,6 +392,14 @@ func (c *SoCoClient) GetCurrentURI(speakerName string) (string, error) {
 	return c.getResult(endpoint, "get_uri", speakerName)
 }
 
+// ListQueue returns the speaker's queue as SoCo-CLI lists it, one numbered line per track.
+func (c *SoCoClient) ListQueue(speakerName string) (string, error) {
+	// GET /{speaker}/list_queue
+	endpoint := fmt.Sprintf("%s/%s/list_queue", c.baseURL, url.PathEscape(speakerName))
+
+	return c.getResult(endpoint, "list_queue", speakerName)
+}
+
 // GetGroupMembers returns the names of the speakers in speakerName's group, coordinator first.
 // A speaker that is not grouped returns only itself.
 func (c *SoCoClient) GetGroupMembers(speakerName string) ([]string, error) {

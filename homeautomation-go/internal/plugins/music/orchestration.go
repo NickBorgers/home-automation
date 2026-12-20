@@ -299,6 +299,9 @@ func (m *Manager) executePlayback(musicType string, option PlaybackOption, parti
 				zap.Error(err))
 		}
 	}
+	if option.MediaType == "tidal" {
+		m.recordTidalQueue(leadPlayer)
+	}
 
 	// Step 5: Enable repeat for all playback types
 	// Repeat ensures continuous playback, especially important for single-file
@@ -485,6 +488,7 @@ func (m *Manager) startTidalPlayback(leadEntityID string, leadPlayerName string,
 	if m.skipHandsOff(leadPlayerName, "sharelink") {
 		return 1, fmt.Errorf("lead speaker %s is hands-off", leadPlayerName)
 	}
+	m.forgetTidalQueue(leadPlayerName)
 
 	for attempt := 1; attempt <= playbackVerificationRetries; attempt++ {
 		if err := m.socoClient.PlayShareLink(leadPlayerName, option.URI); err != nil {

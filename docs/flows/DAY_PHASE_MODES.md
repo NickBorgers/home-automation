@@ -157,8 +157,16 @@ flowchart TD
     Override -->|No| Schedule["Apply schedule"]
 ```
 
-Detection uses the track URI reported by Sonos or Home Assistant. Sonos can report the same type of track
-URI for scheduled and manually selected Tidal playback, so switching between those sources can go undetected.
+Detection uses the track URI reported by Sonos or Home Assistant. Sonos reports the same kind of track URI
+for every Tidal playlist, so the URI alone cannot show a switch from the scheduled Tidal playlist to another
+one. For Tidal, the plugin also compares the lead's queue (SoCo-CLI `list_queue`) with the queue it saved
+after it loaded the scheduled playlist. The Sonos app replaces the queue when someone plays another
+playlist, so a different queue starts the hold. If the plugin has no saved queue, or cannot read the queue,
+it treats Tidal playback as scheduled.
+
+Entering the hold cancels Home Assistant speaker commands that are still retrying. A volume write that failed
+during an outage therefore does not resend after the hold starts. Each command also checks the hold again
+before the speaker-refresh retry.
 
 ### Music Mode Details
 

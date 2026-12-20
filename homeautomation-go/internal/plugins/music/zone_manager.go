@@ -735,7 +735,7 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	zm.manager.shadowMu.Lock()
 	held := zm.manager.shadowState.Outputs.MusicHold
 	if held && (asleep || reset) {
-		zm.manager.shadowState.Outputs.MusicHold = false
+		zm.manager.setMusicHoldLocked(false)
 	}
 	zm.manager.shadowMu.Unlock()
 
@@ -772,7 +772,8 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 			// Sonos reports the current track rather than the playlist URI.
 			switch zone.MediaType {
 			case "tidal":
-				if strings.HasPrefix(uri, tidalTrackURIPrefix) {
+				// Every Tidal track has the same URI prefix, so the queue tells the playlists apart.
+				if strings.HasPrefix(uri, tidalTrackURIPrefix) && !zm.manager.tidalQueueChanged(zone.LeadSpeaker) {
 					continue
 				}
 			case "music":
@@ -783,7 +784,7 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 			}
 
 			zm.manager.shadowMu.Lock()
-			zm.manager.shadowState.Outputs.MusicHold = true
+			zm.manager.setMusicHoldLocked(true)
 			zm.manager.shadowMu.Unlock()
 			zm.manager.updateShadowState("music_hold", "Manual playback detected", trigger)
 			zm.logger.Info("Holding music automation for manual playback")
@@ -1378,6 +1379,7 @@ func (zm *ZoneManager) executeSeamlessTransition(st seamlessTransition, newSpeak
 		// 1 initial check + however many recovery plays were needed.
 		verificationAttempts = 1 + recoveryAttempts
 
+		zm.manager.moveTidalQueue(oldZone.LeadSpeaker, leadSpeaker)
 		zm.logger.Info("Leader changed during seamless transition, re-applying playback modes",
 			zap.String("old_leader", oldZone.LeadSpeaker),
 			zap.String("new_leader", leadSpeaker))

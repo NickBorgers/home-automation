@@ -50,8 +50,19 @@ func (m *Manager) callService(domain, service string, serviceData map[string]int
 		zap.String("service", service),
 		zap.Any("service_data", serviceData))
 
-	// Call the service via HA client
-	if err := m.haClient.CallService(m.ctx, domain, service, serviceData); err != nil {
+	// Check the hold on every attempt, so the retry in callServiceWithRetry honors it too.
+	ctx, held := m.serviceContext()
+	if held {
+		m.logger.Info("Skipping speaker command: music hold is active",
+			zap.String("service", domain+"."+service))
+		return nil
+	}
+	if err := m.haClient.CallService(ctx, domain, service, serviceData); err != nil {
+		if ctx.Err() != nil && (m.ctx == nil || m.ctx.Err() == nil) {
+			m.logger.Info("Music hold stopped a pending speaker command",
+				zap.String("service", domain+"."+service))
+			return nil
+		}
 		return fmt.Errorf("service call failed: %w", err)
 	}
 

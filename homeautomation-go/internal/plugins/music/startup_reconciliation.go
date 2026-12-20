@@ -90,6 +90,9 @@ func (m *Manager) adoptStartupZonePlayback(zone *Zone, selected PlaybackOption, 
 	m.zoneManager.mu.Unlock()
 
 	m.recordAdoptedStartupShadowState(zone.MusicType, playbackOption, participants, zone.LeadSpeaker, actualGroup, trigger)
+	if playbackOption.MediaType == "tidal" {
+		m.recordTidalQueue(zone.LeadSpeaker)
+	}
 	m.logger.Info("Adopted existing startup playback",
 		zap.String("zone", zone.Name),
 		zap.String("lead_speaker", zone.LeadSpeaker),
