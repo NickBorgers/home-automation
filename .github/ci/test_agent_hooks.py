@@ -34,6 +34,10 @@ COMMITTING_PROMPTS = {
 INSTALL_CMD = ".githooks/install-hooks.sh"
 
 
+# `git push` or `git commit`, with global options (-C <dir>, -c k=v, --opt) in between.
+GIT_WRITE = re.compile(r"\bgit(\s+(-[cC]\s+\S+|-\S+))*\s+(push|commit)\b")
+
+
 def read(path):
     with open(path, encoding="utf-8") as f:
         return f.read()
@@ -45,8 +49,8 @@ def agent_steps():
         if not name.endswith((".yml", ".yaml")):
             continue
         text = read(os.path.join(WORKFLOWS, name))
-        # A step starts at a line "      - name:" and ends at the next one.
-        for step in re.split(r"(?m)^      - (?=name:)", text)[1:]:
+        # A step starts at a line "      - " (named or not) and ends at the next one.
+        for step in re.split(r"(?m)^      - ", text)[1:]:
             if "uses: ./.github/actions/run-ci-agent" not in step:
                 continue
             m = re.search(r"prompt_file:\s*\S*/prompts/(\S+\.md)", step)
@@ -95,8 +99,7 @@ class CallSites(unittest.TestCase):
                     code = line.split("#", 1)[0]
                     if "pre_script" in code:
                         continue
-                    # Allow git global options such as -C <dir> before the subcommand.
-                    self.assertIsNone(re.search(r"\bgit\b[^;&|]*\s(push|commit)\b", code), line)
+                    self.assertIsNone(GIT_WRITE.search(code), line)
 
 
 class Matchers(unittest.TestCase):
@@ -104,6 +107,13 @@ class Matchers(unittest.TestCase):
         self.assertFalse(has_install("# bash .githooks/install-hooks.sh\n"))
         self.assertFalse(has_install("echo bash .githooks/install-hooks.sh\n"))
         self.assertTrue(has_install("x=1\nbash .githooks/install-hooks.sh >/dev/null\n"))
+
+
+    def test_git_write_matcher(self):
+        for hit in ('git push', 'git -C "$W" push origin x', "git -c a=b commit -m x", "git --no-pager push"):
+            self.assertTrue(GIT_WRITE.search(hit), hit)
+        for miss in ("git show --format=oneline HEAD -- commit", "git log", 'echo "no git here" push'):
+            self.assertFalse(GIT_WRITE.search(miss), miss)
 
 
 class Prompts(unittest.TestCase):

@@ -518,7 +518,7 @@ Four prompts commit or push: `resolve-issue.md`, `resolve-pr-conflicts.md` (two 
 itself, inside the agent container. That container has Go, so the repo's hooks can run there.
 
 - **Activation.** The `pre_script` of each of those call sites runs `bash .githooks/install-hooks.sh`.
-  It links `.githooks/pre-commit` and `.githooks/pre-push` into `.git/hooks`. The agent's own commit and
+  If the installer fails (for example, a PR branch deleted it), the job warns and the agent still starts, so a broken branch cannot lock out the agent that would repair it. The installer links `.githooks/pre-commit` and `.githooks/pre-push` into `.git/hooks`. The agent's own commit and
   push then run the hooks, and the agent sees the output and can fix the cause. The repo sets no
   `core.hooksPath`; the symlinks do the job. The links live in the checkout that the runner shares, so the
   runner can see them too.
