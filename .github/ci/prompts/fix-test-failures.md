@@ -69,6 +69,14 @@ Tracked in #<issue>. Re-ran the failed jobs. No changes pushed.
 
 If some failures are in scope and some are not, fix only the in-scope ones and handle the others as above.
 
+GIT HOOKS ARE ACTIVE IN THIS CONTAINER:
+`git commit` runs the pre-commit hook and `git push` runs the pre-push hook. The pre-push hook tests the
+working tree, not the commit alone. So:
+- Finish every rebase and merge first. Commit or discard every change. `git status --porcelain` must print nothing.
+- Make no edit between your last rebase or merge and the push. The pre-push run that `git push` starts is the final
+  hook run. If you change the branch after a push failed, push again so the hook sees the final tree.
+- If the hook fails, fix the cause, commit, and push again. Never use `--no-verify`.
+
 IMPORTANT RULES FOR THIS REPOSITORY:
 - Use `make unit-tests` NOT `go test` (caching)
 - Use `make integration-tests` for integration tests

@@ -51,6 +51,14 @@ BEFORE CREATING THE PR — SELF-REVIEW:
 9. For any new test helpers with shared state: verify mutex protection.
 10. Verify new tests exercise the CURRENT production code path, not a legacy path.
 
+GIT HOOKS ARE ACTIVE IN THIS CONTAINER:
+`git commit` runs the pre-commit hook and `git push` runs the pre-push hook. The pre-push hook tests the
+working tree, not the commit alone. So:
+- Finish every rebase and merge first. Commit or discard every change. `git status --porcelain` must print nothing.
+- Make no edit between your last rebase or merge and the push. The pre-push run that `git push` starts is the final
+  hook run. If you change the branch after a push failed, push again so the hook sees the final tree.
+- If the hook fails, fix the cause, commit, and push again. Never use `--no-verify`.
+
 BRANCH NAMING: Use `ai/issue-${ISSUE_NUMBER}` as the branch name.
 
 PR CREATION:

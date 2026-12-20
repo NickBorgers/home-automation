@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Guard tests: every CI agent that can commit gets the git hooks in its own container.
+
+Run: make test-ci-agent-hooks
+
+What this protects:
+  * Each live `run-ci-agent` call site whose prompt commits or pushes installs the
+    hooks in its `pre_script`. The agent container has Go, so the hooks work there.
+  * No workflow `run:` step commits or pushes. The runner container has no Go, so a
+    hook that needs Go must never run on the runner.
+  * The committing prompts tell the agent how to push with the hooks active.
+  * `.githooks/install-hooks.sh` really makes `git commit` and `git push` run the hooks.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
+PROMPTS = os.path.join(ROOT, ".github", "ci", "prompts")
+
+# Prompts whose agent can commit or push.
+COMMITTING_PROMPTS = {
+    "resolve-issue.md",
+    "resolve-pr-conflicts.md",
+    "merge-decision.md",
+    "fix-test-failures.md",
+}
+INSTALL_CMD = ".githooks/install-hooks.sh"
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def agent_steps():
+    """Yield (workflow file, prompt file name, step text) for each run-ci-agent step."""
+    for name in sorted(os.listdir(WORKFLOWS)):
+        if not name.endswith((".yml", ".yaml")):
+            continue
+        text = read(os.path.join(WORKFLOWS, name))
+        # A step starts at a line "      - name:" and ends at the next one.
+        for step in re.split(r"(?m)^      - (?=name:)", text)[1:]:
+            if "uses: ./.github/actions/run-ci-agent" not in step:
+                continue
+            m = re.search(r"prompt_file:\s*\S*/prompts/(\S+\.md)", step)
+            if m:
+                yield name, m.group(1), step
+
+
+def pre_script(step):
+    m = re.search(r"(?m)^( +)pre_script: \|\n((?:\1 +.*\n|\n)*)", step)
+    return m.group(2) if m else ""
+
+
+class CallSites(unittest.TestCase):
+    def test_every_committing_prompt_has_a_call_site(self):
+        used = {p for _, p, _ in agent_steps()}
+        self.assertEqual(COMMITTING_PROMPTS - used, set(), "prompt list is stale")
+
+    def test_committing_agents_install_hooks(self):
+        for wf, prompt, step in agent_steps():
+            if prompt not in COMMITTING_PROMPTS:
+                continue
+            with self.subTest(workflow=wf, prompt=prompt):
+                self.assertIn(INSTALL_CMD, pre_script(step))
+
+    def test_installed_before_the_prompt_runs(self):
+        # The action sources pre_script before it expands the prompt, so a
+        # pre_script that installs the hooks runs before the agent starts.
+        action = read(os.path.join(ROOT, ".github", "actions", "run-ci-agent", "action.yml"))
+        self.assertLess(action.index("source /tmp/ci-agent-pre-script.sh"), action.index("| envsubst"))
+
+    def test_runner_never_commits_or_pushes(self):
+        for name in sorted(os.listdir(WORKFLOWS)):
+            if not name.endswith((".yml", ".yaml")):
+                continue
+            with self.subTest(workflow=name):
+                for line in read(os.path.join(WORKFLOWS, name)).splitlines():
+                    code = line.split("#", 1)[0]
+                    if "pre_script" in code:
+                        continue
+                    self.assertIsNone(re.search(r"\bgit\s+(push|commit)\b", code), line)
+
+
+class Prompts(unittest.TestCase):
+    def test_committing_prompts_require_clean_tree_and_forbid_no_verify(self):
+        for prompt in sorted(COMMITTING_PROMPTS):
+            with self.subTest(prompt=prompt):
+                text = read(os.path.join(PROMPTS, prompt))
+                self.assertIn("git status --porcelain", text)
+                self.assertIn("final\n  hook run", text)
+                self.assertIn("--no-verify", text)
+
+    def test_conflict_prompt_runs_pre_commit_and_leases_to_original_head(self):
+        text = read(os.path.join(PROMPTS, "resolve-pr-conflicts.md"))
+        self.assertIn("make pre-commit", text)
+        self.assertIn(
+            "--force-with-lease=refs/heads/${HEAD_REF}:${TRIGGERING_SHA}", text
+        )
+        self.assertNotRegex(text, r"--force-with-lease origin")
+
+    def test_fix_prompt_matches_hook_coverage_threshold(self):
+        makefile = read(os.path.join(ROOT, "Makefile"))
+        text = read(os.path.join(PROMPTS, "fix-test-failures.md"))
+        self.assertIn(">=65%", makefile)
+        self.assertIn("coverage < 65%", text)
+
+
+class InstallScript(unittest.TestCase):
+    """install-hooks.sh must make git run the hooks on commit and on push."""
+
+    def git(self, cwd, *args, check=True):
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=cwd, env=env, text=True, capture_output=True, check=check,
+        )
+
+    def test_hooks_run_after_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "repo")
+            bare = os.path.join(tmp, "bare.git")
+            os.makedirs(os.path.join(repo, ".githooks"))
+            self.git(tmp, "init", "-q", "--bare", bare)
+            self.git(tmp, "init", "-q", repo)
+            shutil.copy(os.path.join(ROOT, ".githooks", "install-hooks.sh"),
+                        os.path.join(repo, ".githooks"))
+            for name in ("pre-commit", "pre-push"):
+                with open(os.path.join(repo, ".githooks", name), "w") as f:
+                    f.write(f'#!/bin/bash\necho ran >> "{tmp}/{name}.log"\n')
+            with open(os.path.join(repo, ".githooks", "test-cache.sh"), "w") as f:
+                f.write("#!/bin/bash\n")
+            subprocess.run(["bash", ".githooks/install-hooks.sh"], cwd=repo,
+                           check=True, capture_output=True)
+            self.git(repo, "remote", "add", "origin", bare)
+            with open(os.path.join(repo, "a.txt"), "w") as f:
+                f.write("a\n")
+            self.git(repo, "add", "a.txt")
+            self.git(repo, "commit", "-q", "-m", "x")
+            self.git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+            for name in ("pre-commit", "pre-push"):
+                self.assertTrue(os.path.exists(os.path.join(tmp, f"{name}.log")), name)
+
+
+if __name__ == "__main__":
+    sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

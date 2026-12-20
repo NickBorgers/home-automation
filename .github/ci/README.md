@@ -15,6 +15,7 @@ recurring class of host-vs-runner-filesystem-namespace bugs.
 |---|---|
 | `Dockerfile` | CI agent image recipe. Installs Go, Node, `gh`, Claude Code, Codex, Crush, yamllint, ripgrep, playwright-skill, etc. Built as the UID-1000 `ci` user; callers run it with `--user` set to the runner's uid. No sudo. |
 | `versions.env` | Single source of truth for CLI version pins (Claude Code, Codex, Crush, Node major, staticcheck and goimports; the Makefile includes it too). Loaded into `.github/workflows/ci-image.yml` and passed as `--build-arg`s. |
+| `test_agent_hooks.py` | Guard test (`make test-ci-agent-hooks`): every agent that can commit installs the git hooks in its container, and no runner step commits or pushes. |
 | `README.md` | This file. |
 
 ## Relationship to `.devcontainer/`

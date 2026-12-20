@@ -59,14 +59,19 @@ YOUR TASK:
 
 6. Validate locally before pushing:
      make unit-tests
+     make pre-commit
+   `git rebase --continue` does not run the pre-commit hook for every replayed commit, so run
+   `make pre-commit` yourself on the final rebased tree.
    If tests fail because of the rebase, fix them while staying scoped to the PR's intent.
    Re-run until clean. Do not skip hooks. Do not lower coverage thresholds.
 
-7. Push the rebased branch:
-     git push --force-with-lease origin ${HEAD_REF}
-   --force-with-lease will fail if anything has been pushed to the branch since you fetched
-   it; treat that failure as the "author pushed newer commits" path above and abort cleanly
-   with a comment.
+7. Push the rebased branch with an explicit lease against the head you started from:
+     git push --force-with-lease=refs/heads/${HEAD_REF}:${TRIGGERING_SHA} origin ${HEAD_REF}
+   Read the failure before you act:
+   - The lease is rejected (the output says "stale info" or "rejected"): the author pushed newer
+     commits. Abort cleanly with a comment, as in the "author pushed newer commits" path above.
+   - The pre-push hook failed: fix the cause, commit, and push again with the same lease.
+   - A network error: retry once. If it fails again, report it in a PR comment.
 
 8. Post a status comment on the PR:
      gh pr comment ${PR_NUMBER} --body 'Rebased ${HEAD_REF} onto ${BASE_REF}.
@@ -76,6 +81,14 @@ YOUR TASK:
 
    Verification: make unit-tests passed.
    New head SHA: <new sha>'
+
+GIT HOOKS ARE ACTIVE IN THIS CONTAINER:
+`git commit` runs the pre-commit hook and `git push` runs the pre-push hook. The pre-push hook tests the
+working tree, not the commit alone. So:
+- Finish every rebase and merge first. Commit or discard every change. `git status --porcelain` must print nothing.
+- Make no edit between your last rebase or merge and the push. The pre-push run that `git push` starts is the final
+  hook run. If you change the branch after a push failed, push again so the hook sees the final tree.
+- If the hook fails, fix the cause, commit, and push again. Never use `--no-verify`.
 
 IMPORTANT RULES FOR THIS REPOSITORY:
 - Use `make unit-tests` NOT `go test` (caching).

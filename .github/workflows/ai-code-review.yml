@@ -659,6 +659,9 @@ jobs:
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
           pre_script: |
+            # Activate the git hooks. The agent's own commit and push then run
+            # them here, in the container that has Go.
+            bash .githooks/install-hooks.sh >/dev/null
             # Actual attempt number (current + 1)
             ATTEMPT=$((ATTEMPT_NUM + 1))
             # Decode base64-encoded bodies (handles special characters safely)
@@ -1315,6 +1318,9 @@ jobs:
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.1-terra
           pre_script: |
+            # Activate the git hooks. The agent's own commit and push then run
+            # them here, in the container that has Go.
+            bash .githooks/install-hooks.sh >/dev/null
             PR_JSON=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
             PR_TITLE=$(echo "$PR_JSON" | jq -r '.title')
             PR_BODY=$(echo "$PR_JSON" | jq -r '.body // ""')
@@ -1458,6 +1464,9 @@ jobs:
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
           pre_script: |
+            # Activate the git hooks. The agent's own commit and push then run
+            # them here, in the container that has Go.
+            bash .githooks/install-hooks.sh >/dev/null
             if [ "${CONFIG_ONLY}" = "true" ]; then
               PR_TYPE_DESC="Config-only (reviews were streamlined)"
               CONFIG_NOTE="NOTE: This is a config-only PR. Most reviews were skipped as they don't apply to configuration changes. Focus on validating the config changes are correct and safe."

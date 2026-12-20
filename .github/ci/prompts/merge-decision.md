@@ -107,6 +107,14 @@ next round has to find and fix the same things again. Never write that a fix is 
 
 BEFORE PUSHING: rebase with `git pull --rebase origin ${HEAD_REF}`
 
+GIT HOOKS ARE ACTIVE IN THIS CONTAINER:
+`git commit` runs the pre-commit hook and `git push` runs the pre-push hook. The pre-push hook tests the
+working tree, not the commit alone. So:
+- Finish every rebase and merge first. Commit or discard every change. `git status --porcelain` must print nothing.
+- Make no edit between your last rebase or merge and the push. The pre-push run that `git push` starts is the final
+  hook run. If you change the branch after a push failed, push again so the hook sees the final tree.
+- If the hook fails, fix the cause, commit, and push again. Never use `--no-verify`.
+
 Post exactly ONE comment:
 gh pr comment ${PR_NUMBER} --body '## 🚦 Merge Decision
 
