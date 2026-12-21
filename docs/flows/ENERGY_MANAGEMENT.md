@@ -240,8 +240,13 @@ Set `POWERWALL_PROXY_URLS` to read live status from local pypowerwall systems. T
 live status uses the Fleet API and `TESLA_ENERGY_POLL_MINUTES`. The Fleet API still handles vehicle data,
 reserve site lookup and reserve changes.
 
-Both sources publish the same entity IDs. Local charge uses the scaled state of energy and each site's
-full pack capacity. Every system must report a complete reading within the 30-minute freshness window
-before the plugin publishes any values. After three consecutive failed polls the sensors become
+Both sources publish the same five aggregate entity IDs. Per-site IDs carry over when both sources
+resolve to the same site slugs. Fleet configurations with multiple explicit `TESLA_ENERGY_SITE_ID` values
+use `site_<id>` slugs. Switching those sites to proxies uses name-derived slugs, so existing dashboards
+keep referencing the old IDs and new per-site readings start separate histories.
+
+Local charge uses the scaled state of energy and each site's full pack capacity. Every system must
+report a complete reading within the 30-minute freshness window before the plugin publishes any
+values. After three consecutive failed polls the sensors become
 `unavailable`. The [Tesla agent guide](../agents/TESLA.md#simulator) shows how to run the simulator and
 exercise these failures locally.
