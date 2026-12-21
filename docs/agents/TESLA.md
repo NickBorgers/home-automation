@@ -56,7 +56,7 @@ curl -s http://localhost:8081/api/tesla/energy/sites | jq
 
 A property can have several systems, so a caller of the reserve capability names one per call.
 
-**Live status.** The plugin reads each site's power flows (`live_status`) on its own timer and publishes them to Home
+**Live status.** The plugin reads each site's power flows from local pypowerwall proxies or the Tesla Fleet API and publishes them to Home
 Assistant through its REST API (`POST /api/states`). Home Assistant records them in its history and in InfluxDB like
 any other sensor. The `tesla_fleet` prefix keeps them apart from entities a Powerwall integration would create:
 
@@ -68,15 +68,15 @@ any other sensor. The `tesla_fleet` prefix keeps them apart from entities a Powe
 | `sensor.tesla_fleet_powerwall_grid_power` | W | Positive while importing |
 | `sensor.tesla_fleet_powerwall_charge` | % | |
 
-- Each read is one billed request per site. `TESLA_ENERGY_POLL_MINUTES` sets the interval (default 15, `0` turns it
+- With Fleet live status, each read is one billed request per site. `TESLA_ENERGY_POLL_MINUTES` sets the interval (default 15, `0` turns it
   off).
-- The plugin looks the sites up once at start and reads every battery site. With none, it reads nothing and looks
+- For Fleet live status, the plugin looks the sites up once at start and reads every battery site. With none, it reads nothing and looks
   again after 24 hours. `TESLA_ENERGY_SITE_ID` takes one site id or a comma-separated list, and skips the lookup.
 - With several sites, the entities above show the whole property: power values are summed, and charge is total remaining energy divided
   by total capacity. If any site omits remaining energy or lacks positive capacity, charge is the arithmetic mean
   of the reported site percentages. Each site also gets the same five entities, named from its Tesla site name the way Home Assistant
   names entities. For example, a site named "Garage - East" (a made-up name) gets
-  `sensor.tesla_fleet_powerwall_garage_east_solar_power`. Configured sites and sites without a usable name use
+  `sensor.tesla_fleet_powerwall_garage_east_solar_power`. On the Fleet path, configured sites and sites without a usable name use
   `site_<id>`. Colliding names get a site ID suffix. If any site's read fails, nothing is published, because a partial sum would be wrong.
 - A failed read publishes no number, so a zero never enters history. A reading that is missing a value, or that Tesla
   dated more than 30 minutes ago, counts as a failed read. After three failed reads in a row, including while the
@@ -90,6 +90,47 @@ any other sensor. The `tesla_fleet` prefix keeps them apart from entities a Powe
 - Home Assistant does not keep these entities across its own restart. They come back at the next read.
 - `READ_ONLY=true` publishes nothing. Shadow state still shows the values under `powerwall`.
 
+### Local pypowerwall live status
+
+Set `POWERWALL_PROXY_URLS` to comma-separated base URLs with one entry per Powerwall system.
+The plugin polls them every 60 seconds by default. Set `POWERWALL_PROXY_POLL_SECONDS` to a whole number
+of seconds, at least 10. Local mode ignores `TESLA_ENERGY_POLL_MINUTES` and `TESLA_ENERGY_SITE_ID`.
+It needs no Fleet credentials for live status. Vehicle polling, reserve site lookup and reserve changes
+continue to use the Fleet API when configured.
+
+Each local poll uses unauthenticated GET requests for power flows, scaled charge, capacity and grid status.
+It uses the gateway's communication timestamp for staleness and weighted charge on the same scale as the Tesla app.
+Each request has a 10-second timeout and the entire read has a 60-second deadline. Connection failures, invalid
+JSON, missing required values and stale timestamps all count as failed reads. A single site failure suppresses
+the whole update. After three consecutive failures the known entities become `unavailable`.
+
+The plugin caches each proxy's first usable site name and retries missing names on later polls. With multiple
+systems, an unnamed proxy contributes to the aggregate and gets per-site entities once it has a usable name.
+Duplicate names or names with the same entity slug are startup errors. The existing entity IDs, units and
+statistics carry over when the Fleet entities use the same site names.
+
+### Simulator
+
+From `homeautomation-go/`, run this example with two made-up site names.
+
+```bash
+go run ./cmd/powerwall-sim -site "Garage - East=:18675" -site "Garage - West=:18676"
+export POWERWALL_PROXY_URLS=http://localhost:18675,http://localhost:18676
+```
+
+Start the plugin with that environment. Add `-curve` to vary solar power and charge through the day.
+Tests use the same simulator in-process. To change the fault for a running site, send JSON to its simulator port.
+
+```bash
+curl -X POST http://localhost:18676/_sim/fault -H 'Content-Type: application/json' \
+  -d '{"fault":"gateway_lost"}'
+```
+
+Use `stale`, `missing_value`, `slow` or `gateway_lost` to test a failed read and `clear` to recover.
+The `refused` fault closes the site's listener. Restart the simulator to reopen that port.
+From the repository root, run `scripts/powerwall-contract-check.sh <base-url>` on a machine that can reach a
+real proxy to compare response keys against the sample fixtures. The samples are trimmed, so extra keys are expected.
+
 ## Checking the logs
 
 ```bash
@@ -101,11 +142,11 @@ scripts/loki-query.sh '{service="home-automation"} | json | logger="tesla"' 1h
 The unit tests cover the whole client against a fake Tesla, so no credentials are needed:
 
 ```bash
-cd homeautomation-go
-go test -race ./internal/tesla/... ./internal/plugins/tesla/...
+make unit-tests
+make integration-tests
 ```
 
-With `TESLA_CLIENT_ID` unset the plugin starts, records that it is unconfigured, and does nothing else. That is the normal state for a checkout without Tesla credentials.
+With both `TESLA_CLIENT_ID` and `POWERWALL_PROXY_URLS` unset the plugin stays idle.
 
 ## Key implementation details
 

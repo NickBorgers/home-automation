@@ -63,6 +63,8 @@ type Manager struct {
 	// Powerwall live status. publisher is nil when values reach shadow state
 	// only. powerwallMu admits one read at a time and guards the site lookup.
 	powerwall        powerwallReader
+	proxyPowerwall   *proxyPowerwall
+	proxyConfigErr   error
 	publisher        statePublisher
 	powerwallMu      sync.Mutex
 	powerwallSites   []teslaapi.EnergySite
@@ -109,8 +111,7 @@ type Manager struct {
 }
 
 // NewManager creates a Tesla manager. When the Tesla environment variables are
-// absent the manager still starts, but it does nothing except record that it is
-// unconfigured — that keeps a deployment without Tesla credentials quiet.
+// absent the manager can still read local Powerwall proxies when configured.
 //
 // readOnly mirrors the application-wide READ_ONLY setting. When it is set the
 // manager still reads from Tesla, but refuses to send any command.
@@ -129,16 +130,21 @@ func NewManager(
 	log := logger.Named("tesla")
 
 	tracker := shadowstate.NewTeslaTracker()
+	proxy, proxyErr := proxyPowerwallFromEnv()
+	idle := &Manager{
+		ctx: ctx, logger: log, readOnly: readOnly, shadowTracker: tracker,
+		proxyPowerwall: proxy, proxyConfigErr: proxyErr,
+	}
 
 	cfg, enabled, err := teslaapi.ConfigFromEnv()
 	if err != nil {
-		log.Error("Tesla configuration is invalid, plugin disabled", zap.Error(err))
+		log.Error("Fleet API configuration is invalid, Fleet polling disabled", zap.Error(err))
 		tracker.UpdateLastError(err.Error())
-		return &Manager{ctx: ctx, logger: log, readOnly: readOnly, shadowTracker: tracker}
+		return idle
 	}
 	if !enabled {
-		log.Info("Tesla Fleet API not configured (TESLA_CLIENT_ID unset), plugin idle")
-		return &Manager{ctx: ctx, logger: log, readOnly: readOnly, shadowTracker: tracker}
+		log.Info("Tesla Fleet API not configured (TESLA_CLIENT_ID unset)")
+		return idle
 	}
 
 	store := teslaapi.NewTokenStore(cfg.TokenStorePath)
@@ -147,20 +153,22 @@ func NewManager(
 	client := teslaapi.NewClient(auth)
 
 	m := &Manager{
-		ctx:           ctx,
-		logger:        log,
-		cfg:           cfg,
-		enabled:       true,
-		readOnly:      readOnly,
-		auth:          auth,
-		authorized:    auth,
-		client:        client,
-		energy:        client,
-		powerwall:     client,
-		commander:     teslaapi.NewCommander(auth, cfg.PrivateKeyPath),
-		shadowTracker: tracker,
-		homeLat:       homeLat,
-		homeLon:       homeLon,
+		ctx:            ctx,
+		logger:         log,
+		cfg:            cfg,
+		enabled:        true,
+		readOnly:       readOnly,
+		auth:           auth,
+		authorized:     auth,
+		client:         client,
+		energy:         client,
+		powerwall:      client,
+		proxyPowerwall: proxy,
+		proxyConfigErr: proxyErr,
+		commander:      teslaapi.NewCommander(auth, cfg.PrivateKeyPath),
+		shadowTracker:  tracker,
+		homeLat:        homeLat,
+		homeLon:        homeLon,
 	}
 	tracker.UpdateAvailability(true, auth.Authorized(), cfg.VIN)
 
@@ -286,18 +294,37 @@ func (m *Manager) GetShadowState() *shadowstate.TeslaShadowState {
 
 // Start begins polling.
 func (m *Manager) Start() error {
-	if !m.enabled {
+	if m.proxyConfigErr != nil {
+		return m.proxyConfigErr
+	}
+	if !m.enabled && m.proxyPowerwall == nil {
 		return nil
 	}
 
-	m.logger.Info("Starting Tesla manager",
-		zap.String("vin", m.cfg.VIN),
-		zap.Duration("pollInterval", m.cfg.PollInterval),
-		zap.Bool("authorized", m.authorized.Authorized()),
-		zap.Bool("energyCharging", m.charger != nil),
-		zap.Duration("powerwallPollInterval", m.cfg.EnergyPollInterval),
-		zap.Bool("powerwallPublishes", m.publisher != nil),
-	)
+	powerwallInterval := m.cfg.EnergyPollInterval
+	if m.proxyPowerwall != nil {
+		ctx, cancel := context.WithTimeout(m.ctx, powerwallTimeout)
+		m.powerwallMu.Lock()
+		_, err := m.proxyPowerwall.lookupNames(ctx, m.logger)
+		m.powerwallMu.Unlock()
+		cancel()
+		if err != nil {
+			return err
+		}
+		powerwallInterval = m.proxyPowerwall.interval
+		m.logger.Info("Powerwall live status uses local proxies and ignores TESLA_ENERGY_POLL_MINUTES",
+			zap.Duration("pollInterval", powerwallInterval))
+	}
+	if m.enabled {
+		m.logger.Info("Starting Tesla manager",
+			zap.String("vin", m.cfg.VIN),
+			zap.Duration("pollInterval", m.cfg.PollInterval),
+			zap.Bool("authorized", m.authorized.Authorized()),
+			zap.Bool("energyCharging", m.charger != nil),
+			zap.Duration("powerwallPollInterval", powerwallInterval),
+			zap.Bool("powerwallPublishes", m.publisher != nil),
+		)
+	}
 
 	if m.subHelper != nil {
 		if err := m.subHelper.SubscribeToState("currentEnergyLevel", m.handleEnergyLevelChange); err != nil {
@@ -313,9 +340,11 @@ func (m *Manager) Start() error {
 	pollChanged := m.pollChanged
 	m.mu.Unlock()
 
-	go m.pollLoop(stop, pollChanged)
-	if m.cfg.EnergyPollInterval > 0 && m.powerwall != nil {
-		go m.powerwallLoop(stop)
+	if m.enabled {
+		go m.pollLoop(stop, pollChanged)
+	}
+	if powerwallInterval > 0 && (m.powerwall != nil || m.proxyPowerwall != nil) {
+		go m.powerwallLoop(stop, powerwallInterval)
 	}
 	return nil
 }
