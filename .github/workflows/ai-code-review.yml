@@ -68,12 +68,15 @@ jobs:
   # Extract PR and Issue context from workflow_run or workflow_dispatch event
   get-context:
     runs-on: ubuntu-latest
-    # For issue_comment events, skip the job entirely unless the comment contains /review.
-    # This avoids running checkout, API calls, and JS steps for every bot/human comment.
-    if: github.event_name != 'issue_comment' || contains(github.event.comment.body, '/review')
-    # Note: For non-issue_comment events, we don't filter by event type here. The concurrency
-    # group (line 36) prevents duplicate runs for the same branch, and downstream jobs skip
-    # if no PR is found. This allows reviews to run even when push happens before PR creation.
+    permissions:
+      contents: read
+      packages: read
+      statuses: read
+    # A ready-for-review test run can cancel the draft test run on the same SHA.
+    # Cancelled completions must never start a test-failure repair.
+    if: |
+      (github.event_name != 'issue_comment' || contains(github.event.comment.body, '/review')) &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled')
     outputs:
       pr_number: ${{ steps.get-pr.outputs.pr_number }}
       pr_title: ${{ steps.get-pr.outputs.pr_title }}
@@ -363,6 +366,7 @@ jobs:
           PR_NUMBER="${{ steps.get-pr.outputs.pr_number }}"
 
           # Get all labels on the PR
+          REVIEW_STATUS=""
           LABELS=$(gh api repos/${{ github.repository }}/issues/$PR_NUMBER/labels --jq '.[].name' 2>/dev/null || echo "")
 
           # Count ai-fix-attempt-N labels
@@ -420,11 +424,16 @@ jobs:
             exit 0
           fi
 
-          # Check if agent-reviews-passed label exists
+          # The label is PR-wide. A draft run can be cancelled before removing it.
           LABELS=$(gh api repos/${{ github.repository }}/issues/$PR_NUMBER/labels --jq '.[].name' 2>/dev/null || echo "")
-
           if echo "$LABELS" | grep -q "^agent-reviews-passed$"; then
-            echo "Agent reviews already passed for this PR - skipping review cycle"
+            HEAD_SHA="${{ steps.get-pr.outputs.head_sha }}"
+            REVIEW_STATUS=$(gh api "repos/${{ github.repository }}/commits/$HEAD_SHA/status" \
+              --jq '.statuses[] | select(.context == "All Required Agent Reviews") | .state' 2>/dev/null || true)
+          fi
+
+          if [ "$REVIEW_STATUS" = "success" ]; then
+            echo "Agent reviews already passed for this commit - skipping review cycle"
             echo "already_passed=true" >> $GITHUB_OUTPUT
           else
             echo "No existing reviews found - will run full review cycle"

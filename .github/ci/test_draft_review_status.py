@@ -79,5 +79,21 @@ class ReadyForReviewTrigger(unittest.TestCase):
         self.assertIn("github.rest.pulls.get", text)
 
 
+    def test_cancelled_same_sha_test_run_cannot_dispatch_review_or_repair(self):
+        # Marking ready cancels the in-flight draft test run for the same SHA.
+        text = read("ai-code-review.yml")
+        context = text.split("  get-context:\n", 1)[1].split("    outputs:", 1)[0]
+        self.assertIn("github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'", context)
+
+    def test_stale_label_requires_success_on_current_head(self):
+        step = steps_of_job(read("ai-code-review.yml"), "get-context")[
+            "Check if reviews already passed (or reset on reopen)"
+        ]
+        self.assertIn('HEAD_SHA="${{ steps.get-pr.outputs.head_sha }}"', step)
+        self.assertIn('/commits/$HEAD_SHA/status', step)
+        self.assertIn('.context == "All Required Agent Reviews"', step)
+        self.assertIn('[ "$REVIEW_STATUS" = "success" ]', step)
+
+
 if __name__ == "__main__":
     unittest.main()
