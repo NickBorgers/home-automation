@@ -270,8 +270,12 @@ Draft PRs are completely skipped by the review pipeline to support TDD workflows
 - All review jobs are skipped (design, code, test, concurrency, docs)
 - `merge-decision` is skipped
 - Summary comment indicates draft status with instructions to mark ready for review
+- The `All Required Agent Reviews` commit status is set to `pending` ("Draft PR: agent reviews run when it is marked ready for review"), never `success`. The ruleset requires only that status, so a draft that skipped every review must not look reviewed. `pending` was chosen over posting nothing so the missing check explains itself on the PR page.
+- The draft check runs before the `agent-reviews-passed` label check, so a PR that carried the label and was converted back to a draft still gets `pending`, not `success`. The draft run checks that the PR is still a draft before it removes the label and posts pending. If the label survives, it can only skip reviews when the current head already has a passing review status.
 
-**To enable reviews:** Mark the PR as "Ready for review" in GitHub. This triggers the PR Tests workflow, which then triggers the full review pipeline.
+**To enable reviews:** Mark the PR as "Ready for review" in GitHub. `pr-tests.yml` listens for `ready_for_review` (in addition to `opened`, `synchronize` and `reopened`), so this starts PR Tests, which then triggers the review pipeline. If the ready run cancels an in-flight draft test run on the same commit, the cancelled completion skips review and repair. `get-context` reads the draft flag from the pull request API at run time, so the new run is not treated as a draft. Converting a PR back to a draft starts nothing; the next push posts a fresh `pending` status.
+
+`make test-ci-draft-review-status` guards both behaviours.
 
 **Use case:** TDD workflows where you want to:
 1. Write failing tests first
@@ -296,13 +300,11 @@ The summary comment indicates the PR type and shows reviews as "⏭️ Skipped (
 
 ### Review Skip Mechanism
 
-To avoid redundant reviews on every push, the workflow uses an `agent-reviews-passed` label:
+The workflow uses the `agent-reviews-passed` label to avoid reviewing the same commit twice.
 
 1. After all reviews complete successfully, the label is added to the PR
-2. Subsequent pushes detect the label and skip the full review cycle
+2. A later run skips the full review cycle only if the label is present and the current head already has a successful `All Required Agent Reviews` commit status
 3. When a PR is **reopened** or the **/review command** is used, the label is removed to allow re-review
-
-This prevents review agents from running repeatedly on the same PR while still allowing re-reviews when needed.
 
 ### Jobs
 
@@ -317,7 +319,7 @@ Extracts PR and issue context for downstream jobs.
 - `fix_attempts`: Number of previous fix attempts (from labels)
 - `out_of_scope_triaged`: Whether this commit already had an unrelated failure triaged and re-run
 - `triggering_sha`: SHA that triggered the workflow (for conflict detection)
-- `reviews_already_passed`: Whether the `agent-reviews-passed` label exists (skips re-review)
+- `reviews_already_passed`: Whether the PR has the `agent-reviews-passed` label and its head has a passing review status
 - `is_draft`: Whether the PR is a draft (skips auto-fix and all reviews for TDD support)
 - `config_only`: Whether the PR only modifies files in `configs/` (skips heavy reviews)
 - `has_go_code`: Whether the PR modifies any `.go` files (required for concurrency review)
@@ -820,7 +822,7 @@ Required approvals: 0  # AI assistant provides automated review
 | Max fix attempts reached | Tests keep failing after 3 tries | Human intervention needed (PR will have a comment) |
 | "Automated Fix Failed" comment | All 3 fix attempts exhausted | Review the linked test run, fix manually |
 | Review job skipped | Tests haven't passed on current commit | Wait for tests to pass or fix them first |
-| Reviews skipped with "already passed" | `agent-reviews-passed` label present | Close and reopen PR to re-run reviews |
+| Reviews skipped with "already passed" | Approval label and passing review status on the current head | Close and reopen PR to re-run reviews |
 | Reviews skipped (draft PR) | PR is marked as draft | Mark PR as "Ready for review" to enable reviews |
 | Reviews skipped (config-only) | PR only modifies `configs/` files | Expected - config PRs use streamlined review |
 | Devcontainer build slow | First run or cache miss | Subsequent runs use cached image; builds are skipped entirely when `.devcontainer/` files are unchanged |
