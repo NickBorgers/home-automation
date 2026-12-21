@@ -58,7 +58,7 @@ graph TB
             ResetCoord[Reset Coordinator<br/>internal/plugins/reset/]
             SensorConfig[Sensor Config<br/>internal/plugins/sensorconfig/]
             IntegrationWatchdog[Integration Watchdog<br/>internal/plugins/integrationwatchdog/]
-            Tesla[Tesla Fleet API<br/>internal/plugins/tesla/]
+            Tesla[Tesla Plugin<br/>internal/plugins/tesla/]
             Picos[Picos<br/>internal/plugins/picos/]
             EarlyWake[Early Wake<br/>internal/plugins/earlywake/]
             RoomPresence[Room Presence<br/>internal/plugins/roompresence/]
@@ -212,7 +212,9 @@ graph TB
     OccupancyHub -->|Robot vacuum area| RoomPresence
     RoomPresence -.->|Register Shadow| ShadowTracker
 
-    Tesla -->|Poll Fleet API / Signed Vehicle Commands<br/>Powerwall Backup Reserve and Live Status| TeslaCloud[Tesla Fleet API<br/>outbound HTTPS only]
+    Tesla -->|Vehicle polling and signed commands<br/>Powerwall reserve operations| TeslaCloud[Tesla Fleet API<br/>outbound HTTPS only]
+    Tesla -->|Powerwall live status when proxy URLs are unset| TeslaCloud
+    Tesla -->|Powerwall live status when POWERWALL_PROXY_URLS is set| PowerwallProxy[Local pypowerwall proxies]
     Tesla -->|Subscribe currentEnergyLevel| StateManager
     Tesla -.->|Register Shadow| ShadowTracker
 

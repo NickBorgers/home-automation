@@ -10,6 +10,7 @@ import (
 
 	"homeautomation/internal/shadowstate"
 	teslaapi "homeautomation/internal/tesla"
+	"homeautomation/pkg/ha"
 
 	"go.uber.org/zap"
 )
@@ -225,13 +226,15 @@ func (m *Manager) PollPowerwall() {
 	var reader powerwallLiveReader = m.powerwall
 	if local {
 		changed, err := m.proxyPowerwall.lookupNames(readCtx, m.logger)
-		if err != nil {
-			m.logger.Error("Powerwall proxy site name conflict", zap.Error(err))
-		}
 		sites = m.proxyPowerwall.sites
 		if changed && len(sites) > 1 {
 			// Newly named sites may still have values from an earlier process.
 			m.powerwallMarkedStale = false
+		}
+		if err != nil {
+			m.logger.Error("Powerwall proxy site name conflict", zap.Error(err))
+			m.powerwallFailed(record, err.Error())
+			return
 		}
 		reader = m.proxyPowerwall
 	} else {
@@ -361,7 +364,15 @@ func (m *Manager) powerwallFailed(record shadowstate.TeslaPowerwall, message str
 		ctx, cancel := context.WithTimeout(m.ctx, powerwallTimeout)
 		defer cancel()
 		entities := powerwallEntities(m.knownPowerwallSites(), teslaapi.SiteLiveStatus{}, nil, m.proxyPowerwall != nil)
+		var lookupErr error
+		if m.proxyPowerwall != nil {
+			entities, lookupErr = m.retainedPowerwallEntities(entities)
+		}
 		failures := m.publishPowerwall(ctx, entities, func(powerwallEntity) string { return "unavailable" })
+		if lookupErr != nil {
+			m.logger.Warn("Could not list retained Powerwall sensors", zap.Error(lookupErr))
+			failures = strings.TrimSpace(failures + " could not list retained Powerwall sensors")
+		}
 		if failures == "" {
 			m.powerwallMarkedStale = true
 			m.logger.Warn("Powerwall values are stale, marked unavailable",
@@ -373,6 +384,37 @@ func (m *Manager) powerwallFailed(record shadowstate.TeslaPowerwall, message str
 	}
 
 	m.shadowTracker.UpdatePowerwall(record)
+}
+
+// retainedPowerwallEntities includes sensors left in Home Assistant by an
+// earlier process, even if a failed proxy cannot report its site name yet.
+func (m *Manager) retainedPowerwallEntities(entities []powerwallEntity) ([]powerwallEntity, error) {
+	reader, ok := m.publisher.(interface{ GetAllStates() ([]*ha.State, error) })
+	if !ok {
+		return entities, nil
+	}
+	states, err := reader.GetAllStates()
+	if err != nil {
+		return entities, err
+	}
+	known := make(map[string]bool, len(entities))
+	for _, entity := range entities {
+		known[entity.entityID] = true
+	}
+	for _, state := range states {
+		id, ours := strings.CutPrefix(state.EntityID, powerwallEntityPrefix)
+		if !ours || known[state.EntityID] || state.State == "unavailable" {
+			continue
+		}
+		for _, sensor := range powerwallSensors {
+			if strings.HasSuffix(id, "_"+sensor.suffix) {
+				name, _ := state.Attributes["friendly_name"].(string)
+				entities = append(entities, powerwallEntity{sensor: sensor, entityID: state.EntityID, name: name})
+				break
+			}
+		}
+	}
+	return entities, nil
 }
 
 // knownPowerwallSites is the site list without a lookup: the configured

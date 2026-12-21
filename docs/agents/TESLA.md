@@ -102,11 +102,13 @@ Each local poll uses unauthenticated GET requests for power flows, scaled charge
 It uses the gateway's communication timestamp for staleness and weighted charge on the same scale as the Tesla app.
 Each request has a 10-second timeout and the entire read has a 60-second deadline. Connection failures, invalid
 JSON, missing required values and stale timestamps all count as failed reads. A single site failure suppresses
-the whole update. After three consecutive failures the known entities become `unavailable`.
+the whole update. After three consecutive failures the Powerwall entities become `unavailable`,
+including retained per-site entities whose proxies cannot report their names after an app restart.
 
 The plugin caches each proxy's first usable site name and retries missing names on later polls. With multiple
 systems, an unnamed proxy contributes to the aggregate and gets per-site entities once it has a usable name.
-Duplicate names or names with the same entity slug are startup errors. The existing entity IDs, units and
+Duplicate names or names with the same entity slug are startup errors. A collision first discovered
+after startup counts as a failed poll. The existing entity IDs, units and
 statistics carry over when the Fleet entities use the same site names.
 
 ### Simulator
