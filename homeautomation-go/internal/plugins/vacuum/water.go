@@ -12,19 +12,12 @@ import (
 
 // Out of water: when the mop dock's clean water tank runs dry, the robot reports an error and cannot mop. The
 // scheduler then turns waterEntity on and plans vacuum-only runs until the tank is refilled. An optional dock
-// component sensor can confirm recovery after it stays OK while the robot is docked. The helper also turns off
-// when someone comes home, when the water error clears while someone is home and no run of ours is going, or
-// by hand. If that guess is wrong, the next full run hits the error again and the helper turns back on.
+// component sensor can support recovery after it stays OK and the robot is stationary. Someone can also
+// turn off the helper by hand after a refill.
 
 // waterEntity is on while the clean water tank is empty. It survives restarts, and the owner may turn it off
 // by hand.
 const waterEntity = "input_boolean.vacuum_water_empty"
-
-// anyoneHomeKey is the state variable whose false-to-true change means someone came home.
-const anyoneHomeKey = "isAnyoneHome"
-
-// anyoneHomeEvent is the boolEvent entity used for anyoneHomeKey changes.
-const anyoneHomeEvent = "state:" + anyoneHomeKey
 
 // outcomeNoWater ends a run that is not vacuum only when the robot reports the water error.
 const outcomeNoWater = "no_water"
@@ -35,8 +28,8 @@ func (s *Scheduler) isWaterError(state string) bool {
 	return text != "" && strings.Contains(strings.ToLower(state), strings.ToLower(text))
 }
 
-// startWater subscribes to the error sensor, the water helper and anyoneHomeKey, and reads the error sensor
-// once. Without an error sensor the feature is off.
+// startWater subscribes to the water inputs and reads the initial sensor states. Without an error sensor
+// the feature is off.
 func (s *Scheduler) startWater() {
 	if s.cfg.errorSensorID == "" {
 		return
@@ -49,13 +42,6 @@ func (s *Scheduler) startWater() {
 		if err := s.subHelper.SubscribeToEntity(entity, s.queueBoolEvent); err != nil {
 			s.logger.Warn("Cannot subscribe for the out-of-water rule", zap.String("entity", entity), zap.Error(err))
 		}
-	}
-	if err := s.subHelper.SubscribeToState(anyoneHomeKey, func(_ string, oldValue, newValue interface{}) {
-		s.queueEvent(boolEvent{entity: anyoneHomeEvent, from: fmt.Sprint(oldValue), to: fmt.Sprint(newValue),
-			at: s.timeProvider.Now()})
-	}); err != nil {
-		s.logger.Warn("Cannot subscribe to isAnyoneHome; the water helper will not turn off on arrival",
-			zap.Error(err))
 	}
 	if st, ok := s.getState(s.cfg.errorSensorID); ok && s.isWaterError(st.State) {
 		s.tickMu.Lock()
@@ -75,16 +61,11 @@ func (s *Scheduler) startWater() {
 // caller holds tickMu.
 func (s *Scheduler) handleWaterEvent(ev boolEvent) bool {
 	switch {
-	case ev.entity == anyoneHomeEvent:
-		if ev.from == "false" && ev.to == "true" {
-			s.setWater(false, "someone came home")
-		}
-		return true
 	case ev.entity == waterEntity:
 		delete(s.boolOverlay, waterEntity) // Home Assistant has spoken
 		if ev.from == "on" && ev.to == "off" {
 			s.waterFallback = false
-			s.logger.Info("Vacuum clean water counts as refilled; full runs may start again", zap.String("why", "helper turned off by hand"))
+			s.logger.Info("Vacuum water-empty helper turned off")
 		}
 		return true
 	case s.cfg.FreshwaterComponentEntity != "" && ev.entity == s.cfg.FreshwaterComponentEntity:
@@ -103,14 +84,8 @@ func (s *Scheduler) handleWaterEvent(ev boolEvent) bool {
 	}
 	was := s.waterErrorNow
 	s.waterErrorNow = s.isWaterError(ev.to)
-	switch {
-	case s.waterErrorNow && !was:
+	if s.waterErrorNow && !was {
 		s.setWater(true, "the robot reports: "+ev.to)
-	case was && ev.to == s.cfg.noErrorValue && s.run == nil:
-		home, err := s.stateManager.GetBool(anyoneHomeKey)
-		if err == nil && home {
-			s.setWater(false, "the water error cleared while someone is home")
-		}
 	}
 	return true
 }

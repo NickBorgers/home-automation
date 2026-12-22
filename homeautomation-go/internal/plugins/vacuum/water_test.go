@@ -15,7 +15,7 @@ const testErrSensor = "sensor.robot_error"
 func newWaterEnv(t *testing.T, helper bool, initialError string) *schedEnv {
 	t.Helper()
 	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
-		cfg.errorSensorID, cfg.noErrorValue = testErrSensor, "No error"
+		cfg.errorSensorID = testErrSensor
 	})
 	e.ha.SetState(testErrSensor, initialError, map[string]interface{}{})
 	if helper {
@@ -39,9 +39,9 @@ func TestWaterErrorMatchIgnoresCase(t *testing.T) {
 	assert.False(t, e.s.isWaterError("No error"))
 }
 
-func TestWaterLatchSurvivesBlipsAndClearsOnlyWhenSomeoneIsHome(t *testing.T) {
+func TestWaterLatchSurvivesArrivalAndIdleSensorClears(t *testing.T) {
 	e := newWaterEnv(t, true, "No error")
-	require.NoError(t, e.sm.SetBool(anyoneHomeKey, false))
+	require.NoError(t, e.sm.SetBool("isAnyoneHome", false))
 
 	e.setError("Mop Dock Clean Water Tank empty")
 	assert.Equal(t, "on", e.state(waterEntity))
@@ -51,22 +51,32 @@ func TestWaterLatchSurvivesBlipsAndClearsOnlyWhenSomeoneIsHome(t *testing.T) {
 	assert.True(t, e.s.waterErrorNow, "a blip says nothing about the water")
 
 	e.setError("No error")
-	assert.Equal(t, "on", e.state(waterEntity), "nobody is home, so nobody refilled the tank")
+	assert.Equal(t, "on", e.state(waterEntity), "a nominal sensor does not clear the latch")
 
 	e.setError("Mop Dock Clean Water Tank empty")
-	require.NoError(t, e.sm.SetBool(anyoneHomeKey, true))
-	e.tick() // the arrival itself clears it
-	assert.Equal(t, "off", e.state(waterEntity))
+	require.NoError(t, e.sm.SetBool("isAnyoneHome", true))
+	e.tick()
+	assert.Equal(t, "on", e.state(waterEntity))
 
 	e.setError("Mop Dock Clean Water Tank empty")
 	e.setError("Mop Dock Clean Water Tank empty")
-	assert.Equal(t, "off", e.state(waterEntity), "the same error again is not a new water error")
+	assert.Equal(t, "on", e.state(waterEntity))
 
 	e.setError("Cannot reach target")
 	e.setError("Mop Dock Clean Water Tank empty")
 	assert.Equal(t, "on", e.state(waterEntity))
 	e.setError("No error")
-	assert.Equal(t, "off", e.state(waterEntity), "someone is home and the error cleared")
+	e.setError("No error")
+	assert.Equal(t, "on", e.state(waterEntity), "idle sensor clears preserve the latch while someone is home")
+	assert.True(t, e.sched().WaterEmpty)
+
+	e.ha.SetState(waterEntity, "off", nil)
+	e.tick()
+	assert.False(t, e.sched().WaterEmpty)
+
+	e.setError("Cannot reach target")
+	assert.Equal(t, "off", e.state(waterEntity), "an unrelated error does not latch water-empty")
+	assert.False(t, e.sched().WaterEmpty)
 }
 
 func TestWaterLatchAtStartupAndWithoutHelper(t *testing.T) {
