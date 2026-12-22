@@ -22,6 +22,7 @@ type Alert struct {
 	Tags     []string            // ntfy emoji tags (e.g. "warning", "droplet")
 	Speakers []string            // Optional TTS speaker override; uses default speakers if empty
 	Priority int                 // Explicit ntfy priority (1-5); derived from Urgency if 0
+	PushOnly bool                // Skip the TTS announcement
 }
 
 // Alerter dispatches an alert to all configured notification channels.
@@ -46,7 +47,7 @@ func NewManager(ntfyClient ntfy.Notifier, notifier notify.Notifier, logger *zap.
 	}
 }
 
-// Send dispatches the alert to the push (ntfy) and TTS channels.
+// Send dispatches the alert to push (ntfy) and, unless PushOnly is set, TTS.
 //
 // Push: always attempted when ntfyClient is configured; errors are logged but
 // never propagated. TTS: errors other than ErrSuppressedAsleep are logged and
@@ -75,6 +76,10 @@ func (m *Manager) Send(ctx context.Context, a Alert) error {
 		}); err != nil {
 			m.logger.Error("ntfy send failed", zap.String("title", a.Title), zap.Error(err))
 		}
+	}
+
+	if a.PushOnly {
+		return nil
 	}
 
 	// TTS announcement (sleep suppression controlled by Urgency).

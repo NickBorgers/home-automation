@@ -9,7 +9,6 @@ import (
 	"homeautomation/internal/alert"
 	"homeautomation/internal/clock"
 	"homeautomation/internal/ha"
-	"homeautomation/internal/notify"
 	"homeautomation/internal/ntfy"
 	"homeautomation/internal/state"
 
@@ -370,11 +369,8 @@ func TestEnvironmentalManager_CriticalThreshold_Sustained(t *testing.T) {
 	if notification.Priority != ntfy.PriorityHigh {
 		t.Errorf("Expected critical notification to have high priority, got %d", notification.Priority)
 	}
-	// Regression: humidity TTS must be deferable so it is suppressed while
-	// master is asleep. ntfy push still fires at high priority (above) so the
-	// user sees the alert on wake — but the Sonos announcement must not play.
-	if notification.Urgency != notify.UrgencyDeferable {
-		t.Errorf("Expected critical humidity Urgency=UrgencyDeferable (suppressed when asleep), got %v", notification.Urgency)
+	if !notification.PushOnly {
+		t.Error("Expected critical humidity notification to be push-only")
 	}
 }
 
@@ -725,47 +721,6 @@ func TestEnvironmentalManager_RateLimiting_Warning(t *testing.T) {
 	finalNotifications := countAlerts(mockAlerter)
 	if finalNotifications > initialNotifications {
 		t.Errorf("Expected no additional notifications for same incident, got %d extra",
-			finalNotifications-initialNotifications)
-	}
-}
-
-func TestEnvironmentalManager_RateLimiting_WarningWhenTTSSuppressedAsleep(t *testing.T) {
-	t.Parallel()
-
-	mockHA := ha.NewMockClient()
-	mockAlerter := &alert.MockAlerter{Err: notify.ErrSuppressedAsleep}
-	logger := zap.NewNop()
-	stateMgr := state.NewManager(mockHA, logger, false)
-	mockClock := clock.NewMockClock(time.Now())
-
-	manager := NewManagerWithClock(mockHA, stateMgr, logger, false, nil, mockAlerter, mockClock)
-
-	manager.AddSensor(&HumiditySensor{
-		EntityID:     testIndoorSensor1,
-		FriendlyName: "Indoor Humidity 1",
-		IsIndoor:     true,
-		Valid:        true,
-	})
-
-	// GIVEN: Humidity has been above the warning threshold long enough to alert.
-	manager.SimulateSensorChange(testIndoorSensor1, 67.0)
-	mockClock.Advance(31 * time.Minute)
-	manager.SimulateSensorChange(testIndoorSensor1, 67.0)
-
-	initialNotifications := countAlerts(mockAlerter)
-	if initialNotifications != 1 {
-		t.Fatalf("Expected 1 initial notification attempt, got %d", initialNotifications)
-	}
-
-	// WHEN: The sensor updates again while the same incident is active.
-	mockClock.Advance(1 * time.Minute)
-	manager.SimulateSensorChange(testIndoorSensor1, 68.0)
-
-	// THEN: ErrSuppressedAsleep still counts as delivered for rate limiting,
-	// because ntfy push was already sent before TTS was suppressed.
-	finalNotifications := countAlerts(mockAlerter)
-	if finalNotifications != initialNotifications {
-		t.Errorf("Expected no repeated notification after TTS suppression, got %d extra",
 			finalNotifications-initialNotifications)
 	}
 }
@@ -2618,7 +2573,7 @@ func TestCleanSensorName(t *testing.T) {
 	}
 }
 
-func TestEnvironmentalManager_HumidityAlert_HasSpeechWithoutSensorList(t *testing.T) {
+func TestEnvironmentalManager_HumidityAlert_PushBodyIncludesSensorList(t *testing.T) {
 	t.Parallel()
 
 	mockHA := ha.NewMockClient()
@@ -2644,20 +2599,6 @@ func TestEnvironmentalManager_HumidityAlert_HasSpeechWithoutSensorList(t *testin
 	notification := getLastAlert(mockAlerter)
 	if notification == nil {
 		t.Fatal("Expected an alert to be sent")
-	}
-
-	// Speech variant must exist and read as a short sentence — no sensor list
-	if notification.Speech == "" {
-		t.Fatal("Expected non-empty Speech for TTS-friendly variant")
-	}
-	if strings.Contains(notification.Speech, "Indoor Humidity 1") {
-		t.Errorf("Speech should not contain sensor friendly_name, got %q", notification.Speech)
-	}
-	if !strings.Contains(notification.Speech, "percent") {
-		t.Errorf("Speech should spell out 'percent' for TTS, got %q", notification.Speech)
-	}
-	if !strings.Contains(notification.Speech, "Check ventilation") {
-		t.Errorf("Speech should retain action guidance, got %q", notification.Speech)
 	}
 
 	// Detailed Body still contains the sensor breakdown for ntfy push
