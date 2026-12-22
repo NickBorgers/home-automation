@@ -140,10 +140,6 @@ func TestScenario_VacuumError_TransientClearWhileConditionUnresolved(t *testing.
 
 	t.Log("WHEN: a run produces a transient nominal sensor update")
 	env.server.SetState(vacuumErrorEntity, "No error", nil)
-	require.Eventually(t, func() bool {
-		return len(env.synth.Messages()) == 2
-	}, stateWaitTimeout, statePollInterval)
-	assert.Equal(t, "Casper's error has cleared; checking whether everything is resolved", env.synth.Messages()[1])
 	waitForCondition(t, func() bool {
 		return env.vacuum.GetShadowState().Outputs.RecoveryPending
 	}, "the nominal edge should begin recovery verification")
@@ -155,17 +151,13 @@ func TestScenario_VacuumError_TransientClearWhileConditionUnresolved(t *testing.
 
 	t.Log("THEN: no all-clear is emitted and the active error remains visible")
 	assert.Len(t, env.ntfy.GetCalls(), 1, "the real error should not be pushed twice inside the repeat interval")
-	assert.NotContains(t, env.synth.Messages(), "You have satisfied Casper")
+	assert.Len(t, env.synth.Messages(), 1)
 	shadow := env.vacuum.GetShadowState().Outputs
 	assert.Equal(t, "Mop Dock Clean Water Tank empty", shadow.CurrentError)
 	assert.False(t, shadow.RecoveryPending)
 
 	t.Log("WHEN: the sensor clears again but the scheduler condition is still unresolved")
 	env.server.SetState(vacuumErrorEntity, "No error", nil)
-	require.Eventually(t, func() bool {
-		return len(env.synth.Messages()) == 3
-	}, stateWaitTimeout, statePollInterval)
-	assert.Equal(t, "Casper's error has cleared; checking whether everything is resolved", env.synth.Messages()[2])
 	waitForCondition(t, func() bool { return env.vacuum.GetShadowState().Outputs.RecoveryPending },
 		"the second clear should also require verification")
 	clk.Advance(30 * time.Second)
@@ -175,7 +167,7 @@ func TestScenario_VacuumError_TransientClearWhileConditionUnresolved(t *testing.
 		"timer firing with unresolved condition should clear recovery pending")
 
 	t.Log("THEN: the blocker suppresses the misleading all-clear and preserves unresolved state")
-	assert.NotContains(t, env.synth.Messages(), "You have satisfied Casper")
+	assert.Len(t, env.synth.Messages(), 1)
 	shadow = env.vacuum.GetShadowState().Outputs
 	assert.Equal(t, "Mop Dock Clean Water Tank empty", shadow.CurrentError)
 	assert.False(t, shadow.RecoveryPending)
@@ -190,9 +182,9 @@ func TestScenario_VacuumError_TransientClearWhileConditionUnresolved(t *testing.
 
 	t.Log("THEN: exactly one verified recovery is announced and shadow state clears")
 	require.Eventually(t, func() bool {
-		return len(env.synth.Messages()) == 4
+		return len(env.synth.Messages()) == 2
 	}, stateWaitTimeout, statePollInterval)
-	assert.Equal(t, "You have satisfied Casper", env.synth.Messages()[3])
+	assert.Equal(t, "You have satisfied Casper", env.synth.Messages()[1])
 	shadow = env.vacuum.GetShadowState().Outputs
 	assert.Empty(t, shadow.CurrentError)
 	assert.False(t, shadow.RecoveryPending)
@@ -440,9 +432,8 @@ func TestScenario_VacuumError_ClearAnnouncesWhenSomeoneHome(t *testing.T) {
 	assert.ElementsMatch(t, notify.DefaultConfig().DefaultSpeakers, toStringSlice(calls[0].ServiceData["entity_id"]))
 
 	msgs := env.synth.Messages()
-	require.Len(t, msgs, 3, "expected the error, provisional acknowledgment, and verified confirmation")
-	assert.Equal(t, "Casper's error has cleared; checking whether everything is resolved", msgs[1])
-	assert.Equal(t, "You have satisfied Casper", msgs[2])
+	require.Len(t, msgs, 2, "expected the error and verified confirmation")
+	assert.Equal(t, "You have satisfied Casper", msgs[1])
 }
 
 // TestScenario_VacuumError_ClearSkipsWhenNobodyHome verifies the invariant that
