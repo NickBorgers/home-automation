@@ -230,6 +230,10 @@ func (c *SoCoClient) Unmute(speakerName string) error {
 // GroupSpeaker adds a follower speaker to the lead speaker's group.
 // In SoCo/UPnP semantics, the follower joins the lead's group.
 func (c *SoCoClient) GroupSpeaker(followerName, leadName string) error {
+	return c.groupSpeaker(context.Background(), followerName, leadName)
+}
+
+func (c *SoCoClient) groupSpeaker(ctx context.Context, followerName, leadName string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would group speaker via SoCo-CLI",
 			zap.String("follower", followerName),
@@ -243,7 +247,7 @@ func (c *SoCoClient) GroupSpeaker(followerName, leadName string) error {
 		url.PathEscape(followerName),
 		url.PathEscape(leadName))
 
-	return c.doGet(endpoint, "group", followerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "group", followerName, socoAttemptTimeout)
 }
 
 // UngroupSpeaker removes a speaker from its current group.

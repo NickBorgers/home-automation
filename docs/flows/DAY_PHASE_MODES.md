@@ -165,7 +165,8 @@ playlist, so a different queue starts the hold. If the plugin has no saved queue
 it treats Tidal playback as scheduled. On startup, adopting existing Tidal playback records the
 current queue as the baseline without confirming which playlist loaded it.
 
-Entering the hold cancels retries of Home Assistant speaker commands and SoCo-CLI volume writes.
+Entering the hold cancels retries of Home Assistant speaker commands and SoCo-CLI volume writes and asynchronous
+follower joins.
 A Home Assistant command keeps the same cancellation context across the speaker refresh and retry,
 so even a reset during the refresh cannot renew a pending command.
 

@@ -149,7 +149,11 @@ func (m *Manager) speakerJoinGroup(followerName, leadName string) error {
 		return nil
 	}
 	if m.socoClient != nil {
-		return m.socoClient.GroupSpeaker(followerName, leadName)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
+		}
+		return m.socoClient.groupSpeaker(ctx, followerName, leadName)
 	}
 	leadEntityID := m.getSpeakerEntityID(leadName)
 	followerEntityID := m.getSpeakerEntityID(followerName)
