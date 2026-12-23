@@ -197,6 +197,7 @@ func (s *scenarioClock) advance(d time.Duration) { s.now = s.now.Add(d) }
 // production uses.
 func startApp(car *fakeCar, levels *fakeLevels, clock *scenarioClock) *Manager {
 	m := newPollingManager(car, true)
+	m.cfg.EnergyPollInterval = teslaapi.DefaultEnergyPollInterval
 	m.cfg.PollInterval = time.Hour
 	m.homeLat, m.homeLon = homeLat, homeLon
 	m.charger = car

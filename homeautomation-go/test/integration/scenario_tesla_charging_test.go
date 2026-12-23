@@ -109,4 +109,9 @@ func TestScenario_TeslaCharging_ForecastGreenBeforeSolarSurplus(t *testing.T) {
 	manager.PollPowerwall()
 	manager.Poll()
 	assert.Equal(t, "read-only: would start charging", manager.GetShadowState().Outputs.EnergyCharging.LastAction)
+	t.Log("WHEN: Powerwall polling is explicitly disabled")
+	t.Setenv("TESLA_ENERGY_POLL_MINUTES", "0")
+	forecastOnly := tesla.NewManager(ctx, logger, true, states, nil, 10, 10)
+	forecastOnly.Poll()
+	assert.Equal(t, "read-only: would start charging", forecastOnly.GetShadowState().Outputs.EnergyCharging.LastAction)
 }

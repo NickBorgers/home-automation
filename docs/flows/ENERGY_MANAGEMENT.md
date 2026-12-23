@@ -200,7 +200,11 @@ When energy is abundant (white level), the load shedding plugin activates **ther
 
 See [LOAD_SHEDDING.md](./LOAD_SHEDDING.md) for thermostat control and thermal battery details.
 
-The Tesla plugin also reads `currentEnergyLevel`. It holds the car's charging at red and yellow, charges slowly at green, and charges at full speed at white. See [TESLA_ENERGY_CHARGING.md](./TESLA_ENERGY_CHARGING.md).
+The Tesla plugin also reads `currentEnergyLevel`. Below 50%, it charges at full speed. At 50%, green and white
+also charge at full speed, while red and yellow hold.
+Above 50%, red and yellow hold. Green permits 8 A and white permits full speed when a fresh aggregate Powerwall
+reading shows solar production above measured house load or at least 60% house battery charge. With polling enabled, charging holds if the reading does
+not meet either condition or is missing or stale. See [TESLA_ENERGY_CHARGING.md](./TESLA_ENERGY_CHARGING.md).
 
 ## State Variables
 

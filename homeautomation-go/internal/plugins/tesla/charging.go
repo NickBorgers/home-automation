@@ -162,7 +162,7 @@ func supportsCharging(pw shadowstate.TeslaPowerwall, now time.Time) bool {
 
 func (m *Manager) chargingPlan(level string, battery, limit, maxAmps int) chargePlan {
 	plan := planCharging(level, battery, limit, maxAmps)
-	if battery > energyChargingFloorPercent && plan.action == chargeNow &&
+	if m.cfg.EnergyPollInterval > 0 && battery > energyChargingFloorPercent && plan.action == chargeNow &&
 		!supportsCharging(m.GetShadowState().Outputs.Powerwall, m.clock()) {
 		return chargePlan{action: holdCharge, reason: "waiting for measured solar surplus or sufficient house battery"}
 	}

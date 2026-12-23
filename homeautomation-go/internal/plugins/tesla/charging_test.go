@@ -95,6 +95,7 @@ func home(chargingState string, battery, amps int) carAt {
 // outside dependency faked.
 func newChargingManager(fleet fleetReader, level string) (*Manager, *fakeCharger, *fakeLevels, *[]time.Duration) {
 	m := newPollingManager(fleet, true)
+	m.cfg.EnergyPollInterval = teslaapi.DefaultEnergyPollInterval
 	charger := &fakeCharger{}
 	levels := &fakeLevels{level: level}
 	scheduled := &[]time.Duration{}
