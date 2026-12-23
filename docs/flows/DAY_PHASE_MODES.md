@@ -162,11 +162,12 @@ for every Tidal playlist, so the URI alone cannot show a switch from the schedul
 one. For Tidal, the plugin also compares the lead's queue (SoCo-CLI `list_queue`) with the queue it saved
 after it loaded the scheduled playlist. The Sonos app replaces the queue when someone plays another
 playlist, so a different queue starts the hold. If the plugin has no saved queue, or cannot read the queue,
-it treats Tidal playback as scheduled.
+it treats Tidal playback as scheduled. On startup, adopting existing Tidal playback records the
+current queue as the baseline without confirming which playlist loaded it.
 
-Entering the hold cancels Home Assistant speaker commands that are still retrying. A volume write that failed
-during an outage therefore does not resend after the hold starts. Each command also checks the hold again
-before the speaker-refresh retry.
+Entering the hold cancels retries of Home Assistant speaker commands and SoCo-CLI volume writes.
+A Home Assistant command keeps the same cancellation context across the speaker refresh and retry,
+so even a reset during the refresh cannot renew a pending command.
 
 ### Music Mode Details
 

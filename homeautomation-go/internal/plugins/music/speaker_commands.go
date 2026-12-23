@@ -53,7 +53,7 @@ func (m *Manager) isHandsOff(speakerName string) bool {
 	return false
 }
 
-// serviceContext returns the context for a Home Assistant speaker command, and reports whether the
+// serviceContext returns the context for a hold-sensitive speaker command, and reports whether the
 // music hold is active. Entering the hold cancels the context.
 func (m *Manager) serviceContext() (context.Context, bool) {
 	m.shadowMu.Lock()
@@ -72,7 +72,7 @@ func (m *Manager) serviceContext() (context.Context, bool) {
 }
 
 // setMusicHoldLocked turns the music hold on or off. Turning it on cancels the context of pending
-// Home Assistant speaker commands. The caller holds shadowMu.
+// hold-sensitive speaker commands. The caller holds shadowMu.
 func (m *Manager) setMusicHoldLocked(held bool) {
 	m.shadowState.Outputs.MusicHold = held
 	if held && m.holdCancel != nil {
@@ -106,7 +106,15 @@ func (m *Manager) speakerSetVolume(speakerName string, volumePercent int) error 
 		return nil
 	}
 	if m.socoClient != nil {
-		return m.socoClient.SetVolume(speakerName, volumePercent)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
+		}
+		err := m.socoClient.setVolume(ctx, speakerName, volumePercent)
+		if ctx.Err() != nil && (m.ctx == nil || m.ctx.Err() == nil) {
+			return nil
+		}
+		return err
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
 	return m.callServiceWithRetry("media_player", "volume_set", map[string]interface{}{

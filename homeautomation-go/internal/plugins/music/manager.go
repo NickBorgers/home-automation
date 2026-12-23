@@ -120,7 +120,7 @@ type Manager struct {
 	m3uCache   map[string]map[string]struct{}
 	m3uCacheMu sync.Mutex
 
-	// holdCtx is the context of Home Assistant speaker commands. Entering the music hold cancels it,
+	// holdCtx is the context of hold-sensitive speaker commands. Entering the music hold cancels it,
 	// so a command that is still retrying stops before it resends. Protected by shadowMu.
 	holdCtx    context.Context
 	holdCancel context.CancelFunc

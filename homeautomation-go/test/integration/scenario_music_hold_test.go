@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/music"
 	"homeautomation/internal/testlogger"
 
@@ -20,7 +21,7 @@ import (
 )
 
 func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
-	for _, release := range []string{"sleep", "audio reset", "audio reset during a ramp"} {
+	for _, release := range []string{"sleep", "audio reset", "audio reset during a ramp", "SoCo volume retry"} {
 		t.Run(release, func(t *testing.T) {
 			server, client, stateManager, cleanup := setupTest(t)
 			defer cleanup()
@@ -35,7 +36,8 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 			sleepMode := config.Music["sleep"]
 			sleepMode.Participants[0].PlayerName = "Lounge"
 			config.Music["sleep"] = sleepMode
-			duringRamp := release == "audio reset during a ramp"
+			retryVolume := release == "SoCo volume retry"
+			duringRamp := release == "audio reset during a ramp" || retryVolume
 			if duringRamp {
 				config.Zones = append(config.Zones, music.ZoneConfig{
 					Name:     "morning",
@@ -47,7 +49,16 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 				}
 			}
 			soco := newFakeSoCoServer()
-			socoServer := httptest.NewServer(soco)
+			failed := make(chan struct{})
+			var failVolume atomic.Bool
+			socoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/Pantry/volume/") && failVolume.Swap(false) {
+					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					close(failed)
+					return
+				}
+				soco.ServeHTTP(w, r)
+			}))
 			defer socoServer.Close()
 
 			server.SetState("input_boolean.anyone_home", "on", nil)
@@ -59,7 +70,7 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 			resumeRamp := make(chan struct{})
 			var signalRamp, releaseRamp sync.Once
 			manager.SetSleepFunc(func(delay time.Duration) {
-				if duringRamp && delay == 250*time.Millisecond {
+				if duringRamp && !retryVolume && delay == 250*time.Millisecond {
 					signalRamp.Do(func() { close(rampPaused) })
 					<-resumeRamp
 				}
@@ -76,11 +87,16 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 
 			nextPhase := "morning"
 			if duringRamp {
+				failVolume.Store(retryVolume)
+				rampStarted := rampPaused
+				if retryVolume {
+					rampStarted = failed
+				}
 				server.SetState("input_text.day_phase", "morning", nil)
 				select {
-				case <-rampPaused:
+				case <-rampStarted:
 				case <-time.After(5 * time.Second):
-					t.Fatal("the seamless volume ramp did not start")
+					t.Fatal("the seamless volume ramp did not reach the expected step")
 				}
 				nextPhase = "night"
 			}
@@ -293,6 +309,28 @@ music:
 // Without SoCo-CLI, volume writes go through Home Assistant, and the client retries a write that
 // failed in a network outage. A retry that lands after the hold starts must not change the volume.
 func TestScenario_HAVolumeRetryHonorsMusicHold(t *testing.T) {
+	t.Run("client backoff", func(t *testing.T) { testHAVolumeRetryHonorsMusicHold(t, false) })
+	t.Run("speaker refresh across reset", func(t *testing.T) { testHAVolumeRetryHonorsMusicHold(t, true) })
+}
+
+type holdRefreshClient struct {
+	ha.HAClient
+	refreshing chan struct{}
+	resume     chan struct{}
+	pause      atomic.Bool
+	done       chan struct{}
+}
+
+func (c *holdRefreshClient) GetAllStates() ([]*ha.State, error) {
+	if c.pause.Swap(false) {
+		close(c.refreshing)
+		<-c.resume
+		defer close(c.done)
+	}
+	return c.HAClient.GetAllStates()
+}
+
+func testHAVolumeRetryHonorsMusicHold(t *testing.T, acrossReset bool) {
 	server, client, stateManager, cleanup := setupTest(t)
 	defer cleanup()
 
@@ -303,12 +341,19 @@ func TestScenario_HAVolumeRetryHonorsMusicHold(t *testing.T) {
 	var config music.MusicConfig
 	require.NoError(t, yaml.Unmarshal([]byte(strings.ReplaceAll(haHoldTestConfig, "PLAYLIST_URL", playlist.URL)), &config))
 
+	refreshClient := &holdRefreshClient{
+		HAClient: client, refreshing: make(chan struct{}), resume: make(chan struct{}), done: make(chan struct{}),
+	}
+	var resumeOnce sync.Once
 	var outage atomic.Bool
 	failed := make(chan struct{})
 	var signalFailure sync.Once
 	server.SetServiceResponder("media_player", "volume_set", func(ServiceCall) (interface{}, error) {
 		if outage.Load() {
 			signalFailure.Do(func() { close(failed) })
+			if acrossReset {
+				return nil, errors.New("speaker unavailable")
+			}
 			return nil, errors.New("connection reset by peer")
 		}
 		return nil, nil
@@ -320,10 +365,12 @@ func TestScenario_HAVolumeRetryHonorsMusicHold(t *testing.T) {
 	server.SetState("input_boolean.anyone_home", "on", nil)
 	server.SetState("input_text.day_phase", "night", nil)
 	logger := testlogger.New()
-	manager := music.NewManager(context.Background(), client, stateManager, &config, logger, false, nil, nil)
+	manager := music.NewManager(context.Background(), refreshClient, stateManager, &config, logger, false, nil, nil)
 	manager.SetSleepFunc(func(time.Duration) {})
 	require.NoError(t, manager.Start())
 	defer manager.Stop()
+
+	defer resumeOnce.Do(func() { close(refreshClient.resume) })
 
 	t.Log("GIVEN scheduled music plays through Home Assistant")
 	waitForCondition(t, func() bool {
@@ -331,12 +378,21 @@ func TestScenario_HAVolumeRetryHonorsMusicHold(t *testing.T) {
 	}, "scheduled playback should be active")
 
 	t.Log("WHEN T+0 the schedule lowers the volume during a network outage")
+	refreshClient.pause.Store(acrossReset)
 	outage.Store(true)
 	server.SetState("input_text.day_phase", "morning", nil)
 	select {
 	case <-failed:
 	case <-time.After(5 * time.Second):
 		t.Fatal("no volume write was attempted")
+	}
+
+	if acrossReset {
+		select {
+		case <-refreshClient.refreshing:
+		case <-time.After(5 * time.Second):
+			t.Fatal("speaker refresh did not start")
+		}
 	}
 
 	t.Log("WHEN T+0.1s the listener starts other music and the hold begins before the retry")
@@ -350,6 +406,28 @@ func TestScenario_HAVolumeRetryHonorsMusicHold(t *testing.T) {
 	}, "manual playback should start the hold")
 	mark := server.ServiceCallCount()
 	outage.Store(false)
+	if acrossReset {
+		t.Log("WHEN audio reset restores scheduled playback before the speaker refresh finishes")
+		require.NoError(t, manager.Reset())
+		waitForCondition(t, func() bool {
+			return zonePlaybackStatus(manager, "sleep-prep") == music.ZonePlaybackPlaying
+		}, "scheduled playback should resume")
+		waitForCondition(t, func() bool {
+			for _, call := range server.GetServiceCallsSince(mark) {
+				if call.Domain == "media_player" && call.Service == "volume_set" && call.ServiceData["volume_level"] == 0.09 {
+					return true
+				}
+			}
+			return false
+		}, "the scheduled fade-in should reach its target volume")
+		mark = server.ServiceCallCount()
+		resumeOnce.Do(func() { close(refreshClient.resume) })
+		select {
+		case <-refreshClient.done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("speaker refresh did not finish")
+		}
+	}
 
 	t.Log("THEN the pending retry does not change the listener's volume")
 	require.Never(t, func() bool {

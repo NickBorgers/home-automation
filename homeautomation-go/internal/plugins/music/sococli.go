@@ -175,6 +175,10 @@ func (c *SoCoClient) PlayShareLink(speakerName, tidalURL string) error {
 // SetVolume sets the speaker volume directly via UPnP.
 // level is 0-100 (percentage).
 func (c *SoCoClient) SetVolume(speakerName string, level int) error {
+	return c.setVolume(context.Background(), speakerName, level)
+}
+
+func (c *SoCoClient) setVolume(ctx context.Context, speakerName string, level int) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would set volume via SoCo-CLI",
 			zap.String("speaker", speakerName),
@@ -188,7 +192,7 @@ func (c *SoCoClient) SetVolume(speakerName string, level int) error {
 		url.PathEscape(speakerName),
 		level)
 
-	return c.doGet(endpoint, "volume_write", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "volume_write", speakerName, socoAttemptTimeout)
 }
 
 // Mute mutes the speaker.
@@ -466,6 +470,12 @@ func (c *SoCoClient) doGet(endpoint, action, speaker string) error {
 // doGetWithRetry performs a GET request and retries only when the failed attempt
 // surely did not run (see isRetryableError). Each attempt uses attemptTimeout.
 func (c *SoCoClient) doGetWithRetry(endpoint, action, speaker string, attemptTimeout time.Duration) error {
+	return c.doGetWithRetryCtx(context.Background(), endpoint, action, speaker, attemptTimeout)
+}
+
+func (c *SoCoClient) doGetWithRetryCtx(
+	ctx context.Context, endpoint, action, speaker string, attemptTimeout time.Duration,
+) error {
 	var lastErr error
 	for attempt := 0; attempt <= socoMaxRetries; attempt++ {
 		if attempt > 0 {
@@ -474,10 +484,16 @@ func (c *SoCoClient) doGetWithRetry(endpoint, action, speaker string, attemptTim
 				zap.String("speaker", speaker),
 				zap.Int("attempt", attempt+1),
 				zap.Error(lastErr))
-			time.Sleep(socoRetryDelay)
+			timer := time.NewTimer(socoRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return fmt.Errorf("sococli %s: retry cancelled: %w", action, ctx.Err())
+			case <-timer.C:
+			}
 		}
 
-		_, lastErr = c.doGetResultCtx(context.Background(), endpoint, action, speaker, attemptTimeout)
+		_, lastErr = c.doGetResultCtx(ctx, endpoint, action, speaker, attemptTimeout)
 
 		if lastErr == nil {
 			return nil
@@ -548,6 +564,9 @@ func (c *SoCoClient) doGetResultCtx(
 		return nil, fmt.Errorf("sococli %s: failed to create request: %w", action, err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("sococli %s: not sent: %w", action, err)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("sococli %s request failed: %w", action, err)
