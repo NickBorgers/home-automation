@@ -861,7 +861,8 @@ held back.
   robot after `robot_view_confirm` of unbroken sighting, when that is longer than `presence.confirm_span`.
 
 **A person who hears the room, but is not in its space, does not stop the robot.** This is a fresh listener
-one door away, or a `listeners` variable such as a TV that turns on. The robot finishes the room in progress.
+one door away from that space, or a `listeners` variable such as a TV that turns on. The robot finishes the
+room in progress.
 The rooms after it are dropped: when `next_room_dwell` has confirmed that the robot left the room, the
 scheduler sends `home`. The run ends with the outcome `shortened`. The finished rooms are credited and no room
 backs off, because nothing failed. `run.restDropped` says who was heard. If the room in progress is the last
@@ -923,13 +924,46 @@ A person hears a room when one of these is true (`earshot.go`):
 - The room is one open space with a room the person is in. Rooms joined by openings are one room to a
   person, and a person in any of them may be in all of them.
 - The room is one door away from that space.
+- A room that is one open space with the room is one door away from that space. Sound travels through an
+  opening, so noise from a room counts as noise from its whole open space.
 - The room's `quiet_for` names an area of that space. Use it for a room that is farther than one door away
   but still too close, such as a laundry room across a hall from the lounge.
 
-`rooms.<room>.ignore_for` lists areas whose people do **not** hear the room, although the map puts it one
-door away. Use it for a thick wall or a door that is always shut. It does not undo `quiet_for` or a sleeper's
+In short: by the house map, **a room is heard wherever any room of its open space is heard.** Both sides
+count as their whole open space: the place the person is in, and the room the robot cleans. A door ends
+earshot on both sides.
+
+```mermaid
+flowchart LR
+    hall["hall<br/>(a person is here)"] -- door --> kitchen
+    kitchen -. opening .- lounge
+    lounge -- door --> study
+    hall -. hears .-> kitchen
+    hall -. hears, through the opening .-> lounge
+```
+
+In this example a person in the hall hears the kitchen, one door away. They hear the lounge too, because it
+is one open space with the kitchen. They do not hear the study, which is behind a door from the lounge.
+
+For a person inside an open space, this adds nothing: they already hear every room of it. It adds rooms for a
+person one door from an open space. They hear all of that space, and not only the room at their door. In a
+large open-plan space this can take many rooms out of a start. Check the `earshot` table in shadow state
+after you change an `opening` in the house map.
+
+`rooms.<room>.ignore_for` lists areas whose people do **not** hear the room, although the map puts it in
+earshot. Use it for a thick wall or a door that is always shut. It does not undo `quiet_for` or a sleeper's
 `near`. A room must not list its own area, and an area must not be in both lists. For a sleeper, `ignore_for`
 waits while the household falls asleep: see [Household states](#household-states).
+
+**`quiet_for`, `ignore_for` and `near` belong to one room. They do not spread through an opening.** The
+scheduler first finds the earshot of the room from the house map, with the room's whole open space. Then it
+applies that room's own `quiet_for` and `ignore_for`, and the sleeper's `near` list:
+
+- A room does not take the `ignore_for` of the rooms it is one open space with. If two rooms joined by an
+  opening must both be cleaned near a sleeper, give `ignore_for` to both. Each then waits for
+  `near_sleeper_delay` on its own.
+- A room does not take the `quiet_for` of those rooms either. List the area for each room that is too close.
+- A sleeper's `near` room is heard by that sleeper. The rooms it is one open space with are not added.
 
 ### Listeners
 
@@ -1103,7 +1137,7 @@ the rooms a listener who counts is in.
 | `rooms` | Each configured room: `eligible`, the `reason` when not, `heardBy`, and `eligibleSince`. With `control: proximity` the room may start `settle` after `eligibleSince` |
 | `proximityWouldAllow` | The rooms the model allows now, before `settle` |
 | `legacyWouldAllow` | The rooms the legacy rules 1 and 2 allow now: not `noClean`, and the shortest way from the dock enters no `noEnter` room |
-| `earshot` | For each area, the rooms a person there hears. Use it to check `quiet_for` and `ignore_for` |
+| `earshot` | For each area, the rooms a person there hears: the house map with open spaces on both sides, then each room's `quiet_for` and `ignore_for`. Use it to check `quiet_for`, `ignore_for` and the openings of the house map |
 
 Each time one of the two lists changes, the scheduler logs "Vacuum proximity shadow changed" with both lists
 and their differences. Compare them for a while before you let the model decide.

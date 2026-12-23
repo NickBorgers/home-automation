@@ -7,17 +7,20 @@ import (
 
 // Earshot answers one question: does a person in these rooms hear the robot clean that room?
 //
-// A person hears a room when:
+// Sound travels through an opening. So the room that is cleaned counts as its whole open space (see
+// housemap.Graph.OpenRegion), and so does the place a person is in. A person hears a room when:
 //
-//   - they are in it;
-//   - it is one open space with a room they are in (see housemap.Graph.OpenRegion): rooms joined by openings
-//     are one room to a person, and a person in any of them may be in every one of them;
-//   - it is one door away from that space;
-//   - quiet_for of the room names an area of that space.
+//   - they are in it, or in a room that is one open space with it: rooms joined by openings are one room to
+//     a person, and a person in any of them may be in every one of them;
+//   - their space is one door away from the room, or from any room that is one open space with the room;
+//   - quiet_for of the room names an area of their space.
 //
-// ignore_for of the room takes away what the first three rules found through rooms of the named areas. It
+// ignore_for of the room takes away what the first two rules found through rooms of the named areas. It
 // does not undo quiet_for or a sleeper's near list. It takes nothing away from a sleeper while the household
 // has been asleep for less than near_sleeper_delay (Listener.NoIgnore).
+//
+// quiet_for, ignore_for and a sleeper's near list name one room. They do not spread through an opening: a
+// room does not take them from the rooms it is one open space with.
 type Earshot struct {
 	g         RoomGraph
 	quietFor  map[string]map[string]bool
@@ -73,9 +76,13 @@ func (e *Earshot) hearsWith(space []string, room string, useIgnore bool) bool {
 	if !e.g.Has(room) {
 		return false
 	}
-	near := map[string]bool{room: true}
-	for _, n := range e.g.Neighbors(room) {
-		near[n] = true
+	// The rooms of the room's open space, and every room one door or opening from one of them.
+	near := map[string]bool{}
+	for _, r := range e.g.OpenRegion(room) {
+		near[r] = true
+		for _, n := range e.g.Neighbors(r) {
+			near[n] = true
+		}
 	}
 	ignore, quiet := e.ignoreFor[room], e.quietFor[room]
 	for _, at := range space {

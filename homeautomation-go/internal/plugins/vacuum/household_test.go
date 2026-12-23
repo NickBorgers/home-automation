@@ -99,9 +99,11 @@ func TestEvaluateRooms(t *testing.T) {
 		{
 			name:      "a person in the kitchen blocks what they hear, not the rooms beyond",
 			listeners: []Listener{counting("presence:kitchen", "kitchen")},
-			eligible:  []string{"mud", "office", "bed", "bath", "lounge", "den", "study"},
+			eligible:  []string{"mud", "office", "bed", "bath", "lounge", "study"},
 			reasons: map[string]string{"kitchen": "within earshot of presence:kitchen",
-				"pantry": "within earshot of presence:kitchen", "family": "within earshot of presence:kitchen"},
+				"pantry": "within earshot of presence:kitchen", "family": "within earshot of presence:kitchen",
+				// The den is one open space with the family room, which is one door from the kitchen.
+				"den": "within earshot of presence:kitchen"},
 			heardBy: map[string][]string{"pantry": {"presence:kitchen"}},
 		},
 		{
@@ -110,7 +112,7 @@ func TestEvaluateRooms(t *testing.T) {
 			noTransit: true,
 			eligible:  []string{"mud", "office", "bed", "bath", "lounge"},
 			reasons: map[string]string{
-				"den":   "way from the dock enters kitchen (presence:kitchen is there)",
+				"den":   "within earshot of presence:kitchen",
 				"study": "way from the dock enters kitchen (presence:kitchen is there)"},
 		},
 		{
@@ -150,7 +152,7 @@ func TestEvaluateRooms(t *testing.T) {
 			name: "every listener who hears a room is named",
 			listeners: []Listener{counting("variable:isTVPlaying", "lounge"),
 				counting("presence:kitchen", "kitchen")},
-			eligible: []string{"mud", "office", "bed", "bath", "den", "study"},
+			eligible: []string{"mud", "office", "bed", "bath", "study"},
 			heardBy:  map[string][]string{"pantry": {"presence:kitchen", "variable:isTVPlaying"}},
 		},
 		{name: "a dock room that is not in the map", dock: "attic", eligible: []string{},

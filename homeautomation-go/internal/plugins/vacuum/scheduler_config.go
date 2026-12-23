@@ -260,7 +260,8 @@ type RoomConfig struct {
 	// any of them is occupied or unknown, the room is not cleaned. It may still be driven through.
 	QuietFor []string `yaml:"quiet_for"`
 	// IgnoreFor lists house-map areas whose people do not hear the room, although the house map puts it within
-	// earshot: a thick wall, or a door that is always shut. Only the proximity model reads it.
+	// earshot: a thick wall, or a door that is always shut. Only the proximity model reads it. It is the
+	// room's own: the rooms it is one open space with do not take it.
 	IgnoreFor []string `yaml:"ignore_for"`
 
 	Full   time.Duration `yaml:"-"`

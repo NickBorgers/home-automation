@@ -194,7 +194,7 @@ const vacuumSleepersConfig = `    sleepers:
 `
 
 // loadVacuumSchedulerConfig loads the scenario config. Extra config that starts with "    rooms:" replaces
-// the default rooms; extra config that starts with "    sleepers:" replaces the default sleepers; extra config
+// the default rooms; extra config with a "    sleepers:" key replaces the default sleepers; extra config
 // with a "    batch:" key replaces the scenario's batch caps.
 func loadVacuumSchedulerConfig(t *testing.T, url, extra string) *vacuum.SchedulerConfig {
 	t.Helper()
@@ -203,7 +203,7 @@ func loadVacuumSchedulerConfig(t *testing.T, url, extra string) *vacuum.Schedule
 		rooms = ""
 	}
 	sleepers := vacuumSleepersConfig
-	if strings.HasPrefix(extra, "    sleepers:") {
+	if strings.HasPrefix(extra, "    sleepers:") || strings.Contains(extra, "\n    sleepers:") {
 		sleepers = ""
 	}
 	// A room of the example house costs 4 % to 18 % by the first guess, so the default cost cap of 10 % would

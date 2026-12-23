@@ -297,6 +297,11 @@ vacuum:
     # ignore_for (proximity model only) lists areas whose people do not hear
     # the room although it is one door away, such as behind a thick wall:
     #   study: {segment_id: "7", full: "72h", ignore_for: ["bedroom"]}
+    #
+    # In the proximity model a room is heard wherever a room of its open space
+    # (rooms joined by openings in the house map) is heard. quiet_for and
+    # ignore_for belong to one room: a room does not take them from the rooms
+    # it is one open space with. See docs/flows/VACUUM.md, "Earshot".
     rooms:
       kitchen: {segment_id: "1", full: "48h", vacuum: "12h"}
       lounge: {segment_id: "2", full: "84h"}
