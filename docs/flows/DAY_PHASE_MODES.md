@@ -166,7 +166,8 @@ it treats Tidal playback as scheduled. On startup, adopting existing Tidal playb
 current queue as the baseline without confirming which playlist loaded it.
 
 Entering the hold cancels retries of Home Assistant speaker commands and SoCo-CLI volume writes and asynchronous
-follower joins and removals.
+follower joins and removals. A Tidal start keeps the same context through queue clear, share-link load,
+and playback start.
 A Home Assistant command keeps the same cancellation context across the speaker refresh and retry,
 so even a reset during the refresh cannot renew a pending command.
 

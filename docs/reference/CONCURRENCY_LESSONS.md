@@ -1839,7 +1839,7 @@ func (m *Manager) handleSexModeOn() {
 
 **Why**: A music zone resolution can assign a speaker to a newly started zone, then update an older zone that previously contained the same speaker. Unconditional deletion erased the new assignment, so its delayed join appeared stale. Concurrent cleanup from the old zone could also fade and unjoin the speaker after reassignment.
 
-**Where Applied**: `internal/plugins/music/zone_manager.go` preserves assignments owned by another zone, and `internal/plugins/music/zones.go` skips stale fade/unjoin cleanup (Issue #1508). Seamless volume ramps check the exact zone assignment before each step so clearing assignments during a manual hold also retires the old ramps. A pending SoCo-CLI volume write, SoCo-CLI asynchronous follower join or removal, or Home Assistant service call keeps its original cancellation context through retries so hold release cannot revive it.
+**Where Applied**: `internal/plugins/music/zone_manager.go` preserves assignments owned by another zone, and `internal/plugins/music/zones.go` skips stale fade/unjoin cleanup (Issue #1508). Seamless volume ramps check the exact zone assignment before each step so clearing assignments during a manual hold also retires the old ramps. A pending SoCo-CLI volume write, SoCo-CLI asynchronous follower join or removal, Tidal queue startup sequence, or Home Assistant service call keeps its original cancellation context through retries so hold release cannot revive it.
 
 **Test**: `TestScenario_ZoneUpdateDoesNotCancelJoinForReassignedSpeaker`
 

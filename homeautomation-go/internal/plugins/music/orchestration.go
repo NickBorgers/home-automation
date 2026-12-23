@@ -488,10 +488,14 @@ func (m *Manager) startTidalPlayback(leadEntityID string, leadPlayerName string,
 	if m.skipHandsOff(leadPlayerName, "sharelink") {
 		return 1, fmt.Errorf("lead speaker %s is hands-off", leadPlayerName)
 	}
+	ctx, held := m.serviceContext()
+	if held {
+		return 1, fmt.Errorf("%w: music hold is active", errPlaylistNotLoaded)
+	}
 	m.forgetTidalQueue(leadPlayerName)
 
 	for attempt := 1; attempt <= playbackVerificationRetries; attempt++ {
-		if err := m.socoClient.PlayShareLink(leadPlayerName, option.URI); err != nil {
+		if err := m.socoClient.playShareLink(ctx, leadPlayerName, option.URI); err != nil {
 			return attempt, fmt.Errorf("%w: failed to start Tidal playback via SoCo-CLI: %w", errPlaylistNotLoaded, err)
 		}
 

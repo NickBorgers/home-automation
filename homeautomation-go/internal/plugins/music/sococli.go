@@ -104,6 +104,10 @@ func NewSoCoClient(baseURL string, logger *zap.Logger, readOnly bool) *SoCoClien
 // ShareLink sends a Tidal share link to the specified speaker's queue.
 // Uses a longer per-attempt timeout since sharelink downloads and enqueues content.
 func (c *SoCoClient) ShareLink(speakerName, tidalURL string) error {
+	return c.shareLink(context.Background(), speakerName, tidalURL)
+}
+
+func (c *SoCoClient) shareLink(ctx context.Context, speakerName, tidalURL string) error {
 	if c.readOnly {
 		c.logger.Info("READ_ONLY: Would send sharelink to SoCo-CLI",
 			zap.String("speaker", speakerName),
@@ -117,11 +121,15 @@ func (c *SoCoClient) ShareLink(speakerName, tidalURL string) error {
 		url.PathEscape(speakerName),
 		url.PathEscape(tidalURL))
 
-	return c.doGetWithRetry(endpoint, "sharelink", speakerName, socoLongTimeout)
+	return c.doGetWithRetryCtx(ctx, endpoint, "sharelink", speakerName, socoLongTimeout)
 }
 
 // PlayFromQueue starts playback from the speaker's queue.
 func (c *SoCoClient) PlayFromQueue(speakerName string) error {
+	return c.playFromQueue(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) playFromQueue(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Info("READ_ONLY: Would send play_from_queue to SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -133,12 +141,16 @@ func (c *SoCoClient) PlayFromQueue(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "play_from_queue", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "play_from_queue", speakerName, socoAttemptTimeout)
 }
 
 // ClearQueue removes all items from the specified speaker's queue.
 // This should be called before ShareLink to prevent stale content from playing.
 func (c *SoCoClient) ClearQueue(speakerName string) error {
+	return c.clearQueue(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) clearQueue(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Info("READ_ONLY: Would send clear_queue to SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -150,19 +162,23 @@ func (c *SoCoClient) ClearQueue(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "clear_queue", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "clear_queue", speakerName, socoAttemptTimeout)
 }
 
 // PlayShareLink clears the queue, adds a Tidal share link, and starts playback.
 // This is the main entry point for Tidal playlist playback.
 func (c *SoCoClient) PlayShareLink(speakerName, tidalURL string) error {
-	if err := c.ClearQueue(speakerName); err != nil {
+	return c.playShareLink(context.Background(), speakerName, tidalURL)
+}
+
+func (c *SoCoClient) playShareLink(ctx context.Context, speakerName, tidalURL string) error {
+	if err := c.clearQueue(ctx, speakerName); err != nil {
 		return fmt.Errorf("clear_queue failed: %w", err)
 	}
-	if err := c.ShareLink(speakerName, tidalURL); err != nil {
+	if err := c.shareLink(ctx, speakerName, tidalURL); err != nil {
 		return fmt.Errorf("sharelink failed: %w", err)
 	}
-	if err := c.PlayFromQueue(speakerName); err != nil {
+	if err := c.playFromQueue(ctx, speakerName); err != nil {
 		return fmt.Errorf("play_from_queue failed: %w", err)
 	}
 	return nil
