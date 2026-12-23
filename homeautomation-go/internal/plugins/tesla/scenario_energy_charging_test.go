@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"homeautomation/internal/shadowstate"
 	teslaapi "homeautomation/internal/tesla"
 
 	"github.com/stretchr/testify/assert"
@@ -320,10 +321,30 @@ func TestScenario_TeslaCharging_GreenAfterRestartWakesAndChargesSlowly(t *testin
 	assert.False(t, car.isCharging())
 	car.sleep()
 
-	// WHEN: the energy level turns green while the car sleeps.
-	t.Log("WHEN: the energy level turns green")
+	// WHEN: the forecast turns green before the house has solar surplus.
+	t.Log("WHEN: the forecast turns green while the house is importing")
 	levels.level = "green"
 	clock.advance(30 * time.Minute)
+	powerwall := &fakePowerwallCloud{status: teslaapi.SiteLiveStatus{
+		LoadPower: 2500, GridPower: 2500, PercentageCharged: 30,
+	}}
+	m.powerwall = powerwall
+	m.cfg.EnergySiteIDs = []int64{1}
+	m.PollPowerwall()
+	pollUntilQuiet(m, car)
+	require.Equal(t, 1, car.wakeCount(), "the forecast alone must not spend a wake")
+	require.False(t, car.isCharging())
+
+	t.Log("WHEN: measured solar surplus arrives without a forecast change")
+	clock.advance(5 * time.Minute)
+	powerwall.mu.Lock()
+	powerwall.status.SolarPower, powerwall.status.GridPower = 7000, -4500
+	powerwall.mu.Unlock()
+	var scheduled []time.Duration
+	m.schedulePoll = func(delay time.Duration) { scheduled = append(scheduled, delay) }
+	m.PollPowerwall()
+	require.Len(t, scheduled, 1, "a surplus transition schedules a vehicle recheck")
+	clock.advance(scheduled[0])
 	pollUntilQuiet(m, car)
 
 	// THEN: the car is woken and charges slowly.
@@ -336,6 +357,7 @@ func TestScenario_TeslaCharging_GreenAfterRestartWakesAndChargesSlowly(t *testin
 	t.Log("WHEN: the energy level turns white")
 	levels.level = "white"
 	clock.advance(30 * time.Minute)
+	m.shadowTracker.UpdatePowerwall(shadowstate.TeslaPowerwall{Charge: 85, LastUpdate: clock.now})
 	pollUntilQuiet(m, car)
 
 	// THEN: it charges at full speed.
@@ -444,6 +466,7 @@ func TestScenario_TeslaCharging_Nov14_PluggedInAllDayMissedFloorAndSolar(t *test
 	t.Log("WHEN: 11:00, energy green")
 	levels.level = "green"
 	clock.advance(2 * time.Hour)
+	m.shadowTracker.UpdatePowerwall(shadowstate.TeslaPowerwall{Charge: 70, LastUpdate: clock.now})
 	pollUntilQuiet(m, car)
 
 	// THEN: the car is charging, at full speed because it is below the floor.
@@ -455,6 +478,7 @@ func TestScenario_TeslaCharging_Nov14_PluggedInAllDayMissedFloorAndSolar(t *test
 	t.Log("WHEN: 12:00, the battery passes 50% while green")
 	car.set(func(c *fakeCar) { c.battery = 51 })
 	clock.advance(time.Hour)
+	m.shadowTracker.UpdatePowerwall(shadowstate.TeslaPowerwall{Charge: 70, LastUpdate: clock.now})
 	pollUntilQuiet(m, car)
 
 	// THEN: it slows to the green rate.
@@ -466,6 +490,7 @@ func TestScenario_TeslaCharging_Nov14_PluggedInAllDayMissedFloorAndSolar(t *test
 	t.Log("WHEN: 13:00, energy white")
 	levels.level = "white"
 	clock.advance(time.Hour)
+	m.shadowTracker.UpdatePowerwall(shadowstate.TeslaPowerwall{Charge: 85, LastUpdate: clock.now})
 	pollUntilQuiet(m, car)
 
 	// THEN: full speed.

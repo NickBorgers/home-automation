@@ -198,6 +198,7 @@ func (m *Manager) PollPowerwall() {
 	defer m.powerwallMu.Unlock()
 
 	record := m.GetShadowState().Outputs.Powerwall
+	previous := record
 
 	if !m.authorized.Authorized() {
 		m.logger.Debug("Skipping Powerwall read: account not authorized yet")
@@ -264,6 +265,19 @@ func (m *Manager) PollPowerwall() {
 	record.LastError = m.publishPowerwall(publishCtx, powerwallEntities(sites, total, readings),
 		func(e powerwallEntity) string { return formatReading(e.sensor.value(e.status), e.sensor.decimals) })
 	m.shadowTracker.UpdatePowerwall(record)
+
+	if m.charger != nil && supportsCharging(previous, record.LastUpdate) != supportsCharging(record, record.LastUpdate) {
+		m.chargeMu.Lock()
+		c := &m.charge
+		recheck := c.seen && c.atHome && c.plugged && !c.override &&
+			c.battery > energyChargingFloorPercent && c.battery < c.limit
+		m.chargeMu.Unlock()
+		if recheck {
+			if level := m.energyLevel(); level == "green" || level == "white" {
+				m.schedulePollAfter(commandVerificationDelay)
+			}
+		}
+	}
 
 	m.logger.Debug("Powerwall live status read",
 		zap.Int("sites", len(sites)),

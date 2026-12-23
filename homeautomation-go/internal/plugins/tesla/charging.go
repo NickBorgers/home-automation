@@ -3,7 +3,7 @@ package tesla
 // Energy-level charging makes the car's charging follow currentEnergyLevel
 // while it is plugged in at home: charge at full speed through the 50% minimum
 // reserve when energy permits, then stop at red and yellow, charge slowly at
-// green, and charge at full speed at white.
+// green, and charge at full speed at white when measured energy supports it.
 //
 // A person can override it from the Tesla app. A charge limit above the usual
 // 80%, or starting charging after the plugin stopped it, puts charging in the
@@ -146,6 +146,27 @@ func planCharging(level string, battery, limit, maxAmps int) chargePlan {
 	default:
 		return chargePlan{action: leaveAlone, reason: fmt.Sprintf("energy level %q is unknown: leave charging alone", level)}
 	}
+}
+
+// supportsCharging checks the last measured energy independently of the forecast.
+func supportsCharging(pw shadowstate.TeslaPowerwall, now time.Time) bool {
+	if pw.LastUpdate.IsZero() || now.Sub(pw.LastUpdate) > powerwallMaxReadingAge {
+		return false
+	}
+	if age, ok := readingAge(pw.LastReading, now); ok && age > powerwallMaxReadingAge {
+		return false
+	}
+	// Match the default green battery threshold in the energy policy.
+	return pw.Charge >= 60 || (pw.SolarPower > 0 && pw.SolarPower > pw.HomePower)
+}
+
+func (m *Manager) chargingPlan(level string, battery, limit, maxAmps int) chargePlan {
+	plan := planCharging(level, battery, limit, maxAmps)
+	if battery > energyChargingFloorPercent && plan.action == chargeNow &&
+		!supportsCharging(m.GetShadowState().Outputs.Powerwall, m.clock()) {
+		return chargePlan{action: holdCharge, reason: "waiting for measured solar surplus or sufficient house battery"}
+	}
+	return plan
 }
 
 // chargeMemory is what energy-level charging remembers between polls. A
@@ -291,7 +312,7 @@ func (m *Manager) controlCharging(ctx context.Context, vin string, atHome, hasLo
 		return
 	}
 
-	plan := planCharging(level, cs.battery, cs.limit, cs.maxAmps)
+	plan := m.chargingPlan(level, cs.battery, cs.limit, cs.maxAmps)
 
 	mem.record.Decision = plan.reason
 	if discardedStaleHold {
@@ -385,7 +406,7 @@ func (m *Manager) maybeWakeToCharge(ctx context.Context, vin, vehicleState strin
 		if mem.battery >= mem.limit {
 			return
 		}
-		plan := planCharging(level, mem.battery, mem.limit, 0)
+		plan := m.chargingPlan(level, mem.battery, mem.limit, 0)
 		if plan.action != chargeNow {
 			return
 		}
