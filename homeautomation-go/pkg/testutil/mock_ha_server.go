@@ -333,6 +333,7 @@ func (s *MockHAServer) InitializeStates() {
 		"early_wake_active",             // Common areas awake while a bedroom sleeps
 		"front_of_house_person_present", // Person detection at front of house
 		"christmas",                     // Christmas mode (isChristmasMode)
+		"dark_but_awake",                // Common-area lighting suppression (isDarkButAwake)
 		"bright",                        // Bright mode (isBrightMode)
 	}
 

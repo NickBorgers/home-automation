@@ -529,6 +529,11 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 			zap.Float64("brightness_pct", rec.BrightnessPct))
 	}
 
+	if m.darkButAwake(room) {
+		finish("Dark but awake suppressed lux control")
+		return
+	}
+
 	points, err := resolveCurve(m.config.LuxCurve, now, m.anchorResolver)
 	if err != nil {
 		finish("curve error, lights left alone: " + err.Error())
@@ -792,6 +797,9 @@ func (m *Manager) luxGuestsBoost(room *RoomConfig) bool {
 
 // sendLuxCommand sends the cans a light.turn_on or light.turn_off.
 func (m *Manager) sendLuxCommand(room *RoomConfig, cmd *luxCommand) error {
+	if m.darkButAwake(room) {
+		return nil
+	}
 	data := map[string]interface{}{
 		"entity_id":  room.LuxControl.Cans,
 		"transition": cmd.transition.Seconds(),
@@ -1549,6 +1557,9 @@ func (m *Manager) luxLightLevel(entity string) (float64, bool) {
 // sendFollowerCommand sends a follower light a light.turn_on (brightness, and color temperature for a
 // send_kelvin follower) or light.turn_off.
 func (m *Manager) sendFollowerCommand(room *RoomConfig, entity string, cmd *luxCommand) error {
+	if m.darkButAwake(room) {
+		return nil
+	}
 	data := map[string]interface{}{
 		"entity_id":  entity,
 		"transition": cmd.transition.Seconds(),

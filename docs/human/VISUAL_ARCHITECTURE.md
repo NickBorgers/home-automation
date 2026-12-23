@@ -967,6 +967,7 @@ graph LR
         NickOffice[isNickOfficeOccupied]
         SexModeInput[input_boolean.sex]
         ChristmasMode[isChristmasMode<br/>input_boolean.christmas]
+        DarkButAwake[isDarkButAwake<br/>input_boolean.dark_but_awake]
         BrightMode[isBrightMode<br/>input_boolean.bright]
     end
 
@@ -1102,6 +1103,8 @@ graph LR
     TVPlaying --> Lighting
     HaveGuests --> Lighting
     ChristmasMode -->|prefer scene _christmas variants; holiday lights follow their room| Lighting
+    DarkButAwake -->|suppress common-area automation| Lighting
+    Lighting -->|clear on sleep or Reset| DarkButAwake
     BrightMode -->|scene _bright, lux cans 100%| Lighting
     Lighting -->|exit on Reset| BrightMode
     NickOffice --> Lighting

@@ -33,6 +33,7 @@ lux_curve:
 
 rooms:
   - hue_group: Living
+    dark_but_awake: true
     hass_area_id: living
     conditions:
       # Priority 0: TV playing -> skip (Hue Sync controls the lights)
@@ -139,6 +140,7 @@ rooms:
     transition_seconds: 180
 
   - hue_group: Sitting
+    dark_but_awake: true
     hass_area_id: sitting
     conditions:
       # Priority 1: No one home -> OFF
@@ -227,6 +229,7 @@ rooms:
     transition_seconds: ~
 
   - hue_group: Kitchen
+    dark_but_awake: true
     hass_area_id: kitchen
     conditions:
       # Priority 1: No one home and awake -> OFF
@@ -308,6 +311,7 @@ rooms:
   # turn-off targets the cans entity directly, so it does
   # not depend on which Home Assistant area the pantry cans sit in.
   - hue_group: Pantry
+    dark_but_awake: true
     conditions:
       # Same as the Kitchen
       - action: off
@@ -365,6 +369,7 @@ rooms:
   # and no hass_area_id, so turn-off targets the cans entity directly. Same home/awake conditions as
   # the Pantry, no strip or followers.
   - hue_group: Mud
+    dark_but_awake: true
     conditions:
       - action: off
         variable: isAnyoneHomeAndAwake
@@ -414,6 +419,7 @@ rooms:
   # is 1 lux (night target 5 x 0.2), inside the table, and a linear extrapolation to 1% would be
   # negative for the Sitting Chandelier.
   - hue_group: Entryway
+    dark_but_awake: true
     hass_area_id: entryway
     conditions:
       - action: off
@@ -446,6 +452,7 @@ rooms:
           lux: 111
 
   - hue_group: Sitting Chandelier
+    dark_but_awake: true
     conditions:
       - action: off
         variable: isAnyoneHomeAndAwake
@@ -493,6 +500,7 @@ rooms:
   # (Back Hall, Kids Bathroom) or the Kitchen (Breakfast Nook), when Home Assistant had them in
   # those areas.
   - hue_group: Back Hall
+    dark_but_awake: true
     hass_area_id: back_hall
     conditions:
       - action: off
@@ -511,6 +519,7 @@ rooms:
     transition_seconds: ~
 
   - hue_group: Breakfast Nook
+    dark_but_awake: true
     hass_area_id: breakfast_nook
     conditions:
       - action: off

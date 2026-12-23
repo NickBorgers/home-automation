@@ -225,6 +225,31 @@ Bright scene serves every phase.
 - Lighting shadow state shows `isBrightMode` in its inputs, the recalled entity in
   `rooms.<room>.sceneEntityId`, and `targetSource: bright_mode` in `luxControl.<room>`.
 
+### Dark but awake
+
+Create a Home Assistant Toggle helper named **Dark but awake** with entity ID
+`input_boolean.dark_but_awake` and include it in the HomeKit bridge. Leave the helper's
+initial value unset so Home Assistant restores it after a restart. Opt rooms in with
+`dark_but_awake: true` in the lighting configuration.
+
+On entry and startup reconciliation, lighting turns off the selected rooms and their
+holiday lights. Area targets use individual lights assigned to the area. Explicit
+turn-off entities, lux cans and followers should contain only lights belonging to the
+selected room. Leave bedroom and exterior groups outside the mode's targets.
+
+While the toggle is on, the selected rooms skip automatic scenes, Bright mode, holiday
+turn-on and lux control. An individual light can still be turned on by hand. TV control,
+manual lux holds and cross-plugin turn-off holds take precedence when the mode starts.
+Away and asleep conditions still apply, including configured away night lights.
+
+Turning off the toggle evaluates the selected rooms for the current phase and conditions.
+Lighting Reset clears both lighting toggles before reapplying the current phase using
+the existing reset behavior. Actual primary-suite sleep clears Dark but awake without
+recalling an awake scene. The primary-suite lights and one-minute sleep detector follow
+their existing rules, as do sleep preparation, music and lockdown.
+
+Lighting shadow state records `isDarkButAwake` and the resulting room and lux decisions.
+
 ### Holiday Lights Follow Their Room
 
 Holiday lights turn off when the other lights in their room turn off. A holiday light is a light
