@@ -21,7 +21,9 @@ import (
 )
 
 func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
-	for _, release := range []string{"sleep", "audio reset", "audio reset during a ramp", "SoCo volume retry", "SoCo join retry"} {
+	for _, release := range []string{
+		"sleep", "audio reset", "audio reset during a ramp", "SoCo volume retry", "SoCo join retry", "SoCo unjoin retry",
+	} {
 		t.Run(release, func(t *testing.T) {
 			server, client, stateManager, cleanup := setupTest(t)
 			defer cleanup()
@@ -38,8 +40,9 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 			config.Music["sleep"] = sleepMode
 			retryVolume := release == "SoCo volume retry"
 			retryJoin := release == "SoCo join retry"
+			retryUnjoin := release == "SoCo unjoin retry"
 			duringRamp := release == "audio reset during a ramp" || retryVolume
-			if duringRamp || retryJoin {
+			if duringRamp || retryJoin || retryUnjoin {
 				config.Zones = append(config.Zones, music.ZoneConfig{
 					Name:     "morning",
 					Triggers: []music.TriggerCondition{{Variable: "dayPhase", Value: "morning"}},
@@ -48,12 +51,15 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 					Participants:    []music.Participant{{PlayerName: "Pantry", BaseVolume: 5}},
 					PlaybackOptions: sleepMode.PlaybackOptions,
 				}
+				if retryJoin || retryUnjoin {
+					mode := config.Music["morning"]
+					mode.Participants[0].BaseVolume = 9
+				}
 				if retryJoin {
 					prep := config.Music["sleep-prep"]
 					prep.Participants = prep.Participants[:1]
 					config.Music["sleep-prep"] = prep
 					mode := config.Music["morning"]
-					mode.Participants[0].BaseVolume = 9
 					mode.Participants = append(mode.Participants, music.Participant{PlayerName: "Lounge", BaseVolume: 5})
 					config.Music["morning"] = mode
 				}
@@ -62,6 +68,8 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 			failed := make(chan struct{})
 			var failVolume atomic.Bool
 			var joinAttempts atomic.Int32
+			var unjoinAttempts atomic.Int32
+			var failUnjoin atomic.Bool
 			socoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasPrefix(r.URL.Path, "/Pantry/volume/") && failVolume.Swap(false) {
 					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
@@ -69,6 +77,11 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 					return
 				}
 				if retryJoin && r.URL.Path == "/Lounge/group/Pantry" && joinAttempts.Add(1) == 1 {
+					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					close(failed)
+					return
+				}
+				if failUnjoin.Load() && r.URL.Path == "/Lounge/ungroup" && unjoinAttempts.Add(1) == 1 {
 					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
 					close(failed)
 					return
@@ -102,10 +115,11 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 			}, "scheduled playback should be active")
 
 			nextPhase := "morning"
-			if duringRamp || retryJoin {
+			if duringRamp || retryJoin || retryUnjoin {
 				failVolume.Store(retryVolume)
+				failUnjoin.Store(retryUnjoin)
 				rampStarted := rampPaused
-				if retryVolume || retryJoin {
+				if retryVolume || retryJoin || retryUnjoin {
 					rampStarted = failed
 				}
 				server.SetState("input_text.day_phase", "morning", nil)
@@ -121,21 +135,21 @@ func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 			initialLoads := soco.callCount("Pantry", "clear_queue")
 			const manualURI = "https://example.test/manual-stream"
 			manualVolume := 20
-			if retryJoin {
+			if retryJoin || retryUnjoin {
 				manualVolume = 9 // Keep the shared speaker at its target so this case isolates grouping.
 			}
 			soco.setPlaying("Pantry", manualURI, manualVolume)
 			server.SetState("input_text.day_phase", nextPhase, nil)
 
-			if retryJoin {
+			if retryJoin || retryUnjoin {
 				waitForCondition(t, func() bool {
 					return manager.GetShadowState().Outputs.MusicHold
-				}, "manual playback should start the hold while the join retry is pending")
+				}, "manual playback should start the hold while the grouping command retry is pending")
 			}
 
-			t.Log("THEN automatic changes leave manual playback alone and the pending join does not resend")
+			t.Log("THEN automatic changes leave manual playback alone and the pending grouping command does not resend")
 			require.Never(t, func() bool {
-				return soco.volume("Pantry") != manualVolume || joinAttempts.Load() > 1
+				return soco.volume("Pantry") != manualVolume || joinAttempts.Load() > 1 || unjoinAttempts.Load() > 1
 			}, time.Second, 10*time.Millisecond)
 			require.True(t, manager.GetShadowState().Outputs.MusicHold)
 

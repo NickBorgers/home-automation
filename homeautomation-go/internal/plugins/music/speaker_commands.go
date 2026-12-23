@@ -213,7 +213,11 @@ func (m *Manager) speakerUnjoin(speakerName string) error {
 		return nil
 	}
 	if m.socoClient != nil {
-		return m.socoClient.UngroupSpeaker(speakerName)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
+		}
+		return m.socoClient.ungroupSpeaker(ctx, speakerName)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
 	return m.callServiceWithRetry("media_player", "unjoin", map[string]interface{}{

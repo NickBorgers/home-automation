@@ -252,6 +252,10 @@ func (c *SoCoClient) groupSpeaker(ctx context.Context, followerName, leadName st
 
 // UngroupSpeaker removes a speaker from its current group.
 func (c *SoCoClient) UngroupSpeaker(speakerName string) error {
+	return c.ungroupSpeaker(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) ungroupSpeaker(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would ungroup speaker via SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -263,7 +267,7 @@ func (c *SoCoClient) UngroupSpeaker(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "ungroup", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "ungroup", speakerName, socoAttemptTimeout)
 }
 
 // UngroupSpeakerCtx removes a speaker from its current group in one attempt, with no retries.
