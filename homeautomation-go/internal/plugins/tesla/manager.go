@@ -309,6 +309,15 @@ func (m *Manager) Start() error {
 	}
 
 	powerwallInterval := m.powerwallPollInterval()
+	// Allow time for the next read and publish, plus room for scheduling.
+	const maxChargingPowerwallInterval = powerwallMaxReadingAge - 2*powerwallTimeout - time.Minute
+	if m.charger != nil && powerwallInterval > maxChargingPowerwallInterval {
+		limit := fmt.Sprintf("TESLA_ENERGY_POLL_MINUTES must be at most %d", maxChargingPowerwallInterval/time.Minute)
+		if m.proxyPowerwall != nil {
+			limit = fmt.Sprintf("POWERWALL_PROXY_POLL_SECONDS must be at most %d", maxChargingPowerwallInterval/time.Second)
+		}
+		return fmt.Errorf("%s when energy-level charging is enabled", limit)
+	}
 	if m.proxyPowerwall != nil {
 		ctx, cancel := context.WithTimeout(m.ctx, powerwallTimeout)
 		m.powerwallMu.Lock()
