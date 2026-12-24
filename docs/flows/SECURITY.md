@@ -96,7 +96,7 @@ The garage uses a sensor (`binary_sensor.garage_door_vehicle_detected`) to deter
 
 ## Doorbell Notifications
 
-When the doorbell button is pressed, notifications are sent via TTS and light flash:
+An accepted doorbell press attempts push and speech and schedules two light flashes.
 
 ```mermaid
 flowchart TD
@@ -110,14 +110,18 @@ flowchart TD
     end
 
     subgraph Notify["Notifications"]
-        tts["TTS: 'Doorbell ringing'"]
-        flash["Flash lights twice<br/>(2s between flashes)"]
+        push["Attempt push notification"]
+        tts["Attempt speech: Doorbell ringing"]
+        flash["Schedule two light flashes<br/>(2s between flashes)"]
+        record["Record whether speech was dispatched in shadow state"]
     end
 
     button --> checkRate
     checkRate -->|Yes| limited
-    checkRate -->|No| tts
-    checkRate -->|No| flash
+    checkRate -->|No| push
+    push --> tts
+    tts -->|Either outcome| flash
+    flash --> record
 
     style limited fill:#f39c12,color:#fff
     style tts fill:#3498db,color:#fff

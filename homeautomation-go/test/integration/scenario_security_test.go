@@ -14,6 +14,7 @@ import (
 	"homeautomation/internal/plugins/statetracking"
 	"homeautomation/internal/state"
 	"homeautomation/internal/testlogger"
+	"homeautomation/internal/tts"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -463,6 +464,47 @@ func TestScenario_ExpectedArrivalSpeechFailure(t *testing.T) {
 	require.Len(t, push.GetCalls(), 1)
 	require.Len(t, speech.Calls(), 1)
 	require.False(t, manager.GetShadowState().Outputs.LastVehicle.TTSSent)
+	waitForProcessing(t, stateManager)
 	require.Nil(t, FindServiceCallWithEntityID(server.GetServiceCallsSince(snapshot),
 		"input_boolean", "turn_off", "input_boolean.expecting_someone"))
+}
+
+func TestScenario_DoorbellWithUnsetSpeechEndpoint(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	logger := testlogger.New()
+	push := ntfy.NewMockClient()
+	synthesis := tts.NewService(tts.NewClient("", "af_heart", logger), nil, logger)
+	speech := notify.NewManager(client, stateManager, synthesis, notify.Config{
+		DefaultSpeakers: []string{"media_player.example"},
+	}, logger, false)
+	dispatcher := alert.NewManager(push, speech, logger)
+	manager := security.NewManager(context.Background(), client, stateManager, dispatcher, logger, false, nil)
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	t.Log("GIVEN: The speech endpoint is unset")
+	_, err := synthesis.SynthesizeAndServe(context.Background(), "Doorbell ringing")
+	require.ErrorContains(t, err, "TTS_ENDPOINT is unset")
+	snapshot := server.ServiceCallCount()
+
+	t.Log("WHEN: The doorbell is pressed")
+	server.SetState("input_button.doorbell", time.Now().Format(time.RFC3339Nano), nil)
+
+	t.Log("THEN: Push is sent, shadow records failed speech, and both light flashes run")
+	require.Eventually(t, func() bool {
+		return manager.GetShadowState().Outputs.LastDoorbell != nil
+	}, time.Second, 10*time.Millisecond)
+	require.False(t, manager.GetShadowState().Outputs.LastDoorbell.TTSSent)
+	require.Len(t, push.GetCalls(), 1)
+	require.Eventually(t, func() bool {
+		flashes := 0
+		for _, call := range server.GetServiceCallsSince(snapshot) {
+			if call.Domain == "light" && call.Service == "turn_on" && call.ServiceData["flash"] == "short" {
+				flashes++
+			}
+		}
+		return flashes == 2
+	}, stateWaitTimeout, statePollInterval)
 }
