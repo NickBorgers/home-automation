@@ -2,11 +2,14 @@ package integration
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
 	"homeautomation/internal/alert"
 	"homeautomation/internal/clock"
+	"homeautomation/internal/notify"
+	"homeautomation/internal/ntfy"
 	"homeautomation/internal/plugins/security"
 	"homeautomation/internal/plugins/statetracking"
 	"homeautomation/internal/state"
@@ -431,4 +434,35 @@ func TestScenario_NearHomeArrivalStillWorks(t *testing.T) {
 	waitForServiceCallWithEntitySince(t, server, snapshot, "cover", "open_cover", "cover.garage_door_door", "Garage should open for genuine near_home arrival")
 
 	t.Log("✓ Genuine near-home arrival still triggers garage correctly")
+}
+
+func TestScenario_ExpectedArrivalSpeechFailure(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	logger := testlogger.New()
+	push := ntfy.NewMockClient()
+	speech := &notify.MockNotifier{Err: &net.DNSError{Err: "no such host", Name: "tts.example.invalid"}}
+	manager := security.NewManager(context.Background(), client, stateManager,
+		alert.NewManager(push, speech, logger), logger, false, nil)
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	t.Log("GIVEN: Someone is expected and the speech service hostname does not resolve")
+	server.SetState("input_boolean.expecting_someone", "on", nil)
+	waitForBoolState(t, stateManager, "isExpectingSomeone", true, "arrival should be expected")
+	snapshot := server.ServiceCallCount()
+
+	t.Log("WHEN: The expected vehicle arrives")
+	server.SetState("input_button.vehicle_arriving", time.Now().Format(time.RFC3339Nano), nil)
+
+	t.Log("THEN: Push is sent, speech is recorded as failed, and the arrival remains expected")
+	require.Eventually(t, func() bool {
+		return manager.GetShadowState().Outputs.LastVehicle != nil
+	}, time.Second, 10*time.Millisecond)
+	require.Len(t, push.GetCalls(), 1)
+	require.Len(t, speech.Calls(), 1)
+	require.False(t, manager.GetShadowState().Outputs.LastVehicle.TTSSent)
+	require.Nil(t, FindServiceCallWithEntityID(server.GetServiceCallsSince(snapshot),
+		"input_boolean", "turn_off", "input_boolean.expecting_someone"))
 }

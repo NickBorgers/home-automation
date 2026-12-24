@@ -47,6 +47,10 @@ type kokoroRequest struct {
 // non-2xx response or empty body. No retry — Kokoro outages are rare and
 // announcement loss is acceptable.
 func (c *Client) Synthesize(ctx context.Context, text string) ([]byte, error) {
+	if c.endpoint == "" {
+		return nil, fmt.Errorf("TTS_ENDPOINT is unset")
+	}
+
 	body, err := json.Marshal(kokoroRequest{
 		Input:          text,
 		Voice:          c.voice,

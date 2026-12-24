@@ -155,7 +155,9 @@ flowchart TD
     end
 
     subgraph Notify["Notification"]
-        tts["TTS: 'They have arrived'"]
+        push["Attempt push notification"]
+        tts{"Speech dispatched?"}
+        keepFlag["Keep isExpectingSomeone = true"]
         resetFlag["Reset isExpectingSomeone = false"]
     end
 
@@ -163,8 +165,10 @@ flowchart TD
     expecting -->|No| notExpecting
     expecting -->|Yes| checkRate
     checkRate -->|Yes| limited
-    checkRate -->|No| tts
-    tts --> resetFlag
+    checkRate -->|No| push
+    push --> tts
+    tts -->|Yes| resetFlag
+    tts -->|No| keepFlag
 
     style notExpecting fill:#95a5a6,color:#fff
     style limited fill:#f39c12,color:#fff

@@ -128,13 +128,14 @@ func TestManager_Send_SuppressedAsleepPropagates(t *testing.T) {
 	}
 }
 
-func TestManager_Send_TtsErrorIsSwallowed(t *testing.T) {
-	notifyMock := &notify.MockNotifier{Err: errors.New("speaker offline")}
+func TestManager_Send_TtsErrorPropagates(t *testing.T) {
+	speechErr := errors.New("speaker offline")
+	notifyMock := &notify.MockNotifier{Err: speechErr}
 	m := NewManager(nil, notifyMock, zaptest.NewLogger(t))
 
 	err := m.Send(context.Background(), Alert{Body: "body"})
-	if err != nil {
-		t.Fatalf("non-suppression TTS error should be swallowed, got %v", err)
+	if !errors.Is(err, speechErr) {
+		t.Fatalf("expected speech failure, got %v", err)
 	}
 }
 

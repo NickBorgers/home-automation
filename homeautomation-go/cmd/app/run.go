@@ -219,7 +219,7 @@ func Run() {
 	// Sonos speakers can fetch from.
 	ttsEndpoint := os.Getenv("TTS_ENDPOINT")
 	if ttsEndpoint == "" {
-		ttsEndpoint = "https://llms-mac-studio.featherback-mermaid.ts.net/v1/audio/speech"
+		logger.Warn("TTS_ENDPOINT is unset; spoken announcements require a configured speech endpoint")
 	}
 	ttsVoice := os.Getenv("TTS_VOICE")
 	if ttsVoice == "" {

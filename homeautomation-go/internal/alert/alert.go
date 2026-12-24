@@ -26,6 +26,7 @@ type Alert struct {
 }
 
 // Alerter dispatches an alert to all configured notification channels.
+// Send reports speech errors independently of the best-effort push delivery.
 type Alerter interface {
 	Send(ctx context.Context, a Alert) error
 }
@@ -49,10 +50,9 @@ func NewManager(ntfyClient ntfy.Notifier, notifier notify.Notifier, logger *zap.
 
 // Send dispatches the alert to push (ntfy) and, unless PushOnly is set, TTS.
 //
-// Push: always attempted when ntfyClient is configured; errors are logged but
-// never propagated. TTS: errors other than ErrSuppressedAsleep are logged and
-// discarded. ErrSuppressedAsleep IS propagated so callers that track per-alert
-// suppression (e.g. the vacuum plugin) can react accordingly.
+// Push is attempted when ntfyClient is configured, with failures logged.
+// Send returns speech failures, including ErrSuppressedAsleep, so callers can
+// tell whether the announcement was dispatched.
 func (m *Manager) Send(ctx context.Context, a Alert) error {
 	if a.Body == "" {
 		return fmt.Errorf("alert body cannot be empty")
@@ -97,6 +97,7 @@ func (m *Manager) Send(ctx context.Context, a Alert) error {
 			return notify.ErrSuppressedAsleep
 		}
 		m.logger.Error("TTS announce failed", zap.String("title", a.Title), zap.Error(err))
+		return err
 	}
 
 	return nil

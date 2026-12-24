@@ -328,13 +328,12 @@ func (m *Manager) handleDoorbellPressed(entity string, oldState, newState *ha.St
 	m.logger.Info("Doorbell pressed, sending notifications")
 
 	// Send TTS notification
-	m.sendTTSNotification("Doorbell ringing")
+	ttsSent := m.sendTTSNotification("Doorbell ringing")
 
 	// Flash lights twice
 	go m.flashLightsForDoorbell()
 
-	// Record the successful event
-	m.recordDoorbellEvent(false, true, true, "doorbell")
+	m.recordDoorbellEvent(false, ttsSent, true, "doorbell")
 }
 
 // flashLightsForDoorbell flashes lights twice with 2-second delay
@@ -403,11 +402,11 @@ func (m *Manager) handleVehicleArriving(entity string, oldState, newState *ha.St
 
 	m.logger.Info("Expected vehicle has arrived, sending notification")
 
-	// Send TTS notification
-	m.sendTTSNotification("They have arrived")
-
-	// Record the successful event
-	m.recordVehicleArrivalEvent(false, true, true, "vehicle_arriving")
+	ttsSent := m.sendTTSNotification("They have arrived")
+	m.recordVehicleArrivalEvent(false, ttsSent, true, "vehicle_arriving")
+	if !ttsSent {
+		return
+	}
 
 	// Reset expecting someone flag
 	if !m.readOnly {
@@ -422,10 +421,10 @@ func (m *Manager) handleVehicleArriving(entity string, oldState, newState *ha.St
 // sendTTSNotification sends an urgent TTS + ntfy alert via the shared alerter.
 // Urgent announcements ignore the asleep volume reduction so they remain
 // audible at night (doorbell, vehicle arrival, intruder alerts).
-func (m *Manager) sendTTSNotification(message string) {
+func (m *Manager) sendTTSNotification(message string) bool {
 	if m.alerter == nil {
 		m.logger.Warn("alerter not configured, skipping security announcement")
-		return
+		return false
 	}
 	if err := m.alerter.Send(m.ctx, alert.Alert{
 		Title:    "Security Alert",
@@ -435,9 +434,10 @@ func (m *Manager) sendTTSNotification(message string) {
 		Priority: ntfy.PriorityUrgent,
 	}); err != nil {
 		m.logger.Error("Failed to send security announcement", zap.Error(err), zap.String("message", message))
-		return
+		return false
 	}
 	m.logger.Info("Security announcement sent", zap.String("message", message))
+	return true
 }
 
 // addTriggerToInputs adds the trigger field to the current shadow state inputs

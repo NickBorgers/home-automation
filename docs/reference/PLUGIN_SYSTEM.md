@@ -1028,6 +1028,9 @@ instead of constructing HA service calls directly. The notifier:
    current track, position, and volume, ducks to the configured level, plays the
    announcement, then restores everything — so music resumes seamlessly.
 
+Set `TTS_ENDPOINT` to the full speech URL for your deployment. An unset endpoint
+causes synthesis to return an error while push notifications remain available.
+
 Deferable announcements are dropped while master is asleep; Urgent announcements always play.
 
 ### Accessing the notifier
