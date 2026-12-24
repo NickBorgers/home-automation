@@ -718,17 +718,28 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	}
 
 	// For brightness-only rooms cmd.kelvin == prev.kelvin == 0, so the kelvin delta is always zero.
-	if prev != nil && prev.on == cmd.on &&
-		(!cmd.on || (math.Abs(prev.pct-cmd.pct) < minBrightnessDelta && abs(prev.kelvin-cmd.kelvin) < minKelvinDelta)) {
-		m.luxDriveFollowers(room, st, cmd)
-		finish("no change: below minimum step" + note)
-		return
-	}
-
-	if luxActive(room) && !m.readOnly {
+	noChange := prev != nil && prev.on == cmd.on &&
+		(!cmd.on || (math.Abs(prev.pct-cmd.pct) < minBrightnessDelta && abs(prev.kelvin-cmd.kelvin) < minKelvinDelta))
+	reset := slices.Contains(strings.Split(strings.TrimPrefix(trigger, "debounced:"), "+"), "reset")
+	if luxActive(room) && !m.readOnly && (!noChange || (reset && wantOn)) {
 		if group, err := m.haClient.GetState(lc.Cans); err == nil && group != nil {
 			cmd.memberStarts = m.readCansMembers(room, group)
 		}
+	}
+	if noChange && reset && wantOn {
+		// The aggregate can match the target while individual cans are still off.
+		for _, member := range cmd.memberStarts {
+			if member.State == "off" {
+				noChange = false
+				note += " (restoring off group members after reset)"
+				break
+			}
+		}
+	}
+	if noChange {
+		m.luxDriveFollowers(room, st, cmd)
+		finish("no change: below minimum step" + note)
+		return
 	}
 
 	// Re-read under lock before sending: a handleCansChange between the first unlock and here

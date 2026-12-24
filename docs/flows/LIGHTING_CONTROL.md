@@ -215,6 +215,8 @@ flowchart TD
     asleep["Everyone asleep"] --> clear
     away["Nobody home"] --> clear
     reset["Reset or Lighting Reset runs"] --> clear
+    reset --> partial{"Active lux target on and<br/>a group member reports off?"}
+    partial -->|Yes| restore["Fade the group to the computed level"]
     helper["Hold helper turned off in HA"] --> clear
 
     style held fill:#f39c12,color:#fff
