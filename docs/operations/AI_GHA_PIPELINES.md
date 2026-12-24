@@ -80,8 +80,8 @@ The secrets `WORKFLOW_PAT` and `AI_API_KEY` are passed by name.
 
 **Rules for agents.** The action puts `.github/ci/repo-rules.md` between the preamble and the prompt. Put a rule
 there when it holds for one repository only: the coverage minimum, a naming rule, where a document lives. The
-file is read from the default branch, so an old branch gets the current rules. Keep repository facts out of
-the shared prompts.
+file is read from the caller’s default branch, so an old branch gets the current rules. If the file is
+absent there, the repository rules section is empty. Keep repository facts out of the shared prompts.
 
 **What a calling repository must have:**
 
@@ -688,8 +688,8 @@ The action copies the prompt, the preamble, the CLI scripts and the hook gate ou
 them read-only. A prompt can use the variables from `env` and every variable that `pre_script` exports. Any
 other `$NAME` stays as written, so shell examples in a prompt reach the agent unchanged.
 
-When the container fails, the action writes a `CI agent failed` annotation with the first error line. The review
-summary has a "Failed jobs" block that lists each failed job with that line.
+When the container fails, the action writes a fixed `CI agent failed` annotation. The review summary shows
+job results and links to the workflow run.
 
 #### Git hooks for agents that commit
 
@@ -1075,13 +1075,13 @@ The workflow display names are `AI Assistant`, `AI Code Review`, and `AI Diagnos
 
 ### Swapping the Backing AI Tool
 
-The pipelines route every CLI invocation through `.devcontainer/run-ai.sh`, which reads `.devcontainer/ai-tool.env` to decide which tool to actually run. There are two ways to swap the tool:
+The shared workflows set `AI_TOOL=codex` in their agent jobs. Change the jobs’ `env-file`
+overrides to select another tool. The test fixer’s hook gate requires Codex. For jobs that use
+the default, edit `.devcontainer/ai-tool.env` in the shared pipeline revision.
 
-**Global swap (all jobs):** A one-file change to `ai-tool.env`:
-
-1. Edit `.devcontainer/ai-tool.env` and change `AI_TOOL` to the desired value (currently `claude` or `codex`). The `AI_BASE_URL` for that tool is selected automatically by the `case` block in the same file.
-2. If the new tool needs a different API key, update the `ANTHROPIC_API_KEY` secret value in GitHub Actions settings — the secret name is kept for historical reasons, but the value can hold whatever key the new tool needs. (Workflow env blocks map it to a generic `AI_API_KEY` that `run-ai.sh` re-exports under the tool-specific env var name.)
-3. Merge the change. The shared pipeline reads `ai-tool.env` from its own revision, so other repositories get it when the tag moves. The test fixer's hook gate works with `codex` only.
+The calling workflow supplies `AI_API_KEY` as a named input in its `secrets` mapping. Both callers
+in this repository map it from `vars.AI_API_KEY`. Update that mapping or its value when changing
+backends. The shared CLI wrapper exports the key under the selected tool’s environment variable.
 
 **Per-job override (individual jobs only):** Individual jobs can override the tool and model by injecting variables into the workflow's `env-file` block. For example, to run a specific job with Codex at a particular model version:
 
@@ -1099,7 +1099,7 @@ What each script does on a swap:
 - **`configure-ai.sh`** — Verifies the selected tool's binary is in the devcontainer image, picks a matching bot git identity (`claude[bot]` / `codex[bot]`) with an email using the RFC 6761 `.invalid` TLD (e.g. `claude-bot@ci.invalid`) so it cannot map to any GitHub account and avoids tripping the first-time contributor gate, and writes any on-disk config the CLI requires (e.g. `~/.codex/config.toml`).
 - **`run-ai.sh`** — Takes `$PROMPT` as `$1`, exports the right tool-specific env vars (`ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` for Claude, `OPENAI_API_KEY` for Codex), and `exec`s the CLI with the right flags.
 
-Adding a new tool (e.g. a different backend) requires adding a `case` arm to both `configure-ai.sh` and `run-ai.sh`, plus baking the tool's binary into the devcontainer Dockerfile. Workflow YAML files do **not** need to change.
+Adding a new tool (e.g. a different backend) requires adding a `case` arm to both `configure-ai.sh` and `run-ai.sh`, plus baking the tool's binary into the devcontainer Dockerfile. Update the workflow overrides for the jobs that should select the new tool.
 
 ### Why Devcontainers?
 

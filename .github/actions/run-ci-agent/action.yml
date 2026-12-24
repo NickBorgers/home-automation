@@ -51,7 +51,7 @@ inputs:
   setup_required:
     description: >
       When 'true' (default), a failed `setup_command` fails the step. When
-      'false' it only warns, sets core.hooksPath=.githooks and starts the agent
+      'false' it sets core.hooksPath=.githooks and starts the agent
       anyway. Use 'false' for a job that exists to repair a broken branch.
     required: false
     default: 'true'
@@ -60,7 +60,7 @@ inputs:
       Path of the calling repository's own rules for agents. The text goes
       between the shared preamble and the prompt. It is read from the default
       branch, so an older branch gets the current rules. If the default branch
-      has no such file, the workspace copy is used. A missing file is skipped.
+      has no such file, the repository rules section is empty.
     required: false
     default: .github/ci/repo-rules.md
   pre_script:
@@ -231,7 +231,6 @@ runs:
           "$TOOLS_DIR/"
         cp "$PROMPT_FILE" "$TOOLS_DIR/prompt.md"
         git show "refs/remotes/origin/${DEFAULT_BRANCH:-main}:${RULES_FILE}" > "$TOOLS_DIR/repo-rules.md" 2>/dev/null \
-          || cp "$RULES_FILE" "$TOOLS_DIR/repo-rules.md" 2>/dev/null \
           || : > "$TOOLS_DIR/repo-rules.md"
         chmod -R a+rX "$TOOLS_DIR"
 
@@ -307,11 +306,6 @@ runs:
         # the container is stranded at $STAGED_OUTPUT_FILE and the artifact
         # upload finds nothing.
         DOCKER_EXIT=0
-        # A copy of everything the container prints, kept on the runner (not
-        # in the staging directory the container can write). On a failure,
-        # first-error-line.sh picks the line that explains it.
-        CONSOLE_LOG="$(mktemp "${RUNNER_TEMP:-/tmp}/ci-agent-console.XXXXXX")"
-
         # Run as the RUNNER'S uid/gid, not the image's `ci` user (UID
         # 1000). The workspace and .git/ belong to the runner. With a
         # mismatched uid every write fails, and the agent once "fixed" that
@@ -404,25 +398,14 @@ runs:
               HOOK_HELPER="$TOOLS/run-pre-push-hook.sh" \
                 bash "$TOOLS/hook-gate.sh"
             fi
-          ' 2>&1 | tee "$CONSOLE_LOG" || {
-            DOCKER_EXIT="${PIPESTATUS[0]}"
-            # If only tee failed, still fail the step.
-            [ "$DOCKER_EXIT" -ne 0 ] || DOCKER_EXIT=1
-          }
+          ' >/dev/null 2>&1 || DOCKER_EXIT=$?
 
-        # Name the cause in an annotation. The review summary comment reads
-        # annotations titled "CI agent failed", so a failed pre_script shows
-        # up there and not only in this log. The escapes stop the log text
-        # from starting a second workflow command.
-        if [ "$DOCKER_EXIT" -ne 0 ]; then
-          FIRST_ERROR="$(bash "$GITHUB_ACTION_PATH/first-error-line.sh" "$CONSOLE_LOG" || true)"
-          FIRST_ERROR="${FIRST_ERROR:-the agent container exited with code $DOCKER_EXIT}"
-          FIRST_ERROR="${FIRST_ERROR//'%'/'%25'}"
-          FIRST_ERROR="${FIRST_ERROR//$'\r'/'%0D'}"
-          FIRST_ERROR="${FIRST_ERROR//$'\n'/'%0A'}"
-          echo "::error title=CI agent failed::${FIRST_ERROR}"
-        fi
-        rm -f "$CONSOLE_LOG"
+        case "$DOCKER_EXIT" in
+          0) ;;
+          124) echo "::error title=CI agent failed::Agent container timed out" ;;
+          137) echo "::error title=CI agent failed::Agent container was killed" ;;
+          *) echo "::error title=CI agent failed::Agent container exited unsuccessfully" ;;
+        esac
 
         # Read the gate result only from a container that exited 0. A failed
         # container may have left a result file; it is ignored.

@@ -71,7 +71,6 @@ finish() { # outcome validated_sha detail
       note "outcome: $outcome ${sha}"
       exit 0 ;;
     *)
-      # first-error-line.sh quotes this line in the "CI agent failed" annotation.
       echo "hook-gate failed ($outcome): ${detail:-no detail}" >&2
       echo "hook-gate failed ($outcome): ${detail:-no detail}" >> "$LOG"
       exit 1 ;;

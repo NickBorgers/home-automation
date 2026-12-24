@@ -412,21 +412,6 @@ class HookGateOutcomeTest(GateHarness):
         self.assertIn("hook-gate failed (hook-failed): ERROR: go vet failed", proc.stderr)
 
 
-class FirstErrorLineGateTest(unittest.TestCase):
-    def test_gate_failure_line_beats_earlier_agent_errors(self):
-        log = (
-            '{"type":"error","message":"Reconnecting... 1/5"}\n'
-            "ERROR: something earlier\n"
-            "hook-gate failed (hook-failed): ERROR: coverage 60% is below required 65%\n"
-        )
-        with tempfile.NamedTemporaryFile("w", suffix=".log") as f:
-            f.write(log)
-            f.flush()
-            out = subprocess.run(["bash", str(ACTION_DIR / "first-error-line.sh"), f.name],
-                                 check=True, capture_output=True, text=True).stdout
-        self.assertEqual(out.strip(), "hook-gate failed (hook-failed): ERROR: coverage 60% is below required 65%")
-
-
 class PrePushHelperTest(unittest.TestCase):
     """run-pre-push-hook.sh hands the hook what git hands it on `git push <sha>:<ref>`."""
 

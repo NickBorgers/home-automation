@@ -1197,119 +1197,20 @@ class ReviewCommentConcurrencyTest(unittest.TestCase):
         )
 
 
-class FirstErrorLineTest(unittest.TestCase):
-    """The Run agent step names the cause of a failed container from its console log."""
+class PublicFailureOutputTest(unittest.TestCase):
+    def test_run_agent_uses_fixed_failure_annotations(self):
+        failure_handling = ACTION.split("' >/dev/null 2>&1 || DOCKER_EXIT=$?", 1)[1]
+        failure_handling = failure_handling.split("# Read the gate result", 1)[0]
+        self.assertIn("Agent container timed out", failure_handling)
+        self.assertIn("Agent container was killed", failure_handling)
+        self.assertIn("Agent container exited unsuccessfully", failure_handling)
+        self.assertNotIn("FIRST_ERROR", failure_handling)
 
-    SCRIPT = ROOT / ".github/actions/run-ci-agent/first-error-line.sh"
-
-    def first_error(self, text):
-        with tempfile.NamedTemporaryFile("w", suffix=".log") as log:
-            log.write(text)
-            log.flush()
-            result = subprocess.run(
-                ["bash", str(self.SCRIPT), log.name, "120"],
-                check=True, capture_output=True, text=True,
-            )
-        return result.stdout.rstrip("\n")
-
-    def test_pre_script_failure_names_the_cause(self):
-        log = (
-            "Codex configured for LiteLLM proxy.\n"
-            "[setup-checkout] ERROR: the Go workspace still does not resolve. Output of 'go list .':\n"
-            "go: could not create module cache: mkdir /go/pkg/mod: permission denied\n"
-            "make: *** [Makefile:245: setup] Error 1\n"
-        )
-        self.assertEqual(
-            self.first_error(log),
-            "[setup-checkout] ERROR: the Go workspace still does not resolve. Output of 'go list .':"
-            " go: could not create module cache: mkdir /go/pkg/mod: permission denied"[:120],
-        )
-
-    def test_agent_failure_uses_turn_failed_and_ignores_noise(self):
-        log = (
-            "WARNING: proceeding, even though we could not create PATH aliases: Operation not permitted (os error 1)\n"
-            '{"type":"item.completed","item":{"aggregated_output":"Error: from a tool"}}\n'
-            '{"type":"error","message":"Reconnecting... 1/5 (unexpected status 502 Bad Gateway: <html>\\r\\n<head>"}\n'
-            '{"type":"turn.failed","error":{"message":"unexpected status 502 Bad Gateway: <html>\\r\\n<head><title>"}}\n'
-        )
-        self.assertEqual(self.first_error(log), "unexpected status 502 Bad Gateway: <html>")
-
-    def test_no_error_line_prints_nothing(self):
-        self.assertEqual(self.first_error("all good\nWARNING: (os error 1)\n"), "")
-        self.assertEqual(self.first_error(""), "")
-
-    def test_run_agent_step_annotates_failures(self):
-        action = ACTION
-        self.assertIn("' 2>&1 | tee \"$CONSOLE_LOG\" || {", action)
-        self.assertIn('echo "::error title=CI agent failed::${FIRST_ERROR}"', action)
-
-
-class FailedJobErrorsTest(unittest.TestCase):
-    """The review summary names each failed job and its first error."""
-
-    ANNOTATIONS = {
-        "1": [
-            {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 2."},
-            {"annotation_level": "failure", "title": "CI agent failed",
-             "message": "go: could not create module cache: `x`"},
-        ],
-        "2": [
-            {"annotation_level": "warning", "title": "", "message": "Node.js 20 is deprecated"},
-            {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 1."},
-        ],
-        "3": [
-            {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 1."},
-            {"annotation_level": "failure", "title": "", "message": "Tests failed\nsecond line"},
-        ],
-    }
-
-    def test_lists_each_failed_job_with_its_best_error(self):
-        if not shutil.which("jq"):
-            self.skipTest("jq is not installed")
-        with tempfile.TemporaryDirectory() as tmp:
-            jobs = {"jobs": [
-                {"id": 1, "name": "ai-review", "conclusion": "failure"},
-                {"id": 2, "name": "design-review", "conclusion": "failure"},
-                {"id": 3, "name": "docs-review", "conclusion": "failure"},
-                {"id": 4, "name": "get-context", "conclusion": "success"},
-                {"id": 5, "name": "All Required Agent Reviews", "conclusion": None},
-            ]}
-            (Path(tmp) / "jobs.json").write_text(json.dumps(jobs))
-            for job_id, annotations in self.ANNOTATIONS.items():
-                (Path(tmp) / f"{job_id}.json").write_text(json.dumps(annotations))
-            # A fake gh that applies --jq with the real jq, as gh does.
-            bin_dir = fake_bin(tmp, f"""
-filter=""; path=""
-while [ $# -gt 0 ]; do
-  case "$1" in --jq) filter="$2"; shift 2 ;; api|--paginate) shift ;; *) path="$1"; shift ;; esac
-done
-case "$path" in
-  */jobs[?]*) file="{tmp}/jobs.json" ;;
-  */check-runs/*) id="${{path#*/check-runs/}}"; file="{tmp}/${{id%%/*}}.json" ;;
-esac
-jq -r "$filter" "$file"
-""")
-            result = subprocess.run(
-                ["bash", str(ROOT / ".github/scripts/failed-job-errors.sh"), "o/r", "99"],
-                env=dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}"),
-                check=True, capture_output=True, text=True,
-            )
-        self.assertEqual(
-            result.stdout.splitlines(),
-            [
-                "ai-review: go: could not create module cache: x",
-                "design-review: Process completed with exit code 1.",
-                "docs-review: Tests failed",
-            ],
-        )
-
-    def test_summary_posts_failed_jobs(self):
+    def test_summary_links_to_run_without_reading_annotations(self):
         step = workflow_step("Post review summary comment")
-        self.assertIn('bash .github/scripts/failed-job-errors.sh "$REPO" "$RUN_ID"', step)
-        self.assertIn("### Failed jobs", step)
-        permissions = job_block("all-reviews-passed")
-        self.assertIn("actions: read", permissions)
-        self.assertIn("checks: read", permissions)
+        self.assertIn("[View workflow run]", step)
+        self.assertNotIn("failed-job-errors.sh", step)
+        self.assertNotIn("annotations", step)
 
 
 class FixTestFailuresScopeTest(unittest.TestCase):

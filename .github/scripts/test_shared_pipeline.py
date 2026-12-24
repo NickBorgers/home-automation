@@ -162,7 +162,7 @@ class ContainerScriptTest(unittest.TestCase):
                    PROMPT_FILE="prompt.md", RULES_FILE=".github/ci/repo-rules.md")
         subprocess.run(["bash", "-c", stage], cwd=self.work, env=env, check=True, capture_output=True, text=True)
         outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
-        script = ACTION.split("          -lc '\n", 1)[1].split("\n          ' 2>&1", 1)[0]
+        script = ACTION.split("          -lc '\n", 1)[1].split("\n          ' >/dev/null", 1)[0]
         self.assertNotIn("'", script, "a quote ends the container script early")
         # The mounts of `docker run`, as plain paths.
         script = script.replace("/tmp/ci-agent-tools", outputs["tools_dir"])
@@ -177,12 +177,12 @@ class ContainerScriptTest(unittest.TestCase):
     def prompt(self):
         return (self.stub / "prompt").read_text()
 
-    def test_prompt_has_preamble_rules_and_only_known_variables_expanded(self):
+    def test_prompt_ignores_workspace_rules_and_only_expands_known_variables(self):
         result = self.run_action()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         prompt = self.prompt()
         self.assertTrue(prompt.startswith("PRODUCTION EVIDENCE TOOLS"))
-        self.assertLess(prompt.index("RULES FROM THE WORKSPACE"), prompt.index("PR 7 derived"))
+        self.assertNotIn("RULES FROM THE WORKSPACE", prompt)
         self.assertIn('PR 7 derived "$CURRENT_HEAD" ${UNKNOWN} setup=true', prompt)
         self.assertEqual((self.stub / "key").read_text(), "key=k\n")
 
