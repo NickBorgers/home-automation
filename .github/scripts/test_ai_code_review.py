@@ -570,5 +570,56 @@ class ConflictResolverWiringTest(unittest.TestCase):
                     self.assertNotIn("/statuses/", result.stdout)
 
 
+ASSISTANT_WORKFLOW = (ROOT / ".github/workflows/ai-assistant.yml").read_text()
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+class ResolverTargetsTest(unittest.TestCase):
+    """After a push to the base, the resolver takes only conflicting PRs that the agents approved."""
+
+    # PR 1: approved. PR 2: draft with an approved head. PR 3: no approval. PR 4: approved, no conflict.
+    GH = """case "$*" in
+  "api repos/o/r/pulls?state=open&per_page=100 "*)
+    echo '[{"pr_number":1,"head_ref":"a","author_assoc":"OWNER","has_resolving":false},{"pr_number":2,"head_ref":"b","author_assoc":"OWNER","has_resolving":false},{"pr_number":3,"head_ref":"c","author_assoc":"OWNER","has_resolving":false},{"pr_number":4,"head_ref":"d","author_assoc":"OWNER","has_resolving":false}]' ;;
+  "pr view 4 "*"mergeStateStatus"*) echo "MERGEABLE|CLEAN" ;;
+  "pr view "*"mergeStateStatus"*) echo "CONFLICTING|DIRTY" ;;
+  "pr view 2 "*"isDraft"*) echo "true|sha2" ;;
+  "pr view "*"isDraft"*) echo "false|sha$3" ;;
+  "api repos/o/r/commits/sha3/status "*) echo "failure" ;;
+  "api repos/o/r/commits/"*"/status "*) echo "success" ;;
+esac
+"""
+
+    def test_only_approved_ready_conflicting_prs_are_targets(self):
+        block = ASSISTANT_WORKFLOW.split("      - name: Build resolve-pr-conflicts target matrix\n", 1)[1]
+        body = block.split("        run: |\n", 1)[1]
+        lines = []
+        for line in body.splitlines():
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            lines.append(line[10:])
+        script = "\n".join(lines) + "\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = fake_bin(tmp, self.GH)
+            output = Path(tmp, "out")
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output), GH_TOKEN="x",
+                       REPO="o/r", EVENT_NAME="push", COMMENT_PR_NUMBER="")
+            result = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True,
+                                    timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            targets = json.loads(read_outputs(output)["targets"])
+        self.assertEqual(targets, [{"pr_number": 1, "head_ref": "a"}])
+        self.assertIn("PR #3 conflicts but has no approval", result.stdout)
+
+    def test_resolver_rechecks_the_approval_before_the_agent_runs(self):
+        job = ASSISTANT_WORKFLOW.split("\n  resolve-pr-conflicts:\n", 1)[1]
+        recheck = job.index("- name: Recheck that the PR is still approved")
+        for step in ("- name: Add ai-resolving label\n", "- name: Resolve PR conflicts with AI assistant\n"):
+            with self.subTest(step):
+                at = job.index(step)
+                self.assertLess(recheck, at)
+                self.assertIn("if: steps.eligible.outputs.ok == 'true'", job[at:at + 200])
+
+
 if __name__ == "__main__":
     unittest.main()

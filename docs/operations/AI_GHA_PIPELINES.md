@@ -152,6 +152,8 @@ The same resolver is also used by `ai-code-review.yml` after review agents have 
    - Comments on the PR with what was resolved and the new head SHA.
 3. Removes the `ai-resolving` label (`if: always()`).
 
+**Which PRs the push path takes**: only a PR that the agents approved. `prepare-targets` keeps a conflicting PR when it is not a draft and its head has a successful `All Required Agent Reviews` status. The resolver job checks the same two facts again before the agent starts, because the job can wait behind other PRs. A draft, an unreviewed PR or a PR with a NO-GO is left alone. A person can still ask for any PR with `/autoresolve`.
+
 **Why a merge and not a rebase**: a merge keeps the commits that the agents reviewed, so git can prove what changed since the review. An approved PR then keeps its approval (see "Approval Carry-Over"), and a PR in review keeps its last reviewed commit for the next round's scope. A plain push also cannot overwrite a commit that the author pushed in the meantime: the push is rejected and the agent stops.
 
 **Why `max-parallel: 1`**: a flood of DIRTY PRs right after a big merge would otherwise spawn N parallel agents on the self-hosted runner. Sequencing keeps load bounded; each merge is fast.
