@@ -57,6 +57,14 @@ type Manager struct {
 	roomContexts   map[string]context.CancelFunc
 	roomContextsMu sync.Mutex
 
+	// Dark but awake. darkPending holds the opted-in rooms that still owe their entry turn-off: the
+	// entry was skipped (external control) or failed (a registry or state lookup). darkLuxCtx carries
+	// the lux commands of opted-in rooms; entry cancels it so a command in retry backoff cannot relight.
+	darkMu        sync.Mutex
+	darkPending   map[string]bool
+	darkLuxCtx    context.Context
+	darkLuxCancel context.CancelFunc
+
 	// Tracks the last applied action ("on" or "off") per room so an off→on session
 	// can clear a manual lux hold.
 	lastRoomAction   map[string]string
@@ -456,6 +464,7 @@ func (m *Manager) handleDarkButAwakeChange(key string, _, newValue interface{}) 
 		m.clearDarkButAwake()
 		return
 	}
+	m.startDarkButAwake(newValue == true)
 	dayPhase, err := m.stateManager.GetString("dayPhase")
 	if err != nil {
 		m.logger.Error("Failed to get dayPhase", zap.Error(err))
@@ -467,6 +476,54 @@ func (m *Manager) handleDarkButAwakeChange(key string, _, newValue interface{}) 
 			m.evaluateAndActivateRoom(room, dayPhase, key)
 		}
 	}
+}
+
+// startDarkButAwake marks every opted-in room as owing its entry turn-off when the mode turns on,
+// and cancels their lux commands that wait in a service retry. Mode exit clears the marks.
+func (m *Manager) startDarkButAwake(on bool) {
+	m.darkMu.Lock()
+	defer m.darkMu.Unlock()
+	m.darkPending = make(map[string]bool)
+	if !on {
+		return
+	}
+	for i := range m.config.Rooms {
+		if m.config.Rooms[i].DarkButAwake {
+			m.darkPending[m.config.Rooms[i].HueGroup] = true
+		}
+	}
+	if m.darkLuxCancel != nil {
+		m.darkLuxCancel()
+		m.darkLuxCtx, m.darkLuxCancel = nil, nil
+	}
+}
+
+// darkTurnOffPending reports whether the room still owes its Dark but awake entry turn-off.
+func (m *Manager) darkTurnOffPending(room *RoomConfig) bool {
+	m.darkMu.Lock()
+	defer m.darkMu.Unlock()
+	return m.darkPending[room.HueGroup]
+}
+
+// darkTurnOffDone records that the room's entry turn-off ran, or that a manual hold replaced it.
+func (m *Manager) darkTurnOffDone(room *RoomConfig) {
+	m.darkMu.Lock()
+	defer m.darkMu.Unlock()
+	delete(m.darkPending, room.HueGroup)
+}
+
+// luxCommandContext returns the context for a lux command to the room's lights. For an opted-in
+// room, Dark but awake entry cancels it.
+func (m *Manager) luxCommandContext(room *RoomConfig) context.Context {
+	if !room.DarkButAwake {
+		return m.ctx
+	}
+	m.darkMu.Lock()
+	defer m.darkMu.Unlock()
+	if m.darkLuxCtx == nil {
+		m.darkLuxCtx, m.darkLuxCancel = context.WithCancel(m.ctx)
+	}
+	return m.darkLuxCtx
 }
 
 func (m *Manager) clearDarkButAwake() {
@@ -725,9 +782,9 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 
 	// Evaluate conditions in order - first matching condition wins
 	action, matchedVar := m.evaluateConditions(room)
-	if action == "dark" && trigger != "isDarkButAwake" {
-		// Leave the entry turn-off alone if a phase or occupancy change arrives
-		// while its area targets are being resolved.
+	if action == "dark" && trigger != "isDarkButAwake" && !m.darkTurnOffPending(room) {
+		// The entry turn-off already ran. Later phase and occupancy changes must not
+		// repeat it, so a light that someone turns on by hand stays on.
 		m.recordAction(room.HueGroup, "suppressed", "Dark but awake suppressed automatic lighting", "", false, trigger)
 		return
 	}
@@ -788,6 +845,7 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 	case "dark":
 		if m.luxHeld(room) {
 			m.recordAction(room.HueGroup, "held", "Dark but awake preserved a manual hold", "", false, trigger)
+			m.darkTurnOffDone(room)
 		} else {
 			m.turnOffRoom(roomCtx, room, darkButAwakeEntry)
 			m.forgetLuxCommand(room)
@@ -1391,19 +1449,32 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 			// Area targets can include groups that span other rooms. Select only individual
 			// lights assigned to this area, plus the room's explicit targets.
 			explicit := explicitTurnOffEntities(room)
+			var lookupErr error
 			entities = slices.DeleteFunc(entities, func(id string) bool {
 				if slices.Contains(explicit, id) {
 					return false
 				}
 				st, err := m.haClient.GetState(id)
-				if err != nil || st == nil {
+				if err != nil {
+					lookupErr = err
+					return true
+				}
+				if st == nil {
 					return true
 				}
 				hueGroup, _ := st.Attributes["is_hue_group"].(bool)
 				return hueGroup || len(m.groupMembers(id)) > 0
 			})
+			if lookupErr != nil {
+				// A light may be missing from the list. The room stays pending and the
+				// next evaluation tries the whole room again.
+				m.logger.Warn("Could not read a light for Dark but awake",
+					zap.String("room", room.HueGroup), zap.Error(lookupErr))
+				return
+			}
 			if len(entities) == 0 {
 				m.recordAction(room.HueGroup, "suppressed", "Dark but awake found no individual lights", "", false, trigger)
+				m.darkTurnOffDone(room)
 				return
 			}
 			serviceData = map[string]interface{}{"entity_id": entities}
@@ -1510,6 +1581,9 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 			zap.Any("service_data", serviceData), zap.Strings("away_night_lights", nightLights),
 			zap.String("trigger", trigger))
 		m.recordAction(room.HueGroup, "turn_off", "Would "+reason, "", true, trigger)
+		if trigger == darkButAwakeEntry {
+			m.darkTurnOffDone(room)
+		}
 		return
 	}
 
@@ -1531,6 +1605,9 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 
 	m.logger.Info("Room turned off successfully",
 		zap.String("room", room.HueGroup))
+	if trigger == darkButAwakeEntry {
+		m.darkTurnOffDone(room)
+	}
 	m.recordHolidayLightsOff(room, holidayOff, serviceData)
 
 	if len(nightLights) > 0 {

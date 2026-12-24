@@ -2,14 +2,18 @@ package integration
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"homeautomation/internal/alert"
 	"homeautomation/internal/clock"
+	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/christmas"
 	"homeautomation/internal/plugins/lighting"
 	"homeautomation/internal/plugins/statetracking"
+	"homeautomation/internal/state"
 	"homeautomation/internal/testlogger"
 	"homeautomation/pkg/lighthold"
 
@@ -200,4 +204,142 @@ func TestScenario_UserStory_DarkButAwake(t *testing.T) {
 		return containsAll(sceneCallsSince(server, snapshot), "scene.example_den_dusk")
 	}, "the ordinary wake latch can restore common-area lighting")
 	assert.True(t, mustGetBool(t, state, "isMasterAsleep"))
+}
+
+// startDarkRooms starts lighting with two rooms that opt in to Dark but awake: an area-targeted room
+// and an area-less lux room that skips while the TV plays. All names are made-up examples. Someone is
+// home and awake, and the toggle is off.
+func startDarkRooms(t *testing.T, server *MockHAServer, client *ha.Client, st *state.Manager) *lighting.Manager {
+	t.Helper()
+	server.SetState("input_boolean.nick_home", "on", nil)
+	server.SetState("input_boolean.master_asleep", "off", nil)
+	server.SetState("input_boolean.dark_but_awake", "off", nil)
+	server.SetState("input_text.day_phase", "evening", nil)
+	for _, id := range []string{"scene.example_den_evening", "scene.example_den_dusk"} {
+		server.SetState(id, "ready", nil)
+	}
+	server.SetRegistries([]map[string]interface{}{{"entity_id": "light.example_den", "area_id": "example_den"}}, nil)
+	server.SetState("light.example_den", "on", nil)
+	server.SetState("sensor.example_outdoor_lux", "0", nil)
+	server.SetState("light.example_lounge_cans", "on", nil)
+	require.NoError(t, st.SyncFromHA())
+	require.NoError(t, st.SetupComputedStateV2())
+
+	cfg := christmasTestConfig()
+	cfg.Rooms = cfg.Rooms[:3]
+	cfg.LuxCurve.TickSeconds = 1
+	cfg.Rooms[0].HASSAreaID = "example_den"
+	cfg.Rooms[2].LuxControl.DaylightFactor = 1
+	for _, i := range []int{0, 2} {
+		cfg.Rooms[i].DarkButAwake = true
+		cfg.Rooms[i].Conditions = []lighting.LightingCondition{
+			{Action: "on", Variable: "isAnyoneHomeAndAwake", Value: true},
+			{Action: "off", Variable: "isAnyoneHomeAndAwake", Value: false},
+		}
+	}
+	cfg.Rooms[2].Conditions = append([]lighting.LightingCondition{
+		{Action: "skip", Variable: "isTVPlaying", Value: true},
+	}, cfg.Rooms[2].Conditions...)
+	m := lighting.NewManager(context.Background(), client, st, cfg, testlogger.New(), false, nil)
+	now := time.Now()
+	m.SetAnchorResolver(func(anchor string, _ time.Time) (time.Time, bool) {
+		switch anchor {
+		case "test.start":
+			return now.Add(-time.Hour), true
+		case "test.end":
+			return now.Add(time.Hour), true
+		}
+		return time.Time{}, false
+	})
+	require.NoError(t, m.Start())
+	t.Cleanup(m.Stop)
+	return m
+}
+
+// INVARIANT: while Dark but awake is on, an opted-in room that has not had its entry turn-off still
+// gets it at the next evaluation. A failed or skipped entry must not leave the room lit.
+func TestScenario_DarkButAwake_EntryTurnOffSurvivesRegistryOutage(t *testing.T) {
+	t.Parallel()
+	server, client, st, cleanup := setupTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: the entity registry cannot be read when the mode is switched on")
+	server.SetRegistryFailure(true)
+	startDarkRooms(t, server, client, st)
+	snapshot := server.ServiceCallCount()
+	server.SetState("input_boolean.dark_but_awake", "on", nil)
+	waitForBoolState(t, st, "isDarkButAwake", true, "the mode is on")
+	waitForServiceCallQuiescenceSince(t, server, snapshot, 300*time.Millisecond)
+	require.Empty(t, lightCallsCovering(server, snapshot, "turn_off", "light.example_den", "example_den", false))
+
+	t.Log("WHEN: the registry recovers and the room is evaluated again, with no toggle change")
+	server.SetRegistryFailure(false)
+	server.SetState("input_text.day_phase", "dusk", nil)
+
+	t.Log("THEN: the room goes dark, and no scene is recalled")
+	waitForCondition(t, func() bool {
+		return len(lightCallsCovering(server, snapshot, "turn_off", "light.example_den", "example_den", false)) > 0
+	}, "the pending entry turn-off runs after recovery")
+	assert.Empty(t, sceneCallsSince(server, snapshot))
+	assert.True(t, mustGetBool(t, st, "isDarkButAwake"))
+}
+
+func TestScenario_DarkButAwake_EnabledDuringTVPlaybackTurnsOffAfterPlayback(t *testing.T) {
+	t.Parallel()
+	server, client, st, cleanup := setupTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: the TV plays, so the TV room is under external control")
+	startDarkRooms(t, server, client, st)
+	require.NoError(t, st.SetBool("isTVPlaying", true))
+	snapshot := server.ServiceCallCount()
+
+	t.Log("WHEN: the mode is switched on during playback, and playback then ends")
+	server.SetState("input_boolean.dark_but_awake", "on", nil)
+	waitForCondition(t, func() bool {
+		return len(lightCallsCovering(server, snapshot, "turn_off", "light.example_den", "example_den", false)) > 0
+	}, "the other opted-in room goes dark at once")
+	require.Empty(t, lightCallsCovering(server, snapshot, "turn_off", "light.example_lounge_cans", "", false),
+		"the TV room is skipped during playback")
+	require.NoError(t, st.SetBool("isTVPlaying", false))
+
+	t.Log("THEN: the TV room goes dark when control returns")
+	waitForCondition(t, func() bool {
+		return len(lightCallsCovering(server, snapshot, "turn_off", "light.example_lounge_cans", "", false)) > 0
+	}, "the deferred turn-off runs at playback exit")
+	assert.Empty(t, cansTurnOnPcts(server, snapshot, "light.example_lounge_cans"))
+}
+
+func TestScenario_DarkButAwake_PendingLuxRetryDoesNotRelightTheRoom(t *testing.T) {
+	t.Parallel()
+	server, client, st, cleanup := setupTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: a lux turn-on for the cans waits in the service retry backoff")
+	var failing atomic.Bool
+	var failed atomic.Int32
+	server.SetServiceResponder("light", "turn_on", func(call ServiceCall) (interface{}, error) {
+		if failing.Load() && call.ServiceData["entity_id"] == "light.example_lounge_cans" {
+			failed.Add(1)
+			return nil, errors.New("not connected")
+		}
+		return nil, nil
+	})
+	startDarkRooms(t, server, client, st)
+	failing.Store(true)
+	defer failing.Store(false)                               // lets a send that still waits finish, so the manager can stop
+	server.SetState("sensor.example_outdoor_lux", "20", nil) // daylight changes, so the loop sends a new level
+	waitForCondition(t, func() bool { return failed.Load() > 0 }, "a cans turn-on fails and backs off")
+
+	t.Log("WHEN: the mode is switched on")
+	snapshot := server.ServiceCallCount()
+	server.SetState("input_boolean.dark_but_awake", "on", nil)
+	waitForCondition(t, func() bool {
+		return len(lightCallsCovering(server, snapshot, "turn_off", "light.example_lounge_cans", "", false)) > 0
+	}, "the room goes dark")
+	snapshot = server.ServiceCallCount()
+
+	t.Log("THEN: the old turn-on is never sent again")
+	time.Sleep(2 * time.Second) // covers the 500 ms and 1 s retry delays of the HA client
+	assert.Empty(t, cansTurnOnPcts(server, snapshot, "light.example_lounge_cans"))
 }

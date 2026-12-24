@@ -859,7 +859,7 @@ func (m *Manager) sendLuxCommand(room *RoomConfig, cmd *luxCommand) error {
 		zap.Time("command_at", cmd.at),
 		zap.Time("transition_end", luxFadeEnd(cmd)),
 		zap.Any("data", data))
-	return m.haClient.CallService(m.ctx, "light", service, data)
+	return m.haClient.CallService(m.luxCommandContext(room), "light", service, data)
 }
 
 // handleCansChange checks every report from the cans the moment it arrives. While a
@@ -1659,7 +1659,7 @@ func (m *Manager) sendFollowerCommand(room *RoomConfig, entity string, cmd *luxC
 		zap.Float64("cct_floor_pct", cmd.cctFloorPct),
 		zap.Float64("cct_ceiling_pct", cmd.cctCeilingPct),
 		zap.Int("estimated_kelvin", cmd.estimatedKelvin))
-	return m.haClient.CallService(m.ctx, "light", service, data)
+	return m.haClient.CallService(m.luxCommandContext(room), "light", service, data)
 }
 
 // followerStates returns each follower's last commanded percent (0 when off) and hold for shadow state.
