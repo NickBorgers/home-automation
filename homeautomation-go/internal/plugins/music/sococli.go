@@ -104,6 +104,10 @@ func NewSoCoClient(baseURL string, logger *zap.Logger, readOnly bool) *SoCoClien
 // ShareLink sends a Tidal share link to the specified speaker's queue.
 // Uses a longer per-attempt timeout since sharelink downloads and enqueues content.
 func (c *SoCoClient) ShareLink(speakerName, tidalURL string) error {
+	return c.shareLink(context.Background(), speakerName, tidalURL)
+}
+
+func (c *SoCoClient) shareLink(ctx context.Context, speakerName, tidalURL string) error {
 	if c.readOnly {
 		c.logger.Info("READ_ONLY: Would send sharelink to SoCo-CLI",
 			zap.String("speaker", speakerName),
@@ -117,11 +121,15 @@ func (c *SoCoClient) ShareLink(speakerName, tidalURL string) error {
 		url.PathEscape(speakerName),
 		url.PathEscape(tidalURL))
 
-	return c.doGetWithRetry(endpoint, "sharelink", speakerName, socoLongTimeout)
+	return c.doGetWithRetryCtx(ctx, endpoint, "sharelink", speakerName, socoLongTimeout)
 }
 
 // PlayFromQueue starts playback from the speaker's queue.
 func (c *SoCoClient) PlayFromQueue(speakerName string) error {
+	return c.playFromQueue(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) playFromQueue(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Info("READ_ONLY: Would send play_from_queue to SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -133,12 +141,16 @@ func (c *SoCoClient) PlayFromQueue(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "play_from_queue", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "play_from_queue", speakerName, socoAttemptTimeout)
 }
 
 // ClearQueue removes all items from the specified speaker's queue.
 // This should be called before ShareLink to prevent stale content from playing.
 func (c *SoCoClient) ClearQueue(speakerName string) error {
+	return c.clearQueue(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) clearQueue(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Info("READ_ONLY: Would send clear_queue to SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -150,19 +162,23 @@ func (c *SoCoClient) ClearQueue(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "clear_queue", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "clear_queue", speakerName, socoAttemptTimeout)
 }
 
 // PlayShareLink clears the queue, adds a Tidal share link, and starts playback.
 // This is the main entry point for Tidal playlist playback.
 func (c *SoCoClient) PlayShareLink(speakerName, tidalURL string) error {
-	if err := c.ClearQueue(speakerName); err != nil {
+	return c.playShareLink(context.Background(), speakerName, tidalURL)
+}
+
+func (c *SoCoClient) playShareLink(ctx context.Context, speakerName, tidalURL string) error {
+	if err := c.clearQueue(ctx, speakerName); err != nil {
 		return fmt.Errorf("clear_queue failed: %w", err)
 	}
-	if err := c.ShareLink(speakerName, tidalURL); err != nil {
+	if err := c.shareLink(ctx, speakerName, tidalURL); err != nil {
 		return fmt.Errorf("sharelink failed: %w", err)
 	}
-	if err := c.PlayFromQueue(speakerName); err != nil {
+	if err := c.playFromQueue(ctx, speakerName); err != nil {
 		return fmt.Errorf("play_from_queue failed: %w", err)
 	}
 	return nil
@@ -175,6 +191,10 @@ func (c *SoCoClient) PlayShareLink(speakerName, tidalURL string) error {
 // SetVolume sets the speaker volume directly via UPnP.
 // level is 0-100 (percentage).
 func (c *SoCoClient) SetVolume(speakerName string, level int) error {
+	return c.setVolume(context.Background(), speakerName, level)
+}
+
+func (c *SoCoClient) setVolume(ctx context.Context, speakerName string, level int) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would set volume via SoCo-CLI",
 			zap.String("speaker", speakerName),
@@ -188,11 +208,15 @@ func (c *SoCoClient) SetVolume(speakerName string, level int) error {
 		url.PathEscape(speakerName),
 		level)
 
-	return c.doGet(endpoint, "volume_write", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "volume_write", speakerName, socoAttemptTimeout)
 }
 
 // Mute mutes the speaker.
 func (c *SoCoClient) Mute(speakerName string) error {
+	return c.mute(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) mute(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would mute via SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -204,11 +228,15 @@ func (c *SoCoClient) Mute(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "mute", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "mute", speakerName, socoAttemptTimeout)
 }
 
 // Unmute unmutes the speaker.
 func (c *SoCoClient) Unmute(speakerName string) error {
+	return c.unmute(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) unmute(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would unmute via SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -220,12 +248,16 @@ func (c *SoCoClient) Unmute(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "unmute", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "unmute", speakerName, socoAttemptTimeout)
 }
 
 // GroupSpeaker adds a follower speaker to the lead speaker's group.
 // In SoCo/UPnP semantics, the follower joins the lead's group.
 func (c *SoCoClient) GroupSpeaker(followerName, leadName string) error {
+	return c.groupSpeaker(context.Background(), followerName, leadName)
+}
+
+func (c *SoCoClient) groupSpeaker(ctx context.Context, followerName, leadName string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would group speaker via SoCo-CLI",
 			zap.String("follower", followerName),
@@ -239,11 +271,15 @@ func (c *SoCoClient) GroupSpeaker(followerName, leadName string) error {
 		url.PathEscape(followerName),
 		url.PathEscape(leadName))
 
-	return c.doGet(endpoint, "group", followerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "group", followerName, socoAttemptTimeout)
 }
 
 // UngroupSpeaker removes a speaker from its current group.
 func (c *SoCoClient) UngroupSpeaker(speakerName string) error {
+	return c.ungroupSpeaker(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) ungroupSpeaker(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would ungroup speaker via SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -255,7 +291,7 @@ func (c *SoCoClient) UngroupSpeaker(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "ungroup", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "ungroup", speakerName, socoAttemptTimeout)
 }
 
 // UngroupSpeakerCtx removes a speaker from its current group in one attempt, with no retries.
@@ -279,6 +315,10 @@ func (c *SoCoClient) UngroupSpeakerCtx(ctx context.Context, speakerName string) 
 
 // Play resumes playback on a speaker.
 func (c *SoCoClient) Play(speakerName string) error {
+	return c.play(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) play(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would play via SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -290,12 +330,16 @@ func (c *SoCoClient) Play(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "play", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "play", speakerName, socoAttemptTimeout)
 }
 
 // AddURIToQueue adds a media URI to the speaker's queue.
 // Uses a longer per-attempt timeout since Sonos may need to fetch and parse M3U playlists.
 func (c *SoCoClient) AddURIToQueue(speakerName, uri string) error {
+	return c.addURIToQueue(context.Background(), speakerName, uri)
+}
+
+func (c *SoCoClient) addURIToQueue(ctx context.Context, speakerName, uri string) error {
 	if c.readOnly {
 		c.logger.Info("READ_ONLY: Would add_uri_to_queue via SoCo-CLI",
 			zap.String("speaker", speakerName),
@@ -309,19 +353,23 @@ func (c *SoCoClient) AddURIToQueue(speakerName, uri string) error {
 		url.PathEscape(speakerName),
 		url.PathEscape(uri))
 
-	return c.doGetWithRetry(endpoint, "add_uri_to_queue", speakerName, socoLongTimeout)
+	return c.doGetWithRetryCtx(ctx, endpoint, "add_uri_to_queue", speakerName, socoLongTimeout)
 }
 
 // PlayURIFromQueue clears the queue, adds a URI to the queue, and starts playback.
 // This ensures the content is in the Sonos queue so that repeat mode works correctly.
 func (c *SoCoClient) PlayURIFromQueue(speakerName, uri string) error {
-	if err := c.ClearQueue(speakerName); err != nil {
+	return c.playURIFromQueue(context.Background(), speakerName, uri)
+}
+
+func (c *SoCoClient) playURIFromQueue(ctx context.Context, speakerName, uri string) error {
+	if err := c.clearQueue(ctx, speakerName); err != nil {
 		return fmt.Errorf("clear_queue failed: %w", err)
 	}
-	if err := c.AddURIToQueue(speakerName, uri); err != nil {
+	if err := c.addURIToQueue(ctx, speakerName, uri); err != nil {
 		return fmt.Errorf("add_uri_to_queue failed: %w", err)
 	}
-	if err := c.PlayFromQueue(speakerName); err != nil {
+	if err := c.playFromQueue(ctx, speakerName); err != nil {
 		return fmt.Errorf("play_from_queue failed: %w", err)
 	}
 	return nil
@@ -329,6 +377,10 @@ func (c *SoCoClient) PlayURIFromQueue(speakerName, uri string) error {
 
 // SetShuffle enables or disables shuffle mode on a speaker.
 func (c *SoCoClient) SetShuffle(speakerName string, enabled bool) error {
+	return c.setShuffle(context.Background(), speakerName, enabled)
+}
+
+func (c *SoCoClient) setShuffle(ctx context.Context, speakerName string, enabled bool) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would set shuffle via SoCo-CLI",
 			zap.String("speaker", speakerName),
@@ -347,7 +399,7 @@ func (c *SoCoClient) SetShuffle(speakerName string, enabled bool) error {
 		url.PathEscape(speakerName),
 		state)
 
-	return c.doGet(endpoint, "shuffle", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "shuffle", speakerName, socoAttemptTimeout)
 }
 
 // =============================================================================
@@ -392,6 +444,14 @@ func (c *SoCoClient) GetCurrentURI(speakerName string) (string, error) {
 	return c.getResult(endpoint, "get_uri", speakerName)
 }
 
+// ListQueue returns the speaker's queue as SoCo-CLI lists it, one numbered line per track.
+func (c *SoCoClient) ListQueue(speakerName string) (string, error) {
+	// GET /{speaker}/list_queue
+	endpoint := fmt.Sprintf("%s/%s/list_queue", c.baseURL, url.PathEscape(speakerName))
+
+	return c.getResult(endpoint, "list_queue", speakerName)
+}
+
 // GetGroupMembers returns the names of the speakers in speakerName's group, coordinator first.
 // A speaker that is not grouped returns only itself.
 func (c *SoCoClient) GetGroupMembers(speakerName string) ([]string, error) {
@@ -430,6 +490,10 @@ func parseSoCoGroup(groups, speakerName string) []string {
 // SetRepeat sets the repeat mode on a speaker.
 // mode should be "all", "one", or "off".
 func (c *SoCoClient) SetRepeat(speakerName string, mode string) error {
+	return c.setRepeat(context.Background(), speakerName, mode)
+}
+
+func (c *SoCoClient) setRepeat(ctx context.Context, speakerName string, mode string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would set repeat via SoCo-CLI",
 			zap.String("speaker", speakerName),
@@ -443,21 +507,22 @@ func (c *SoCoClient) SetRepeat(speakerName string, mode string) error {
 		url.PathEscape(speakerName),
 		url.PathEscape(mode))
 
-	return c.doGet(endpoint, "repeat", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "repeat", speakerName, socoAttemptTimeout)
 }
 
 // =============================================================================
 // HTTP helpers
 // =============================================================================
 
-// doGet performs a GET request with retry logic and per-attempt timeouts.
-func (c *SoCoClient) doGet(endpoint, action, speaker string) error {
-	return c.doGetWithRetry(endpoint, action, speaker, socoAttemptTimeout)
-}
-
 // doGetWithRetry performs a GET request and retries only when the failed attempt
 // surely did not run (see isRetryableError). Each attempt uses attemptTimeout.
 func (c *SoCoClient) doGetWithRetry(endpoint, action, speaker string, attemptTimeout time.Duration) error {
+	return c.doGetWithRetryCtx(context.Background(), endpoint, action, speaker, attemptTimeout)
+}
+
+func (c *SoCoClient) doGetWithRetryCtx(
+	ctx context.Context, endpoint, action, speaker string, attemptTimeout time.Duration,
+) error {
 	var lastErr error
 	for attempt := 0; attempt <= socoMaxRetries; attempt++ {
 		if attempt > 0 {
@@ -466,10 +531,16 @@ func (c *SoCoClient) doGetWithRetry(endpoint, action, speaker string, attemptTim
 				zap.String("speaker", speaker),
 				zap.Int("attempt", attempt+1),
 				zap.Error(lastErr))
-			time.Sleep(socoRetryDelay)
+			timer := time.NewTimer(socoRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return fmt.Errorf("sococli %s: retry cancelled: %w", action, ctx.Err())
+			case <-timer.C:
+			}
 		}
 
-		_, lastErr = c.doGetResultCtx(context.Background(), endpoint, action, speaker, attemptTimeout)
+		_, lastErr = c.doGetResultCtx(ctx, endpoint, action, speaker, attemptTimeout)
 
 		if lastErr == nil {
 			return nil
@@ -540,6 +611,9 @@ func (c *SoCoClient) doGetResultCtx(
 		return nil, fmt.Errorf("sococli %s: failed to create request: %w", action, err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("sococli %s: not sent: %w", action, err)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("sococli %s request failed: %w", action, err)

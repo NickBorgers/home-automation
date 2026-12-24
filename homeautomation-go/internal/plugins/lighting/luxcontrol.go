@@ -623,6 +623,10 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		// presence is on) even while the cans are skipped.
 		m.publishTVRoomBrightnessPct(luxToBrightness(lc.Calibration, rec.NeededLux))
 	}
+	if m.darkButAwake(room) {
+		finish("Dark but awake suppressed lux control")
+		return
+	}
 	note := ""
 	if !haveOutdoor {
 		note = " (outdoor sensor missing; daylight treated as 0)"
@@ -844,6 +848,9 @@ func (m *Manager) luxGuestsBoost(room *RoomConfig) bool {
 
 // sendLuxCommand sends the cans a light.turn_on or light.turn_off.
 func (m *Manager) sendLuxCommand(room *RoomConfig, cmd *luxCommand) error {
+	if m.darkButAwake(room) {
+		return nil
+	}
 	data := map[string]interface{}{
 		"entity_id":  room.LuxControl.Cans,
 		"transition": cmd.transition.Seconds(),
@@ -863,7 +870,7 @@ func (m *Manager) sendLuxCommand(room *RoomConfig, cmd *luxCommand) error {
 		zap.Time("command_at", cmd.at),
 		zap.Time("transition_end", luxFadeEnd(cmd)),
 		zap.Any("data", data))
-	return m.haClient.CallService(m.ctx, "light", service, data)
+	return m.haClient.CallService(m.luxCommandContext(room), "light", service, data)
 }
 
 // handleCansChange checks every report from the cans the moment it arrives. While a
@@ -1638,6 +1645,9 @@ func (m *Manager) luxLightLevel(entity string) (float64, bool) {
 // sendFollowerCommand sends a follower light a light.turn_on (brightness, and color temperature for a
 // send_kelvin follower) or light.turn_off.
 func (m *Manager) sendFollowerCommand(room *RoomConfig, entity string, cmd *luxCommand) error {
+	if m.darkButAwake(room) {
+		return nil
+	}
 	data := map[string]interface{}{
 		"entity_id":  entity,
 		"transition": cmd.transition.Seconds(),
@@ -1660,7 +1670,7 @@ func (m *Manager) sendFollowerCommand(room *RoomConfig, entity string, cmd *luxC
 		zap.Float64("cct_floor_pct", cmd.cctFloorPct),
 		zap.Float64("cct_ceiling_pct", cmd.cctCeilingPct),
 		zap.Int("estimated_kelvin", cmd.estimatedKelvin))
-	return m.haClient.CallService(m.ctx, "light", service, data)
+	return m.haClient.CallService(m.luxCommandContext(room), "light", service, data)
 }
 
 // followerStates returns each follower's last commanded percent (0 when off) and hold for shadow state.

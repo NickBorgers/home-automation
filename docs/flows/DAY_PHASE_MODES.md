@@ -138,6 +138,43 @@ flowchart TD
     style MM_sleep fill:#1a1a2e,color:#fff
 ```
 
+### Manual Music Hold
+
+Before applying a zone change, the music plugin checks the playback source on active zone leads. When it
+finds a playing source that differs from the scheduled playlist, it holds automatic playback, grouping,
+and volume changes until the primary sleep state becomes active or someone runs audio reset. The plugin
+resolves the schedule again on release. Restarting the app clears the hold,
+and the next schedule change may replace playback adopted at startup.
+
+```mermaid
+flowchart TD
+    Resolve["Resolve music zones"] --> Release{"Primary sleep or audio reset?"}
+    Release -->|Yes| Resume["Clear hold and apply schedule"]
+    Release -->|No| Held{"Music hold active?"}
+    Held -->|Yes| Preserve["Leave playback alone"]
+    Held -->|No| Override{"Different playback source on an active lead?"}
+    Override -->|Yes| Enable["Enable music hold"]
+    Enable --> Preserve
+    Override -->|No| Schedule["Apply schedule"]
+```
+
+Detection uses the track URI reported by Sonos or Home Assistant. Sonos reports the same kind of track URI
+for every Tidal playlist, so the URI alone cannot show a switch from the scheduled Tidal playlist to another
+one. For Tidal, the plugin also compares the lead's queue (SoCo-CLI `list_queue`) with the queue it saved
+after it loaded the scheduled playlist. The comparison ignores the current-track marker, which moves
+as playback advances. The Sonos app replaces the queue when someone plays another playlist, so a
+different queue starts the hold. If the plugin has no saved queue, or cannot read the queue,
+it treats Tidal playback as scheduled. On startup, adopting existing Tidal playback records the
+current queue as the baseline without confirming which playlist loaded it.
+
+Entering the hold cancels retries of Home Assistant speaker commands and pending SoCo-CLI volume,
+mute, shuffle, repeat, and follower grouping commands. Best-effort unjoin uses the hold context on
+both transports, with a short Home Assistant timeout and a single SoCo-CLI attempt. SoCo-CLI
+commands already sent may finish. A Tidal or M3U start via SoCo-CLI keeps the same context through queue clear,
+playlist load, and playback start.
+A Home Assistant command keeps the same cancellation context across the speaker refresh and retry,
+so even a reset during the refresh cannot renew a pending command.
+
 ### Music Mode Details
 
 | Music Mode | Day Phases | Playlist Style | Notes |
@@ -225,6 +262,38 @@ Bright scene serves every phase.
 - Lighting shadow state shows `isBrightMode` in its inputs, the recalled entity in
   `rooms.<room>.sceneEntityId`, and `targetSource: bright_mode` in `luxControl.<room>`.
 
+### Dark but awake
+
+Create a Home Assistant Toggle helper named **Dark but awake** with entity ID
+`input_boolean.dark_but_awake` and include it in the HomeKit bridge. Leave the helper's
+initial value unset so Home Assistant restores it after a restart. Opt rooms in with
+`dark_but_awake: true` in the lighting configuration.
+
+On entry and startup reconciliation, lighting turns off the selected rooms and their
+holiday lights. Area targets use individual lights assigned to the area. Explicit
+turn-off entities, lux cans and followers should contain only lights belonging to the
+selected room. Leave bedroom and exterior groups outside the mode's targets.
+
+While the toggle is on, the selected rooms skip automatic scenes, Bright mode, holiday
+turn-on and lux control. An individual light can still be turned on by hand. TV control,
+manual lux holds and cross-plugin turn-off holds take precedence when the mode starts.
+Away and asleep conditions still apply, including configured away night lights.
+
+A room that could not go dark on entry still owes its turn-off. This happens when the room
+is under TV control at entry, or when Home Assistant cannot list the room's lights.
+Lighting waits for playback to end and honors manual adjustments made during playback.
+Transient lookup failures retry with backoff while the room still owes its turn-off.
+Mode exit cancels the pending turn-off. Entry also cancels lux commands for the selected
+rooms that wait in a service retry, so an old turn-on cannot relight a room.
+
+Turning off the toggle evaluates the selected rooms for the current phase and conditions.
+Lighting Reset clears both lighting toggles before reapplying the current phase using
+the existing reset behavior. Actual primary-suite sleep clears Dark but awake without
+recalling an awake scene. The primary-suite lights and one-minute sleep detector follow
+their existing rules, as do sleep preparation, music and lockdown.
+
+Lighting shadow state records `isDarkButAwake` and the resulting room and lux decisions.
+
 ### Holiday Lights Follow Their Room
 
 Holiday lights turn off when the other lights in their room turn off. A holiday light is a light
@@ -282,6 +351,8 @@ flowchart TB
         sleep["Sleep State<br/>(isMasterAsleep, etc.)"]
     end
 
+    darkButAwake["isDarkButAwake"]
+
     subgraph DayPhasePlugin["Day Phase Plugin"]
         calc["Calculator"]
         merge["Merge sun events<br/>with schedule"]
@@ -296,6 +367,8 @@ flowchart TB
 
     subgraph LightingPlugin["Lighting Plugin"]
         lightLogic["evaluateAndActivateRoom()"]
+        darkRoom{"Dark but awake applies<br/>to this room?"}
+        suppress["Suppress scene recall"]
         scenes["Hue Scenes"]
         lights["Philips Hue Lights"]
     end
@@ -314,7 +387,10 @@ flowchart TB
     dayPhase --> lightLogic
     presence --> lightLogic
     sleep --> lightLogic
-    lightLogic --> scenes
+    darkButAwake --> lightLogic
+    lightLogic --> darkRoom
+    darkRoom -->|Yes| suppress
+    darkRoom -->|No, room conditions allow on| scenes
     scenes --> lights
 
     style dayPhase fill:#e74c3c,color:#fff

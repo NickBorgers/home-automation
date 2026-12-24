@@ -63,6 +63,7 @@ var AllVariables = []StateVariable{
 	// isChristmasMode is a durable seasonal mode set by a person (HomeKit). No plugin writes it.
 	// While it is on, lighting prefers scene.<id>_christmas over scene.<id> when it exists.
 	{Key: "isChristmasMode", EntityID: "input_boolean.christmas", Type: TypeBool, Default: false},
+	{Key: "isDarkButAwake", EntityID: "input_boolean.dark_but_awake", Type: TypeBool, Default: false},
 	// isBrightMode is a durable toggle set by a person (HomeKit). No plugin writes it.
 	// While it is on, lighting recalls scene.<group>_bright in rooms that are on and drives lux cans to 100%.
 	{Key: "isBrightMode", EntityID: "input_boolean.bright", Type: TypeBool, Default: false},

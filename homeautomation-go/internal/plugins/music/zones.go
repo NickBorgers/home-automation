@@ -230,8 +230,11 @@ func (m *Manager) removeSpeakersFromZone(zone *Zone, speakers []string, trigger 
 // smoothVolumeAdjust gradually adjusts a speaker's volume to the target.
 // Used during seamless zone transitions where speakers continue playing
 // but need a volume change (e.g., sleep-prep multiplier 1.3 → sleep multiplier 1.45).
-func (m *Manager) smoothVolumeAdjust(speakerName string, targetVolume int) {
+func (m *Manager) smoothVolumeAdjust(zone *Zone, speakerName string, targetVolume int) {
 	currentVolume := m.getSpeakerVolume(speakerName)
+	if !m.zoneManager.IsCurrentSpeakerAssignment(zone, speakerName) {
+		return
+	}
 	if currentVolume < 0 {
 		// Can't read current volume, set target directly
 		if err := m.speakerSetVolume(speakerName, targetVolume); err != nil {
@@ -260,6 +263,9 @@ func (m *Manager) smoothVolumeAdjust(speakerName string, targetVolume int) {
 	for vol := currentVolume + step; ; vol += step {
 		if (step > 0 && vol > targetVolume) || (step < 0 && vol < targetVolume) {
 			break
+		}
+		if !m.zoneManager.IsCurrentSpeakerAssignment(zone, speakerName) {
+			return
 		}
 		if err := m.speakerSetVolume(speakerName, vol); err != nil {
 			m.logger.Error("Failed to adjust volume during seamless transition",

@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -198,9 +199,13 @@ music:
         volume_multiplier: 1.0
 `
 
+// fakeTidalTrackURI is what Sonos reports for any Tidal track, whichever playlist queued it.
+const fakeTidalTrackURI = "x-sonos-http:track%2f312527385.flac?sid=174&sn=9"
+
 // fakeSonosSpeaker is the state the fake SoCo-CLI server keeps for one speaker.
 type fakeSonosSpeaker struct {
 	queue      []string
+	queueIndex int
 	transport  string
 	volume     int
 	currentURI string // what get_uri reports
@@ -232,6 +237,23 @@ func (f *fakeSoCoServer) setPlaying(speaker, uri string, volume int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.speakers[speaker] = &fakeSonosSpeaker{transport: "PLAYING", volume: volume, currentURI: uri}
+}
+
+// playTidalQueue makes a speaker play a queue that someone loaded outside automation, such as
+// another Tidal playlist chosen in the Sonos app. Sonos reports a Tidal track URI either way.
+func (f *fakeSoCoServer) playTidalQueue(speaker string, entries []string, volume int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.speakers[speaker] = &fakeSonosSpeaker{
+		queue: entries, transport: "PLAYING", volume: volume, currentURI: fakeTidalTrackURI,
+	}
+}
+
+// advanceQueue moves playback to the next queued track without editing the queue.
+func (f *fakeSoCoServer) advanceQueue(speaker string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.speakers[speaker].queueIndex++
 }
 
 // setGroups sets the text the groups action reports, one "Coordinator: member, member" line per group.
@@ -330,9 +352,26 @@ func (f *fakeSoCoServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.volume, _ = strconv.Atoi(args[0])
 	case "clear_queue":
 		s.queue = nil
+		s.queueIndex = 0
 		s.transport = "STOPPED"
 	case "add_uri_to_queue":
 		s.queue = append(s.queue, strings.Join(args, "/"))
+	case "sharelink":
+		// Sonos expands a Tidal share link into its tracks and reports a Tidal track URI.
+		link := strings.Join(args, "/")
+		s.queue = append(s.queue, link+"#track-1", link+"#track-2")
+		s.currentURI = fakeTidalTrackURI
+	case "list_queue":
+		lines := make([]string, len(s.queue))
+		for i, entry := range s.queue {
+			prefix := "    "
+			if i == s.queueIndex && s.transport == "PLAYING" {
+				prefix = " *> "
+			}
+			lines[i] = fmt.Sprintf("%s%3d: Title: %s", prefix, i+1, entry)
+		}
+		reply(0, strings.Join(lines, "\n"), "")
+		return
 	case "play_from_queue", "play":
 		if len(s.queue) == 0 {
 			reply(1, "", "queue is empty")

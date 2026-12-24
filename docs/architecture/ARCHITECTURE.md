@@ -331,7 +331,9 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 **Key Automations:**
 - **Mode Selection**: Based on `dayPhase`, presence, sleep state → Determine music mode
 - **Playback Control**: Mode change → Build participant groups → Set volumes → Start playback (all speaker commands via SoCo-CLI when configured, fallback to HA)
-- **Shutdown on Exit**: Everyone leaves → Stop all playback
+- **Shutdown on Exit**: When everyone leaves, zone resolution stops scheduled playback if it proceeds.
+  An active [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) preserves playback until
+  primary sleep or audio reset during the plugin run.
 
 **Events Consumed:** `state.dayPhase.changed`, `state.isAnyoneHome.changed`, `state.isMasterAsleep.changed`, `state.isGuestAsleep.changed`, `state.isAssistantHere.changed`, `state.isTVPlaying.changed`
 
@@ -1035,7 +1037,7 @@ The existing Node-RED implementation exposes 14 HomeKit accessories via NRCHKB:
 | Button | State variable | Effect |
 |--------|----------------|--------|
 | Reset | `reset` | Calls `Reset()` on every plugin (reset coordinator) |
-| Lighting Reset | `lightingReset` | Lighting plugin only: re-applies scenes for the current day phase |
+| Lighting Reset | `lightingReset` | Clears Dark but awake and Bright mode, then re-applies scenes for the current day phase |
 | Audio Reset | `audioReset` | Music plugin only: stops music and re-resolves it for the current mode |
 
 ---

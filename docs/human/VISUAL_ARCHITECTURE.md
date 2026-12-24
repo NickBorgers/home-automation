@@ -727,7 +727,9 @@ Zone-based music orchestration. All music selection is driven by zone trigger ev
 flowchart TD
     Start([State Change Detected:<br/>dayPhase, isAnyoneHome,<br/>isAnyoneAsleep, etc.]) --> ZoneResolve[Zone Manager:<br/>ResolveZones]
 
-    ZoneResolve --> Snapshot[Capture State Snapshot]
+    ZoneResolve --> Hold{Manual music hold keeps playback?}
+    Hold -->|Yes| Preserve([Leave playback alone])
+    Hold -->|No| Snapshot[Capture State Snapshot]
     Snapshot --> EvalZones[Evaluate All Zone Triggers]
 
     EvalZones --> SleepZone{sleep zone:<br/>isAnyoneAsleep=true<br/>isAnyoneHome=true}
@@ -792,10 +794,11 @@ flowchart TD
 
 **Zone Resolution:**
 1. State change triggers `ResolveZones` in the zone manager
-2. All zone trigger conditions are evaluated against current state
-3. Matching zones are sorted by priority (sleep=100 > morning=50 > day/evening=40)
-4. Speakers are assigned to highest-priority zone (no speaker shared between zones)
-5. Zones that lost all speakers are stopped; new zones are started
+2. The [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) can preserve playback and end resolution before zone triggers are evaluated. Primary sleep or audio reset releases the hold.
+3. All zone trigger conditions are evaluated against current state
+4. Matching zones are sorted by priority (sleep=100 > morning=50 > day/evening=40)
+5. Speakers are assigned to highest-priority zone (no speaker shared between zones)
+6. Zones that lost all speakers are stopped; new zones are started
 
 **Playback Sequence (per zone):**
 1. Select playlist with rotation
@@ -969,6 +972,7 @@ graph LR
         NickOffice[isNickOfficeOccupied]
         SexModeInput[input_boolean.sex]
         ChristmasMode[isChristmasMode<br/>input_boolean.christmas]
+        DarkButAwake[isDarkButAwake<br/>input_boolean.dark_but_awake]
         BrightMode[isBrightMode<br/>input_boolean.bright]
     end
 
@@ -1090,6 +1094,7 @@ graph LR
 
     AnyoneHome --> Music
     AnyoneAsleep --> Music
+    MasterAsleep --> Music
     DayPhase --> Music
     WakeActive --> Music
     AnyoneHomeAndAwake --> Music
@@ -1104,6 +1109,8 @@ graph LR
     TVPlaying --> Lighting
     HaveGuests --> Lighting
     ChristmasMode -->|prefer scene _christmas variants; holiday lights follow their room| Lighting
+    DarkButAwake -->|suppress common-area automation| Lighting
+    Lighting -->|clear on sleep or Reset| DarkButAwake
     BrightMode -->|scene _bright, lux cans 100%| Lighting
     Lighting -->|exit on Reset| BrightMode
     NickOffice --> Lighting

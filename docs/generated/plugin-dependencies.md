@@ -20,6 +20,7 @@ graph LR
         isBrightMode["isBrightMode"]
         isCarolineHome["isCarolineHome"]
         isChristmasMode["isChristmasMode"]
+        isDarkButAwake["isDarkButAwake"]
         isDarkOutside["isDarkOutside"]
         isEarlyWakeActive["isEarlyWakeActive"]
         isEveryoneAsleep["isEveryoneAsleep"]
@@ -84,6 +85,7 @@ graph LR
     isAnyoneHome -.-> lighting
     isBrightMode -.-> lighting
     isChristmasMode -.-> lighting
+    isDarkButAwake -.-> lighting
     isEveryoneAsleep -.-> lighting
     isHaveGuests -.-> lighting
     isMasterAsleep -.-> lighting
@@ -119,6 +121,7 @@ graph LR
     energy --> remainingSolarGeneration
     energy --> thisHourSolarGeneration
     lighting --> isBrightMode
+    lighting --> isDarkButAwake
     lighting --> isDarkOutside
     lighting --> lightingReset
     lighting --> tvRoomBrightnessPct
