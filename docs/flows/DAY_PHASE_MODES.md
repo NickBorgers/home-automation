@@ -243,9 +243,10 @@ manual lux holds and cross-plugin turn-off holds take precedence when the mode s
 Away and asleep conditions still apply, including configured away night lights.
 
 A room that could not go dark on entry still owes its turn-off. This happens when the room
-is under TV control at entry, or when Home Assistant cannot list the room's lights. The
-turn-off runs at the room's next evaluation, such as the end of playback, and it honors a
-manual lux hold. Mode exit cancels it. Entry also cancels lux commands for the selected
+is under TV control at entry, or when Home Assistant cannot list the room's lights.
+Lighting waits for playback to end and honors manual adjustments made during playback.
+Transient lookup failures retry with backoff while the room still owes its turn-off.
+Mode exit cancels the pending turn-off. Entry also cancels lux commands for the selected
 rooms that wait in a service retry, so an old turn-on cannot relight a room.
 
 Turning off the toggle evaluates the selected rooms for the current phase and conditions.

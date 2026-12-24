@@ -1052,6 +1052,7 @@ func handleShutdown() {
 - `cmd/app/run.go` - Creates `shutdownCtx` and cancels during SIGTERM handling
 - `pkg/plugin/context.go` - `ShutdownCtx` field in plugin context
 - `internal/ha/client.go` - `CallService()` and `CallServiceWithTarget()` respect context
+- `internal/plugins/lighting` passes a cancellable child context to both cans and follower lux commands in opted-in rooms. Dark but awake cancels that context on entry, so a turn-on waiting in service retry backoff cannot relight the room.
 - All plugin managers - Pass `ShutdownCtx` to service calls
 
 **Benefits**:

@@ -819,7 +819,7 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 	}
 
 	// A held room keeps the person's setting. Day phase and sun events do not undo it.
-	if action == "on" {
+	if action == "on" || action == "dark" {
 		m.lastRoomActionMu.Lock()
 		wasSkipped := m.lastRoomAction[room.HueGroup] == "skip"
 		m.lastRoomActionMu.Unlock()
@@ -847,8 +847,8 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			m.recordAction(room.HueGroup, "held", "Dark but awake preserved a manual hold", "", false, trigger)
 			m.darkTurnOffDone(room)
 		} else {
-			m.turnOffRoom(roomCtx, room, darkButAwakeEntry)
 			m.forgetLuxCommand(room)
+			m.turnOffRoom(roomCtx, room, darkButAwakeEntry)
 		}
 	case "on":
 		m.logger.Info("Room should be turned on with scene",
@@ -1427,60 +1427,48 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 		}
 		serviceData["entity_id"] = entities
 	}
-	// An area turn-off already reaches the holiday lights in the area. A turn-off by entity
-	// does not, so name them. Holiday lights go off with the other lights in their room.
 	var holidayOff []string
-	if _, usesArea := serviceData["area_id"]; !usesArea && room.HASSAreaID != "" {
-		holidayOff = m.holidayLightsInArea(room.HASSAreaID)
-		if len(holidayOff) > 0 {
-			serviceData["entity_id"] = append(entityIDList(serviceData["entity_id"]), holidayOff...)
-		}
-	}
-
 	reason := "Turned off room"
 	if trigger == darkButAwakeEntry {
 		reason = "Turned off room for Dark but awake"
-		if _, usesArea := serviceData["area_id"]; usesArea {
-			entities, err := m.turnOffEntities(room, serviceData)
-			if err != nil {
-				m.logger.Warn("Could not resolve area for Dark but awake", zap.String("room", room.HueGroup), zap.Error(err))
+		delay := time.Second
+		for ctx.Err() == nil {
+			action, _ := m.evaluateConditions(room)
+			if action != "dark" || !m.darkTurnOffPending(room) {
 				return
 			}
-			// Area targets can include groups that span other rooms. Select only individual
-			// lights assigned to this area, plus the room's explicit targets.
-			explicit := explicitTurnOffEntities(room)
-			var lookupErr error
-			entities = slices.DeleteFunc(entities, func(id string) bool {
-				if slices.Contains(explicit, id) {
-					return false
-				}
-				st, err := m.haClient.GetState(id)
-				if err != nil {
-					lookupErr = err
-					return true
-				}
-				if st == nil {
-					return true
-				}
-				hueGroup, _ := st.Attributes["is_hue_group"].(bool)
-				return hueGroup || len(m.groupMembers(id)) > 0
-			})
-			if lookupErr != nil {
-				// A light may be missing from the list. The room stays pending and the
-				// next evaluation tries the whole room again.
-				m.logger.Warn("Could not read a light for Dark but awake",
-					zap.String("room", room.HueGroup), zap.Error(lookupErr))
-				return
-			}
-			if len(entities) == 0 {
-				m.recordAction(room.HueGroup, "suppressed", "Dark but awake found no individual lights", "", false, trigger)
+			if m.luxHeld(room) {
 				m.darkTurnOffDone(room)
 				return
 			}
-			serviceData = map[string]interface{}{"entity_id": entities}
-			holidayOff = slices.DeleteFunc(m.holidayLightsInArea(room.HASSAreaID), func(id string) bool {
-				return !slices.Contains(entities, id)
-			})
+			entities, holiday, err := m.darkTurnOffTargets(room, serviceData)
+			if err == nil {
+				if len(entities) == 0 {
+					m.recordAction(room.HueGroup, "suppressed", "Dark but awake found no individual lights", "", false, trigger)
+					m.darkTurnOffDone(room)
+					return
+				}
+				serviceData = map[string]interface{}{"entity_id": entities}
+				holidayOff = holiday
+				break
+			}
+			m.logger.Warn("Could not resolve lights for Dark but awake",
+				zap.String("room", room.HueGroup), zap.Duration("retry_in", delay), zap.Error(err))
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.clock.After(delay):
+				delay = min(2*delay, 15*time.Second)
+			}
+		}
+		if ctx.Err() != nil || !m.darkButAwake(room) {
+			return
+		}
+	} else if _, usesArea := serviceData["area_id"]; !usesArea && room.HASSAreaID != "" {
+		// An area turn-off already reaches holiday lights. For entity targets, name those lights.
+		holidayOff = m.holidayLightsInArea(room.HASSAreaID)
+		if len(holidayOff) > 0 {
+			serviceData["entity_id"] = append(entityIDList(serviceData["entity_id"]), holidayOff...)
 		}
 	}
 	held := map[string][]string(nil)
@@ -1540,6 +1528,9 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 		if len(remaining) == 0 {
 			if len(nightLights) > 0 && !m.readOnly {
 				reason += m.turnOnAwayNightLight(ctx, room)
+			}
+			if trigger == darkButAwakeEntry {
+				m.darkTurnOffDone(room)
 			}
 			m.recordAction(room.HueGroup, "turn_off", reason, "", true, trigger)
 			return
@@ -1703,6 +1694,57 @@ func (m *Manager) groupMembers(entityID string) []string {
 		}
 	}
 	return members
+}
+
+// darkTurnOffTargets resolves room-only targets before dispatching the entry turn-off.
+func (m *Manager) darkTurnOffTargets(room *RoomConfig, serviceData map[string]interface{}) ([]string, []string, error) {
+	entities, err := m.turnOffEntities(room, serviceData)
+	if err != nil {
+		return nil, nil, err
+	}
+	var holiday []string
+	if room.HASSAreaID != "" {
+		m.areaCacheMu.Lock()
+		err = m.refreshAreaCacheLocked()
+		if err == nil {
+			for id, area := range m.holidayLights {
+				if area == room.HASSAreaID {
+					holiday = append(holiday, id)
+				}
+			}
+		}
+		m.areaCacheMu.Unlock()
+		if err != nil {
+			return nil, nil, err
+		}
+		sort.Strings(holiday)
+	}
+	if _, usesArea := serviceData["area_id"]; !usesArea {
+		return append(entities, holiday...), holiday, nil
+	}
+
+	// Exclude area groups that may span other rooms. Explicit targets are declared room-only.
+	explicit := explicitTurnOffEntities(room)
+	individual := entities[:0]
+	for _, id := range entities {
+		if !slices.Contains(explicit, id) {
+			st, err := m.haClient.GetState(id)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read light %s: %w", id, err)
+			}
+			if st == nil {
+				continue
+			}
+			hueGroup, _ := st.Attributes["is_hue_group"].(bool)
+			members, _ := st.Attributes["entity_id"].([]interface{})
+			if hueGroup || len(members) > 0 {
+				continue
+			}
+		}
+		individual = append(individual, id)
+	}
+	holiday = slices.DeleteFunc(holiday, func(id string) bool { return !slices.Contains(individual, id) })
+	return individual, holiday, nil
 }
 
 const areaEntityCacheTTL = 5 * time.Minute
