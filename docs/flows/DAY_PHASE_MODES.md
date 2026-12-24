@@ -307,6 +307,8 @@ flowchart TB
         sleep["Sleep State<br/>(isMasterAsleep, etc.)"]
     end
 
+    darkButAwake["isDarkButAwake"]
+
     subgraph DayPhasePlugin["Day Phase Plugin"]
         calc["Calculator"]
         merge["Merge sun events<br/>with schedule"]
@@ -321,6 +323,8 @@ flowchart TB
 
     subgraph LightingPlugin["Lighting Plugin"]
         lightLogic["evaluateAndActivateRoom()"]
+        darkRoom{"Dark but awake applies<br/>to this room?"}
+        suppress["Suppress scene recall"]
         scenes["Hue Scenes"]
         lights["Philips Hue Lights"]
     end
@@ -339,7 +343,10 @@ flowchart TB
     dayPhase --> lightLogic
     presence --> lightLogic
     sleep --> lightLogic
-    lightLogic --> scenes
+    darkButAwake --> lightLogic
+    lightLogic --> darkRoom
+    darkRoom -->|Yes| suppress
+    darkRoom -->|No, room conditions allow on| scenes
     scenes --> lights
 
     style dayPhase fill:#e74c3c,color:#fff

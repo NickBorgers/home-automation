@@ -64,12 +64,17 @@ func TestScenario_UserStory_DarkButAwake(t *testing.T) {
 	cfg.Rooms[0].DarkButAwake = true
 	cfg.Rooms[0].HASSAreaID = "example_den"
 	cfg.Rooms[2].DarkButAwake = true
+	cfg.Rooms[2].LuxControl.TVRoom = true
+	cfg.Rooms[2].LuxControl.DaylightFactor = 1
 	for _, i := range []int{0, 2} {
 		cfg.Rooms[i].Conditions = []lighting.LightingCondition{
 			{Action: "on", Variable: "isAnyoneHomeAndAwake", Value: true},
 			{Action: "off", Variable: "isAnyoneHomeAndAwake", Value: false},
 		}
 	}
+	cfg.Rooms[2].Conditions = append([]lighting.LightingCondition{
+		{Action: "skip", Variable: "isTVPlaying", Value: true},
+	}, cfg.Rooms[2].Conditions...)
 	holds := lighthold.NewHub()
 	holds.Hold("light.example_den_held", "example safety automation", time.Now().Add(time.Hour))
 	m := lighting.NewManager(context.Background(), client, state, cfg, logger, false, nil)
@@ -123,6 +128,20 @@ func TestScenario_UserStory_DarkButAwake(t *testing.T) {
 	}, "a lux tick reports the suppression")
 	assert.Empty(t, cansTurnOnPcts(server, snapshot, "light.example_lounge_cans"))
 	assert.False(t, turnedOff("light.example_den", "example_den"), "manual on should stay on")
+
+	t.Log("WHEN: Playback starts and the ambient light changes while Dark but awake is on")
+	require.NoError(t, state.SetBool("isTVPlaying", true))
+	waitForCondition(t, func() bool {
+		brightness, err := state.GetNumber("tvRoomBrightnessPct")
+		return err == nil && brightness == 50
+	}, "the TV receives calibrated brightness while room lighting is suppressed")
+	server.SetState("sensor.example_outdoor_lux", "100", nil)
+	waitForCondition(t, func() bool {
+		brightness, err := state.GetNumber("tvRoomBrightnessPct")
+		return err == nil && brightness < 50
+	}, "the TV brightness follows ambient changes during playback")
+	assert.Empty(t, cansTurnOnPcts(server, snapshot, "light.example_lounge_cans"))
+	require.NoError(t, state.SetBool("isTVPlaying", false))
 
 	t.Log("WHEN: Dark but awake is switched off")
 	server.SetState("input_boolean.dark_but_awake", "off", nil)

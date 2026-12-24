@@ -529,11 +529,6 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 			zap.Float64("brightness_pct", rec.BrightnessPct))
 	}
 
-	if m.darkButAwake(room) {
-		finish("Dark but awake suppressed lux control")
-		return
-	}
-
 	points, err := resolveCurve(m.config.LuxCurve, now, m.anchorResolver)
 	if err != nil {
 		finish("curve error, lights left alone: " + err.Error())
@@ -603,6 +598,10 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		// Hue Sync gets the cans' calibrated percentage (post-ambient normally; full boosted value when
 		// presence is on) even while the cans are skipped.
 		m.publishTVRoomBrightnessPct(luxToBrightness(lc.Calibration, rec.NeededLux))
+	}
+	if m.darkButAwake(room) {
+		finish("Dark but awake suppressed lux control")
+		return
 	}
 	note := ""
 	if !haveOutdoor {
