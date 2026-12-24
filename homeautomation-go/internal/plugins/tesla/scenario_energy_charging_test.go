@@ -18,10 +18,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
+	"homeautomation/internal/powerwallsim"
 	"homeautomation/internal/shadowstate"
 	teslaapi "homeautomation/internal/tesla"
 
@@ -621,6 +623,46 @@ func TestScenario_TeslaCharging_WakeCapHolds(t *testing.T) {
 			// THEN: invariant: wakes never exceed the daily cap.
 			t.Log("THEN: wakes stay within the daily cap")
 			assert.Equal(t, maxWakesPer24h, car.wakeCount())
+		})
+	}
+}
+
+func TestScenario_TeslaCharging_LocalPowerwallWithFleetPollingDisabled(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		t.Run(fmt.Sprintf("local_polling=%t", local), func(t *testing.T) {
+			// GIVEN: Fleet energy polling is off and a plugged-in car is held at yellow.
+			car := newFakeCar(60)
+			car.set(func(c *fakeCar) { c.online = true })
+			levels := &fakeLevels{level: "yellow"}
+			clock := &scenarioClock{now: time.Now()}
+			m := startApp(car, levels, clock)
+			m.cfg.EnergyPollInterval = 0
+			if local {
+				site := powerwallsim.New("Example Garage")
+				site.Charge = 45
+				server := httptest.NewServer(site)
+				t.Cleanup(server.Close)
+				t.Setenv("POWERWALL_PROXY_URLS", server.URL)
+				t.Setenv("POWERWALL_PROXY_POLL_SECONDS", "60")
+				proxy, err := proxyPowerwallFromEnv()
+				require.NoError(t, err)
+				m.proxyPowerwall = proxy
+				m.PollPowerwall()
+				require.Equal(t, 45.0, m.GetShadowState().Outputs.Powerwall.Charge)
+			}
+			pollUntilQuiet(m, car)
+			require.False(t, car.isCharging())
+
+			// WHEN: the forecast rises to green and then white.
+			for _, level := range []string{"green", "white"} {
+				levels.level = level
+				clock.advance(time.Minute)
+				pollUntilQuiet(m, car)
+
+				// THEN: a fresh low reading blocks above-reserve charging.
+				// With both paths disabled, the forecast can authorize charging.
+				assert.Equal(t, !local, car.isCharging(), "forecast level %s", level)
+			}
 		})
 	}
 }
