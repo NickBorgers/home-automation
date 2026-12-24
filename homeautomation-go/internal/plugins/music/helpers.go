@@ -36,7 +36,7 @@ func (m *Manager) valuesMatch(a, b interface{}) bool {
 }
 
 // callService calls a Home Assistant service
-func (m *Manager) callService(domain, service string, serviceData map[string]interface{}) error {
+func (m *Manager) callService(ctx context.Context, domain, service string, serviceData map[string]interface{}) error {
 	if m.readOnly {
 		m.logger.Debug("Read-only mode: would call service",
 			zap.String("domain", domain),
@@ -50,8 +50,12 @@ func (m *Manager) callService(domain, service string, serviceData map[string]int
 		zap.String("service", service),
 		zap.Any("service_data", serviceData))
 
-	// Call the service via HA client
-	if err := m.haClient.CallService(m.ctx, domain, service, serviceData); err != nil {
+	if err := m.haClient.CallService(ctx, domain, service, serviceData); err != nil {
+		if ctx.Err() != nil && (m.ctx == nil || m.ctx.Err() == nil) {
+			m.logger.Info("Music hold stopped a pending speaker command",
+				zap.String("service", domain+"."+service))
+			return nil
+		}
 		return fmt.Errorf("service call failed: %w", err)
 	}
 
@@ -121,7 +125,11 @@ func (m *Manager) callServiceBestEffort(domain, service string, serviceData map[
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(m.ctx, timeout)
+	parent, held := m.serviceContext()
+	if held {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	m.logger.Debug("Calling HA service (best-effort)",
@@ -140,8 +148,20 @@ func (m *Manager) callServiceBestEffort(domain, service string, serviceData map[
 // callServiceWithRetry wraps callService with refresh-on-error logic
 // If a service call fails, it refreshes the available speakers and retries once
 func (m *Manager) callServiceWithRetry(domain, service string, serviceData map[string]interface{}) error {
-	// First attempt
-	err := m.callService(domain, service, serviceData)
+	ctx, held := m.serviceContext()
+	if held {
+		return nil
+	}
+	return m.callServiceWithRetryContext(ctx, domain, service, serviceData)
+}
+
+func (m *Manager) callServiceWithRetryContext(
+	ctx context.Context, domain, service string, serviceData map[string]interface{},
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := m.callService(ctx, domain, service, serviceData)
 	if err == nil {
 		return nil
 	}
@@ -169,6 +189,11 @@ func (m *Manager) callServiceWithRetry(domain, service string, serviceData map[s
 		return err // Return original error
 	}
 
+	// The hold may have started and ended during the refresh. Keep the original context.
+	if ctx.Err() != nil {
+		return nil
+	}
+
 	// Check if entity now exists
 	if !m.isSpeakerAvailable(entityID) {
 		return fmt.Errorf("speaker %s not available in Home Assistant: %w", entityID, err)
@@ -178,7 +203,7 @@ func (m *Manager) callServiceWithRetry(domain, service string, serviceData map[s
 	m.logger.Info("Retrying service call after refresh",
 		zap.String("entity_id", entityID),
 		zap.String("service", domain+"."+service))
-	return m.callService(domain, service, serviceData)
+	return m.callService(ctx, domain, service, serviceData)
 }
 
 // Reset stops all active zones and re-evaluates zone resolution from scratch.

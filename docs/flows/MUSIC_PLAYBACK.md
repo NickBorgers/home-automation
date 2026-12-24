@@ -24,6 +24,8 @@ The music plugin coordinates Sonos speaker playback by:
 
 ## Music Mode Selection
 
+See [Manual Music Hold](DAY_PHASE_MODES.md#manual-music-hold) for override detection and release.
+
 ```mermaid
 flowchart TD
     subgraph Triggers["Triggers"]
@@ -31,9 +33,10 @@ flowchart TD
         isAnyoneAsleep["isAnyoneAsleep changed"]
         isAnyoneHome["isAnyoneHome changed"]
         audioReset["audioReset (HomeKit button)"]
+        isMasterAsleep["isMasterAsleep changed"]
     end
 
-    subgraph Priority["Priority Checks (in order)"]
+    subgraph Priority["Priority Checks When Resolution Proceeds"]
         checkHome{"isAnyoneHome?"}
         checkSleep{"isAnyoneAsleep?"}
         checkPhase["Evaluate dayPhase"]
@@ -46,10 +49,16 @@ flowchart TD
         resetAction["Stop + re-resolve music"]
     end
 
-    dayPhase --> checkHome
-    isAnyoneAsleep --> checkHome
-    isAnyoneHome --> checkHome
+    dayPhase --> hold
+    isAnyoneAsleep --> hold
+    isAnyoneHome --> hold
+    isMasterAsleep --> hold
     audioReset --> resetAction
+    resetAction --> hold
+
+    hold{"Preserve playback under manual hold?<br/>Primary sleep or audio reset releases the hold"}
+    hold -->|Yes| preserve["Leave playback alone"]
+    hold -->|No| checkHome
 
     checkHome -->|No| stopMusic
     checkHome -->|Yes| checkSleep
@@ -229,7 +238,8 @@ report `PLAYING`, the plugin still fades in. Sonos speakers at volume 0 sometime
 
 ## Post-Playback Health Monitoring
 
-After playback starts successfully, a health monitor watches for Sonos auto-pause events and attempts automatic recovery:
+After playback starts successfully, a health monitor watches for Sonos auto-pause events and attempts automatic recovery.
+A manual music hold cancels the monitor and prevents pending recovery commands from retrying.
 
 ```mermaid
 flowchart TD

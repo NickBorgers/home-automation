@@ -31,6 +31,9 @@ curl -s "https://soco-cli.featherback-mermaid.ts.net/Example%20Room/volume" | jq
 # Check playback status
 curl -s https://soco-cli.featherback-mermaid.ts.net/Example/playback | jq
 
+# List the queue (the music hold compares it to detect another Tidal playlist)
+curl -s https://soco-cli.featherback-mermaid.ts.net/Example/list_queue | jq
+
 # View speaker groups
 curl -s https://soco-cli.featherback-mermaid.ts.net/Example/groups | jq
 

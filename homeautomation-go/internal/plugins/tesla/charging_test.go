@@ -95,12 +95,14 @@ func home(chargingState string, battery, amps int) carAt {
 // outside dependency faked.
 func newChargingManager(fleet fleetReader, level string) (*Manager, *fakeCharger, *fakeLevels, *[]time.Duration) {
 	m := newPollingManager(fleet, true)
+	m.cfg.EnergyPollInterval = teslaapi.DefaultEnergyPollInterval
 	charger := &fakeCharger{}
 	levels := &fakeLevels{level: level}
 	scheduled := &[]time.Duration{}
 	m.homeLat, m.homeLon = homeLat, homeLon
 	m.charger = charger
 	m.levels = levels
+	m.shadowTracker.UpdatePowerwall(shadowstate.TeslaPowerwall{Charge: 85, LastUpdate: time.Now()})
 	m.schedulePoll = func(d time.Duration) { *scheduled = append(*scheduled, d) }
 	return m, charger, levels, scheduled
 }
@@ -453,6 +455,7 @@ func TestEnergyChargingWakeLimit(t *testing.T) {
 	m, charger, _, _ := newChargingManager(fleet, "white")
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	m.now = func() time.Time { return now }
+	m.shadowTracker.UpdatePowerwall(shadowstate.TeslaPowerwall{Charge: 85, LastUpdate: now})
 
 	// A car that keeps falling back asleep must not be woken on every poll.
 	m.charge = chargeMemory{seen: true, atHome: true, plugged: true, battery: 60, limit: 80}
@@ -466,6 +469,7 @@ func TestEnergyChargingWakeLimit(t *testing.T) {
 
 	// A day later the budget is back.
 	now = now.Add(24 * time.Hour)
+	m.shadowTracker.UpdatePowerwall(shadowstate.TeslaPowerwall{Charge: 85, LastUpdate: now})
 	m.Poll()
 	assert.Len(t, charger.sent(), maxWakesPer24h+1)
 }
@@ -565,6 +569,7 @@ func TestEnergyLevelChangeRepollsAndActs(t *testing.T) {
 	charger := &fakeCharger{}
 	m.charger = charger
 	m.levels = stateManager
+	m.shadowTracker.UpdatePowerwall(shadowstate.TeslaPowerwall{Charge: 85, LastUpdate: time.Now()})
 	m.subHelper = shadowstate.NewSubscriptionHelper(nil, stateManager, nil, m.shadowTracker, "tesla", testlogger.New())
 
 	// GIVEN: white, charging at full speed. Start's first poll sends nothing.
