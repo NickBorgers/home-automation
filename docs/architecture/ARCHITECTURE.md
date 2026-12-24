@@ -586,8 +586,9 @@ scheduler also reads `house_map.yaml`.
 - **Read Only When Awake**: `vehicle_data` is requested only when the car is
   already online. A sleeping car is woken only for a stated reason (see
   Energy-Level Charging), because waking is billed separately
-- **Idle Without Credentials**: With no `TESLA_CLIENT_ID` the plugin starts,
-  records that it is unconfigured, and does nothing else
+- **Startup Configuration**: Vehicle and reserve operations use the Fleet API and require
+  Fleet credentials. The plugin can publish local Powerwall readings using only
+  `POWERWALL_PROXY_URLS`. With neither it nor `TESLA_CLIENT_ID` set, the plugin stays idle
 - **Energy-Level Charging**: While the car is plugged in at home, charging follows
   `currentEnergyLevel` — below 50% the car always charges at full speed; at 50% and above,
   hold at red and yellow, 8 A at green, full speed at white.
@@ -600,17 +601,20 @@ scheduler also reads `house_map.yaml`.
   unread interval ends with charging at least five percentage points below the verified
   hold SOC, the session is ambiguous and normal charging policy resumes. See
   [TESLA_ENERGY_CHARGING.md](../flows/TESLA_ENERGY_CHARGING.md)
-- **Powerwall Live Status**: On its own timer (`TESLA_ENERGY_POLL_MINUTES`,
-  default 15), the plugin reads each battery site's `live_status` and publishes solar,
-  home, battery, and grid power and battery charge as `sensor.tesla_fleet_powerwall_*`.
+- **Powerwall Live Status**: The plugin publishes solar, home, battery and grid power
+  and battery charge as `sensor.tesla_fleet_powerwall_*`. With `POWERWALL_PROXY_URLS`
+  set, it reads local pypowerwall proxies without authenticating to them, every
+  `POWERWALL_PROXY_POLL_SECONDS` (default 60 seconds). With proxy URLs unset,
+  it reads each battery site's Fleet `live_status` every `TESLA_ENERGY_POLL_MINUTES`
+  (default 15 minutes). Fleet reads are billed.
   With several sites the four power readings are summed. Aggregate charge is total
   remaining energy divided by total capacity when every site reports remaining energy
   and positive capacity. Otherwise, it is the arithmetic mean of the site percentages.
   A failed read publishes no number. A reading that is missing a value, or
-  that Tesla dated more than 30 minutes ago, counts as a failed read. After
+  dated more than 30 minutes ago, counts as a failed read. After
   three failed reads in a row the sensors become `unavailable`. A failure at
-  any site publishes nothing. With no battery site, it reads nothing and looks
-  again after 24 hours. `TESLA_ENERGY_SITE_ID` lists sites and skips the lookup
+  any site suppresses the readings for that poll. Fleet discovery checks again after
+  24 hours if it finds no battery site. `TESLA_ENERGY_SITE_ID` lists Fleet sites and skips discovery
 - **Other Commands On Request Only**: Apart from energy-level charging, the
   plugin issues no commands by itself. Charge limit, wake, and flash-lights are
   available through the Commander for callers acting on a person's request
@@ -623,8 +627,9 @@ charging.
 `sensor.tesla_fleet_powerwall_battery_power`, `sensor.tesla_fleet_powerwall_grid_power`, and
 `sensor.tesla_fleet_powerwall_charge`, through the Home Assistant REST API. These five entities show aggregate readings.
 With multiple sites, each site also gets `sensor.tesla_fleet_powerwall_<site_slug>_<metric>` for
-`solar_power`, `home_power`, `battery_power`, `grid_power`, and `charge`. Configured sites and sites
-without usable names use `site_<id>` as the slug. Colliding names get a site ID suffix.
+`solar_power`, `home_power`, `battery_power`, `grid_power`, and `charge`. On the Fleet path, explicitly configured sites and sites
+without usable names use `site_<id>` as the slug. Colliding Fleet names get a site ID suffix.
+The local path publishes per-site entities only after it learns a usable site name.
 Publishing is disabled in `READ_ONLY` mode.
 
 **Endpoints:** `/api/tesla/login` starts authorization, `/api/tesla/callback`
@@ -639,10 +644,8 @@ change and logs what it would have sent.
 
 **Powerwall control and Powerwall data.** Reserve changes are the one Powerwall
 operation with no local path: the gateway API on the LAN is read-only, so commands
-must go through Tesla's cloud. For data, a local gateway reader is free, has higher
-resolution, and does not depend on Tesla's cloud. That reader needs the gateway
-password, though. Without it, the plugin's live-status read is the source of
-Powerwall power flows. Each read is billed, so it runs on a slow timer.
+must go through Tesla's cloud. Local live-status reads use pypowerwall proxies on
+the LAN and incur no Fleet API charges.
 
 Energy commands need no signing and no virtual key, unlike vehicle commands, but they do
 need a token carrying `energy_cmds`. Scopes are fixed at token issue, so adding energy

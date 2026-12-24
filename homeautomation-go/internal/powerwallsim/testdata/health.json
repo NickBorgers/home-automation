@@ -1,0 +1,16 @@
+{
+  "pypowerwall": "0.28.4 Proxy t122",
+  "mode": "Local (v1r)",
+  "transports": {
+    "v1r_lan": {
+      "active": true,
+      "status": "ok",
+      "failed_over": false,
+      "last_success_age_seconds": 0.0
+    }
+  },
+  "connection_health": {
+    "is_degraded": false,
+    "consecutive_failures": 0
+  }
+}
