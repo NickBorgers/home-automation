@@ -166,8 +166,10 @@ playlist, so a different queue starts the hold. If the plugin has no saved queue
 it treats Tidal playback as scheduled. On startup, adopting existing Tidal playback records the
 current queue as the baseline without confirming which playlist loaded it.
 
-Entering the hold cancels retries of Home Assistant speaker commands and SoCo-CLI volume and mute writes and asynchronous
-follower joins and removals. A Tidal or M3U start via SoCo-CLI keeps the same context through queue clear,
+Entering the hold cancels retries of Home Assistant speaker commands and pending SoCo-CLI volume,
+mute, shuffle, repeat, and follower grouping commands. Best-effort unjoin uses the hold context on
+both transports, with a short Home Assistant timeout and a single SoCo-CLI attempt. SoCo-CLI
+commands already sent may finish. A Tidal or M3U start via SoCo-CLI keeps the same context through queue clear,
 playlist load, and playback start.
 A Home Assistant command keeps the same cancellation context across the speaker refresh and retry,
 so even a reset during the refresh cannot renew a pending command.
