@@ -310,8 +310,7 @@ The workflow uses the `agent-reviews-passed` label to avoid reviewing the same c
 ### Approval Carry-Over
 
 An approved PR often starts to conflict with the base branch when another PR merges. The conflict resolver
-(`resolve-pr-conflicts` in `ai-assistant.yml`) then merges the base into the PR. That push needs no new
-review when it only resolves conflicts.
+(`resolve-pr-conflicts` in `ai-assistant.yml`) then merges the base into the PR. A clean merge needs no new review. A conflict resolution gets a small one.
 
 `get-context` checks this with git, not with an agent. The approval carries over to the new head when all of
 these hold:
@@ -319,16 +318,21 @@ these hold:
 - The PR has the `agent-reviews-passed` label, and PR Tests passed on the new head.
 - Every commit since the approved commit is a merge with two parents, and the second parent is on the base
   branch. At most five merges are followed.
-- Each merge differs from git's own merge of its parents only in files that had a conflict
-  (`git show --remerge-diff` against `git merge-tree`).
+- Each merge is exactly git's own merge of its parents: `git show --remerge-diff` prints nothing.
 - The commit below the merges has a successful `All Required Agent Reviews` status.
 
 Then no agent runs, and the new head gets the success status with the description "Approval carried over".
-A fix commit, rewritten history that drops the approved commit, a merge from another branch, or an edit to a file that merged cleanly
-gets a full review. The same check covers a merge that a person makes, such as the "Update branch" button.
+The same check covers a merge that a person makes, such as the "Update branch" button.
 
-The resolution inside a conflicted file is not reviewed again. PR Tests on the merged head are the check for
-that part. `make test-ai-pipeline` covers each case with a real git repository.
+**A conflict resolution gets a review of the resolution only.** The summary marker of the approving round
+records its verdict and the reviewed commit. A push after an approval starts a new count at round 1, and its
+REVIEW SCOPE is the changes since that commit. For a merge of the base branch, the scope names
+`git show --remerge-diff`: the lines where the merge commit differs from git's own merge. The reviewers read
+that resolution and nothing else, so the round is short.
+
+A fix commit, rewritten history that drops the approved commit, or a merge from another branch is reviewed
+by the same rule: the changes since the approved commit, or the whole PR when that commit is no longer an
+ancestor. `make test-ai-pipeline` covers each case with a real git repository.
 
 ### Review Rounds and the Stop Rule
 
@@ -364,7 +368,7 @@ that the Merge Decision pushed stay on the branch.
 restart, because the reviews can run in a later workflow run, after PR Tests finish.
 
 **Where the state lives.** The Agent Review Summary comment of a complete round carries a hidden marker with
-the round number, the reviewed commit and the count of unfixed blockers. A round is complete when every
+the round number, the reviewed commit, the count of unfixed blockers and the verdict. A round is complete when every
 reviewer finished and the merge decision posted its comment in that run. After an incomplete round, the next
 run repeats the same round with the same scope, and the stop rule does not apply. The parser ignores a Merge
 Decision comment from an earlier run. The stop comment and the restart comment carry markers that reset the

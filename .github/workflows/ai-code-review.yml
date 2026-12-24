@@ -468,10 +468,10 @@ jobs:
           persist-credentials: false
 
       # The approval carries over when every commit since the approved commit
-      # is a merge from the base branch, and each merge differs from git's own
-      # merge only in the files that had a conflict. So a conflict resolution
-      # needs no new review, but any other change does: a fix commit, a force
-      # push, or an edit to a file that merged cleanly.
+      # is a clean merge from the base branch: the commit is exactly git's own
+      # merge of its parents (`git show --remerge-diff` prints nothing). A
+      # conflict resolution, a fix commit or any other change gets a review,
+      # scoped to what changed since the approval (see "Read review round state").
       - name: Check whether the approval covers the current head
         if: |
           steps.check-existing-reviews.outputs.has_label == 'true' &&
@@ -507,21 +507,16 @@ jobs:
             git merge-base --is-ancestor "$P2" "$BASE" \
               || full_review "merge $SHA takes commits that are not on $BASE_REF"
 
-            # Files where git's own merge of the two parents stops with a conflict.
-            CONFLICTED=$(git merge-tree --write-tree --name-only --no-messages "$P1" "$P2" | tail -n +2)
-            # Files where the merge commit differs from git's own merge.
-            CHANGED=$(git show --remerge-diff --format= --name-only "$SHA") \
+            # Empty when the commit is exactly git's own merge of its parents.
+            REMERGE=$(git show --remerge-diff --format= "$SHA") \
               || full_review "git show --remerge-diff failed for $SHA"
-            while IFS= read -r FILE; do
-              [ -z "$FILE" ] && continue
-              grep -qxF -- "$FILE" <<< "$CONFLICTED" \
-                || full_review "merge $SHA changes $FILE, which had no conflict"
-            done <<< "$CHANGED"
+            [ -z "$REMERGE" ] \
+              || full_review "merge $SHA is not a clean merge (it resolves a conflict or adds changes)"
 
             STATE=$(gh api "repos/${{ github.repository }}/commits/${P1}/status" \
               --jq '[.statuses[] | select(.context == "All Required Agent Reviews")][0].state // ""' 2>/dev/null || echo "")
             if [ "$STATE" = "success" ]; then
-              echo "The approval of $P1 carries over to $HEAD_SHA: only merges from $BASE_REF since"
+              echo "The approval of $P1 carries over to $HEAD_SHA: only clean merges from $BASE_REF since"
               echo "carried_over=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -571,20 +566,28 @@ jobs:
             LAST_ROUND=$(printf '%s' "$LAST" | sed -n 's/.* round=\([0-9][0-9]*\) .*/\1/p')
             LAST_SHA=$(printf '%s' "$LAST" | sed -n 's/.* sha=\([0-9a-f]\{40\}\) .*/\1/p')
             PREV_BLOCKERS=$(printf '%s' "$LAST" | sed -n 's/.* blockers=\([0-9][0-9]*\) .*/\1/p')
-            if [ -n "$LAST_ROUND" ]; then
+            if printf '%s' "$LAST" | grep -q ' verdict=go '; then
+              # The last round approved the PR. A later push, such as a conflict
+              # resolution, starts a new count at round 1. The reviewed commit
+              # stays, so the review covers only what changed after the approval.
+              PREV_BLOCKERS=""
+            elif [ -n "$LAST_ROUND" ]; then
               REVIEW_ROUND=$((LAST_ROUND + 1))
             fi
           fi
           echo "Review round: $REVIEW_ROUND (last reviewed commit: ${LAST_SHA:-none})"
 
-          if [ "$REVIEW_ROUND" -gt 1 ] && [ -n "$LAST_SHA" ]; then
-            SCOPE="=== REVIEW SCOPE: ROUND ${REVIEW_ROUND}, ONLY THE CHANGES SINCE THE LAST ROUND ===
-          The last round reviewed commit ${LAST_SHA} in full. This round reviews only what changed after it.
+          if [ -n "$LAST_SHA" ]; then
+            SCOPE="=== REVIEW SCOPE: ROUND ${REVIEW_ROUND}, ONLY THE CHANGES SINCE THE LAST REVIEW ===
+          The last review covered commit ${LAST_SHA}. This round reviews only what changed after it.
           1. Run \`git merge-base --is-ancestor ${LAST_SHA} HEAD\`. If it fails, the branch was rewritten:
              review the whole PR (\`git diff origin/main...HEAD\`) and ignore the rest of this block.
           2. Run \`git diff ${LAST_SHA}..HEAD\`. A line is IN SCOPE when that diff changes it and
              \`git diff origin/main...HEAD\` also contains it. Behavior that those lines turn on is in scope.
              Each blocker that the last Merge Decision left unfixed is also in scope: say whether it is fixed now.
+             For a merge of the base branch, the lines in scope are the ones that
+             \`git show --remerge-diff <merge commit>\` prints: the conflict resolution. If it prints nothing,
+             the merge is clean and has nothing in scope.
           3. All other code is OUT OF SCOPE, including PR code that an earlier round already reviewed. Read it
              for context only. Do not list a finding about it under Blocking Issues. Do not repeat a finding
              that an earlier round posted. If you find a defect there that meets the BLOCKING BAR, open an
@@ -2147,7 +2150,9 @@ jobs:
           # round with the same scope. REVIEWED_SHA is the head when this run
           # started; a reviewer may have seen a newer commit, never an older one.
           if [ "$DECISION_CURRENT" = "true" ]; then
-            COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} blockers=${UNFIXED_BLOCKERS} -->\n"
+            VERDICT=nogo
+            [ "$MERGE_DECISION" = "GO" ] && VERDICT=go
+            COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} blockers=${UNFIXED_BLOCKERS} verdict=${VERDICT} -->\n"
           fi
           COMMENT+="**Review round:** ${REVIEW_ROUND:-1} of 3\n\n"
           COMMENT+="**Workflow Run:** [#${RUN_ID}](${SERVER_URL}/${REPO}/actions/runs/${RUN_ID})\n\n"

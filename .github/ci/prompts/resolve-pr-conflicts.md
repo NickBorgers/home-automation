@@ -27,11 +27,11 @@ since this workflow started. Run:
     exit 0
   fi
 
-WHY A MERGE, AND WHY ONLY THE CONFLICTED FILES:
-A PR that the agent reviews approved keeps its approval when the new commit is a merge of
-${BASE_REF} that changes only the files git reported as conflicted. The review workflow checks this
-with git. A rebase, an extra commit, or an edit to a file that merged cleanly sends the PR through a
-full review again. So make one merge commit, and edit only the conflicted files.
+WHY A MERGE, AND WHY ONLY THE CONFLICT REGIONS:
+After your push, the reviewers read only your conflict resolution: the lines where your merge commit
+differs from git's own merge (`git show --remerge-diff`). A small resolution gets a short review. A
+rebase rewrites the reviewed commits and forces a review of the whole PR. So make one merge commit,
+and change only the conflict regions.
 
 YOUR TASK:
 
@@ -68,8 +68,8 @@ YOUR TASK:
      make unit-tests
      make pre-commit
    If a test fails because the two sides do not fit together, fix it inside the conflicted files when
-   you can. If the fix needs a file that merged cleanly, make that fix, and say in your status comment
-   that the PR needs a new review and why. Do not skip hooks. Do not lower coverage thresholds.
+   you can. If the fix needs a file that merged cleanly, make that fix, and name the file and the reason
+   in your status comment. Do not skip hooks. Do not lower coverage thresholds.
 
 7. Commit the merge as ONE merge commit, then push without force:
      git commit --no-edit

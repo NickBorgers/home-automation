@@ -199,8 +199,9 @@ def comment(body, login=BOT):
     return {"user": {"login": login}, "body": body}
 
 
-def round_marker(number, sha=SHA_A, blockers=""):
-    return comment(f"## Summary\n<!-- ai-review-round round={number} sha={sha} blockers={blockers} -->\n")
+def round_marker(number, sha=SHA_A, blockers="", verdict="nogo"):
+    return comment(f"## Summary\n<!-- ai-review-round round={number} sha={sha} blockers={blockers} "
+                   f"verdict={verdict} -->\n")
 
 
 STOP_MARKER = "## Stopped\n<!-- ai-review-loop-stopped -->\n"
@@ -244,6 +245,14 @@ esac
         self.assertEqual(outputs["prev_blockers"], "1")
         self.assertIn(f"git diff {SHA_A}..HEAD", outputs["scope"])
         self.assertNotIn(SHA_B, outputs["scope"])
+
+    def test_push_after_an_approval_starts_at_round_one_with_only_the_new_changes_in_scope(self):
+        # For example a conflict resolution that the resolver pushed to an approved PR.
+        outputs = self.run_step([round_marker(1, SHA_B, 1), round_marker(2, SHA_A, 0, verdict="go")])
+        self.assertEqual(outputs["review_round"], "1")
+        self.assertEqual(outputs["prev_blockers"], "")
+        self.assertIn(f"git diff {SHA_A}..HEAD", outputs["scope"])
+        self.assertIn("git show --remerge-diff", outputs["scope"])
 
     def test_marker_from_another_author_is_ignored(self):
         forged = comment(f"<!-- ai-review-round round=9 sha={SHA_B} blockers=0 -->", "someone")
@@ -385,7 +394,7 @@ class ReviewLoopWiringTest(unittest.TestCase):
     def test_round_marker_and_stop_need_a_verdict_from_this_run(self):
         summary = workflow_step("Post review summary comment")
         marker = summary.index("<!-- ai-review-round")
-        self.assertIn('if [ "$DECISION_CURRENT" = "true" ]; then', summary[:marker].splitlines()[-2])
+        self.assertIn('if [ "$DECISION_CURRENT" = "true" ]; then', summary[:marker].splitlines()[-4])
         self.assertIn("needs.merge-decision.outputs.decision_current == 'true'",
                       workflow_step("Stop the review loop").split("env:", 1)[0])
 
@@ -417,7 +426,7 @@ def commit_file(repo, name, content, message):
 
 @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
 class ApprovalCarryOverTest(unittest.TestCase):
-    """An approved PR keeps its approval across a merge from the base that only resolves conflicts."""
+    """An approved PR keeps its approval across clean merges from the base. Anything else gets a review."""
 
     GH = 'case "$*" in *"/commits/$APPROVED_SHA/status"*) echo success ;; *) echo "" ;; esac\n'
 
@@ -460,10 +469,12 @@ class ApprovalCarryOverTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return read_outputs(output)["carried_over"], result.stdout
 
-    def test_conflict_resolution_keeps_the_approval(self):
+    def test_conflict_resolution_gets_a_review(self):
+        # The review is small: its scope is the resolution (see ReviewRoundStateTest).
         commit_file(self.repo, "shared.txt", "main\n", "main changes the same line")
-        carried, _ = self.run_step(self.merge_main())
-        self.assertEqual(carried, "true")
+        carried, out = self.run_step(self.merge_main())
+        self.assertEqual(carried, "false")
+        self.assertIn("is not a clean merge", out)
 
     def test_clean_merge_keeps_the_approval(self):
         commit_file(self.repo, "other.txt", "main\n", "main changes another file")
@@ -474,15 +485,15 @@ class ApprovalCarryOverTest(unittest.TestCase):
         commit_file(self.repo, "other.txt", "main\n", "main changes another file")
         self.merge_main()
         git(self.repo, "checkout", "-q", "main")
-        commit_file(self.repo, "shared.txt", "main\n", "main changes the same line")
+        commit_file(self.repo, "other.txt", "main again\n", "main changes that file again")
         carried, _ = self.run_step(self.merge_main())
         self.assertEqual(carried, "true")
 
-    def test_merge_that_edits_a_file_without_a_conflict_gets_a_full_review(self):
-        commit_file(self.repo, "shared.txt", "main\n", "main changes the same line")
+    def test_clean_merge_with_an_extra_edit_gets_a_review(self):
+        commit_file(self.repo, "other.txt", "main\n", "main changes another file")
         carried, out = self.run_step(self.merge_main(extra_edit=True))
         self.assertEqual(carried, "false")
-        self.assertIn("other.txt, which had no conflict", out)
+        self.assertIn("is not a clean merge", out)
 
     def test_commit_after_the_approval_gets_a_full_review(self):
         git(self.repo, "checkout", "-q", "feature")
