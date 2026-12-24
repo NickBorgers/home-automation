@@ -18,11 +18,15 @@ the energy level controls charging:
 | `white` | Charge at full speed when measured energy supports it |
 | unknown | Leave the car alone |
 
-With Powerwall polling enabled, green or white above the vehicle reserve requires a fresh aggregate Powerwall
+With local or Fleet Powerwall polling enabled, green or white above the vehicle reserve requires a fresh aggregate Powerwall
 reading with at least 60% house battery charge. A lower charge holds charging even with solar surplus. A missing
 reading or one older than 30 minutes also holds charging. A fresh reading that changes eligibility schedules a
-vehicle recheck even if the forecast stays the same. Vehicle-only installations can set
-`TESLA_ENERGY_POLL_MINUTES=0` to use the forecast alone for green and white.
+vehicle recheck even if the forecast stays the same. Green and white use the forecast alone when
+`POWERWALL_PROXY_URLS` is unset and `TESLA_ENERGY_POLL_MINUTES=0`.
+
+When energy-level charging is enabled, startup rejects an effective Powerwall poll interval longer than 27 minutes.
+Use `TESLA_ENERGY_POLL_MINUTES` for Fleet or `POWERWALL_PROXY_POLL_SECONDS` (maximum 1620) for local proxies.
+This leaves time for the next read and publish within the 30-minute freshness window.
 
 The plugin never changes the charge limit. The car stops at whatever limit is set in the Tesla app.
 
