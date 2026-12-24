@@ -591,9 +591,9 @@ scheduler also reads `house_map.yaml`.
 - **Energy-Level Charging**: While the car is plugged in at home, charging follows
   `currentEnergyLevel`. Below 50%, the car charges at full speed. At 50%, green and white
   also charge at full speed. Red and yellow hold at or above 50%. Above 50%, green permits
-  8 A and white permits full speed if a fresh aggregate Powerwall reading shows solar production
-  above measured house load or at least 60% house battery charge. With polling enabled, charging
-  holds if the reading does not meet either condition or is missing or stale. See
+  8 A and white permits full speed. With Powerwall polling enabled, both require a fresh aggregate
+  reading with at least 60% house battery charge. A lower charge holds charging even with solar
+  surplus. A missing or stale reading also holds charging. See
   [Tesla energy charging](../flows/TESLA_ENERGY_CHARGING.md) for the polling settings.
   After each command the plugin polls after 15 s to verify the car applied it.
   A sleeping car is woken at most 3 times per 24 hours: once when the plugin has no online read since start,

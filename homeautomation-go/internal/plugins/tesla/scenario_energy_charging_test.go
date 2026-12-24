@@ -336,7 +336,7 @@ func TestScenario_TeslaCharging_GreenAfterRestartWakesAndChargesSlowly(t *testin
 	require.Equal(t, 1, car.wakeCount(), "the forecast alone must not spend a wake")
 	require.False(t, car.isCharging())
 
-	t.Log("WHEN: measured solar surplus arrives without a forecast change")
+	t.Log("WHEN: solar surplus arrives while the house battery is still low")
 	clock.advance(5 * time.Minute)
 	powerwall.mu.Lock()
 	powerwall.status.SolarPower, powerwall.status.GridPower = 7000, -4500
@@ -344,7 +344,19 @@ func TestScenario_TeslaCharging_GreenAfterRestartWakesAndChargesSlowly(t *testin
 	var scheduled []time.Duration
 	m.schedulePoll = func(delay time.Duration) { scheduled = append(scheduled, delay) }
 	m.PollPowerwall()
-	require.Len(t, scheduled, 1, "a surplus transition schedules a vehicle recheck")
+	require.Empty(t, scheduled, "surplus alone must not schedule a vehicle recheck")
+	pollUntilQuiet(m, car)
+	require.Equal(t, 1, car.wakeCount(), "surplus alone must not spend a wake")
+	require.False(t, car.isCharging())
+
+	scheduled = nil
+	t.Log("WHEN: the house battery reaches 60% without a forecast change")
+	clock.advance(5 * time.Minute)
+	powerwall.mu.Lock()
+	powerwall.status.PercentageCharged = 60
+	powerwall.mu.Unlock()
+	m.PollPowerwall()
+	require.Len(t, scheduled, 1, "reaching the battery threshold schedules a vehicle recheck")
 	clock.advance(scheduled[0])
 	pollUntilQuiet(m, car)
 

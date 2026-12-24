@@ -157,14 +157,14 @@ func supportsCharging(pw shadowstate.TeslaPowerwall, now time.Time) bool {
 		return false
 	}
 	// Match the default green battery threshold in the energy policy.
-	return pw.Charge >= 60 || (pw.SolarPower > 0 && pw.SolarPower > pw.HomePower)
+	return pw.Charge >= 60
 }
 
 func (m *Manager) chargingPlan(level string, battery, limit, maxAmps int) chargePlan {
 	plan := planCharging(level, battery, limit, maxAmps)
 	if m.cfg.EnergyPollInterval > 0 && battery > energyChargingFloorPercent && plan.action == chargeNow &&
 		!supportsCharging(m.GetShadowState().Outputs.Powerwall, m.clock()) {
-		return chargePlan{action: holdCharge, reason: "waiting for measured solar surplus or sufficient house battery"}
+		return chargePlan{action: holdCharge, reason: "waiting for a fresh house battery reading of at least 60%"}
 	}
 	return plan
 }

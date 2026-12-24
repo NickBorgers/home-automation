@@ -28,14 +28,14 @@ func (f teslaScenarioTransport) RoundTrip(r *http.Request) (*http.Response, erro
 	return f(r)
 }
 
-func TestScenario_TeslaCharging_ForecastGreenBeforeSolarSurplus(t *testing.T) {
+func TestScenario_TeslaCharging_ForecastGreenBeforeHouseBatteryRecovers(t *testing.T) {
 	// Polls are synchronous. The test does not start the manager's background loops.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	const vin = "5YJ3E1EA7KF000001"
 	const fleetHost = "fleet-api.prd.na.vn.cloud.tesla.com"
 	var telemetryMu sync.Mutex
-	battery, charging, solar, grid := 50, "Stopped", 0, 2500
+	battery, charging, solar, grid, houseCharge := 50, "Stopped", 0, 2500, 20
 	transport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	http.DefaultTransport = teslaScenarioTransport(func(r *http.Request) (*http.Response, error) {
@@ -55,7 +55,7 @@ func TestScenario_TeslaCharging_ForecastGreenBeforeSolarSurplus(t *testing.T) {
 					"charge_current_request":8,"charge_current_request_max":8}}}`, battery, charging)
 		case "/api/1/energy_sites/1/live_status":
 			body = fmt.Sprintf(`{"response":{"solar_power":%d,"grid_power":%d,"load_power":2500,
-				"battery_power":0,"percentage_charged":20}}`, solar, grid)
+				"battery_power":0,"percentage_charged":%d}}`, solar, grid, houseCharge)
 		default:
 			return nil, fmt.Errorf("unexpected Tesla request: %s %s", r.Method, r.URL.Path)
 		}
@@ -102,13 +102,22 @@ func TestScenario_TeslaCharging_ForecastGreenBeforeSolarSurplus(t *testing.T) {
 	manager.Poll()
 	assert.Equal(t, "read-only: would stop charging", manager.GetShadowState().Outputs.EnergyCharging.LastAction)
 
-	t.Log("WHEN: actual solar surplus arrives while the forecast has stayed green")
+	t.Log("WHEN: solar surplus arrives while the house battery is still low")
 	telemetryMu.Lock()
 	solar, grid, charging = 7000, -4500, "Stopped"
 	telemetryMu.Unlock()
 	manager.PollPowerwall()
 	manager.Poll()
+	assert.Equal(t, "hold charging", manager.GetShadowState().Outputs.EnergyCharging.PlannedAction)
+
+	t.Log("WHEN: the house battery reaches 60% while the forecast stays green")
+	telemetryMu.Lock()
+	houseCharge = 60
+	telemetryMu.Unlock()
+	manager.PollPowerwall()
+	manager.Poll()
 	assert.Equal(t, "read-only: would start charging", manager.GetShadowState().Outputs.EnergyCharging.LastAction)
+
 	t.Log("WHEN: Powerwall polling is explicitly disabled")
 	t.Setenv("TESLA_ENERGY_POLL_MINUTES", "0")
 	forecastOnly := tesla.NewManager(ctx, logger, true, states, nil, 10, 10)

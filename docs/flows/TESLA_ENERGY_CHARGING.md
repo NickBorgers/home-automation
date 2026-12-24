@@ -18,10 +18,11 @@ the energy level controls charging:
 | `white` | Charge at full speed when measured energy supports it |
 | unknown | Leave the car alone |
 
-With Powerwall polling enabled, for green or white above the vehicle reserve, the latest aggregate Powerwall reading must show
-either solar production above the measured house load or a house battery charge of at least 60%. A reading older
-than 30 minutes or a missing reading holds charging. A fresh reading that changes eligibility schedules a vehicle recheck even if
-the forecast stays the same. Setting `TESLA_ENERGY_POLL_MINUTES=0` uses the forecast alone for green and white.
+With Powerwall polling enabled, green or white above the vehicle reserve requires a fresh aggregate Powerwall
+reading with at least 60% house battery charge. A lower charge holds charging even with solar surplus. A missing
+reading or one older than 30 minutes also holds charging. A fresh reading that changes eligibility schedules a
+vehicle recheck even if the forecast stays the same. Vehicle-only installations can set
+`TESLA_ENERGY_POLL_MINUTES=0` to use the forecast alone for green and white.
 
 The plugin never changes the charge limit. The car stops at whatever limit is set in the Tesla app.
 
@@ -80,7 +81,7 @@ flowchart TD
     Floor -->|No| Plan{Plan from<br/>energy level}
     Plan -->|Hold| Stop[Stop if charging]
     Stop --> Verify[Poll after 15 s and verify stopped]
-    Plan -->|Green or white| Measured{Polling disabled, or fresh reading with<br/>solar surplus or house battery ≥ 60%?}
+    Plan -->|Green or white| Measured{Polling disabled, or fresh reading with<br/>house battery ≥ 60%?}
     Measured -->|No| Stop
     Measured -->|Yes| Amps[Set amps if different]
     Amps --> VerifyCharge[Poll after 15 s and verify current]
@@ -120,7 +121,7 @@ sequenceDiagram
     participant Car as Tesla Fleet API
 
     Note over Car: Plugged in at home, charging held at red, car asleep (rule 2)
-    Note over T,Car: Vehicle above reserve, fresh Powerwall reading supports charging
+    Note over T,Car: Vehicle above reserve, fresh aggregate Powerwall reading shows house battery ≥ 60%
     EM->>SM: currentEnergyLevel = white
     SM->>T: level changed
     T->>Car: vehicle list (car is asleep)
