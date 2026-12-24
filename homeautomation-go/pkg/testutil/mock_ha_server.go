@@ -211,17 +211,21 @@ func (s *MockHAServer) Start() error {
 
 // Stop stops the mock server
 func (s *MockHAServer) Stop() error {
+	s.CloseConnections()
+	if s.server != nil {
+		return s.server.Close()
+	}
+	return nil
+}
+
+// CloseConnections drops active WebSockets while the server continues listening.
+func (s *MockHAServer) CloseConnections() {
 	s.connsMu.Lock()
 	for _, wrapper := range s.connections {
 		wrapper.conn.Close()
 	}
 	s.connections = nil
 	s.connsMu.Unlock()
-
-	if s.server != nil {
-		return s.server.Close()
-	}
-	return nil
 }
 
 // SetState sets a state and broadcasts change event
