@@ -475,11 +475,11 @@ jobs:
             LOOP_STOPPED=true
           fi
 
-          # Markers in comment order. A stop marker resets the count.
+          # Markers in comment order. A stop marker or a restart marker resets the count.
           MARKERS=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" 2>/dev/null |
             jq -r '.[] | select(.user.login == "github-actions[bot]") | .body // "" |
-              scan("<!-- ai-review-(?:round [a-z0-9= ]*|loop-stopped) -->")' 2>/dev/null || echo "")
-          LAST=$(printf '%s\n' "$MARKERS" | awk '/loop-stopped/ {last=""; next} /ai-review-round/ {last=$0} END {print last}')
+              scan("<!-- ai-review-(?:round [a-z0-9= ]*|loop-stopped|loop-restart) -->")' 2>/dev/null || echo "")
+          LAST=$(printf '%s\n' "$MARKERS" | awk '/loop-(stopped|restart)/ {last=""; next} /ai-review-round/ {last=$0} END {print last}')
 
           REVIEW_ROUND=1
           LAST_SHA=""
@@ -1538,6 +1538,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       decision: ${{ steps.parse-decision.outputs.decision }}
+      decision_current: ${{ steps.parse-decision.outputs.current }}
       needs_owner: ${{ steps.parse-decision.outputs.needs_owner }}
       unfixed_blockers: ${{ steps.parse-decision.outputs.unfixed_blockers }}
     permissions:
@@ -1597,6 +1598,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+      # The parser accepts only a decision comment posted after this point.
+      - name: Record merge decision start
+        id: decision-start
+        if: steps.verify-tests.outputs.verified == 'true'
+        run: echo "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Run merge decision
         if: steps.verify-tests.outputs.verified == 'true'
         uses: ./.github/actions/run-ci-agent
@@ -1652,18 +1659,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          STARTED: ${{ steps.decision-start.outputs.started }}
         run: |
           # Fetch the most recent "Merge Decision" comment from the PR
           # Look for comments containing "## 🚦 Merge Decision" posted by the workflow.
           # Page through every comment: the API returns only the first 30 by
           # default, so a long PR would read an old decision. Each match is
           # one compact JSON line, oldest first; keep the last.
-          COMMENTS=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '.[] | select(.body | contains("## 🚦 Merge Decision")) | @json' | tail -n 1)
+          COMMENTS=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" |
+            jq -c '.[] | select(.body // "" | contains("## 🚦 Merge Decision")) | {body, created_at}' | tail -n 1)
 
-          if [ -z "$COMMENTS" ] || [ "$COMMENTS" = "null" ]; then
-            echo "No merge decision comment found - defaulting to NO-GO"
+          # A comment from an earlier run is not this round's verdict. If the
+          # agent posted nothing in this run, the gate still fails (NO-GO), but
+          # the round marker and the stop rule do not use the old comment.
+          CURRENT=false
+          CREATED=$(echo "$COMMENTS" | jq -r '.created_at // empty')
+          if [ -n "$CREATED" ] && [ -n "$STARTED" ] && [[ ! "$CREATED" < "$STARTED" ]]; then
+            CURRENT=true
+          fi
+          echo "current=$CURRENT" >> $GITHUB_OUTPUT
+
+          if [ "$CURRENT" != "true" ]; then
+            echo "No merge decision comment from this run - defaulting to NO-GO"
             echo "decision=NO-GO" >> $GITHUB_OUTPUT
+            echo "needs_owner=false" >> $GITHUB_OUTPUT
+            echo "unfixed_blockers=" >> $GITHUB_OUTPUT
             exit 0
           fi
 
@@ -1950,6 +1970,27 @@ jobs:
           echo "Subsequent pushes will skip agent reviews."
           echo "To re-run reviews: close and reopen the PR."
 
+      # /review and reopen are the owner's "go again". The reviews may run in a
+      # later run (after PR Tests), so the reset is saved in a comment. This
+      # step comes before the summary: a round that ran in this same run then
+      # has its marker after the restart marker, and it counts.
+      - name: Restart the review loop
+        if: |
+          always() &&
+          needs.get-context.outputs.pr_number != '' &&
+          (github.event_name == 'issue_comment' ||
+           (github.event_name == 'pull_request' && github.event.action == 'reopened'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh pr edit "$PR_NUMBER" --remove-label "needs-owner-decision" --repo "$REPO" 2>/dev/null || true
+          {
+            echo "🔄 Review loop restarted. The next review is round 1 and covers the whole PR."
+            echo "<!-- ai-review-loop-restart -->"
+          } | gh pr comment "$PR_NUMBER" --body-file - --repo "$REPO"
+
       - name: Post review summary comment
         # Only post summary when reviews actually ran (tests_passed == true)
         # When tests failed, fix-test-failures triggers a new workflow run that will post the summary
@@ -1977,6 +2018,7 @@ jobs:
           MERGE_RESULT: ${{ needs.merge-decision.result }}
           MERGE_DECISION: ${{ needs.merge-decision.outputs.decision }}
           UNFIXED_BLOCKERS: ${{ needs.merge-decision.outputs.unfixed_blockers }}
+          DECISION_CURRENT: ${{ needs.merge-decision.outputs.decision_current }}
           REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
           REVIEWED_SHA: ${{ needs.get-context.outputs.head_sha }}
           CHECK_OUTCOME: ${{ steps.check-results.outcome }}
@@ -2008,7 +2050,14 @@ jobs:
           # Build the summary comment
           COMMENT="## 📋 Agent Review Summary\n\n"
           # Round state for the next run ("Read review round state" in get-context).
-          COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} blockers=${UNFIXED_BLOCKERS} -->\n"
+          # Only a complete round counts: merge-decision runs only when every
+          # reviewer finished, and DECISION_CURRENT means it posted a verdict in
+          # this run. After an incomplete round, the next run repeats the same
+          # round with the same scope. REVIEWED_SHA is the head when this run
+          # started; a reviewer may have seen a newer commit, never an older one.
+          if [ "$DECISION_CURRENT" = "true" ]; then
+            COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} blockers=${UNFIXED_BLOCKERS} -->\n"
+          fi
           COMMENT+="**Review round:** ${REVIEW_ROUND:-1} of 3\n\n"
           COMMENT+="**Workflow Run:** [#${RUN_ID}](${SERVER_URL}/${REPO}/actions/runs/${RUN_ID})\n\n"
 
@@ -2074,19 +2123,6 @@ jobs:
 
           echo "Posted review summary to PR #$PR_NUMBER"
 
-      # /review and reopen are the owner's "go again" after a stop.
-      - name: Clear the stop label on restart
-        if: |
-          always() &&
-          needs.get-context.outputs.pr_number != '' &&
-          (github.event_name == 'issue_comment' ||
-           (github.event_name == 'pull_request' && github.event.action == 'reopened'))
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh pr edit "${{ needs.get-context.outputs.pr_number }}" --remove-label "needs-owner-decision" \
-            --repo "${{ github.repository }}" 2>/dev/null || true
-
       # A NO-GO that the agents cannot clear must not start another round.
       # This runs after the summary comment, so its marker resets the round count.
       - name: Stop the review loop
@@ -2094,7 +2130,8 @@ jobs:
           always() &&
           needs.get-context.outputs.pr_number != '' &&
           needs.get-context.outputs.loop_stopped != 'true' &&
-          needs.merge-decision.outputs.decision == 'NO-GO'
+          needs.merge-decision.outputs.decision == 'NO-GO' &&
+          needs.merge-decision.outputs.decision_current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}

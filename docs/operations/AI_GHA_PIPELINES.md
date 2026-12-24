@@ -336,12 +336,17 @@ While the label is on the PR, a push starts no reviewer, no merge decision, no t
 resolution. The `All Required Agent Reviews` job fails with a message that points to the comment. The fixes
 that the Merge Decision pushed stay on the branch.
 
-**To start again**, the owner comments `/review` or reopens the PR. Both remove the label. The next round
-is round 1 and reviews the whole PR.
+**To start again**, the owner comments `/review` or reopens the PR. Both remove the label and post a short
+"Review loop restarted" comment. The next round is round 1 and reviews the whole PR. The comment saves the
+restart, because the reviews can run in a later workflow run, after PR Tests finish.
 
-**Where the state lives.** Each Agent Review Summary comment carries a hidden marker with the round number,
-the reviewed commit and the count of unfixed blockers. The stop comment carries a marker that resets the
-count. `get-context` reads only markers in comments from `github-actions[bot]`, so a commenter cannot forge
+**Where the state lives.** The Agent Review Summary comment of a complete round carries a hidden marker with
+the round number, the reviewed commit and the count of unfixed blockers. A round is complete when every
+reviewer finished and the merge decision posted its comment in that run. After an incomplete round, the next
+run repeats the same round with the same scope, and the stop rule does not apply. The parser ignores a Merge
+Decision comment from an earlier run. The stop comment and the restart comment carry markers that reset the
+count. The reviewed commit is the PR head when the run started. A reviewer checks out the branch later, so it
+can see a newer commit but never an older one; the next round then reviews a little too much, never too little. `get-context` reads only markers in comments from `github-actions[bot]`, so a commenter cannot forge
 a round or a commit. A round limit is not a pass: a stopped PR is never approved, only handed over.
 
 `make test-ai-pipeline` covers the round state, the stop rule and the wiring of every agent job.

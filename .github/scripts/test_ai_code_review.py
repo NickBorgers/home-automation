@@ -261,6 +261,16 @@ esac
         self.assertEqual(outputs["review_round"], "1")
         self.assertIn("THE WHOLE PR", outputs["scope"])
 
+    def test_restart_marker_resets_the_round_count_for_a_later_run(self):
+        # Reopen, or /review with tests pending: the reviews run in a later workflow_run.
+        restart = comment("Restarted\n<!-- ai-review-loop-restart -->\n")
+        outputs = self.run_step([round_marker(1), round_marker(2), restart])
+        self.assertEqual(outputs["review_round"], "1")
+        self.assertIn("THE WHOLE PR", outputs["scope"])
+        outputs = self.run_step([round_marker(2), restart, round_marker(1, SHA_B)])
+        self.assertEqual(outputs["review_round"], "2")
+        self.assertIn(SHA_B, outputs["scope"])
+
     def test_stop_label_stops_the_loop_on_a_push(self):
         outputs = self.run_step([round_marker(1), comment(STOP_MARKER)], labels="needs-owner-decision")
         self.assertEqual(outputs["loop_stopped"], "true")
@@ -272,6 +282,42 @@ esac
                                         event=event, action=action)
                 self.assertEqual(outputs["loop_stopped"], "false")
                 self.assertEqual(outputs["review_round"], "1")
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+class ParseMergeDecisionTest(unittest.TestCase):
+    """Only a Merge Decision comment posted by this run feeds the round marker and the stop rule."""
+
+    GH = 'printf \'%s\\n\' "$FAKE_COMMENTS"\n'
+    BODY = "## 🚦 Merge Decision\n\n**Decision: 🔴 NO-GO**\n**Unfixed blockers:** 2\n**Needs owner decision:** yes\n"
+
+    def run_step(self, comments):
+        script = step_run_block("Parse merge decision from PR comments", {"github.repository": "o/r"})
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = fake_bin(tmp, self.GH)
+            output = Path(tmp, "out")
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output),
+                       GH_TOKEN="x", PR_NUMBER="7", STARTED="2026-01-01T10:00:00Z",
+                       FAKE_COMMENTS=json.dumps(comments))
+            result = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, env=env, capture_output=True,
+                                    text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return read_outputs(output)
+
+    def test_decision_from_this_run_is_parsed(self):
+        outputs = self.run_step([{"body": self.BODY, "created_at": "2026-01-01T10:05:00Z"}])
+        self.assertEqual(outputs, {"current": "true", "decision": "NO-GO", "needs_owner": "true",
+                                   "unfixed_blockers": "2"})
+
+    def test_decision_from_an_earlier_run_fails_the_gate_but_feeds_no_stop(self):
+        outputs = self.run_step([{"body": self.BODY, "created_at": "2026-01-01T09:00:00Z"}])
+        self.assertEqual(outputs, {"current": "false", "decision": "NO-GO", "needs_owner": "false",
+                                   "unfixed_blockers": ""})
+
+    def test_no_decision_comment_fails_the_gate(self):
+        outputs = self.run_step([{"body": "## Code Review", "created_at": "2026-01-01T10:05:00Z"}])
+        self.assertEqual(outputs["current"], "false")
+        self.assertEqual(outputs["decision"], "NO-GO")
 
 
 class StopReviewLoopTest(unittest.TestCase):
@@ -335,6 +381,18 @@ class ReviewLoopWiringTest(unittest.TestCase):
                 call = call.split("\n      - name: ", 1)[0]
                 self.assertIn("REVIEW_SCOPE_B64=", call)
                 self.assertIn("export REVIEW_SCOPE", call)
+
+    def test_round_marker_and_stop_need_a_verdict_from_this_run(self):
+        summary = workflow_step("Post review summary comment")
+        marker = summary.index("<!-- ai-review-round")
+        self.assertIn('if [ "$DECISION_CURRENT" = "true" ]; then', summary[:marker].splitlines()[-2])
+        self.assertIn("needs.merge-decision.outputs.decision_current == 'true'",
+                      workflow_step("Stop the review loop").split("env:", 1)[0])
+
+    def test_restart_is_saved_before_the_summary_of_the_same_run(self):
+        self.assertLess(REVIEW_WORKFLOW.index("- name: Restart the review loop"),
+                        REVIEW_WORKFLOW.index("- name: Post review summary comment"))
+        self.assertIn("<!-- ai-review-loop-restart -->", workflow_step("Restart the review loop"))
 
     def test_merge_decision_prompt_writes_the_lines_the_parser_reads(self):
         prompt = (ROOT / ".github/ci/prompts/merge-decision.md").read_text()
