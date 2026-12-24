@@ -81,14 +81,6 @@ jobs:
             fi
             export HA_VERSION_LINE
 
-      - name: Upload deprecation check output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: deprecation-check-output
-          path: ${{ runner.temp }}/deprecation-output/deprecation-check-output.jsonl
-          retention-days: 30  # Intentionally longer than 7-day default since this runs monthly
-
       - name: Validate deprecation check result
         if: always()
         run: |
@@ -118,11 +110,10 @@ jobs:
             echo "::error::Failed to fetch HA release notes - results may be incomplete"
             echo "## Deprecation Check: Fetch Failed ❌" >> $GITHUB_STEP_SUMMARY
             echo "Could not fetch Home Assistant release notes." >> $GITHUB_STEP_SUMMARY
-            echo "Check the deprecation-check-output artifact for details." >> $GITHUB_STEP_SUMMARY
             exit 1
           else
             echo "::error::Could not determine deprecation check outcome from AI output"
             echo "## Deprecation Check: Unknown Result ❌" >> $GITHUB_STEP_SUMMARY
-            echo "Could not parse the check result. Review the deprecation-check-output artifact." >> $GITHUB_STEP_SUMMARY
+            echo "Could not parse the check result." >> $GITHUB_STEP_SUMMARY
             exit 1
           fi

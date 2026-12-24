@@ -185,12 +185,11 @@ Watch for:
 - High volume of external PRs/issues containing `/autoresolve`
 - PRs with suspicious content in descriptions
 - Failed authorization checks in workflow logs
-- Unusual patterns in AI conversation artifacts
 
 ### Log Locations
 
 - GitHub Actions workflow runs: `Actions` tab
-- AI conversation logs: Uploaded as artifacts (`ai-conversation-log`, etc.)
+- AI conversation files: Local to the job
 - Authorization decisions: Visible in `authorize` or `get-context` job logs
 
 ## Maintenance Guidelines

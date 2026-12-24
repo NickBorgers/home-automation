@@ -146,15 +146,6 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          OUTPUT_DIR="${{ runner.temp }}/diagnose-output"
-          mkdir -p "$OUTPUT_DIR"
-          # The runner (UID 1001) creates this directory, but the CI image's
-          # `ci` user (UID 1000) writes into it via tee. Without this, tee
-          # fails with "Permission denied" and pipefail fails the step after
-          # the agent has done its work. Same fix run-ci-agent applies to its
-          # output staging dir.
-          chmod 777 "$OUTPUT_DIR"
-
           # Run the agent inside the CI image. The prompt lives in the repo
           # at .github/ci/prompts/diagnose-workflow-failure.md and uses shell
           # variable references (${WORKFLOW_NAME}, etc.) so run-ai.sh can
@@ -172,7 +163,6 @@ jobs:
             -e GITHUB_ACTIONS \
             --workdir /workspace \
             -v "${{ github.workspace }}:/workspace" \
-            -v "$OUTPUT_DIR:/tmp/diagnose-output" \
             -e AI_API_KEY \
             -e GH_TOKEN \
             -e WORKFLOW_NAME \
@@ -192,14 +182,5 @@ jobs:
               # The shared preamble comes first, as in run-ci-agent/action.yml.
               PREAMBLE=.github/ci/prompts/_preamble.md
               PROMPT=$( { [ -f "$PREAMBLE" ] && cat "$PREAMBLE"; cat .github/ci/prompts/diagnose-workflow-failure.md; } | envsubst)
-              bash .devcontainer/run-ai.sh "$PROMPT" 2>&1 \
-                | tee /tmp/diagnose-output/diagnose-output.jsonl
+              bash .devcontainer/run-ai.sh "$PROMPT" >/dev/null 2>&1
             '
-
-      - name: Upload diagnosis output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: workflow-diagnosis-output
-          path: ${{ runner.temp }}/diagnose-output/diagnose-output.jsonl
-          retention-days: 7
