@@ -72,6 +72,7 @@ jobs:
       contents: read
       packages: read
       statuses: read
+      checks: read
     # A ready-for-review test run can cancel the draft test run on the same SHA.
     # Cancelled completions must never start a test-failure repair.
     if: |
@@ -566,7 +567,15 @@ jobs:
             LAST_ROUND=$(printf '%s' "$LAST" | sed -n 's/.* round=\([0-9][0-9]*\) .*/\1/p')
             LAST_SHA=$(printf '%s' "$LAST" | sed -n 's/.* sha=\([0-9a-f]\{40\}\) .*/\1/p')
             PREV_BLOCKERS=$(printf '%s' "$LAST" | sed -n 's/.* blockers=\([0-9][0-9]*\) .*/\1/p')
-            if printf '%s' "$LAST" | grep -q ' verdict=go '; then
+            VERDICT=$(printf '%s' "$LAST" | sed -n 's/.* verdict=\([a-z]*\) .*/\1/p')
+            if [ -z "$VERDICT" ] && [ -n "$LAST_SHA" ]; then
+              STATE=$(gh api "repos/${{ github.repository }}/commits/$LAST_SHA/status" \
+                --jq '[.statuses[] | select(.context == "All Required Agent Reviews")][0].state // ""' 2>/dev/null || echo "")
+              if [ "$STATE" = "success" ]; then
+                VERDICT=go
+              fi
+            fi
+            if [ "$VERDICT" = "go" ]; then
               # The last round approved the PR. A later push, such as a conflict
               # resolution, starts a new count at round 1. The reviewed commit
               # stays, so the review covers only what changed after the approval.
@@ -582,12 +591,13 @@ jobs:
           The last review covered commit ${LAST_SHA}. This round reviews only what changed after it.
           1. Run \`git merge-base --is-ancestor ${LAST_SHA} HEAD\`. If it fails, the branch was rewritten:
              review the whole PR (\`git diff origin/main...HEAD\`) and ignore the rest of this block.
-          2. Run \`git diff ${LAST_SHA}..HEAD\`. A line is IN SCOPE when that diff changes it and
-             \`git diff origin/main...HEAD\` also contains it. Behavior that those lines turn on is in scope.
-             Each blocker that the last Merge Decision left unfixed is also in scope: say whether it is fixed now.
-             For a merge of the base branch, the lines in scope are the ones that
-             \`git show --remerge-diff <merge commit>\` prints: the conflict resolution. If it prints nothing,
-             the merge is clean and has nothing in scope.
+          2. Inspect the first-parent commits in \`git log --first-parent ${LAST_SHA}..HEAD\`.
+             For each merge of the base branch, use \`git show --remerge-diff <merge commit>\` as its scope.
+             Include every resolution shown there, even if it takes the base side and disappears from
+             \`git diff origin/main...HEAD\`. An empty remerge diff contributes nothing.
+             For other changes, intersect \`git diff ${LAST_SHA}..HEAD\` with \`git diff origin/main...HEAD\`.
+             Behavior that the in-scope lines turn on is in scope. Each blocker that the last Merge
+             Decision left unfixed is also in scope: say whether it is fixed now.
           3. All other code is OUT OF SCOPE, including PR code that an earlier round already reviewed. Read it
              for context only. Do not list a finding about it under Blocking Issues. Do not repeat a finding
              that an earlier round posted. If you find a defect there that meets the BLOCKING BAR, open an
@@ -2013,13 +2023,17 @@ jobs:
         run: |
           # Get the HEAD SHA of the PR branch
           PR_NUMBER="${{ needs.get-context.outputs.pr_number }}"
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/$PR_NUMBER --jq '.head.sha')
+          read -r IS_DRAFT_NOW HEAD_SHA < <(gh api "repos/${{ github.repository }}/pulls/$PR_NUMBER" --jq '"\(.draft) \(.head.sha)"')
 
           # Determine description based on whether this was a skip or full review
           if [ "${{ needs.get-context.outputs.approval_carried_over }}" = "true" ]; then
             VERIFIED_SHA="${{ needs.get-context.outputs.head_sha }}"
             if [ "$HEAD_SHA" != "$VERIFIED_SHA" ]; then
               echo "PR head moved after the approval check; skipping publication"
+              exit 0
+            fi
+            if [ "$IS_DRAFT_NOW" = "true" ]; then
+              echo "PR became a draft after the approval check; skipping publication"
               exit 0
             fi
             HEAD_SHA="$VERIFIED_SHA"

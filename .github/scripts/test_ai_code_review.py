@@ -214,17 +214,18 @@ class ReviewRoundStateTest(unittest.TestCase):
     GH = """case "$*" in
   "api repos/o/r/issues/7/labels "*) printf '%s\\n' "$FAKE_LABELS" ;;
   "api --paginate repos/o/r/issues/7/comments?per_page=100") printf '%s\\n' "$FAKE_COMMENTS" ;;
+  "api repos/o/r/commits/$FAKE_APPROVED_SHA/status "*) echo success ;;
 esac
 """
 
-    def run_step(self, comments, labels="", event="workflow_run", action=""):
+    def run_step(self, comments, labels="", event="workflow_run", action="", approved_sha=""):
         script = step_run_block("Read review round state", {"github.repository": "o/r"})
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = fake_bin(tmp, self.GH)
             output = Path(tmp, "out")
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output),
                        GH_TOKEN="x", PR_NUMBER="7", EVENT_NAME=event, EVENT_ACTION=action,
-                       FAKE_LABELS=labels, FAKE_COMMENTS=json.dumps(comments))
+                       FAKE_LABELS=labels, FAKE_COMMENTS=json.dumps(comments), FAKE_APPROVED_SHA=approved_sha)
             result = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, env=env, capture_output=True,
                                     text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -253,6 +254,37 @@ esac
         self.assertEqual(outputs["prev_blockers"], "")
         self.assertIn(f"git diff {SHA_A}..HEAD", outputs["scope"])
         self.assertIn("git show --remerge-diff", outputs["scope"])
+
+
+    def test_legacy_marker_uses_review_status_of_its_sha(self):
+        legacy = comment(f"<!-- ai-review-round round=2 sha={SHA_A} blockers=0 -->")
+        approved = self.run_step([legacy], approved_sha=SHA_A)
+        self.assertEqual(approved["review_round"], "1")
+        self.assertEqual(approved["prev_blockers"], "")
+        self.assertIn(f"git diff {SHA_A}..HEAD", approved["scope"])
+
+        unapproved = self.run_step([legacy], approved_sha=SHA_B)
+        self.assertEqual(unapproved["review_round"], "3")
+        self.assertEqual(unapproved["prev_blockers"], "0")
+
+    def test_base_side_resolution_is_in_scope_even_when_absent_from_pr_diff(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self.assertEqual(git(repo, "init", "-q", "-b", "main").returncode, 0)
+            commit_file(repo, "conflict.txt", "original\n", "original")
+            git(repo, "checkout", "-q", "-b", "feature")
+            commit_file(repo, "conflict.txt", "feature\n", "approved behavior")
+            approved = commit_file(repo, "feature.txt", "separate change\n", "separate feature")
+            git(repo, "checkout", "-q", "main")
+            commit_file(repo, "conflict.txt", "base\n", "base change")
+            git(repo, "checkout", "-q", "feature")
+            self.assertEqual(git(repo, "merge", "--no-commit", "main").returncode, 1)
+            git(repo, "checkout", "--theirs", "conflict.txt")
+            git(repo, "add", "conflict.txt")
+            self.assertEqual(git(repo, "commit", "-qm", "take base side").returncode, 0)
+            self.assertEqual(git(repo, "diff", "--name-only", "main...HEAD").stdout.strip(), "feature.txt")
+            self.assertIn("conflict.txt", git(repo, "show", "--remerge-diff", "HEAD").stdout)
+            scope = self.run_step([round_marker(1, approved, 0, verdict="go")])["scope"]
+            self.assertIn("Include every resolution shown there, even if it takes the base side", scope)
 
     def test_marker_from_another_author_is_ignored(self):
         forged = comment(f"<!-- ai-review-round round=9 sha={SHA_B} blockers=0 -->", "someone")
@@ -558,13 +590,13 @@ class ConflictResolverWiringTest(unittest.TestCase):
             "needs.get-context.outputs.approval_carried_over": "true",
             "needs.get-context.outputs.head_sha": SHA_A,
         })
-        for live_head in (SHA_A, SHA_B):
-            with self.subTest(live_head=live_head), tempfile.TemporaryDirectory() as tmp:
-                bin_dir = fake_bin(tmp, 'case "$*" in */pulls/*) echo "$LIVE_HEAD";; *) echo "$*";; esac\n')
-                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", LIVE_HEAD=live_head)
+        for draft, live_head in (("false", SHA_A), ("false", SHA_B), ("true", SHA_A)):
+            with self.subTest(draft=draft, live_head=live_head), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = fake_bin(tmp, 'case "$*" in */pulls/*) echo "$DRAFT $LIVE_HEAD";; *) echo "$*";; esac\n')
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", DRAFT=draft, LIVE_HEAD=live_head)
                 result = subprocess.run(["bash", "-e", "-c", script], env=env, check=True,
                                         capture_output=True, text=True)
-                if live_head == SHA_A:
+                if draft == "false" and live_head == SHA_A:
                     self.assertIn(f"/statuses/{SHA_A}", result.stdout)
                 else:
                     self.assertNotIn("/statuses/", result.stdout)
@@ -619,6 +651,33 @@ esac
                 at = job.index(step)
                 self.assertLess(recheck, at)
                 self.assertIn("if: steps.eligible.outputs.ok == 'true'", job[at:at + 200])
+
+    def test_automatic_resolver_stops_when_head_changes(self):
+        job = ASSISTANT_WORKFLOW.split("\n  resolve-pr-conflicts:\n", 1)[1]
+        step = job.split("- name: Resolve PR conflicts with AI assistant", 1)[1]
+        self.assertIn("APPROVED_SHA=${{ steps.eligible.outputs.approved_sha }}", step)
+        self.assertIn('echo "approved_sha=${INFO#*|}" >> "$GITHUB_OUTPUT"', job)
+        body = step.split("          pre_script: |\n", 1)[1].split("      - name:", 1)[0]
+        # Execute the metadata and guard section without running the hook installer or the agent.
+        metadata = body[body.index("            PR_JSON="):body.index("            ISSUE_NUMBER=")]
+        script = metadata + '\nprintf "agent would run on %s" "$TRIGGERING_SHA"'
+        with tempfile.TemporaryDirectory() as tmp:
+            gh_script = """printf '{"draft":false,"head":{"sha":"%s"}}\\n' "$LIVE_SHA" """
+            bin_dir = fake_bin(tmp, gh_script)
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", REPO="o/r", PR_NUMBER="7")
+            for approved, live, expected in (
+                (SHA_A, SHA_B, "skipping automatic resolution"),
+                (SHA_A, SHA_A, f"agent would run on {SHA_A}"),
+                ("", SHA_B, f"agent would run on {SHA_B}"),
+            ):
+                with self.subTest(approved=approved, live=live):
+                    result = subprocess.run(["bash", "-eu", "-c", script],
+                                            env=dict(env, APPROVED_SHA=approved, LIVE_SHA=live),
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(expected, result.stdout)
+                    if approved and approved != live:
+                        self.assertNotIn("agent would run", result.stdout)
 
 
 if __name__ == "__main__":

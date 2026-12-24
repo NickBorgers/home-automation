@@ -438,6 +438,7 @@ jobs:
               --jq '[.statuses[] | select(.context == "All Required Agent Reviews")][0].state // ""' 2>/dev/null || echo "")
           fi
           if [ "$STATE" = "success" ]; then
+            echo "approved_sha=${INFO#*|}" >> "$GITHUB_OUTPUT"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "PR #$PR_NUMBER is no longer an approved, ready PR - nothing to do"
@@ -466,6 +467,7 @@ jobs:
             AI_API_KEY=${{ vars.AI_API_KEY }}
             GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
             PR_NUMBER=${{ matrix.target.pr_number }}
+            APPROVED_SHA=${{ steps.eligible.outputs.approved_sha }}
             HEAD_REF=${{ matrix.target.head_ref }}
             REPO=${{ github.repository }}
             AI_TOOL=codex
@@ -484,6 +486,13 @@ jobs:
             PR_BODY=$(echo "$PR_JSON" | jq -r '.body // ""')
             BASE_REF=$(echo "$PR_JSON" | jq -r '.base.ref')
             TRIGGERING_SHA=$(echo "$PR_JSON" | jq -r '.head.sha')
+            if [ -n "$APPROVED_SHA" ]; then
+              if [ "$TRIGGERING_SHA" != "$APPROVED_SHA" ] || [ "$(jq -r '.draft' <<< "$PR_JSON")" != "false" ]; then
+                echo "PR head or draft state changed after the approval check; skipping automatic resolution"
+                exit 0
+              fi
+              TRIGGERING_SHA="$APPROVED_SHA"
+            fi
 
             ISSUE_NUMBER=$(printf '%s\n' "$PR_BODY" | grep -oP '(Resolves|Fixes|Closes|Fix)\s*#\K\d+' | head -1 || true)
             ISSUE_TITLE=""
