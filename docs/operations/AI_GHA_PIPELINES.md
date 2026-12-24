@@ -214,6 +214,7 @@ Security checks applied before the command takes effect:
 - The comment author must be a repository **OWNER**, **MEMBER**, or **COLLABORATOR**
 
 When all checks pass, the `agent-reviews-passed` label is removed so the full review cycle runs again.
+`/review` also restarts a stopped review loop at round 1; see "Review Rounds and the Stop Rule".
 
 The run ID passed on to `fix-test-failures` is the newest completed PR Tests run for the PR head: its SHA, branch
 and head repository. It is not the newest run on the branch, which can be for another commit. If no such run
@@ -306,6 +307,45 @@ The workflow uses the `agent-reviews-passed` label to avoid reviewing the same c
 2. A later run skips the full review cycle only if the label is present and the current head already has a successful `All Required Agent Reviews` commit status
 3. When a PR is **reopened** or the **/review command** is used, the label is removed to allow re-review
 
+### Review Rounds and the Stop Rule
+
+A round is one pass of the reviewers and the merge decision. When the merge decision pushes a fix, PR Tests
+run on the new head and start the next round. Three rules keep that loop short.
+
+**1. Later rounds review only the new changes.** Round 1 reviews the whole PR. From round 2, the reviewers
+and the merge decision get the commit that the last round reviewed. Their scope is the lines changed after
+that commit, plus the blockers that the last Merge Decision left unfixed. A defect in code that an earlier
+round already reviewed does not block. The agent opens an issue for it. If the branch was rewritten, so the
+last reviewed commit is not an ancestor of the head, the round reviews the whole PR.
+
+**2. A finding names the whole class.** When a finding is one case of a pattern, the reviewer lists every
+case in one finding, and the merge decision fixes every case in one push. A later round does not accept a
+sibling of an earlier finding. Without this rule, a reviewer can report one call site per round.
+
+**3. The loop stops when agents cannot finish the PR.** After a NO-GO, `all-reviews-passed` stops the loop
+when one of these holds:
+
+| Condition | Source |
+|-----------|--------|
+| The blocker needs the owner's decision | `**Needs owner decision:** yes` in the Merge Decision comment |
+| The count of unfixed blockers did not fall | `**Unfixed blockers:** N`, compared with the last round |
+| Round 3 ended in NO-GO | the round counter |
+
+To stop the loop, the job adds the `needs-owner-decision` label and posts a "Review Loop Stopped" comment.
+While the label is on the PR, a push starts no reviewer, no merge decision, no test repair and no conflict
+resolution. The `All Required Agent Reviews` job fails with a message that points to the comment. The fixes
+that the Merge Decision pushed stay on the branch.
+
+**To start again**, the owner comments `/review` or reopens the PR. Both remove the label. The next round
+is round 1 and reviews the whole PR.
+
+**Where the state lives.** Each Agent Review Summary comment carries a hidden marker with the round number,
+the reviewed commit and the count of unfixed blockers. The stop comment carries a marker that resets the
+count. `get-context` reads only markers in comments from `github-actions[bot]`, so a commenter cannot forge
+a round or a commit. A round limit is not a pass: a stopped PR is never approved, only handed over.
+
+`make test-ai-pipeline` covers the round state, the stop rule and the wiring of every agent job.
+
 ### Jobs
 
 #### 2.1 `get-context`
@@ -320,6 +360,9 @@ Extracts PR and issue context for downstream jobs.
 - `out_of_scope_triaged`: Whether this commit already had an unrelated failure triaged and re-run
 - `triggering_sha`: SHA that triggered the workflow (for conflict detection)
 - `reviews_already_passed`: Whether the PR has the `agent-reviews-passed` label and its head has a passing review status
+- `loop_stopped`: Whether the `needs-owner-decision` label stops the review loop for this run
+- `review_round`, `prev_blockers`, `head_sha`: Round number, the last round's count of unfixed blockers, and the PR head
+- `review_scope_b64`: The REVIEW SCOPE block that every review prompt and `merge-decision.md` includes
 - `is_draft`: Whether the PR is a draft (skips auto-fix and all reviews for TDD support)
 - `config_only`: Whether the PR only modifies files in `configs/` (skips heavy reviews)
 - `has_go_code`: Whether the PR modifies any `.go` files (required for concurrency review)
@@ -503,7 +546,7 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 6. Resolves merge conflicts if the PR should be merged
 7. Makes a GO/NO-GO decision based on all review results and its own verification
 
-**Blocking bar.** The five review prompts and `merge-decision.md` carry the same `BLOCKING BAR` block. A finding blocks when it is in the PR, normal operation reaches it, and the result matters. Explicit blocking rules also apply, subject to their stated exceptions. Edit the block in all six prompts together.
+**Blocking bar.** The five review prompts and `merge-decision.md` carry the same `BLOCKING BAR` block. A finding blocks when it is in the PR, normal operation reaches it, and the result matters. Explicit blocking rules also apply, subject to their stated exceptions. From round 2 the finding must also be inside the REVIEW SCOPE. The block also holds the rule to report a whole class of defect in one finding. Edit the block in all six prompts together.
 
 **Override rule.** The merge-decision agent applies the same conditions and explicit rules to its own findings. An unfixed blocker requires NO-GO regardless of individual approvals.
 
@@ -516,7 +559,7 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 
 **Actions**: Applies fixes identified by reviewers, resolves merge conflicts, and posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes every fix it makes, on GO and on NO-GO: the container is deleted at the end of the job, so an unpushed fix is lost and the next round repeats the same findings. This is the **only agent that pushes commits** in the review pipeline.
 
-**Output.** The parser reads every page of PR comments and uses the last comment that matches the Merge Decision heading. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`.
+**Output.** The parser reads every page of PR comments and uses the last comment that matches the Merge Decision heading. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
 
 #### Agent containers and timeouts
 
@@ -568,7 +611,9 @@ A GO verdict alone is not enough. If any review job failed or was cancelled, the
 **Post-Review Actions**:
 1. Creates the `All Required Agent Reviews` commit status
 2. Adds the `agent-reviews-passed` label to the PR (only when merge decision is GO)
-3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO)
+3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO), the round number and the hidden round marker
+4. Removes the `needs-owner-decision` label on `/review` or reopen
+5. Applies the stop rule after a NO-GO (see "Review Rounds and the Stop Rule")
 
 ---
 
