@@ -161,8 +161,9 @@ flowchart TD
 Detection uses the track URI reported by Sonos or Home Assistant. Sonos reports the same kind of track URI
 for every Tidal playlist, so the URI alone cannot show a switch from the scheduled Tidal playlist to another
 one. For Tidal, the plugin also compares the lead's queue (SoCo-CLI `list_queue`) with the queue it saved
-after it loaded the scheduled playlist. The Sonos app replaces the queue when someone plays another
-playlist, so a different queue starts the hold. If the plugin has no saved queue, or cannot read the queue,
+after it loaded the scheduled playlist. The comparison ignores the current-track marker, which moves
+as playback advances. The Sonos app replaces the queue when someone plays another playlist, so a
+different queue starts the hold. If the plugin has no saved queue, or cannot read the queue,
 it treats Tidal playback as scheduled. On startup, adopting existing Tidal playback records the
 current queue as the baseline without confirming which playlist loaded it.
 

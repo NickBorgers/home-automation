@@ -1,6 +1,14 @@
 package music
 
-import "go.uber.org/zap"
+import (
+	"regexp"
+
+	"go.uber.org/zap"
+)
+
+// SoCo-CLI prefixes the current row with " *  " or " *> ", depending on playback state.
+// Match numbered rows so track metadata and queue order remain part of the comparison.
+var tidalQueueRowPrefix = regexp.MustCompile(`(?m)^[ 	]*(\*>?[ 	]+)?([0-9]+:)`)
 
 // Sonos reports the same kind of track URI for every Tidal playlist, so the track URI cannot show
 // that someone switched from the scheduled Tidal playlist to another one. The queue can: automation
@@ -24,7 +32,7 @@ func (m *Manager) recordTidalQueue(leadSpeaker string) {
 			zap.Error(err))
 		return
 	}
-	m.tidalQueues[leadSpeaker] = queue
+	m.tidalQueues[leadSpeaker] = tidalQueueRowPrefix.ReplaceAllString(queue, "$2")
 }
 
 // forgetTidalQueue removes the saved queue listing, before automation loads a new playlist.
@@ -65,5 +73,5 @@ func (m *Manager) tidalQueueChanged(leadSpeaker string) bool {
 			zap.Error(err))
 		return false
 	}
-	return queue != loaded
+	return tidalQueueRowPrefix.ReplaceAllString(queue, "$2") != loaded
 }

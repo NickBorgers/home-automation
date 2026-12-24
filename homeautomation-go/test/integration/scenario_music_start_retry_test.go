@@ -205,6 +205,7 @@ const fakeTidalTrackURI = "x-sonos-http:track%2f312527385.flac?sid=174&sn=9"
 // fakeSonosSpeaker is the state the fake SoCo-CLI server keeps for one speaker.
 type fakeSonosSpeaker struct {
 	queue      []string
+	queueIndex int
 	transport  string
 	volume     int
 	currentURI string // what get_uri reports
@@ -246,6 +247,13 @@ func (f *fakeSoCoServer) playTidalQueue(speaker string, entries []string, volume
 	f.speakers[speaker] = &fakeSonosSpeaker{
 		queue: entries, transport: "PLAYING", volume: volume, currentURI: fakeTidalTrackURI,
 	}
+}
+
+// advanceQueue moves playback to the next queued track without editing the queue.
+func (f *fakeSoCoServer) advanceQueue(speaker string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.speakers[speaker].queueIndex++
 }
 
 // setGroups sets the text the groups action reports, one "Coordinator: member, member" line per group.
@@ -344,6 +352,7 @@ func (f *fakeSoCoServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.volume, _ = strconv.Atoi(args[0])
 	case "clear_queue":
 		s.queue = nil
+		s.queueIndex = 0
 		s.transport = "STOPPED"
 	case "add_uri_to_queue":
 		s.queue = append(s.queue, strings.Join(args, "/"))
@@ -355,7 +364,11 @@ func (f *fakeSoCoServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "list_queue":
 		lines := make([]string, len(s.queue))
 		for i, entry := range s.queue {
-			lines[i] = fmt.Sprintf("%4d: Title: %s", i+1, entry)
+			prefix := "    "
+			if i == s.queueIndex && s.transport == "PLAYING" {
+				prefix = " *> "
+			}
+			lines[i] = fmt.Sprintf("%s%3d: Title: %s", prefix, i+1, entry)
 		}
 		reply(0, strings.Join(lines, "\n"), "")
 		return

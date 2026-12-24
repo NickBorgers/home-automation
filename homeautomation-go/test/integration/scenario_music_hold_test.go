@@ -267,7 +267,8 @@ func TestScenario_ManualTidalPlaylistSurvivesScheduleChange(t *testing.T) {
 
 	t.Log("THEN the listener's playlist and volume stay in place")
 	require.Never(t, func() bool {
-		return soco.callCount("Pantry", "sharelink") != loads || soco.volume("Pantry") != 20
+		return soco.callCount("Pantry", "sharelink") != loads || soco.volume("Pantry") != 20 ||
+			!soco.isPlaying("Pantry", "listener-track-1")
 	}, time.Second, 10*time.Millisecond)
 	require.True(t, manager.GetShadowState().Outputs.MusicHold)
 }
@@ -348,7 +349,8 @@ func TestScenario_ScheduledTidalPlaylistDoesNotTriggerHold(t *testing.T) {
 		return zonePlaybackStatus(manager, "sleep-prep") == music.ZonePlaybackPlaying
 	}, "scheduled Tidal playback should be active")
 
-	t.Log("WHEN the schedule moves to morning")
+	t.Log("WHEN the scheduled queue advances a track and the schedule moves to morning")
+	soco.advanceQueue("Pantry")
 	server.SetState("input_text.day_phase", "morning", nil)
 
 	t.Log("THEN the morning playlist replaces the night playlist")
