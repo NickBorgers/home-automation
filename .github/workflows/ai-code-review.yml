@@ -72,6 +72,7 @@ jobs:
       contents: read
       packages: read
       statuses: read
+      checks: read
     # A ready-for-review test run can cancel the draft test run on the same SHA.
     # Cancelled completions must never start a test-failure repair.
     if: |
@@ -100,7 +101,8 @@ jobs:
       issue_body_b64: ${{ steps.get-issue.outputs.issue_body_b64 }}
       fix_attempts: ${{ steps.count-attempts.outputs.count }}
       out_of_scope_triaged: ${{ steps.check-out-of-scope-triage.outputs.triaged }}
-      reviews_already_passed: ${{ steps.check-existing-reviews.outputs.already_passed }}
+      reviews_already_passed: ${{ steps.check-existing-reviews.outputs.already_passed == 'true' || steps.approval-coverage.outputs.carried_over == 'true' }}
+      approval_carried_over: ${{ steps.approval-coverage.outputs.carried_over }}
       # Review loop state - see "Review rounds and the stop rule" in AI_GHA_PIPELINES.md
       head_sha: ${{ steps.get-pr.outputs.head_sha }}
       loop_stopped: ${{ steps.review-round.outputs.loop_stopped }}
@@ -216,6 +218,7 @@ jobs:
             --jq '[.check_runs[] | select(.name == "All Required Tests")] | sort_by(.completed_at) | last | .conclusion' 2>/dev/null || echo "")
 
           if [ "$STATUS" = "success" ]; then
+            echo "required_tests_passed=true" >> "$GITHUB_OUTPUT"
             echo "✅ Latest 'All Required Tests' check passed"
             echo "verified=true" >> $GITHUB_OUTPUT
           elif [ "$STATUS" = "failure" ]; then
@@ -303,6 +306,7 @@ jobs:
               core.setOutput('head_ref', pr.head.ref);
               core.setOutput('head_repo', pr.head.repo.full_name);
               core.setOutput('head_sha', pr.head.sha);
+              core.setOutput('base_ref', pr.base.ref);
               core.setOutput('is_draft', pr.draft ? 'true' : 'false');
             } else {
               console.log('No open PR found for this workflow run');
@@ -433,6 +437,7 @@ jobs:
           # The label is PR-wide. A draft run can be cancelled before removing it.
           LABELS=$(gh api repos/${{ github.repository }}/issues/$PR_NUMBER/labels --jq '.[].name' 2>/dev/null || echo "")
           if echo "$LABELS" | grep -q "^agent-reviews-passed$"; then
+            echo "has_label=true" >> $GITHUB_OUTPUT
             HEAD_SHA="${{ steps.get-pr.outputs.head_sha }}"
             REVIEW_STATUS=$(gh api "repos/${{ github.repository }}/commits/$HEAD_SHA/status" \
               --jq '.statuses[] | select(.context == "All Required Agent Reviews") | .state' 2>/dev/null || true)
@@ -445,6 +450,80 @@ jobs:
             echo "No existing reviews found - will run full review cycle"
             echo "already_passed=false" >> $GITHUB_OUTPUT
           fi
+
+      # An approved PR that only took a merge from the base branch keeps its
+      # approval. Full history of the PR head and the base branch, so git can
+      # redo each merge. No PR code runs.
+      - name: Check out PR history for the approval check
+        if: |
+          steps.check-existing-reviews.outputs.has_label == 'true' &&
+          steps.check-existing-reviews.outputs.already_passed != 'true' &&
+          github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+          steps.get-pr.outputs.head_sha == github.event.workflow_run.head_sha &&
+          steps.verify-test-status.outputs.required_tests_passed == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ steps.get-pr.outputs.pr_number }}/head
+          fetch-depth: 0
+          path: pr-history
+          persist-credentials: false
+
+      # The approval carries over when every commit since the approved commit
+      # is a clean merge from the base branch: the commit is exactly git's own
+      # merge of its parents (`git show --remerge-diff` prints nothing). A
+      # conflict resolution, a fix commit or any other change gets a review,
+      # scoped to what changed since the approval (see "Read review round state").
+      - name: Check whether the approval covers the current head
+        if: |
+          steps.check-existing-reviews.outputs.has_label == 'true' &&
+          steps.check-existing-reviews.outputs.already_passed != 'true' &&
+          github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+          steps.get-pr.outputs.head_sha == github.event.workflow_run.head_sha &&
+          steps.verify-test-status.outputs.required_tests_passed == 'true'
+        id: approval-coverage
+        working-directory: pr-history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.get-pr.outputs.head_sha }}
+          BASE_REF: ${{ steps.get-pr.outputs.base_ref }}
+        run: |
+          set -uo pipefail
+          BASE="refs/remotes/origin/${BASE_REF}"
+          full_review() {
+            echo "Full review: $1"
+            echo "carried_over=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          git rev-parse --verify --quiet "${BASE}^{commit}" > /dev/null \
+            || full_review "the base branch $BASE_REF is not in the checkout"
+          git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null \
+            || full_review "the head $HEAD_SHA is not in the checkout"
+
+          SHA="$HEAD_SHA"
+          for _ in 1 2 3 4 5; do
+            read -r _ P1 P2 EXTRA < <(git rev-list --parents -n 1 "$SHA")
+            if [ -z "${P2:-}" ] || [ -n "${EXTRA:-}" ]; then
+              full_review "commit $SHA is not a merge of two parents"
+            fi
+            git merge-base --is-ancestor "$P2" "$BASE" \
+              || full_review "merge $SHA takes commits that are not on $BASE_REF"
+
+            # Empty when the commit is exactly git's own merge of its parents.
+            REMERGE=$(git show --remerge-diff --format= "$SHA") \
+              || full_review "git show --remerge-diff failed for $SHA"
+            [ -z "$REMERGE" ] \
+              || full_review "merge $SHA is not a clean merge (it resolves a conflict or adds changes)"
+
+            STATE=$(gh api "repos/${{ github.repository }}/commits/${P1}/status" \
+              --jq '[.statuses[] | select(.context == "All Required Agent Reviews")][0].state // ""' 2>/dev/null || echo "")
+            if [ "$STATE" = "success" ]; then
+              echo "The approval of $P1 carries over to $HEAD_SHA: only clean merges from $BASE_REF since"
+              echo "carried_over=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            SHA="$P1"
+          done
+          full_review "no approved commit within 5 merges of the head"
 
       # The review loop keeps its state in the PR: one hidden marker in each
       # Agent Review Summary comment, one in each stop comment, and the
@@ -488,20 +567,37 @@ jobs:
             LAST_ROUND=$(printf '%s' "$LAST" | sed -n 's/.* round=\([0-9][0-9]*\) .*/\1/p')
             LAST_SHA=$(printf '%s' "$LAST" | sed -n 's/.* sha=\([0-9a-f]\{40\}\) .*/\1/p')
             PREV_BLOCKERS=$(printf '%s' "$LAST" | sed -n 's/.* blockers=\([0-9][0-9]*\) .*/\1/p')
-            if [ -n "$LAST_ROUND" ]; then
+            VERDICT=$(printf '%s' "$LAST" | sed -n 's/.* verdict=\([a-z]*\) .*/\1/p')
+            if [ -z "$VERDICT" ] && [ -n "$LAST_SHA" ]; then
+              STATE=$(gh api "repos/${{ github.repository }}/commits/$LAST_SHA/status" \
+                --jq '[.statuses[] | select(.context == "All Required Agent Reviews")][0].state // ""' 2>/dev/null || echo "")
+              if [ "$STATE" = "success" ]; then
+                VERDICT=go
+              fi
+            fi
+            if [ "$VERDICT" = "go" ]; then
+              # The last round approved the PR. A later push, such as a conflict
+              # resolution, starts a new count at round 1. The reviewed commit
+              # stays, so the review covers only what changed after the approval.
+              PREV_BLOCKERS=""
+            elif [ -n "$LAST_ROUND" ]; then
               REVIEW_ROUND=$((LAST_ROUND + 1))
             fi
           fi
           echo "Review round: $REVIEW_ROUND (last reviewed commit: ${LAST_SHA:-none})"
 
-          if [ "$REVIEW_ROUND" -gt 1 ] && [ -n "$LAST_SHA" ]; then
-            SCOPE="=== REVIEW SCOPE: ROUND ${REVIEW_ROUND}, ONLY THE CHANGES SINCE THE LAST ROUND ===
-          The last round reviewed commit ${LAST_SHA} in full. This round reviews only what changed after it.
+          if [ -n "$LAST_SHA" ]; then
+            SCOPE="=== REVIEW SCOPE: ROUND ${REVIEW_ROUND}, ONLY THE CHANGES SINCE THE LAST REVIEW ===
+          The last review covered commit ${LAST_SHA}. This round reviews only what changed after it.
           1. Run \`git merge-base --is-ancestor ${LAST_SHA} HEAD\`. If it fails, the branch was rewritten:
              review the whole PR (\`git diff origin/main...HEAD\`) and ignore the rest of this block.
-          2. Run \`git diff ${LAST_SHA}..HEAD\`. A line is IN SCOPE when that diff changes it and
-             \`git diff origin/main...HEAD\` also contains it. Behavior that those lines turn on is in scope.
-             Each blocker that the last Merge Decision left unfixed is also in scope: say whether it is fixed now.
+          2. Inspect the first-parent commits in \`git log --first-parent ${LAST_SHA}..HEAD\`.
+             For each merge of the base branch, use \`git show --remerge-diff <merge commit>\` as its scope.
+             Include every resolution shown there, even if it takes the base side and disappears from
+             \`git diff origin/main...HEAD\`. An empty remerge diff contributes nothing.
+             For other changes, intersect \`git diff ${LAST_SHA}..HEAD\` with \`git diff origin/main...HEAD\`.
+             Behavior that the in-scope lines turn on is in scope. Each blocker that the last Merge
+             Decision left unfixed is also in scope: say whether it is fixed now.
           3. All other code is OUT OF SCOPE, including PR code that an earlier round already reviewed. Read it
              for context only. Do not list a finding about it under Blocking Issues. Do not repeat a finding
              that an earlier round posted. If you find a defect there that meets the BLOCKING BAR, open an
@@ -1927,10 +2023,22 @@ jobs:
         run: |
           # Get the HEAD SHA of the PR branch
           PR_NUMBER="${{ needs.get-context.outputs.pr_number }}"
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/$PR_NUMBER --jq '.head.sha')
+          read -r IS_DRAFT_NOW HEAD_SHA < <(gh api "repos/${{ github.repository }}/pulls/$PR_NUMBER" --jq '"\(.draft) \(.head.sha)"')
 
           # Determine description based on whether this was a skip or full review
-          if [ "${{ steps.check-results.outputs.skipped_with_success }}" = "true" ]; then
+          if [ "${{ needs.get-context.outputs.approval_carried_over }}" = "true" ]; then
+            VERIFIED_SHA="${{ needs.get-context.outputs.head_sha }}"
+            if [ "$HEAD_SHA" != "$VERIFIED_SHA" ]; then
+              echo "PR head moved after the approval check; skipping publication"
+              exit 0
+            fi
+            if [ "$IS_DRAFT_NOW" = "true" ]; then
+              echo "PR became a draft after the approval check; skipping publication"
+              exit 0
+            fi
+            HEAD_SHA="$VERIFIED_SHA"
+            DESCRIPTION="Approval carried over: only merges from the base branch since the review"
+          elif [ "${{ steps.check-results.outputs.skipped_with_success }}" = "true" ]; then
             DESCRIPTION="Agent reviews already passed (skipped re-review)"
           else
             DESCRIPTION="All agent reviews completed successfully"
@@ -2056,7 +2164,9 @@ jobs:
           # round with the same scope. REVIEWED_SHA is the head when this run
           # started; a reviewer may have seen a newer commit, never an older one.
           if [ "$DECISION_CURRENT" = "true" ]; then
-            COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} blockers=${UNFIXED_BLOCKERS} -->\n"
+            VERDICT=nogo
+            [ "$MERGE_DECISION" = "GO" ] && VERDICT=go
+            COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} blockers=${UNFIXED_BLOCKERS} verdict=${VERDICT} -->\n"
           fi
           COMMENT+="**Review round:** ${REVIEW_ROUND:-1} of 3\n\n"
           COMMENT+="**Workflow Run:** [#${RUN_ID}](${SERVER_URL}/${REPO}/actions/runs/${RUN_ID})\n\n"

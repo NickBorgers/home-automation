@@ -199,8 +199,9 @@ def comment(body, login=BOT):
     return {"user": {"login": login}, "body": body}
 
 
-def round_marker(number, sha=SHA_A, blockers=""):
-    return comment(f"## Summary\n<!-- ai-review-round round={number} sha={sha} blockers={blockers} -->\n")
+def round_marker(number, sha=SHA_A, blockers="", verdict="nogo"):
+    return comment(f"## Summary\n<!-- ai-review-round round={number} sha={sha} blockers={blockers} "
+                   f"verdict={verdict} -->\n")
 
 
 STOP_MARKER = "## Stopped\n<!-- ai-review-loop-stopped -->\n"
@@ -213,17 +214,18 @@ class ReviewRoundStateTest(unittest.TestCase):
     GH = """case "$*" in
   "api repos/o/r/issues/7/labels "*) printf '%s\\n' "$FAKE_LABELS" ;;
   "api --paginate repos/o/r/issues/7/comments?per_page=100") printf '%s\\n' "$FAKE_COMMENTS" ;;
+  "api repos/o/r/commits/$FAKE_APPROVED_SHA/status "*) echo success ;;
 esac
 """
 
-    def run_step(self, comments, labels="", event="workflow_run", action=""):
+    def run_step(self, comments, labels="", event="workflow_run", action="", approved_sha=""):
         script = step_run_block("Read review round state", {"github.repository": "o/r"})
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = fake_bin(tmp, self.GH)
             output = Path(tmp, "out")
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output),
                        GH_TOKEN="x", PR_NUMBER="7", EVENT_NAME=event, EVENT_ACTION=action,
-                       FAKE_LABELS=labels, FAKE_COMMENTS=json.dumps(comments))
+                       FAKE_LABELS=labels, FAKE_COMMENTS=json.dumps(comments), FAKE_APPROVED_SHA=approved_sha)
             result = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, env=env, capture_output=True,
                                     text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -244,6 +246,45 @@ esac
         self.assertEqual(outputs["prev_blockers"], "1")
         self.assertIn(f"git diff {SHA_A}..HEAD", outputs["scope"])
         self.assertNotIn(SHA_B, outputs["scope"])
+
+    def test_push_after_an_approval_starts_at_round_one_with_only_the_new_changes_in_scope(self):
+        # For example a conflict resolution that the resolver pushed to an approved PR.
+        outputs = self.run_step([round_marker(1, SHA_B, 1), round_marker(2, SHA_A, 0, verdict="go")])
+        self.assertEqual(outputs["review_round"], "1")
+        self.assertEqual(outputs["prev_blockers"], "")
+        self.assertIn(f"git diff {SHA_A}..HEAD", outputs["scope"])
+        self.assertIn("git show --remerge-diff", outputs["scope"])
+
+
+    def test_legacy_marker_uses_review_status_of_its_sha(self):
+        legacy = comment(f"<!-- ai-review-round round=2 sha={SHA_A} blockers=0 -->")
+        approved = self.run_step([legacy], approved_sha=SHA_A)
+        self.assertEqual(approved["review_round"], "1")
+        self.assertEqual(approved["prev_blockers"], "")
+        self.assertIn(f"git diff {SHA_A}..HEAD", approved["scope"])
+
+        unapproved = self.run_step([legacy], approved_sha=SHA_B)
+        self.assertEqual(unapproved["review_round"], "3")
+        self.assertEqual(unapproved["prev_blockers"], "0")
+
+    def test_base_side_resolution_is_in_scope_even_when_absent_from_pr_diff(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self.assertEqual(git(repo, "init", "-q", "-b", "main").returncode, 0)
+            commit_file(repo, "conflict.txt", "original\n", "original")
+            git(repo, "checkout", "-q", "-b", "feature")
+            commit_file(repo, "conflict.txt", "feature\n", "approved behavior")
+            approved = commit_file(repo, "feature.txt", "separate change\n", "separate feature")
+            git(repo, "checkout", "-q", "main")
+            commit_file(repo, "conflict.txt", "base\n", "base change")
+            git(repo, "checkout", "-q", "feature")
+            self.assertEqual(git(repo, "merge", "--no-commit", "main").returncode, 1)
+            git(repo, "checkout", "--theirs", "conflict.txt")
+            git(repo, "add", "conflict.txt")
+            self.assertEqual(git(repo, "commit", "-qm", "take base side").returncode, 0)
+            self.assertEqual(git(repo, "diff", "--name-only", "main...HEAD").stdout.strip(), "feature.txt")
+            self.assertIn("conflict.txt", git(repo, "show", "--remerge-diff", "HEAD").stdout)
+            scope = self.run_step([round_marker(1, approved, 0, verdict="go")])["scope"]
+            self.assertIn("Include every resolution shown there, even if it takes the base side", scope)
 
     def test_marker_from_another_author_is_ignored(self):
         forged = comment(f"<!-- ai-review-round round=9 sha={SHA_B} blockers=0 -->", "someone")
@@ -385,7 +426,7 @@ class ReviewLoopWiringTest(unittest.TestCase):
     def test_round_marker_and_stop_need_a_verdict_from_this_run(self):
         summary = workflow_step("Post review summary comment")
         marker = summary.index("<!-- ai-review-round")
-        self.assertIn('if [ "$DECISION_CURRENT" = "true" ]; then', summary[:marker].splitlines()[-2])
+        self.assertIn('if [ "$DECISION_CURRENT" = "true" ]; then', summary[:marker].splitlines()[-4])
         self.assertIn("needs.merge-decision.outputs.decision_current == 'true'",
                       workflow_step("Stop the review loop").split("env:", 1)[0])
 
@@ -400,6 +441,243 @@ class ReviewLoopWiringTest(unittest.TestCase):
         for line in ("**Unfixed blockers:**", "**Needs owner decision:**"):
             self.assertIn(line, prompt)
             self.assertIn(line.replace("*", r"\*"), parser)
+
+
+def git(repo, *args):
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.com")
+    return subprocess.run(["git", "-C", str(repo), *args], env=env, capture_output=True, text=True)
+
+
+def commit_file(repo, name, content, message):
+    Path(repo, name).write_text(content)
+    git(repo, "add", name)
+    git(repo, "commit", "-q", "-m", message)
+    return git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+class ApprovalCarryOverTest(unittest.TestCase):
+    """An approved PR keeps its approval across clean merges from the base. Anything else gets a review."""
+
+    GH = 'case "$*" in *"/commits/$APPROVED_SHA/status"*) echo success ;; *) echo "" ;; esac\n'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name, "repo")
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        commit_file(self.repo, "shared.txt", "base\n", "base")
+        commit_file(self.repo, "other.txt", "base\n", "other")
+        git(self.repo, "checkout", "-q", "-b", "feature")
+        self.approved = commit_file(self.repo, "shared.txt", "feature\n", "feature change")
+        git(self.repo, "checkout", "-q", "main")
+
+    def merge_main(self, extra_edit=False):
+        """Merge main into feature. A conflict in shared.txt is resolved; extra_edit also changes other.txt."""
+        git(self.repo, "checkout", "-q", "feature")
+        merged = git(self.repo, "merge", "--no-ff", "--no-commit", "main")
+        if merged.returncode != 0:
+            Path(self.repo, "shared.txt").write_text("feature and main\n")
+        if extra_edit:
+            Path(self.repo, "other.txt").write_text("edited in the merge\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "--no-edit")
+        return git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def run_step(self, head, approved=None):
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
+        script = step_run_block("Check whether the approval covers the current head", {"github.repository": "o/r"})
+        bin_dir = Path(self.tmp.name, "bin")
+        if not bin_dir.exists():
+            fake_bin(self.tmp.name, self.GH)
+        output = Path(self.tmp.name, "out")
+        output.unlink(missing_ok=True)
+        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output), GH_TOKEN="x",
+                   HEAD_SHA=head, BASE_REF="main", APPROVED_SHA=approved or self.approved)
+        result = subprocess.run(["bash", "-c", script], cwd=self.repo, env=env, capture_output=True, text=True,
+                                timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return read_outputs(output)["carried_over"], result.stdout
+
+    def test_conflict_resolution_gets_a_review(self):
+        # The review is small: its scope is the resolution (see ReviewRoundStateTest).
+        commit_file(self.repo, "shared.txt", "main\n", "main changes the same line")
+        carried, out = self.run_step(self.merge_main())
+        self.assertEqual(carried, "false")
+        self.assertIn("is not a clean merge", out)
+
+    def test_clean_merge_keeps_the_approval(self):
+        commit_file(self.repo, "other.txt", "main\n", "main changes another file")
+        carried, _ = self.run_step(self.merge_main())
+        self.assertEqual(carried, "true")
+
+    def test_two_merges_in_a_row_keep_the_approval(self):
+        commit_file(self.repo, "other.txt", "main\n", "main changes another file")
+        self.merge_main()
+        git(self.repo, "checkout", "-q", "main")
+        commit_file(self.repo, "other.txt", "main again\n", "main changes that file again")
+        carried, _ = self.run_step(self.merge_main())
+        self.assertEqual(carried, "true")
+
+    def test_clean_merge_with_an_extra_edit_gets_a_review(self):
+        commit_file(self.repo, "other.txt", "main\n", "main changes another file")
+        carried, out = self.run_step(self.merge_main(extra_edit=True))
+        self.assertEqual(carried, "false")
+        self.assertIn("is not a clean merge", out)
+
+    def test_commit_after_the_approval_gets_a_full_review(self):
+        git(self.repo, "checkout", "-q", "feature")
+        head = commit_file(self.repo, "shared.txt", "more\n", "unreviewed change")
+        carried, out = self.run_step(head)
+        self.assertEqual(carried, "false")
+        self.assertIn("is not a merge of two parents", out)
+
+    def test_merge_from_another_branch_gets_a_full_review(self):
+        git(self.repo, "checkout", "-q", "-b", "side", "main")
+        commit_file(self.repo, "other.txt", "side\n", "not on main")
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "-q", "--no-ff", "--no-edit", "side")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        carried, out = self.run_step(head)
+        self.assertEqual(carried, "false")
+        self.assertIn("not on main", out)
+
+    def test_merge_on_an_unapproved_commit_gets_a_full_review(self):
+        commit_file(self.repo, "other.txt", "main\n", "main changes another file")
+        carried, _ = self.run_step(self.merge_main(), approved="0" * 40)
+        self.assertEqual(carried, "false")
+
+
+class ConflictResolverWiringTest(unittest.TestCase):
+    def test_resolver_runs_when_an_upstream_job_was_skipped(self):
+        # On a push, `authorize` is skipped. A job below it needs a status function, or GitHub skips it too.
+        workflow = (ROOT / ".github/workflows/ai-assistant.yml").read_text()
+        job = workflow.split("\n  resolve-pr-conflicts:\n", 1)[1].split("\n    strategy:", 1)[0]
+        self.assertIn("always() &&", job)
+        self.assertIn("needs.prepare-targets.result == 'success'", job)
+
+    def test_carry_over_needs_the_label_and_passing_tests(self):
+        step = workflow_step("Check whether the approval covers the current head").split("id:", 1)[0]
+        self.assertIn("steps.check-existing-reviews.outputs.has_label == 'true'", step)
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", step)
+
+
+    def test_carry_over_requires_tests_for_the_current_head(self):
+        for name in (
+            "Check out PR history for the approval check",
+            "Check whether the approval covers the current head",
+        ):
+            with self.subTest(step=name):
+                step = workflow_step(name)
+                self.assertIn("steps.get-pr.outputs.head_sha == github.event.workflow_run.head_sha &&", step)
+                self.assertIn("steps.verify-test-status.outputs.required_tests_passed == 'true'", step)
+
+    def test_latest_required_test_failure_cannot_qualify_for_carry_over(self):
+        script = step_run_block("Verify latest test status for commit")
+        for conclusion in ("success", "failure"):
+            with self.subTest(conclusion=conclusion), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = fake_bin(tmp, f"echo {conclusion}\n")
+                output = Path(tmp, "out")
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output))
+                subprocess.run(["bash", "-e", "-c", script], env=env, check=True, capture_output=True)
+                self.assertEqual(read_outputs(output).get("required_tests_passed"),
+                                 "true" if conclusion == "success" else None)
+
+    def test_carry_over_publishes_only_to_the_verified_head(self):
+        script = step_run_block("Create commit status for reviews", {
+            "needs.get-context.outputs.approval_carried_over": "true",
+            "needs.get-context.outputs.head_sha": SHA_A,
+        })
+        for draft, live_head in (("false", SHA_A), ("false", SHA_B), ("true", SHA_A)):
+            with self.subTest(draft=draft, live_head=live_head), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = fake_bin(tmp, 'case "$*" in */pulls/*) echo "$DRAFT $LIVE_HEAD";; *) echo "$*";; esac\n')
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", DRAFT=draft, LIVE_HEAD=live_head)
+                result = subprocess.run(["bash", "-e", "-c", script], env=env, check=True,
+                                        capture_output=True, text=True)
+                if draft == "false" and live_head == SHA_A:
+                    self.assertIn(f"/statuses/{SHA_A}", result.stdout)
+                else:
+                    self.assertNotIn("/statuses/", result.stdout)
+
+
+ASSISTANT_WORKFLOW = (ROOT / ".github/workflows/ai-assistant.yml").read_text()
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+class ResolverTargetsTest(unittest.TestCase):
+    """After a push to the base, the resolver takes only conflicting PRs that the agents approved."""
+
+    # PR 1: approved. PR 2: draft with an approved head. PR 3: no approval. PR 4: approved, no conflict.
+    GH = """case "$*" in
+  "api repos/o/r/pulls?state=open&per_page=100 "*)
+    echo '[{"pr_number":1,"head_ref":"a","author_assoc":"OWNER","has_resolving":false},{"pr_number":2,"head_ref":"b","author_assoc":"OWNER","has_resolving":false},{"pr_number":3,"head_ref":"c","author_assoc":"OWNER","has_resolving":false},{"pr_number":4,"head_ref":"d","author_assoc":"OWNER","has_resolving":false}]' ;;
+  "pr view 4 "*"mergeStateStatus"*) echo "MERGEABLE|CLEAN" ;;
+  "pr view "*"mergeStateStatus"*) echo "CONFLICTING|DIRTY" ;;
+  "pr view 2 "*"isDraft"*) echo "true|sha2" ;;
+  "pr view "*"isDraft"*) echo "false|sha$3" ;;
+  "api repos/o/r/commits/sha3/status "*) echo "failure" ;;
+  "api repos/o/r/commits/"*"/status "*) echo "success" ;;
+esac
+"""
+
+    def test_only_approved_ready_conflicting_prs_are_targets(self):
+        block = ASSISTANT_WORKFLOW.split("      - name: Build resolve-pr-conflicts target matrix\n", 1)[1]
+        body = block.split("        run: |\n", 1)[1]
+        lines = []
+        for line in body.splitlines():
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            lines.append(line[10:])
+        script = "\n".join(lines) + "\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = fake_bin(tmp, self.GH)
+            output = Path(tmp, "out")
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output), GH_TOKEN="x",
+                       REPO="o/r", EVENT_NAME="push", COMMENT_PR_NUMBER="")
+            result = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env, capture_output=True, text=True,
+                                    timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            targets = json.loads(read_outputs(output)["targets"])
+        self.assertEqual(targets, [{"pr_number": 1, "head_ref": "a"}])
+        self.assertIn("PR #3 conflicts but has no approval", result.stdout)
+
+    def test_resolver_rechecks_the_approval_before_the_agent_runs(self):
+        job = ASSISTANT_WORKFLOW.split("\n  resolve-pr-conflicts:\n", 1)[1]
+        recheck = job.index("- name: Recheck that the PR is still approved")
+        for step in ("- name: Add ai-resolving label\n", "- name: Resolve PR conflicts with AI assistant\n"):
+            with self.subTest(step):
+                at = job.index(step)
+                self.assertLess(recheck, at)
+                self.assertIn("if: steps.eligible.outputs.ok == 'true'", job[at:at + 200])
+
+    def test_automatic_resolver_stops_when_head_changes(self):
+        job = ASSISTANT_WORKFLOW.split("\n  resolve-pr-conflicts:\n", 1)[1]
+        step = job.split("- name: Resolve PR conflicts with AI assistant", 1)[1]
+        self.assertIn("APPROVED_SHA=${{ steps.eligible.outputs.approved_sha }}", step)
+        self.assertIn('echo "approved_sha=${INFO#*|}" >> "$GITHUB_OUTPUT"', job)
+        body = step.split("          pre_script: |\n", 1)[1].split("      - name:", 1)[0]
+        # Execute the metadata and guard section without running the hook installer or the agent.
+        metadata = body[body.index("            PR_JSON="):body.index("            ISSUE_NUMBER=")]
+        script = metadata + '\nprintf "agent would run on %s" "$TRIGGERING_SHA"'
+        with tempfile.TemporaryDirectory() as tmp:
+            gh_script = """printf '{"draft":false,"head":{"sha":"%s"}}\\n' "$LIVE_SHA" """
+            bin_dir = fake_bin(tmp, gh_script)
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", REPO="o/r", PR_NUMBER="7")
+            for approved, live, expected in (
+                (SHA_A, SHA_B, "skipping automatic resolution"),
+                (SHA_A, SHA_A, f"agent would run on {SHA_A}"),
+                ("", SHA_B, f"agent would run on {SHA_B}"),
+            ):
+                with self.subTest(approved=approved, live=live):
+                    result = subprocess.run(["bash", "-eu", "-c", script],
+                                            env=dict(env, APPROVED_SHA=approved, LIVE_SHA=live),
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(expected, result.stdout)
+                    if approved and approved != live:
+                        self.assertNotIn("agent would run", result.stdout)
 
 
 if __name__ == "__main__":

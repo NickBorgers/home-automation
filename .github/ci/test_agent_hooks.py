@@ -147,13 +147,14 @@ class Prompts(unittest.TestCase):
                 self.assertIn("--no-verify", text)
                 self.assertIn("bash .githooks/install-hooks.sh", text)
 
-    def test_conflict_prompt_runs_pre_commit_and_leases_to_original_head(self):
+    def test_conflict_prompt_runs_pre_commit_and_merges_without_force(self):
+        # A merge keeps the reviewed commits, so an approval can carry over. A rebase cannot.
         text = read(os.path.join(PROMPTS, "resolve-pr-conflicts.md"))
         self.assertIn("make pre-commit", text)
-        self.assertIn(
-            "--force-with-lease=refs/heads/${HEAD_REF}:${TRIGGERING_SHA}", text
-        )
-        self.assertNotRegex(text, r"--force-with-lease origin")
+        self.assertIn("git merge --no-commit --no-ff origin/${BASE_REF}", text)
+        self.assertIn("git push origin ${HEAD_REF}", text)
+        self.assertNotIn("--force", text)
+        self.assertNotRegex(text, r"(?m)^\s+git rebase")
 
     def test_fix_prompt_matches_hook_coverage_threshold(self):
         makefile = read(os.path.join(ROOT, "Makefile"))

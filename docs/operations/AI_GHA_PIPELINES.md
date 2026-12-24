@@ -54,7 +54,7 @@ Key security measures:
 
 | Workflow | File | Trigger | Purpose |
 |----------|------|---------|---------|
-| AI Assistant | `ai-assistant.yml` | New issues, ai-started label removal, `/autoresolve` comments, pushes to main | Auto-resolve issues, rebase conflicting PRs |
+| AI Assistant | `ai-assistant.yml` | New issues, ai-started label removal, `/autoresolve` comments, pushes to main | Auto-resolve issues, merge the base into conflicting PRs |
 | AI Code Review | `ai-code-review.yml` | PR Tests completion, PR reopened, `/review` comment | Multi-agent code review, fix failures, merge decision |
 | PR Tests | `pr-tests.yml` | PRs, pushes to all branches | Run tests, trigger review pipeline |
 | AI Diagnose Workflow Failure | `ai-diagnose-workflow-failure.yml` | Any workflow failure | Diagnose Actions config problems (not test failures) |
@@ -72,8 +72,8 @@ The workflow has four primary trigger paths:
 
 - **Issue opened / assigned** (`issues: opened` / `issues: assigned`): Any issue opened by an authorized actor (OWNER / MEMBER / COLLABORATOR) fires the AI automatically. **No opt-in keyword required** in the title or body. This is the primary path for "please fix this." Routed to `resolve-issue`.
 - **`ai-started` label removed** (`issues: unlabeled`): The `resolve-issue` job stamps every issue it processes with an `ai-started` label. Removing that label from an open issue is the "try again" gesture — it re-fires the `resolve-issue` job so the AI takes another pass (useful when the previous attempt got stuck or produced the wrong PR). The unlabeled trigger is ignored unless the removed label is literally `ai-started` **and** the issue is still open.
-- **`/autoresolve` in a comment** (fallback): When a comment contains a plain-text `/autoresolve` token, the AI fires against that comment's context. On an **issue**, it routes to `resolve-issue` (open a PR for the issue). On a **PR**, it routes to `resolve-pr-conflicts` (rebase the PR onto its base, resolve conflicts, run tests, force-push). The `authorize` job strips fenced code blocks, inline code, HTML `<code>` blocks, markdown links, and HTML `<a>` links before searching for the token, so pasted examples and docs never retrigger the workflow.
-- **Push to `main`** (auto-fire conflicts): Every merge to `main` runs `prepare-targets`, which scans open PRs for `mergeStateStatus == DIRTY` and dispatches `resolve-pr-conflicts` onto each. This catches the common case where parallel PRs touch overlapping files — as one merges, the rest flip to DIRTY without any explicit user action. GitHub does not emit a dedicated "PR became DIRTY" event, so push-to-main is the closest reliable signal. There is no authorization gate on this path; branch protection on `main` already restricts who can push.
+- **`/autoresolve` in a comment** (fallback): When a comment contains a plain-text `/autoresolve` token, the AI fires against that comment's context. On an **issue**, it routes to `resolve-issue` (open a PR for the issue). On a **PR**, it routes to `resolve-pr-conflicts` (merge the base into the PR branch, resolve conflicts, run tests, push without force). The `authorize` job strips fenced code blocks, inline code, HTML `<code>` blocks, markdown links, and HTML `<a>` links before searching for the token, so pasted examples and docs never retrigger the workflow.
+- **Push to `main`** (auto-fire conflicts): Every merge to `main` runs `prepare-targets`, which scans open PRs for `mergeStateStatus == DIRTY` and dispatches `resolve-pr-conflicts` for eligible PRs. See [resolver eligibility](#13-resolve-pr-conflicts). This catches the common case where parallel PRs touch overlapping files — as one merges, the rest flip to DIRTY without any explicit user action. GitHub does not emit a dedicated "PR became DIRTY" event, so push-to-main is the closest reliable signal. There is no authorization gate on this path; branch protection on `main` already restricts who can push.
 
 Why `/autoresolve` and not `@something`? `@ai`, `@autoresolve`, and similar tags are all real GitHub usernames — using them in comments would ping live users. The slash-command style is unambiguously a bot directive and pings nobody.
 
@@ -97,7 +97,7 @@ concurrency:
 
 - Two rapid triggers on the **same** issue or PR cancel the prior run and start the newer one with the freshest state.
 - Triggers on **different** PRs/issues run in parallel.
-- `resolve-pr-conflicts` runs with `max-parallel: 1` so a flood of DIRTY PRs after a big merge doesn't spawn N parallel agents on the self-hosted runner. Each PR's rebase is fast; sequencing is fine.
+- `resolve-pr-conflicts` runs with `max-parallel: 1` so a flood of DIRTY PRs after a big merge doesn't spawn N parallel agents on the self-hosted runner. Each PR's merge is fast; sequencing is fine.
 
 `cancel-in-progress: true` prevents queued work from racing stale context.
 
@@ -129,32 +129,34 @@ Builds the list of PRs that `resolve-pr-conflicts` should fan out over. Runs for
 - `issue_comment` event where the comment is on a PR, the actor is authorized, and the body contains a plain-text `/autoresolve`.
 
 **Workflow**:
-1. **Push path**: `gh api repos/{owner}/{repo}/pulls` enumerates open PRs (REST endpoint used because `gh pr list --json` does not expose `author_association`, which gates trusted-author filtering). For each PR (excluding any already labeled `ai-resolving`), poll `gh pr view --json mergeStateStatus,mergeable` up to ~30s — GitHub computes mergeability asynchronously, so freshly-affected PRs return `UNKNOWN` for several seconds. Keep PRs whose `mergeStateStatus == DIRTY`.
+1. **Push path**: `gh api repos/{owner}/{repo}/pulls` enumerates open PRs (REST endpoint used because `gh pr list --json` does not expose `author_association`, which gates trusted-author filtering). For each PR (excluding any already labeled `ai-resolving`), poll `gh pr view --json mergeStateStatus,mergeable` up to ~30s — GitHub computes mergeability asynchronously, so freshly-affected PRs return `UNKNOWN` for several seconds. Keep non-draft PRs whose `mergeStateStatus == DIRTY` and whose current head has a successful `All Required Agent Reviews` status. See [resolver eligibility](#13-resolve-pr-conflicts).
 2. **Comment path**: emit a single-element list with the commented PR. The agent itself re-confirms the conflict and exits cleanly if the PR is already mergeable.
 
 Outputs a JSON array `[{pr_number, head_ref}, …]` consumed by `resolve-pr-conflicts` as a matrix.
 
 #### 1.3 `resolve-pr-conflicts`
 
-Rebases a conflicting PR onto its base, resolves conflicts in-context, runs `make unit-tests`, and force-pushes the rebased branch. One matrix instance per target from `prepare-targets`.
+Merges the base branch into a conflicting PR, resolves the conflicts in-context, runs `make unit-tests`, and pushes one merge commit without force. One matrix instance per target from `prepare-targets`.
 
 The same resolver is also used by `ai-code-review.yml` after review agents have posted comments. If tests and review jobs pass but GitHub reports `mergeStateStatus == DIRTY`, the review workflow runs conflict resolution with the PR body, linked issue context, PR comments, review summaries, and inline review comments. The current review run then stops without marking reviews passed; the resolver push starts a fresh PR Tests run and a fresh AI Code Review run for the new head. If conflict resolution itself fails (agent error or push failure), `merge-decision` is skipped for this run — there is no fallback to a manual merge verdict; the next CI run triggered by a new commit or re-run will resume the normal pipeline.
 
-**Condition**: `needs.prepare-targets.outputs.has_targets == 'true'`.
+**Condition**: `always()`, `prepare-targets` succeeded, and `has_targets == 'true'`. The `always()` is required. On a push, `authorize` is skipped, and GitHub skips every job below a skipped job unless its condition calls a status function.
 
 **Workflow**:
 1. Adds the `ai-resolving` label so concurrent push-triggered runs skip this PR (the `prepare-targets` filter excludes labeled PRs).
 2. Runs the agent (`.github/ci/prompts/resolve-pr-conflicts.md`) inside the CI image:
    - Verifies the PR head SHA hasn't moved since the trigger fired; if it has, aborts cleanly with a comment.
    - Confirms `mergeStateStatus == DIRTY`; if already mergeable, comments "no conflict" and exits.
-   - `git rebase origin/<base_ref>`, resolves each conflict by reading both sides plus surrounding code on the new base, preserving the PR's stated intent.
-   - `make unit-tests` to validate, then `git push --force-with-lease`. Hooks run normally; never `--no-verify`.
+   - `git merge --no-commit --no-ff origin/<base_ref>`, then resolves each conflict by reading both sides plus surrounding code on the new base, preserving the PR's stated intent. It edits the conflicted files. If validation requires editing a file that merged cleanly, the resolver reports the edit and the need for a new review.
+   - `make unit-tests` to validate, then one merge commit and a plain `git push`. Hooks run normally; never `--no-verify`.
    - Comments on the PR with what was resolved and the new head SHA.
 3. Removes the `ai-resolving` label (`if: always()`).
 
-**Why `--force-with-lease`**: refuses to push if anyone else has pushed to the branch since we fetched it. If that fails, treat it as the "author pushed newer commits" path and abort cleanly — never overwrite a human's commit.
+**Which PRs the push path takes**: only a PR that the agents approved. `prepare-targets` keeps a conflicting PR when it is not a draft and its head has a successful `All Required Agent Reviews` status. The resolver job checks both facts again before the agent starts, because the job can wait behind other PRs. The container uses that approved SHA for its pre-push guard and exits at startup if the head has moved or the PR became a draft. A draft, an unreviewed PR or a PR with a NO-GO is left alone. A person can still ask for any PR with `/autoresolve`.
 
-**Why `max-parallel: 1`**: a flood of DIRTY PRs right after a big merge would otherwise spawn N parallel agents on the self-hosted runner. Sequencing keeps load bounded; each rebase is fast.
+**Why a merge and not a rebase**: a merge keeps the commits that the agents reviewed, so git can prove what changed since the review. An eligible clean base merge keeps approval (see [Approval Carry-Over](#approval-carry-over)), and a PR in review keeps its last reviewed commit for the next round's scope. A plain push also cannot overwrite a commit that the author pushed in the meantime: the push is rejected and the agent stops.
+
+**Why `max-parallel: 1`**: a flood of DIRTY PRs right after a big merge would otherwise spawn N parallel agents on the self-hosted runner. Sequencing keeps load bounded; each merge is fast.
 
 #### 1.4 `resolve-issue`
 
@@ -183,7 +185,7 @@ Automatically resolves newly opened issues and re-runs on explicit retry request
 ### Labels
 
 - **`ai-started`** (sticky): added by `resolve-issue` to every issue it processes; removed by hand to retry.
-- **`ai-resolving`** (transient): added by `resolve-pr-conflicts` at job start, removed at job end. Used by `prepare-targets` to skip in-flight PRs so a second push to main mid-rebase doesn't re-fire the agent on the same branch.
+- **`ai-resolving`** (transient): added by `resolve-pr-conflicts` at job start, removed at job end. Used by `prepare-targets` to skip in-flight PRs so a second push to main mid-merge doesn't re-fire the agent on the same branch.
 
 ### Artifacts
 
@@ -272,7 +274,7 @@ Draft PRs are completely skipped by the review pipeline to support TDD workflows
 - `merge-decision` is skipped
 - Summary comment indicates draft status with instructions to mark ready for review
 - The `All Required Agent Reviews` commit status is set to `pending` ("Draft PR: agent reviews run when it is marked ready for review"), never `success`. The ruleset requires only that status, so a draft that skipped every review must not look reviewed. `pending` was chosen over posting nothing so the missing check explains itself on the PR page.
-- The draft check runs before the `agent-reviews-passed` label check, so a PR that carried the label and was converted back to a draft still gets `pending`, not `success`. The draft run checks that the PR is still a draft before it removes the label and posts pending. If the label survives, it can only skip reviews when the current head already has a passing review status.
+- The draft check runs before the `agent-reviews-passed` label check, so a PR that carried the label and was converted back to a draft still gets `pending`, not `success`. The draft run checks that the PR is still a draft before it removes the label and posts pending. If the label survives when the PR is ready for review again, see [Approval Carry-Over](#approval-carry-over) for when a tested head can inherit approval.
 
 **To enable reviews:** Mark the PR as "Ready for review" in GitHub. `pr-tests.yml` listens for `ready_for_review` (in addition to `opened`, `synchronize` and `reopened`), so this starts PR Tests, which then triggers the review pipeline. If the ready run cancels an in-flight draft test run on the same commit, the cancelled completion skips review and repair. `get-context` reads the draft flag from the pull request API at run time, so the new run is not treated as a draft. Converting a PR back to a draft starts nothing; the next push posts a fresh `pending` status.
 
@@ -304,19 +306,47 @@ The summary comment indicates the PR type and shows reviews as "⏭️ Skipped (
 The workflow uses the `agent-reviews-passed` label to avoid reviewing the same commit twice.
 
 1. After all reviews complete successfully, the label is added to the PR
-2. A later run skips the full review cycle only if the label is present and the current head already has a successful `All Required Agent Reviews` commit status
+2. A later run skips the full review cycle if the label is present and the current head has a successful `All Required Agent Reviews` commit status or qualifies under [Approval Carry-Over](#approval-carry-over)
 3. When a PR is **reopened** or the **/review command** is used, the label is removed to allow re-review
+
+### Approval Carry-Over
+
+An approved PR often starts to conflict with the base branch when another PR merges. The conflict resolver
+(`resolve-pr-conflicts` in `ai-assistant.yml`) then merges the base into the PR. An eligible clean merge carries approval over. A conflict resolution gets a scoped review.
+
+`get-context` checks this with git, not with an agent. The approval carries over to the new head when all of
+these hold:
+
+- The PR has the `agent-reviews-passed` label. The successful PR Tests run is for the current head SHA, and that SHA’s latest completed `All Required Tests` check is successful.
+- Every commit since the approved commit is a merge with two parents, and the second parent is on the base
+  branch. At most five merges are followed.
+- Each merge is exactly git's own merge of its parents: `git show --remerge-diff` prints nothing.
+- The commit below the merges has a successful `All Required Agent Reviews` status.
+
+Then no agent runs. The workflow posts "Approval carried over" to the verified SHA if it is still the PR head and the PR is ready for review.
+The same check covers a merge that a person makes, such as the "Update branch" button.
+
+**A conflict resolution gets a review of the resolution only.** The summary marker of the approving round
+records its verdict and the reviewed commit. For older markers without a verdict, a successful review status on the recorded SHA identifies an approval. A push after an approval starts a new count at round 1, and its
+REVIEW SCOPE is the changes since that commit. For a merge of the base branch, the scope names
+`git show --remerge-diff`: the lines where the merge commit differs from git's own merge. The reviewers read
+the resolution even when taking the base side removed the change from the PR diff.
+
+A fix commit, rewritten history that drops the approved commit, or a merge from another branch is reviewed
+by the same rule: the changes since the approved commit, or the whole PR when that commit is no longer an
+ancestor. `make test-ai-pipeline` covers each case with a real git repository.
 
 ### Review Rounds and the Stop Rule
 
 A round is one pass of the reviewers and the merge decision. When the merge decision pushes a fix, PR Tests
 run on the new head and start the next round. Three rules keep that loop short.
 
-**1. Later rounds review only the new changes.** Round 1 reviews the whole PR. From round 2, the reviewers
-and the merge decision get the commit that the last round reviewed. Their scope is the lines changed after
-that commit, plus the blockers that the last Merge Decision left unfixed. A defect in code that an earlier
-round already reviewed does not block. The agent opens an issue for it. If the branch was rewritten, so the
-last reviewed commit is not an ancestor of the head, the round reviews the whole PR.
+**1. Follow-up reviews use the last reviewed commit.** The first review and an explicit restart cover the
+whole PR. A push after a GO starts at round 1 with the previously reviewed SHA as its scope anchor.
+The scope includes changes since that commit, plus any blockers the last Merge Decision left unfixed.
+Base merges use the remerge diff as described under [Approval Carry-Over](#approval-carry-over).
+If the anchor is no longer an ancestor, review the whole PR. For defects in previously reviewed code
+outside that scope, open an issue.
 
 **2. A finding names the whole class.** When a finding is one case of a pattern, the reviewer lists every
 case in one finding, and the merge decision fixes every case in one push. A later round does not accept a
@@ -341,7 +371,7 @@ that the Merge Decision pushed stay on the branch.
 restart, because the reviews can run in a later workflow run, after PR Tests finish.
 
 **Where the state lives.** The Agent Review Summary comment of a complete round carries a hidden marker with
-the round number, the reviewed commit and the count of unfixed blockers. A round is complete when every
+the round number, the reviewed commit, the count of unfixed blockers and the verdict. A round is complete when every
 reviewer finished and the merge decision posted its comment in that run. After an incomplete round, the next
 run repeats the same round with the same scope, and the stop rule does not apply. The parser ignores a Merge
 Decision comment from an earlier run. The stop comment and the restart comment carry markers that reset the
@@ -364,10 +394,11 @@ Extracts PR and issue context for downstream jobs.
 - `fix_attempts`: Number of previous fix attempts (from labels)
 - `out_of_scope_triaged`: Whether this commit already had an unrelated failure triaged and re-run
 - `triggering_sha`: SHA that triggered the workflow (for conflict detection)
-- `reviews_already_passed`: Whether the PR has the `agent-reviews-passed` label and its head has a passing review status
+- `reviews_already_passed`: Whether the labeled PR head has a passing review status or qualifies under [Approval Carry-Over](#approval-carry-over)
 - `loop_stopped`: Whether the `needs-owner-decision` label stops the review loop for this run
 - `review_round`, `prev_blockers`, `head_sha`: Round number, the last round's count of unfixed blockers, and the PR head
 - `review_scope_b64`: The REVIEW SCOPE block that every review prompt and `merge-decision.md` includes
+- `approval_carried_over`: Whether an earlier approval covers the current head (see "Approval Carry-Over")
 - `is_draft`: Whether the PR is a draft (skips auto-fix and all reviews for TDD support)
 - `config_only`: Whether the PR only modifies files in `configs/` (skips heavy reviews)
 - `has_go_code`: Whether the PR modifies any `.go` files (required for concurrency review)
@@ -590,10 +621,9 @@ itself, inside the agent container. That container has Go, so the repo's hooks c
 - **What the push tests.** `pre-push` tests the working tree, not one commit. The four prompts therefore
   require a clean tree (`git status --porcelain` prints nothing), no edit between the last rebase or merge and
   the push, and `--no-verify` never. The push is the final hook run.
-- **Conflict jobs.** `git rebase --continue` does not run the pre-commit hook for every replayed commit. So
-  `resolve-pr-conflicts.md` requires `make pre-commit` on the final rebased tree. It pushes with
-  `--force-with-lease=refs/heads/${HEAD_REF}:${TRIGGERING_SHA}`. A rejected lease means the author pushed;
-  a hook failure means fix and push again; a network error means retry once, then report.
+- **Conflict jobs.** `resolve-pr-conflicts.md` requires `make pre-commit` on the merged tree before the merge
+  commit. It pushes without force. A non-fast-forward rejection means the author pushed; a hook failure means
+  fix, amend the merge commit and push again; a network error means retry once, then report.
 - **Time.** The hooks run inside the job's existing timeout. They share the test cache with
   `make unit-tests` and `make integration-tests`, so a run that already passed those is cheap.
 - **Guard test.** `make test-ci-agent-hooks` (`.github/ci/test_agent_hooks.py`) fails if a committing agent
@@ -879,6 +909,7 @@ Required approvals: 0  # AI assistant provides automated review
 | AI doesn't respond on a comment | Body missing a plain-text `/autoresolve` token, or token is inside a code block / link | Post a comment with `/autoresolve` as plain text (not inside backticks or a markdown link) |
 | AI didn't run on a newly opened issue | Issue author is not an OWNER / MEMBER / COLLABORATOR | Check the `authorize` job logs — external contributors' issues are intentionally skipped |
 | Want to re-run AI on an issue after it finished | `resolve-issue` only fires once per issue open | Remove the `ai-started` label from the (still-open) issue — that re-fires `resolve-issue` |
+| Automatic dispatch skipped a DIRTY PR | The PR is a draft or its current head lacks a successful review status. See [resolver eligibility](#13-resolve-pr-conflicts). | Use `/autoresolve` to request resolution manually |
 | `resolve-pr-conflicts` skipped a DIRTY PR | PR has the `ai-resolving` label (a previous run is still in flight, or crashed without cleanup) | Wait for the in-flight run, or hand-remove the label and post `/autoresolve` on the PR |
 | `resolve-pr-conflicts` aborted with "head moved" | Author pushed to the PR branch while the agent was working | Normal — the agent yields to humans. Re-comment `/autoresolve` once your push has landed |
 | Workflow failure issue not created | Diagnosed as TEST_FAILURE or CONFIG_FAILURE | Expected - these are handled by AI Code Review |

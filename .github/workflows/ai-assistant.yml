@@ -269,6 +269,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      statuses: read  # The approval check reads the review status of the PR head
     steps:
       - name: Build resolve-pr-conflicts target matrix
         id: build
@@ -297,6 +298,21 @@ jobs:
               sleep 5
             done
             printf '%s' "$state"
+          }
+
+          # On a push, only a PR that the agents approved is a target: not a
+          # draft, and its head has a successful review status. A person can
+          # still ask for any PR with /autoresolve.
+          approved_pr() {
+            local info draft sha state
+            info=$(gh pr view "$1" --repo "$REPO" --json isDraft,headRefOid \
+              --jq '"\(.isDraft)|\(.headRefOid)"' 2>/dev/null) || return 1
+            draft="${info%%|*}"
+            sha="${info#*|}"
+            [ "$draft" = "false" ] || return 1
+            state=$(gh api "repos/${REPO}/commits/${sha}/status" \
+              --jq '[.statuses[] | select(.context == "All Required Agent Reviews")][0].state // ""' 2>/dev/null) || return 1
+            [ "$state" = "success" ]
           }
 
           TARGETS='[]'
@@ -331,7 +347,9 @@ jobs:
               STATE=$(poll_pr_state "$pr_n")
               MERGE_STATE="${STATE#*|}"
               echo "PR #$pr_n: $STATE"
-              if [ "$MERGE_STATE" = "DIRTY" ]; then
+              if [ "$MERGE_STATE" = "DIRTY" ] && ! approved_pr "$pr_n"; then
+                echo "PR #$pr_n conflicts but has no approval on its head - skipped (use /autoresolve)"
+              elif [ "$MERGE_STATE" = "DIRTY" ]; then
                 HEAD_REF=$(echo "$ALL_PRS" | jq -r \
                   ".[] | select(.pr_number == $pr_n) | .head_ref")
                 TARGETS=$(echo "$TARGETS" | jq \
@@ -358,11 +376,17 @@ jobs:
             echo "has_targets=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Reconcile a conflicting PR with its base branch via rebase + push.
+  # Reconcile a conflicting PR with its base branch: merge the base, resolve, push.
   # One matrix job per target produced by prepare-targets.
   resolve-pr-conflicts:
     needs: [prepare-targets]
-    if: needs.prepare-targets.outputs.has_targets == 'true'
+    # always(): on a push, the authorize job is skipped. Without a status
+    # function here, GitHub would skip this job too, because a job upstream
+    # of prepare-targets was skipped.
+    if: |
+      always() &&
+      needs.prepare-targets.result == 'success' &&
+      needs.prepare-targets.outputs.has_targets == 'true'
     strategy:
       fail-fast: false
       # max-parallel: 1 keeps a flood of DIRTY PRs after a big merge from
@@ -383,6 +407,7 @@ jobs:
       id-token: write
       actions: read
       packages: read
+      statuses: read
 
     steps:
       - name: Checkout repository
@@ -391,17 +416,48 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.WORKFLOW_PAT }}
 
+      # The job can wait behind other PRs. On the push path, check again that
+      # the PR is still approved and not a draft before an agent writes to it.
+      - name: Recheck that the PR is still approved
+        id: eligible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ matrix.target.pr_number }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != "push" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          INFO=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json isDraft,headRefOid \
+            --jq '"\(.isDraft)|\(.headRefOid)"' 2>/dev/null || echo "true|")
+          STATE=""
+          if [ "${INFO%%|*}" = "false" ] && [ -n "${INFO#*|}" ]; then
+            STATE=$(gh api "repos/${REPO}/commits/${INFO#*|}/status" \
+              --jq '[.statuses[] | select(.context == "All Required Agent Reviews")][0].state // ""' 2>/dev/null || echo "")
+          fi
+          if [ "$STATE" = "success" ]; then
+            echo "approved_sha=${INFO#*|}" >> "$GITHUB_OUTPUT"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "PR #$PR_NUMBER is no longer an approved, ready PR - nothing to do"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Add ai-resolving label
+        if: steps.eligible.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
         run: |
           gh label create "ai-resolving" --color "fbca04" \
-            --description "AI assistant is rebasing this PR onto its base" \
+            --description "AI assistant is merging the base branch into this PR" \
             --repo ${{ github.repository }} 2>/dev/null || true
           gh pr edit ${{ matrix.target.pr_number }} --add-label "ai-resolving" \
             --repo ${{ github.repository }}
 
       - name: Resolve PR conflicts with AI assistant
+        if: steps.eligible.outputs.ok == 'true'
         uses: ./.github/actions/run-ci-agent
         with:
           image: ${{ env.CI_IMAGE }}
@@ -411,6 +467,7 @@ jobs:
             AI_API_KEY=${{ vars.AI_API_KEY }}
             GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
             PR_NUMBER=${{ matrix.target.pr_number }}
+            APPROVED_SHA=${{ steps.eligible.outputs.approved_sha }}
             HEAD_REF=${{ matrix.target.head_ref }}
             REPO=${{ github.repository }}
             AI_TOOL=codex
@@ -429,6 +486,13 @@ jobs:
             PR_BODY=$(echo "$PR_JSON" | jq -r '.body // ""')
             BASE_REF=$(echo "$PR_JSON" | jq -r '.base.ref')
             TRIGGERING_SHA=$(echo "$PR_JSON" | jq -r '.head.sha')
+            if [ -n "$APPROVED_SHA" ]; then
+              if [ "$TRIGGERING_SHA" != "$APPROVED_SHA" ] || [ "$(jq -r '.draft' <<< "$PR_JSON")" != "false" ]; then
+                echo "PR head or draft state changed after the approval check; skipping automatic resolution"
+                exit 0
+              fi
+              TRIGGERING_SHA="$APPROVED_SHA"
+            fi
 
             ISSUE_NUMBER=$(printf '%s\n' "$PR_BODY" | grep -oP '(Resolves|Fixes|Closes|Fix)\s*#\K\d+' | head -1 || true)
             ISSUE_TITLE=""

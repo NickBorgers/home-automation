@@ -22,10 +22,16 @@ since this workflow started. Run:
   git fetch origin ${HEAD_REF}
   CURRENT_HEAD=$(git rev-parse origin/${HEAD_REF})
   if [ "$CURRENT_HEAD" != "${TRIGGERING_SHA}" ]; then
-    git rebase --abort 2>/dev/null || true
+    git merge --abort 2>/dev/null || true
     gh pr comment ${PR_NUMBER} --body 'Aborted automated conflict resolution: the PR head moved (${TRIGGERING_SHA} → '"$CURRENT_HEAD"') after this workflow started. Re-run /autoresolve once your push has settled if you still want help.'
     exit 0
   fi
+
+WHY A MERGE, AND WHY ONLY THE CONFLICT REGIONS:
+After your push, the reviewers read only your conflict resolution: the lines where your merge commit
+differs from git's own merge (`git show --remerge-diff`). A small resolution gets a short review. A
+rebase rewrites the reviewed commits and forces a review of the whole PR. So make one merge commit,
+and change only the conflict regions.
 
 YOUR TASK:
 
@@ -39,49 +45,51 @@ YOUR TASK:
      git checkout ${HEAD_REF}
      git fetch origin ${BASE_REF}
 
-3. Rebase onto the latest base. Prefer rebase over merge to keep ai/issue-XXXX branches linear:
-     git rebase origin/${BASE_REF}
+3. Merge the latest base. Do not rebase and do not force-push:
+     git merge --no-commit --no-ff origin/${BASE_REF}
+   List the conflicted files: `git diff --name-only --diff-filter=U`. Keep this list.
 
 4. For each conflicted file, resolve in-context:
    - Read both sides of the conflict markers AND the surrounding code on the new base.
-   - Write a resolution that preserves the PR's stated intent (re-read the PR body / linked
-     issue and PR review comments above if you are unsure what behavior the PR is meant to deliver).
-   - Apply the same scope discipline as a fresh implementation: minimum diff, no
-     refactors, no unrelated cleanups.
-   - Then: git add <file> && git rebase --continue. Loop until the rebase reports clean.
+   - Keep both sides when they are independent additions. Otherwise write a resolution that
+     preserves the PR's stated intent (re-read the PR body / linked issue and PR review comments
+     above if you are unsure what behavior the PR is meant to deliver).
+   - Change only the conflict regions. No refactors, no unrelated cleanups.
+   - Then: git add <file>.
 
-5. If the rebase cannot be completed because the PR's intent has been superseded by what
+5. If the merge cannot be completed because the PR's intent has been superseded by what
    landed on ${BASE_REF} (e.g. the bug it fixes was already fixed differently, or the
    feature was removed), abort and let a human decide:
-     git rebase --abort
+     git merge --abort
      gh pr comment ${PR_NUMBER} --body '<explain why automated resolution is not safe and recommend close/redo>'
      exit 0
 
-6. Validate locally before pushing:
+6. Validate before you commit the merge:
      make unit-tests
      make pre-commit
-   `git rebase --continue` does not run the pre-commit hook for every replayed commit, so run
-   `make pre-commit` yourself on the final rebased tree.
-   If tests fail because of the rebase, fix them while staying scoped to the PR's intent.
-   Re-run until clean. Do not skip hooks. Do not lower coverage thresholds.
+   If a test fails because the two sides do not fit together, fix it inside the conflicted files when
+   you can. If the fix needs a file that merged cleanly, make that fix, and name the file and the reason
+   in your status comment and say that the edit requires review. Do not skip hooks. Do not lower coverage thresholds.
 
-7. Push the rebased branch with an explicit lease against the head you started from:
-     git push --force-with-lease=refs/heads/${HEAD_REF}:${TRIGGERING_SHA} origin ${HEAD_REF}
+7. Commit the merge as ONE merge commit, then push without force:
+     git commit --no-edit
+     git push origin ${HEAD_REF}
    Read the failure before you act:
-   - The lease is rejected (the output says "stale info"): the author pushed newer commits. Abort
-     cleanly with a comment, as in the "author pushed newer commits" path above.
+   - The push is rejected as non-fast-forward: the author pushed newer commits. Leave the remote
+     branch alone and comment, as in the "PR head moved" path above.
    - The remote rejects the push for another reason (output says "remote rejected", for example a
-     branch rule): run `git fetch origin ${HEAD_REF}`. If `origin/${HEAD_REF}` still equals
-     ${TRIGGERING_SHA}, the author did not push. Report the rejection text in a PR comment.
-   - The pre-push hook failed: fix the cause, commit, and push again with the same lease.
+     branch rule): report the rejection text in a PR comment.
+   - The pre-push hook failed: fix the cause, amend the merge commit (`git commit --amend --no-edit`),
+     and push again.
    - A network error: retry once. If it fails again, report it in a PR comment.
 
 8. Post a status comment on the PR:
-     gh pr comment ${PR_NUMBER} --body 'Rebased ${HEAD_REF} onto ${BASE_REF}.
+     gh pr comment ${PR_NUMBER} --body 'Merged ${BASE_REF} into ${HEAD_REF}.
 
    Conflicts resolved:
    - <file>: <one-line description of how each conflict was resolved>
 
+   Files changed outside the conflicts: <none, or the list and the reason>
    Verification: make unit-tests passed.
    New head SHA: <new sha>'
 
@@ -97,14 +105,14 @@ working tree, not the commit alone. So:
 
 IMPORTANT RULES FOR THIS REPOSITORY:
 - Use `make unit-tests` NOT `go test` (caching).
-- Use `make integration-tests` if integration tests are affected by the rebase.
+- Use `make integration-tests` if integration tests are affected by the merge.
 - Use `make pre-commit` for linting/formatting if you had to touch source files.
 - Follow the shadow state pattern (docs/reference/SHADOW_STATE.md).
-- Never use `git push --no-verify`.
-- Write the minimum change that resolves the conflict. Do NOT use the rebase as an excuse
+- Never use `git push --no-verify`. Never force-push and never rebase.
+- Write the minimum change that resolves the conflict. Do NOT use the merge as an excuse
   to refactor adjacent code or expand the PR's scope.
 - Do not re-implement parts of the PR — your job is to reconcile the existing diff with
   the new base, not redesign the feature.
 
 If you cannot resolve the conflict safely, leave the branch untouched and comment
-explaining what you found. A skipped rebase is always better than a wrong rebase.
+explaining what you found. A skipped merge is always better than a wrong merge.
