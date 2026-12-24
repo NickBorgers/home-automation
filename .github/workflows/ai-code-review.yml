@@ -836,7 +836,6 @@ jobs:
         with:
           image: ${{ env.CI_IMAGE }}
           prompt_file: .github/ci/prompts/fix-test-failures.md
-          output_file: /tmp/fix-failures-output/fix-failures-output.jsonl
           env: |
             AI_API_KEY=${{ vars.AI_API_KEY }}
             GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
@@ -994,14 +993,6 @@ jobs:
             echo "No new commits - AI may have aborted or found no fix needed"
           fi
 
-      - name: Upload fix attempt output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: fix-failures-output-attempt-${{ needs.get-context.outputs.fix_attempts }}
-          path: /tmp/fix-failures-output/fix-failures-output.jsonl
-          retention-days: 7
-
   # AI review (code review) - runs after design-review
   # SKIP for config-only PRs (no code to review)
   # SKIP for draft PRs (work in progress)
@@ -1073,7 +1064,6 @@ jobs:
         with:
           image: ${{ env.CI_IMAGE }}
           prompt_file: .github/ci/prompts/review-code.md
-          output_file: /tmp/ai-review-output/ai-review-output.jsonl
           env: |
             AI_API_KEY=${{ vars.AI_API_KEY }}
             GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
@@ -1089,14 +1079,6 @@ jobs:
             export REVIEW_SCOPE
             CROSS_PR_CONTEXT=$(echo "$CROSS_PR_CONTEXT_B64" | base64 -d 2>/dev/null || echo "")
             export CROSS_PR_CONTEXT
-
-      - name: Upload code review output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ai-review-output
-          path: /tmp/ai-review-output/ai-review-output.jsonl
-          retention-days: 7
 
   # Design review specialist - validates PR implements issue intent and reviews design quality
   # Runs in parallel with other reviews after context and devcontainer are ready
@@ -1173,7 +1155,6 @@ jobs:
         with:
           image: ${{ env.CI_IMAGE }}
           prompt_file: .github/ci/prompts/review-design.md
-          output_file: /tmp/design-review-output/design-review-output.jsonl
           env: |
             AI_API_KEY=${{ vars.AI_API_KEY }}
             GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
@@ -1200,14 +1181,6 @@ jobs:
               ISSUE_COMMENTS=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" --jq '.[] | "---\n**\(.user.login)** commented at \(.created_at):\n\(.body)\n"' 2>/dev/null | head -c 50000 || echo "")
             fi
             export PR_BODY ISSUE_BODY CROSS_PR_CONTEXT ISSUE_COMMENTS
-
-      - name: Upload design review output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: design-review-output
-          path: /tmp/design-review-output/design-review-output.jsonl
-          retention-days: 7
 
   # Test-focused reviewer - runs in parallel with other reviews
   # SKIP for config-only PRs (no tests to review for config changes)
@@ -1283,7 +1256,6 @@ jobs:
         with:
           image: ${{ env.CI_IMAGE }}
           prompt_file: .github/ci/prompts/review-test.md
-          output_file: /tmp/test-review-output/test-review-output.jsonl
           env: |
             AI_API_KEY=${{ vars.AI_API_KEY }}
             GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
@@ -1296,14 +1268,6 @@ jobs:
           pre_script: |
             REVIEW_SCOPE=$(echo "$REVIEW_SCOPE_B64" | base64 -d 2>/dev/null || echo "")
             export REVIEW_SCOPE
-
-      - name: Upload test review output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: test-review-output
-          path: /tmp/test-review-output/test-review-output.jsonl
-          retention-days: 7
 
   # Concurrency/race condition specialist - runs in parallel with other reviews
   # SKIP for config-only PRs (no Go code to analyze)
@@ -1379,7 +1343,6 @@ jobs:
         with:
           image: ${{ env.CI_IMAGE }}
           prompt_file: .github/ci/prompts/review-concurrency.md
-          output_file: /tmp/concurrency-review-output/concurrency-review-output.jsonl
           env: |
             AI_API_KEY=${{ vars.AI_API_KEY }}
             GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
@@ -1392,14 +1355,6 @@ jobs:
           pre_script: |
             REVIEW_SCOPE=$(echo "$REVIEW_SCOPE_B64" | base64 -d 2>/dev/null || echo "")
             export REVIEW_SCOPE
-
-      - name: Upload concurrency review output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: concurrency-review-output
-          path: /tmp/concurrency-review-output/concurrency-review-output.jsonl
-          retention-days: 7
 
   # Documentation update specialist - runs in parallel with other reviews
   # SKIP for config-only PRs (config changes don't need doc updates)
@@ -1475,7 +1430,6 @@ jobs:
         with:
           image: ${{ env.CI_IMAGE }}
           prompt_file: .github/ci/prompts/review-docs.md
-          output_file: /tmp/docs-review-output/docs-review-output.jsonl
           env: |
             AI_API_KEY=${{ vars.AI_API_KEY }}
             GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
@@ -1495,14 +1449,6 @@ jobs:
             PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
             ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
             export PR_BODY ISSUE_BODY
-
-      - name: Upload documentation review output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: docs-review-output
-          path: /tmp/docs-review-output/docs-review-output.jsonl
-          retention-days: 7
 
   # Rebase a reviewed PR onto main when reviews passed but GitHub reports
   # merge conflicts. Runs after reviewers comment so the resolver has their
@@ -1554,7 +1500,6 @@ jobs:
         with:
           image: ${{ env.CI_IMAGE }}
           prompt_file: .github/ci/prompts/resolve-pr-conflicts.md
-          output_file: ${{ runner.temp }}/review-conflict-resolution-output.jsonl
           env: |
             AI_API_KEY=${{ vars.AI_API_KEY }}
             GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
@@ -1603,14 +1548,6 @@ jobs:
         run: |
           gh pr edit ${{ needs.get-context.outputs.pr_number }} --remove-label "ai-resolving" \
             --repo ${{ github.repository }} 2>/dev/null || true
-
-      - name: Upload conflict resolution output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: review-conflict-resolution-output
-          path: ${{ runner.temp }}/review-conflict-resolution-output.jsonl
-          retention-days: 7
 
   # Final decision maker - synthesizes all reviews and makes go/no-go call
   # SKIP for draft PRs (work in progress)
@@ -1706,7 +1643,6 @@ jobs:
         with:
           image: ${{ env.CI_IMAGE }}
           prompt_file: .github/ci/prompts/merge-decision.md
-          output_file: /tmp/merge-decision-output/merge-decision-output.jsonl
           env: |
             AI_API_KEY=${{ vars.AI_API_KEY }}
             GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
@@ -1740,14 +1676,6 @@ jobs:
             fi
             CROSS_PR_CONTEXT=$(echo "$CROSS_PR_CONTEXT_B64" | base64 -d 2>/dev/null || echo "")
             export PR_TYPE_DESC CONFIG_NOTE CROSS_PR_CONTEXT
-
-      - name: Upload merge decision output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: merge-decision-output
-          path: /tmp/merge-decision-output/merge-decision-output.jsonl
-          retention-days: 7
 
       - name: Parse merge decision from PR comments
         id: parse-decision

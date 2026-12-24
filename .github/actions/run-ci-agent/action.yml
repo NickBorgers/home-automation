@@ -21,10 +21,10 @@ inputs:
     required: true
   output_file:
     description: >
-      Runner-side destination path for the agent's stdout stream. The action
-      stages output under $RUNNER_TEMP and copies it here after the container
-      exits. Parent directory is created automatically.
-    required: true
+      Optional runner-local destination for parsing the agent result.
+      Output written here may contain private tool results.
+    required: false
+    default: ''
   env:
     description: >
       Newline-separated KEY=VALUE pairs forwarded into the container as
@@ -154,40 +154,17 @@ runs:
       run: |
         set -euo pipefail
 
-        # The output directory needs two properties:
-        #   1. Host-visible to the docker daemon (same constraint as the
-        #      pre-script — see the stage-files step for the full rationale).
-        #   2. Writable as the container's non-root `ci` user (UID 1000).
-        #
-        # Path (1) means the mount source must live under $RUNNER_TEMP so
-        # the daemon on dockergeneric can resolve it. Property (2) means
-        # the directory must be world-writable, because it's created by
-        # the runner user (UID 1001) and then written by a different uid
-        # inside the container.
-        #
-        # We stage into $RUNNER_TEMP/ci-agent-output/<unique>/, then after
-        # the container exits we copy the result to the caller's requested
-        # output_file path so their upload-artifact step (which expects
-        # that path) keeps working.
-        OUTPUT_STAGING_ROOT="${RUNNER_TEMP:-/tmp}/ci-agent-output"
-        mkdir -p "$OUTPUT_STAGING_ROOT"
-        OUTPUT_STAGING_DIR="$(mktemp -d "${OUTPUT_STAGING_ROOT}/XXXXXX")"
-        chmod 777 "$OUTPUT_STAGING_DIR"
-        STAGED_OUTPUT_FILE="${OUTPUT_STAGING_DIR}/$(basename "$CI_AGENT_OUTPUT_FILE")"
+        # Stage output only when a caller needs to parse the agent result.
+        # The staging directory must be visible to the Docker daemon.
+        OUTPUT_MOUNT=()
+        STAGED_OUTPUT_FILE=/dev/null
+        if [ -n "$CI_AGENT_OUTPUT_FILE" ]; then
+          OUTPUT_STAGING_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ci-agent-output.XXXXXX")"
+          trap 'rm -rf "$OUTPUT_STAGING_DIR"' EXIT
+          OUTPUT_MOUNT=(-v "$OUTPUT_STAGING_DIR:$OUTPUT_STAGING_DIR")
+          STAGED_OUTPUT_FILE="$OUTPUT_STAGING_DIR/result.jsonl"
+        fi
 
-        # Mount the pre-script into a known path inside the container; the
-        # wrapper below sources it so any vars it exports are visible to
-        # envsubst.
-        #
-        # Capture the docker exit code instead of letting `set -e` abort
-        # this step — on a non-zero exit (timeout's 124, SIGKILL's 137,
-        # an agent crash) we still need to copy the staged log to the
-        # caller-requested path so upload-artifact has something to grab.
-        # Without this, the partial conversation log `tee` flushed inside
-        # the container is stranded at $STAGED_OUTPUT_FILE and the artifact
-        # upload finds nothing — exactly the diagnostic blackout the
-        # 90-min inner timeout was meant to prevent.
-        #
         # `--name` lets the cleanup step find the container. `--init` makes
         # a real init process PID 1, so a forwarded SIGTERM stops the agent.
         # A bare `bash` as PID 1 ignores SIGTERM.
@@ -210,7 +187,7 @@ runs:
           -e GITHUB_ACTIONS \
           --workdir /workspace \
           -v "${{ github.workspace }}:/workspace" \
-          -v "$OUTPUT_STAGING_DIR:$OUTPUT_STAGING_DIR" \
+          "${OUTPUT_MOUNT[@]}" \
           -v "$CI_AGENT_PRE_SCRIPT_FILE:/tmp/ci-agent-pre-script.sh:ro" \
           --env-file "$CI_AGENT_ENV_FILE" \
           -e CI_AGENT_PROMPT_FILE \
@@ -228,28 +205,17 @@ runs:
             # preamble existed has no copy, so it is optional.
             PREAMBLE=.github/ci/prompts/_preamble.md
             PROMPT=$( { [ -f "$PREAMBLE" ] && cat "$PREAMBLE"; cat "$CI_AGENT_PROMPT_FILE"; } | envsubst)
-            # Inner timeout sits below the typical 120-min workflow job
-            # timeout so SIGTERM fires first, letting `tee` flush a partial
-            # conversation log before the runner host kills the container.
-            # Callers with shorter job timeouts will hit the outer workflow
-            # timeout first.
-            # `timeout` exits 124 on TERM hit — distinguishable from a host
-            # OOM SIGKILL (exit 137), which leaves no diagnostic.
-            timeout 90m bash .devcontainer/run-ai.sh "$PROMPT" 2>&1 \
-              | tee "$CI_AGENT_OUTPUT_FILE"
+            timeout 90m bash .devcontainer/run-ai.sh "$PROMPT" >"$CI_AGENT_OUTPUT_FILE" 2>&1
           ' || DOCKER_EXIT=$?
 
-        # Copy the staged output back to the caller-requested path so
-        # their upload-artifact step reads it from the same path they
-        # wrote when declaring the step. The staged path lives inside
-        # $RUNNER_TEMP which is ephemeral; the caller's path is typically
-        # /tmp/<name>-output/<name>-output.jsonl on the runner fs.
-        mkdir -p "$(dirname "$CI_AGENT_OUTPUT_FILE")"
-        if [ -f "$STAGED_OUTPUT_FILE" ]; then
-          cp "$STAGED_OUTPUT_FILE" "$CI_AGENT_OUTPUT_FILE"
+        if [ -n "$CI_AGENT_OUTPUT_FILE" ] && [ -f "$STAGED_OUTPUT_FILE" ]; then
+          mkdir -p "$(dirname "$CI_AGENT_OUTPUT_FILE")"
+          install -m 600 "$STAGED_OUTPUT_FILE" "$CI_AGENT_OUTPUT_FILE"
         fi
-        rm -rf "$OUTPUT_STAGING_DIR"
 
+        if [ "$DOCKER_EXIT" -ne 0 ]; then
+          echo "::error::CI agent container exited with status $DOCKER_EXIT"
+        fi
         exit "$DOCKER_EXIT"
 
     - name: Stop agent container

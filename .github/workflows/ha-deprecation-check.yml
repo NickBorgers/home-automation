@@ -81,14 +81,6 @@ jobs:
             fi
             export HA_VERSION_LINE
 
-      - name: Upload deprecation check output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: deprecation-check-output
-          path: ${{ runner.temp }}/deprecation-output/deprecation-check-output.jsonl
-          retention-days: 30  # Intentionally longer than 7-day default since this runs monthly
-
       - name: Validate deprecation check result
         if: always()
         run: |
@@ -98,6 +90,8 @@ jobs:
             exit 1
           fi
 
+          trap 'rm -f "$OUTPUT_FILE"' EXIT
+
           # Extract the RESULT summary line from the AI's output
           # The stream-json format wraps content in JSON, so search for the RESULT marker
           if grep -q "RESULT: NO_DEPRECATIONS_FOUND" "$OUTPUT_FILE"; then
@@ -105,10 +99,9 @@ jobs:
             echo "## Deprecation Check: Clean" >> $GITHUB_STEP_SUMMARY
             echo "No deprecated Home Assistant APIs found in the codebase." >> $GITHUB_STEP_SUMMARY
           elif grep -q "RESULT: ISSUES_CREATED" "$OUTPUT_FILE"; then
-            COUNT=$(grep -oP 'RESULT: ISSUES_CREATED \K\d+' "$OUTPUT_FILE" || echo "?")
-            echo "⚠️ Created $COUNT issue(s) for deprecated API usage"
+            echo "⚠️ Created issues for deprecated API usage"
             echo "## Deprecation Check: Issues Created" >> $GITHUB_STEP_SUMMARY
-            echo "Created **$COUNT** issue(s) for deprecated HA API usage." >> $GITHUB_STEP_SUMMARY
+            echo "Created issues for deprecated HA API usage." >> $GITHUB_STEP_SUMMARY
             echo "The resolve-issue pipeline will auto-fix these." >> $GITHUB_STEP_SUMMARY
           elif grep -q "RESULT: ALL_DUPLICATES" "$OUTPUT_FILE"; then
             echo "ℹ️ All deprecations already tracked in existing issues"
@@ -118,11 +111,10 @@ jobs:
             echo "::error::Failed to fetch HA release notes - results may be incomplete"
             echo "## Deprecation Check: Fetch Failed ❌" >> $GITHUB_STEP_SUMMARY
             echo "Could not fetch Home Assistant release notes." >> $GITHUB_STEP_SUMMARY
-            echo "Check the deprecation-check-output artifact for details." >> $GITHUB_STEP_SUMMARY
             exit 1
           else
             echo "::error::Could not determine deprecation check outcome from AI output"
             echo "## Deprecation Check: Unknown Result ❌" >> $GITHUB_STEP_SUMMARY
-            echo "Could not parse the check result. Review the deprecation-check-output artifact." >> $GITHUB_STEP_SUMMARY
+            echo "Could not parse the check result." >> $GITHUB_STEP_SUMMARY
             exit 1
           fi
