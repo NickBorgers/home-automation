@@ -878,7 +878,7 @@ func (m *Manager) handleCansChange(room *RoomConfig, newState *ha.State) {
 	st.lastReportAt = now
 	st.cansReports++
 	if st.nudge != nil {
-		st.nudge.observe(observeLuxCans(newState, action, now))
+		st.nudge.observe(observeLuxCans(newState, action, now), m.haClient.GetDisconnectCount())
 	}
 	if action == "skip" && (newState.Context == nil || newState.Context.ParentID == "") {
 		st.skippedReport = newState
@@ -969,7 +969,6 @@ func (m *Manager) prepareSkippedRoomHandoff(room *RoomConfig, dayPhase string) b
 		return true
 	}
 	now := m.clock.Now()
-	action, _ := m.evaluateConditions(room)
 	m.luxMu.Lock()
 	st := m.luxRoom(room.HueGroup)
 	report := st.skippedReport
@@ -983,8 +982,9 @@ func (m *Manager) prepareSkippedRoomHandoff(room *RoomConfig, dayPhase string) b
 		return true
 	}
 	if report.Context != nil && report.Context.UserID != "" || now.Sub(st.lastReportAt) >= luxHoldConfirmDelay {
+		// The saved report describes the trigger. The cans may have changed since then.
 		start := m.enterLuxHold(room, st, now, "manual choice while external control was active",
-			"cans", nil, report, action)
+			"cans", nil, report, "skip")
 		st.skippedReport = nil
 		m.luxMu.Unlock()
 		m.setLuxHoldHelper(room, true)
@@ -1005,7 +1005,7 @@ func (m *Manager) prepareSkippedRoomHandoff(room *RoomConfig, dayPhase string) b
 			if err != nil || sameLightChoice(candidate, current) {
 				report := current
 				if err != nil {
-					report = candidate
+					report, action = candidate, "skip"
 				}
 				start = m.enterLuxHold(room, state, m.clock.Now(), "manual choice while external control was active",
 					"cans", nil, report, action)
@@ -1820,7 +1820,7 @@ func (m *Manager) clearLuxHold(room *RoomConfig, reason string) {
 			ended.Log(m.logger)
 		}
 		if restored != nil {
-			go m.readLuxNudgeStart(room, restored)
+			restored.event.Log(m.logger)
 		}
 	}
 }

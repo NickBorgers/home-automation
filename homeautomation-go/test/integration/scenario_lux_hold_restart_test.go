@@ -136,9 +136,13 @@ func TestScenario_LuxHoldSurvivesRestart(t *testing.T) {
 	require.Eventually(t, func() bool { return f.helperState() == "on" }, 2*time.Second, 10*time.Millisecond,
 		"the hold is stored in "+kitchenHoldHelper)
 
-	first := f.logs.FilterMessage("nudge").FilterField(zap.String("nudge_phase", "started"))
-	require.Len(t, first.All(), 1)
-	firstID := first.All()[0].ContextMap()["nudge_id"]
+	first := func() *observer.ObservedLogs {
+		return f.logs.FilterMessage("nudge").FilterField(zap.String("nudge_phase", "started"))
+	}
+	require.Eventually(t, func() bool { return first().Len() > 0 }, time.Second, time.Millisecond)
+	firstEvents := first().All()
+	require.Len(t, firstEvents, 1)
+	firstID := firstEvents[0].ContextMap()["nudge_id"]
 
 	t.Log("WHEN: the automation restarts")
 	m.Stop()
@@ -176,9 +180,13 @@ func TestScenario_LuxHoldSurvivesRestart(t *testing.T) {
 		f.clock.AdvanceAndProcess(time.Minute)
 		return !m.GetShadowState().Outputs.LuxControl["Kitchen"].Held && len(f.lightCommands(snapshot)) > 0
 	}, 2*time.Second, 10*time.Millisecond, "the plugin drives the Kitchen again")
-	ended := f.logs.FilterMessage("nudge").FilterField(zap.String("nudge_phase", "ended"))
-	require.Len(t, ended.All(), 1)
-	require.Equal(t, start["nudge_id"], ended.All()[0].ContextMap()["nudge_id"])
+	ended := func() *observer.ObservedLogs {
+		return f.logs.FilterMessage("nudge").FilterField(zap.String("nudge_phase", "ended"))
+	}
+	require.Eventually(t, func() bool { return ended().Len() > 0 }, time.Second, time.Millisecond)
+	endEvents := ended().All()
+	require.Len(t, endEvents, 1)
+	require.Equal(t, start["nudge_id"], endEvents[0].ContextMap()["nudge_id"])
 }
 
 // User story: "The under-cabinet strip is part of the kitchen. Changing it by hand holds the kitchen."
@@ -353,4 +361,76 @@ func TestScenario_LuxNudgeFollowsHold(t *testing.T) {
 	require.EqualValues(t, 2, ended().All()[0].ContextMap()["changes_while_held"])
 	require.Equal(t, started["nudge_id"], ended().All()[0].ContextMap()["nudge_id"])
 	require.Len(t, events().FilterField(zap.String("nudge_phase", "started")).All(), 1)
+}
+
+func TestScenario_LuxNudgeWaitsForCansAfterReconnect(t *testing.T) {
+	f := newLuxHoldFixture(t)
+	t.Log("GIVEN a manual hold with an observed brightness")
+	m := f.holdByHand("light.kitchen_cans", 217)
+	defer m.Stop()
+	require.Eventually(t, func() bool {
+		return f.logs.FilterMessage("nudge").FilterField(zap.String("nudge_phase", "started")).Len() == 1
+	}, time.Second, time.Millisecond)
+
+	t.Log("WHEN someone dims the cans while the automation is disconnected")
+	f.server.CloseConnections()
+	f.server.SetState("light.kitchen_cans", "on", map[string]interface{}{"brightness": 51.0})
+	require.Eventually(t, func() bool { return f.client.GetReconnectCount() == 1 }, 5*time.Second, 10*time.Millisecond)
+
+	t.Log("THEN the hold stays but samples wait for a fresh report")
+	for range 16 {
+		f.clock.AdvanceAndProcess(time.Minute)
+	}
+	require.True(t, m.GetShadowState().Outputs.LuxControl["Kitchen"].Held)
+	samples := func() *observer.ObservedLogs {
+		return f.logs.FilterMessage("nudge").FilterField(zap.String("nudge_phase", "sample"))
+	}
+	require.Empty(t, samples().All())
+	f.server.SetState("light.kitchen_cans", "on", map[string]interface{}{"brightness": 77.0})
+	require.Eventually(t, func() bool {
+		f.clock.AdvanceAndProcess(time.Minute)
+		return samples().Len() >= 1
+	}, 2*time.Second, 10*time.Millisecond)
+	require.InDelta(t, 30.2, samples().All()[0].ContextMap()["actual_pct"], 0.1)
+}
+
+func TestScenario_LuxNudgeHandoffDoesNotSettleSkippedReport(t *testing.T) {
+	f := newLuxHoldFixture(t)
+	room := &f.config.Rooms[0]
+	room.Conditions = append([]lighting.LightingCondition{
+		{Action: "skip", Variable: "isTVPlaying", Value: true},
+	}, room.Conditions...)
+	require.NoError(t, f.stateManager.SetBool("isTVPlaying", true))
+	m := f.start()
+	defer m.Stop()
+
+	t.Log("GIVEN a manual report followed by an automation report during external control")
+	const cans = "light.kitchen_cans"
+	for _, report := range []struct {
+		brightness float64
+		context    testutil.StateContext
+	}{
+		{217, testutil.StateContext{UserID: "synthetic-user"}},
+		{51, testutil.StateContext{ParentID: "synthetic-automation"}},
+	} {
+		f.server.SetStateWithContext(cans, "on", map[string]interface{}{"brightness": report.brightness}, &report.context)
+		require.Eventually(t, func() bool {
+			current, err := f.client.GetState(cans)
+			return err == nil && current != nil && current.Attributes["brightness"] == report.brightness
+		}, time.Second, time.Millisecond)
+		f.client.WaitForHandlers()
+	}
+
+	t.Log("WHEN external control ends and the saved choice starts a hold")
+	require.NoError(t, f.stateManager.SetBool("isTVPlaying", false))
+	events := func(phase string) *observer.ObservedLogs {
+		return f.logs.FilterMessage("nudge").FilterField(zap.String("nudge_phase", phase))
+	}
+	require.Eventually(t, func() bool { return events("started").Len() == 1 }, 2*time.Second, 10*time.Millisecond)
+	require.InDelta(t, 85.1, events("started").All()[0].ContextMap()["actual_pct"], 0.1)
+
+	t.Log("THEN the saved report describes the trigger and supplies no settled level")
+	f.server.SetState(kitchenHoldHelper, "off", nil)
+	require.Eventually(t, func() bool { return events("ended").Len() == 1 }, 2*time.Second, 10*time.Millisecond)
+	require.NotContains(t, events("ended").All()[0].ContextMap(), "settled_pct")
 }

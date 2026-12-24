@@ -28,8 +28,9 @@ Unknown fields are omitted.
 
 `hold_reason` is the existing hold reason. `state` is an object containing the current
 boolean, number and string state variables. JSON-type variables are omitted. When a cans
-command is available, `commanded_on` is a boolean, and `commanded_pct` and
-`commanded_kelvin` are numbers. For a detected cans change these describe the compared
+command is available, `commanded_on` is a boolean and `commanded_pct` is a number.
+`commanded_kelvin` is present only when the command has a color temperature.
+For a detected cans change these describe the compared
 command, including when a contrary turn-on prompts a separate stabilizing command.
 
 | `trigger_kind` | Additional fields and observation source |
@@ -37,7 +38,7 @@ command, including when a contrary turn-on prompts a separate stabilizing comman
 | `cans` | `trigger_entity` is the cans entity. `report_source` describes the report origin. Group checks that evaluate members include integer `members`, `off_path_members`, and `unexplained_members`. The measurement is the report that led to the hold, or the reading accepted by confirmation. |
 | `follower` | `trigger_entity` is the follower entity. `trigger_commanded_pct` and `trigger_actual_pct` are the follower's own command and reported brightness when available. The measurement is a separate read of the cans. |
 | `helper` | The hold helper was turned on. The measurement is a read of the cans. |
-| `restored` | `partial` is true. The measurement is a read of the cans. The previous process's command is unavailable. |
+| `restored` | `partial` is true. The measurement is a read of the cans when the hold survives startup. The previous process's command is unavailable. |
 
 The event includes the latest target snapshot when available. Cans measurement fields
 are `actual_state` and `color_mode` (strings), `actual_pct` (numeric brightness
@@ -52,7 +53,9 @@ While the room's condition is `on`, a successful held evaluation can reserve a
 cans observation with the cans on, a brightness attribute, and room conditions that
 were `on` when observed. The event includes that observation, its own evaluation's
 target snapshot, `day_phase` (string), and `is_bright_mode` (boolean). Rooms in
-`off` or `skip` produce no samples.
+`off` or `skip` produce no samples. When a hold starts from a saved `skip` report, that
+report describes the trigger only. After a Home Assistant connection loss,
+sampling waits for a fresh cans observation.
 
 ## Ended
 

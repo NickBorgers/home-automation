@@ -193,8 +193,8 @@ lighting, the code (`manager.go`) had no override detection.
 ### Nudge events
 
 The plugin logs when a lux hold starts and ends, with periodic samples while the room is on
-and the cans reading is valid. The events capture the cans level and the curve's target for
-later comparison. See the [nudge event schema and restart rules](../reference/NUDGE_EVENTS.md).
+and the cans reading is valid. After a Home Assistant connection loss, sampling waits for a
+fresh cans observation. The events capture the cans level and the curve's target for later comparison. See the [nudge event schema and restart rules](../reference/NUDGE_EVENTS.md).
 
 ## Interaction with existing behavior
 

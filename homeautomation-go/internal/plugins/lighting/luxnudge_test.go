@@ -269,6 +269,7 @@ func (c blockedSampleCore) Write(e zapcore.Entry, fields []zap.Field) error {
 
 func TestLuxNudge_SampleReservedBeforeEnd(t *testing.T) {
 	f := newLuxFixture(t, LuxModeActive, false)
+	require.NoError(t, f.env.MockHA.Connect())
 	core, logs := observer.New(zap.InfoLevel)
 	blocked := blockedSampleCore{Core: core, reserved: make(chan struct{}), unblock: make(chan struct{})}
 	m := f.manager

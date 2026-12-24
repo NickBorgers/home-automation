@@ -67,13 +67,14 @@ func (o luxObservation) actualFields(room *RoomConfig) []zap.Field {
 
 // luxNudge and all its mutable contents are protected by luxMu.
 type luxNudge struct {
-	id              string
-	startedAt       time.Time
-	seq             int
-	nextSample      time.Time
-	latest, settled luxObservation
-	changes         int
-	restoring       *luxNudgeStart
+	id                    string
+	startedAt             time.Time
+	seq                   int
+	nextSample            time.Time
+	latest, settled       luxObservation
+	changes               int
+	latestDisconnectCount int
+	restoring             *luxNudgeStart
 }
 
 type luxNudgeStart struct {
@@ -81,8 +82,9 @@ type luxNudgeStart struct {
 	generation, reports uint64
 }
 
-func (n *luxNudge) observe(o luxObservation) {
+func (n *luxNudge) observe(o luxObservation, disconnectCount int) {
 	n.latest = o
+	n.latestDisconnectCount = disconnectCount
 	if o.valid {
 		if n.settled.valid && math.Round(o.pct) != math.Round(n.settled.pct) {
 			n.changes++
@@ -131,7 +133,7 @@ func (m *Manager) enterLuxHold(room *RoomConfig, st *luxRoomState, since time.Ti
 		if report != nil {
 			fields = append(fields, zap.String("report_source", cansReportSource(report)))
 		}
-		n.observe(observeLuxCans(report, action, now))
+		n.observe(observeLuxCans(report, action, now), m.haClient.GetDisconnectCount())
 		fields = append(fields, n.latest.actualFields(room)...)
 	}
 	if kind == "restored" {
@@ -162,6 +164,7 @@ func (m *Manager) readLuxNudgeStart(room *RoomConfig, start *luxNudgeStart) {
 	if start == nil {
 		return
 	}
+	disconnectCount := m.haClient.GetDisconnectCount()
 	report, err := m.haClient.GetState(room.LuxControl.Cans)
 	if err == nil && report != nil {
 		action, _ := m.evaluateConditions(room)
@@ -170,7 +173,7 @@ func (m *Manager) readLuxNudgeStart(room *RoomConfig, start *luxNudgeStart) {
 		m.luxMu.Lock()
 		st := m.luxRoom(room.HueGroup)
 		if st.nudge != nil && st.holdGeneration == start.generation && st.cansReports == start.reports {
-			st.nudge.observe(o)
+			st.nudge.observe(o, disconnectCount)
 		}
 		m.luxMu.Unlock()
 	}
@@ -198,7 +201,8 @@ func (m *Manager) sampleLuxNudge(room *RoomConfig, generation uint64, now time.T
 	m.luxMu.Lock()
 	st := m.luxRoom(room.HueGroup)
 	n := st.nudge
-	if n == nil || st.holdGeneration != generation || n.restoring != nil || now.Before(n.nextSample) || !n.latest.valid {
+	if n == nil || st.holdGeneration != generation || n.restoring != nil || now.Before(n.nextSample) ||
+		!n.latest.valid || n.latestDisconnectCount != m.haClient.GetDisconnectCount() || !m.haClient.IsConnected() {
 		m.luxMu.Unlock()
 		return
 	}
