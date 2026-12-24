@@ -24,9 +24,8 @@ reading or one older than 30 minutes also holds charging. A fresh reading that c
 vehicle recheck even if the forecast stays the same. Green and white use the forecast alone when
 `POWERWALL_PROXY_URLS` is unset and `TESLA_ENERGY_POLL_MINUTES=0`.
 
-When energy-level charging is enabled, startup rejects an effective Powerwall poll interval longer than 27 minutes.
-Use `TESLA_ENERGY_POLL_MINUTES` for Fleet or `POWERWALL_PROXY_POLL_SECONDS` (maximum 1620) for local proxies.
-This leaves time for the next read and publish within the 30-minute freshness window.
+The configured polling interval is preserved. If it is 30 minutes or longer, readings can expire between polls
+and hold above-reserve charging until a fresh reading arrives.
 
 The plugin never changes the charge limit. The car stops at whatever limit is set in the Tesla app.
 

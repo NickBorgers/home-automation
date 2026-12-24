@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/tesla"
+	"homeautomation/internal/powerwallsim"
 	"homeautomation/internal/state"
 	teslaapi "homeautomation/internal/tesla"
 	"homeautomation/internal/testlogger"
@@ -76,7 +78,7 @@ func TestScenario_TeslaCharging_ForecastGreenBeforeHouseBatteryRecovers(t *testi
 	t.Setenv("TESLA_AUTH_BASE", "https://"+fleetHost)
 	t.Setenv("TESLA_TOKEN_STORE", tokenPath)
 	t.Setenv("TESLA_ENERGY_SITE_ID", "1")
-	t.Setenv("TESLA_ENERGY_POLL_MINUTES", "15")
+	t.Setenv("TESLA_ENERGY_POLL_MINUTES", "60")
 	t.Setenv("POWERWALL_PROXY_URLS", "")
 	t.Setenv("TESLA_VIN", vin)
 	logger := testlogger.New()
@@ -125,9 +127,24 @@ func TestScenario_TeslaCharging_ForecastGreenBeforeHouseBatteryRecovers(t *testi
 	forecastOnly := tesla.NewManager(ctx, logger, true, states, nil, 10, 10)
 	forecastOnly.Poll()
 	assert.Equal(t, "read-only: would start charging", forecastOnly.GetShadowState().Outputs.EnergyCharging.LastAction)
+	t.Log("WHEN: local Powerwall polling is configured with the Fleet interval set to zero")
+	site := powerwallsim.New("Example Garage")
+	site.Charge = 45
+	server := httptest.NewServer(site)
+	t.Cleanup(server.Close)
+	t.Setenv("POWERWALL_PROXY_URLS", server.URL)
+	t.Setenv("POWERWALL_PROXY_POLL_SECONDS", "60")
+	local := tesla.NewManager(ctx, logger, true, states, nil, 10, 10)
+	local.PollPowerwall()
+	require.Equal(t, 45.0, local.GetShadowState().Outputs.Powerwall.Charge)
+	for _, level := range []string{"green", "white"} {
+		require.NoError(t, states.SetString("currentEnergyLevel", level))
+		local.Poll()
+		assert.Equal(t, "hold charging", local.GetShadowState().Outputs.EnergyCharging.PlannedAction)
+	}
 }
 
-func TestScenario_TeslaCharging_RejectsSlowPowerwallPolling(t *testing.T) {
+func TestScenario_TeslaCharging_AcceptsSlowPowerwallPolling(t *testing.T) {
 	t.Setenv("TESLA_CLIENT_ID", "test")
 	t.Setenv("TESLA_CLIENT_SECRET", "test")
 	t.Setenv("TESLA_DOMAIN", "example.test")
@@ -139,11 +156,11 @@ func TestScenario_TeslaCharging_RejectsSlowPowerwallPolling(t *testing.T) {
 			t.Log("GIVEN: energy-level charging and an hourly Powerwall polling interval")
 			t.Setenv("TESLA_ENERGY_POLL_MINUTES", "60")
 			t.Setenv("POWERWALL_PROXY_URLS", "")
-			setting := "TESLA_ENERGY_POLL_MINUTES"
 			if local {
-				t.Setenv("POWERWALL_PROXY_URLS", "http://127.0.0.1:1")
+				server := httptest.NewServer(powerwallsim.New("Example Garage"))
+				defer server.Close()
+				t.Setenv("POWERWALL_PROXY_URLS", server.URL)
 				t.Setenv("POWERWALL_PROXY_POLL_SECONDS", "3600")
-				setting = "POWERWALL_PROXY_POLL_SECONDS"
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -154,8 +171,8 @@ func TestScenario_TeslaCharging_RejectsSlowPowerwallPolling(t *testing.T) {
 
 			t.Log("WHEN: the manager starts")
 			err := manager.Start()
-			t.Log("THEN: startup rejects the interval before telemetry can expire between polls")
-			require.ErrorContains(t, err, setting)
+			t.Log("THEN: startup preserves the configured cadence")
+			require.NoError(t, err)
 		})
 	}
 }
