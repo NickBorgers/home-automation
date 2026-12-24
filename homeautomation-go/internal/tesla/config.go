@@ -119,7 +119,8 @@ func ConfigFromEnv() (cfg Config, enabled bool, err error) {
 		cfg.PollInterval = time.Duration(minutes) * time.Minute
 	}
 
-	if raw := strings.TrimSpace(os.Getenv("TESLA_ENERGY_POLL_MINUTES")); raw != "" {
+	fleetPowerwall := strings.TrimSpace(os.Getenv("POWERWALL_PROXY_URLS")) == ""
+	if raw := strings.TrimSpace(os.Getenv("TESLA_ENERGY_POLL_MINUTES")); fleetPowerwall && raw != "" {
 		minutes, convErr := strconv.Atoi(raw)
 		if convErr != nil || minutes < 0 {
 			return Config{}, false, fmt.Errorf(
@@ -127,7 +128,7 @@ func ConfigFromEnv() (cfg Config, enabled bool, err error) {
 		}
 		cfg.EnergyPollInterval = time.Duration(minutes) * time.Minute
 	}
-	if raw := strings.TrimSpace(os.Getenv("TESLA_ENERGY_SITE_ID")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("TESLA_ENERGY_SITE_ID")); fleetPowerwall && raw != "" {
 		seen := make(map[int64]struct{})
 		for _, part := range strings.Split(raw, ",") {
 			siteID, convErr := strconv.ParseInt(strings.TrimSpace(part), 10, 64)

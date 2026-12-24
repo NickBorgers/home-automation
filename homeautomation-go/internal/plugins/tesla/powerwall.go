@@ -10,6 +10,7 @@ import (
 
 	"homeautomation/internal/shadowstate"
 	teslaapi "homeautomation/internal/tesla"
+	"homeautomation/pkg/ha"
 
 	"go.uber.org/zap"
 )
@@ -40,6 +41,11 @@ const (
 // power flows. Each call is one billed request.
 type powerwallReader interface {
 	EnergySites(ctx context.Context) ([]teslaapi.EnergySite, error)
+	powerwallLiveReader
+}
+
+// powerwallLiveReader reads either a Fleet site or a local proxy.
+type powerwallLiveReader interface {
 	LiveStatus(ctx context.Context, siteID int64) (*teslaapi.SiteLiveStatus, error)
 }
 
@@ -93,11 +99,15 @@ type powerwallEntity struct {
 // entity id comes from its Tesla name, so it lines up with other integrations
 // that name the same system the same way.
 func powerwallEntities(sites []teslaapi.EnergySite, total teslaapi.SiteLiveStatus,
-	perSite []teslaapi.SiteLiveStatus) []powerwallEntity {
+	perSite []teslaapi.SiteLiveStatus, local bool) []powerwallEntity {
+	source := " (Fleet API)"
+	if local {
+		source = " (local)"
+	}
 	var entities []powerwallEntity
 	for _, sensor := range powerwallSensors {
 		entities = append(entities, powerwallEntity{sensor, powerwallEntityPrefix + sensor.suffix,
-			"Powerwall " + sensor.label + " (Fleet API)", total})
+			"Powerwall " + sensor.label + source, total})
 	}
 	if len(sites) < 2 {
 		return entities
@@ -107,8 +117,11 @@ func powerwallEntities(sites []teslaapi.EnergySite, total teslaapi.SiteLiveStatu
 		slugCounts[entitySlug(site.Name, site.ID)]++
 	}
 	for i, site := range sites {
+		if local && site.Name == "" {
+			continue
+		}
 		slug := entitySlug(site.Name, site.ID)
-		if slugCounts[slug] > 1 && slug != entitySlug("", site.ID) {
+		if !local && slugCounts[slug] > 1 && slug != entitySlug("", site.ID) {
 			id := strconv.FormatInt(site.ID, 10)
 			if slugCounts[slug+"_"+id] > 0 {
 				// Normalized names never contain consecutive underscores.
@@ -124,7 +137,7 @@ func powerwallEntities(sites []teslaapi.EnergySite, total teslaapi.SiteLiveStatu
 		for _, sensor := range powerwallSensors {
 			entities = append(entities, powerwallEntity{sensor,
 				powerwallEntityPrefix + slug + "_" + sensor.suffix,
-				"Powerwall " + siteLabel(site) + " " + sensor.label + " (Fleet API)", status})
+				"Powerwall " + siteLabel(site) + " " + sensor.label + source, status})
 		}
 	}
 	return entities
@@ -167,10 +180,10 @@ func (m *Manager) SetStatePublisher(p statePublisher) { m.publisher = p }
 
 // powerwallLoop reads the Powerwall live status at the configured interval,
 // starting right away.
-func (m *Manager) powerwallLoop(stop <-chan struct{}) {
+func (m *Manager) powerwallLoop(stop <-chan struct{}, interval time.Duration) {
 	m.PollPowerwall()
 
-	ticker := time.NewTicker(m.cfg.EnergyPollInterval)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
@@ -186,11 +199,12 @@ func (m *Manager) powerwallLoop(stop <-chan struct{}) {
 }
 
 // PollPowerwall reads every site's live status and publishes the readings.
-// It costs one billed request per site, plus one more when it looks the sites
-// up. A failure at any site publishes nothing: a sum without that site would
+// Fleet reads cost one request per site, plus one for site discovery.
+// A failure at any site publishes no readings: a sum without that site would
 // be a wrong number.
 func (m *Manager) PollPowerwall() {
-	if !m.enabled || m.powerwall == nil {
+	local := m.proxyPowerwall != nil
+	if m.proxyConfigErr != nil || (!local && (!m.enabled || m.powerwall == nil)) {
 		return
 	}
 
@@ -200,7 +214,7 @@ func (m *Manager) PollPowerwall() {
 	record := m.GetShadowState().Outputs.Powerwall
 	previous := record
 
-	if !m.authorized.Authorized() {
+	if !local && !m.authorized.Authorized() {
 		m.logger.Debug("Skipping Powerwall read: account not authorized yet")
 		m.powerwallFailed(record, "tesla account is not authorized")
 		return
@@ -209,16 +223,36 @@ func (m *Manager) PollPowerwall() {
 	readCtx, cancelRead := context.WithTimeout(m.ctx, powerwallTimeout)
 	defer cancelRead()
 
-	sites, err := m.powerwallSitesToRead(readCtx)
-	if err != nil {
-		m.powerwallFailed(record, err.Error())
-		return
+	var sites []teslaapi.EnergySite
+	var reader powerwallLiveReader = m.powerwall
+	if local {
+		changed, err := m.proxyPowerwall.lookupNames(readCtx, m.logger)
+		sites = m.proxyPowerwall.sites
+		if changed && len(sites) > 1 {
+			// Newly named sites may still have values from an earlier process.
+			m.powerwallMarkedStale = false
+		}
+		if err != nil {
+			m.logger.Error("Powerwall proxy site name conflict", zap.Error(err))
+			m.powerwallFailed(record, err.Error())
+			return
+		}
+		reader = m.proxyPowerwall
+	} else {
+		var err error
+		sites, err = m.powerwallSitesToRead(readCtx)
+		if err != nil {
+			m.powerwallFailed(record, err.Error())
+			return
+		}
 	}
 
 	readings := make([]teslaapi.SiteLiveStatus, 0, len(sites))
 	for _, site := range sites {
-		status, err := m.powerwall.LiveStatus(readCtx, site.ID)
-		m.recordUsage()
+		status, err := reader.LiveStatus(readCtx, site.ID)
+		if !local {
+			m.recordUsage()
+		}
 		if err != nil {
 			m.logger.Warn("Powerwall live status failed",
 				zap.Int64("siteId", site.ID), zap.String("site", siteLabel(site)), zap.Error(err))
@@ -262,7 +296,7 @@ func (m *Manager) PollPowerwall() {
 
 	publishCtx, cancelPublish := context.WithTimeout(m.ctx, powerwallTimeout)
 	defer cancelPublish()
-	record.LastError = m.publishPowerwall(publishCtx, powerwallEntities(sites, total, readings),
+	record.LastError = m.publishPowerwall(publishCtx, powerwallEntities(sites, total, readings, local),
 		func(e powerwallEntity) string { return formatReading(e.sensor.value(e.status), e.sensor.decimals) })
 	m.shadowTracker.UpdatePowerwall(record)
 
@@ -279,11 +313,15 @@ func (m *Manager) PollPowerwall() {
 		}
 	}
 
+	var requests int64
+	if m.client != nil {
+		requests = m.client.RequestCount()
+	}
 	m.logger.Debug("Powerwall live status read",
 		zap.Int("sites", len(sites)),
 		zap.Float64("solarPower", total.SolarPower),
 		zap.Float64("homePower", total.LoadPower),
-		zap.Int64("fleetApiRequests", m.client.RequestCount()),
+		zap.Int64("fleetApiRequests", requests),
 	)
 }
 
@@ -339,8 +377,16 @@ func (m *Manager) powerwallFailed(record shadowstate.TeslaPowerwall, message str
 	if stale && !m.powerwallMarkedStale && m.canPublish() {
 		ctx, cancel := context.WithTimeout(m.ctx, powerwallTimeout)
 		defer cancel()
-		entities := powerwallEntities(m.knownPowerwallSites(), teslaapi.SiteLiveStatus{}, nil)
+		entities := powerwallEntities(m.knownPowerwallSites(), teslaapi.SiteLiveStatus{}, nil, m.proxyPowerwall != nil)
+		var lookupErr error
+		if m.proxyPowerwall != nil {
+			entities, lookupErr = m.retainedPowerwallEntities(entities)
+		}
 		failures := m.publishPowerwall(ctx, entities, func(powerwallEntity) string { return "unavailable" })
+		if lookupErr != nil {
+			m.logger.Warn("Could not list retained Powerwall sensors", zap.Error(lookupErr))
+			failures = strings.TrimSpace(failures + " could not list retained Powerwall sensors")
+		}
 		if failures == "" {
 			m.powerwallMarkedStale = true
 			m.logger.Warn("Powerwall values are stale, marked unavailable",
@@ -354,9 +400,43 @@ func (m *Manager) powerwallFailed(record shadowstate.TeslaPowerwall, message str
 	m.shadowTracker.UpdatePowerwall(record)
 }
 
+// retainedPowerwallEntities includes sensors left in Home Assistant by an
+// earlier process, even if a failed proxy cannot report its site name yet.
+func (m *Manager) retainedPowerwallEntities(entities []powerwallEntity) ([]powerwallEntity, error) {
+	reader, ok := m.publisher.(interface{ GetAllStates() ([]*ha.State, error) })
+	if !ok {
+		return entities, nil
+	}
+	states, err := reader.GetAllStates()
+	if err != nil {
+		return entities, err
+	}
+	known := make(map[string]bool, len(entities))
+	for _, entity := range entities {
+		known[entity.entityID] = true
+	}
+	for _, state := range states {
+		id, ours := strings.CutPrefix(state.EntityID, powerwallEntityPrefix)
+		if !ours || known[state.EntityID] || state.State == "unavailable" {
+			continue
+		}
+		for _, sensor := range powerwallSensors {
+			if strings.HasSuffix(id, "_"+sensor.suffix) {
+				name, _ := state.Attributes["friendly_name"].(string)
+				entities = append(entities, powerwallEntity{sensor: sensor, entityID: state.EntityID, name: name})
+				break
+			}
+		}
+	}
+	return entities, nil
+}
+
 // knownPowerwallSites is the site list without a lookup: the configured
 // sites, or the ones the last lookup found.
 func (m *Manager) knownPowerwallSites() []teslaapi.EnergySite {
+	if m.proxyPowerwall != nil {
+		return m.proxyPowerwall.sites
+	}
 	if len(m.cfg.EnergySiteIDs) > 0 {
 		return configuredSites(m.cfg.EnergySiteIDs)
 	}

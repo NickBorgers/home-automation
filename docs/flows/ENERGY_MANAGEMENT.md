@@ -17,7 +17,11 @@ The system combines battery level and solar production to determine overall ener
 ```mermaid
 flowchart TD
     subgraph Inputs["Sensor Inputs"]
-        battery["Battery %<br/>(Powerwall, Fleet API)"]
+        proxy["Local Powerwall proxies"]
+        fleet["Tesla Fleet API"]
+        battery["Battery %<br/>(Powerwall)"]
+        proxy -->|"Proxy URLs configured"| battery
+        fleet -->|"Proxy URLs unset"| battery
         thisHourSolar["This Hour Solar<br/>(kW)"]
         remainingSolar["Remaining Solar<br/>(kWh today)"]
     end
@@ -212,7 +216,7 @@ with solar surplus. A missing or stale reading also holds charging. See [TESLA_E
 
 | Variable | Source Entity | Description |
 |----------|---------------|-------------|
-| Battery % | `sensor.tesla_fleet_powerwall_charge` | Whole-house Powerwall charge, published by the Tesla plugin from the Fleet API (weighted by battery size across sites when capacity data is complete, otherwise averaged) |
+| Battery % | `sensor.tesla_fleet_powerwall_charge` | Whole-house Powerwall charge, published by the Tesla plugin from local Powerwall proxies or the Fleet API, weighted by battery size across sites when capacity data is complete |
 | This Hour Solar | `sensor.energy_next_hour` | Current solar production (kW) |
 | Remaining Solar | `sensor.energy_production_today_remaining` | Solar remaining today (kWh) |
 
@@ -232,3 +236,21 @@ with solar surplus. A missing or stale reading also holds charging. See [TESLA_E
 - [LOAD_SHEDDING.md](./LOAD_SHEDDING.md) - Thermostat control based on energy level
 - [DAY_PHASE_MODES.md](./DAY_PHASE_MODES.md) - Schedule configuration
 - [PLUGIN_SYSTEM.md](../reference/PLUGIN_SYSTEM.md) - Plugin architecture
+
+### Powerwall live status
+
+Set `POWERWALL_PROXY_URLS` to read live status from local pypowerwall systems. The default interval is
+60 seconds, configurable with `POWERWALL_PROXY_POLL_SECONDS` (minimum 10 seconds). With the URLs unset,
+live status uses the Fleet API and `TESLA_ENERGY_POLL_MINUTES`. The Fleet API still handles vehicle data,
+reserve site lookup and reserve changes.
+
+Both sources publish the same five aggregate entity IDs. Per-site IDs carry over when both sources
+resolve to the same site slugs. Fleet configurations with multiple explicit `TESLA_ENERGY_SITE_ID` values
+use `site_<id>` slugs. Switching those sites to proxies uses name-derived slugs, so existing dashboards
+keep referencing the old IDs and new per-site readings start separate histories.
+
+Local charge uses the scaled state of energy and each site's full pack capacity. Every system must
+report a complete reading within the 30-minute freshness window before the plugin publishes any
+values. After three consecutive failed polls the sensors become
+`unavailable`. The [Tesla agent guide](../agents/TESLA.md#simulator) shows how to run the simulator and
+exercise these failures locally.
