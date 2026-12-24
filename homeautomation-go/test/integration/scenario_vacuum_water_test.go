@@ -21,8 +21,8 @@ import (
 // INVARIANTS:
 //   - When the error sensor reports the clean water tank empty, the run ends
 //     at once. It does not wait for stall_timeout.
-//   - input_boolean.vacuum_water_empty turns on and stays on until someone
-//     comes home, or someone turns it off by hand.
+//   - input_boolean.vacuum_water_empty turns on and stays on until stable dock component
+//     evidence supports recovery or someone turns it off by hand after a refill.
 //   - While it is on, every run is vacuum only, even while the robot still
 //     reports the water error.
 //   - A room due for a full clean gets one vacuum pass per full interval. It
@@ -67,9 +67,9 @@ func (v *vacuumScenario) finishRunAt(rooms ...string) {
 // GIVEN nobody is home and the hall and the porch are dirty
 // WHEN the clean water runs out during a full run
 // THEN the run ends at once, the next runs vacuum only with one pass per room per full interval, and the next
-// full run waits until someone comes home
+// full run waits for recovery
 func TestScenario_Vacuum_OutOfWaterVacuumsOnly(t *testing.T) {
-	v := setupVacuumScenario(t, nil, nil)
+	v := setupVacuumScenarioWith(t, nil, nil, freshwaterConfig, nil)
 	require.NoError(t, v.sm.SetBool("isAnyoneHome", false))
 	hallCleaned := v.server.GetState("input_datetime.vacuum_cleaned_hall").Attributes["timestamp"]
 
@@ -98,6 +98,12 @@ func TestScenario_Vacuum_OutOfWaterVacuumsOnly(t *testing.T) {
 	assert.ElementsMatch(t, []string{"hall", "porch"}, v.out().Run.Targets)
 	assert.Equal(t, "vacuum", v.robot.Presets()["operation_mode"])
 
+	t.Log("WHEN: the general error clears during the vacuum-only retry with the freshwater component empty")
+	v.setWaterError("No error")
+	v.tick()
+	require.Equal(t, "vacuum", v.out().Run.Treatment)
+	assert.True(t, v.out().WaterEmpty)
+	assert.Equal(t, "on", v.server.GetState(waterHelper).State)
 	v.finishRunAt("hall", "porch")
 	assert.Equal(t, "completed", v.out().LastRun.Outcome)
 	assert.ElementsMatch(t, []string{"hall", "porch"}, v.out().LastRun.Done)
@@ -121,10 +127,29 @@ func TestScenario_Vacuum_OutOfWaterVacuumsOnly(t *testing.T) {
 	assert.Equal(t, "vacuum", v.out().Run.Treatment)
 	v.finishRunAt("hall", "porch")
 
-	t.Log("WHEN: someone comes home (and refills the tank), after the run cooldown is over")
+	t.Log("WHEN: someone comes home, after the run cooldown is over")
 	v.advance(15 * time.Minute) // the rooms are due, not asked for by hand, so the next run waits run_cooldown
 	require.NoError(t, v.sm.SetBool("isAnyoneHome", true))
+	v.tick()
+	require.True(t, v.out().WaterEmpty, "arrival preserves the latch")
+	require.Equal(t, "on", v.server.GetState(waterHelper).State)
+	t.Log("WHEN: the error clears again while the robot is idle and someone is home")
+	v.setWaterError(waterEmptyText)
+	v.tick()
 	v.setWaterError("No error")
+	v.tick()
+	require.True(t, v.out().WaterEmpty, "an idle sensor clear preserves the latch")
+	require.Equal(t, "on", v.server.GetState(waterHelper).State)
+
+	t.Log("WHEN: the scheduler restarts with a nominal error sensor and the freshwater component still empty")
+	v.restartScheduler(freshwaterConfig)
+	v.advance(10 * time.Minute)
+	require.True(t, v.out().WaterEmpty)
+	require.Equal(t, "on", v.server.GetState(waterHelper).State)
+
+	t.Log("WHEN: someone refills the tank and turns off the helper by hand")
+	v.server.SetState(waterHelper, "off", nil)
+	v.waitClient(waterHelper, "off")
 	v.robot.SetBattery(100)
 
 	t.Log("THEN: the helper turns off, and the next run is a full clean")

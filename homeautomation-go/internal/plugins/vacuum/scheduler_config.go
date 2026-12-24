@@ -175,10 +175,9 @@ type SchedulerConfig struct {
 	FreshwaterComponentOK     string        `yaml:"freshwater_component_ok"`
 	FreshwaterStableForRaw    string        `yaml:"freshwater_stable_for"`
 	FreshwaterStableFor       time.Duration `yaml:"-"`
-	// errorSensorID and noErrorValue come from the vacuum: section. An empty errorSensorID turns the
+	// errorSensorID comes from the vacuum: section. An empty errorSensorID turns the
 	// out-of-water rule off.
 	errorSensorID string
-	noErrorValue  string
 
 	// Parsed by validate.
 	ReplanInterval time.Duration `yaml:"-"`

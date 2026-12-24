@@ -13,16 +13,13 @@ This page covers the scheduler. It is off unless `vacuum_config.yaml` sets `sche
 
 ## Verified error recovery
 
-The error sensor's no-error value is a recovery candidate, not proof that the actionable condition is gone.
-After an observed error transitions to the no-error value, the announcer promptly says that the sensor's error
-has cleared and that verification is continuing. This provisional, deferable acknowledgment uses the shared
-default speakers only when someone is home. Sleep suppression, absence, or notification failure does not queue
-it for later, and repeated nominal updates do not repeat it.
+A transition to the error sensor's no-error value starts silent recovery verification.
 
 The announcer keeps the prior error in shadow state and sets `recoveryPending` while it verifies the candidate.
 It sends the distinct "You have satisfied Casper" recovery announcement only when the sensor remains nominal for
 `clear_announcement.confirmation_delay` and every configured `resolution_conditions` entity has its resolved
-value.
+value. Configure the water-empty helper to resolve at `off` so a vacuum-only retry with the latch still on
+cannot trigger a recovery announcement.
 
 A renewed or different error cancels the candidate. Unknown, unavailable, missing, or mismatched condition
 states never count as recovery. When a condition later resolves while the sensor is nominal, the stability
@@ -535,11 +532,9 @@ water-level measurement. When it stays at `freshwater_component_ok` (default `ok
 `freshwater_stable_for` (default 10 minutes), the helper turns off once the robot is docked, idle or paused.
 A restart starts the confirmation interval again. Other robot errors do not affect this confirmation.
 
-The helper also turns off when:
-
-- someone comes home (`isAnyoneHome` turns true),
-- the water error changes to the no-error value while someone is home and no scheduler run is going, or
-- someone turns it off by hand.
+The helper stays on across arrivals, general error clears, vacuum-only runs, and restarts. A freshwater
+component already reporting empty does not start the recovery interval. After refilling, someone can also
+turn the helper off by hand.
 
 If the tank is still empty, the next full run hits the error again, ends at once, and the helper turns back on.
 
@@ -551,7 +546,7 @@ flowchart TD
     X --> H[vacuum_water_empty on]
     H --> P[Plans are vacuum only<br/>one pass per room per full interval]
     P --> C{Recovery confirmed?}
-    C -- "component stable, then robot stationary; arrival;<br/>error cleared while home; or by hand" --> F[Helper off: full runs again]
+    C -- "component stable, then robot stationary;<br/>or helper turned off by hand" --> F[Helper off: full runs again]
     C -- no --> P
     F -. tank still empty .-> E
 ```

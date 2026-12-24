@@ -1057,33 +1057,25 @@ func (m *Manager) sendAlertNotification(now time.Time, level string) {
 	}
 
 	// Build notification message with optional outdoor humidity context.
-	// Body carries the detailed sensor breakdown for ntfy push; Speech carries
-	// a short conversational variant for TTS (no sensor list — reads better aloud).
-	var title, message, speech string
+	var title, message string
 	var priority int
 	var tags []string
 
 	outdoorContext := ""
-	outdoorSpeech := ""
 	if m.outdoorHumidityValid {
 		outdoorContext = fmt.Sprintf(" Outdoor: %.0f%%.", m.outdoorHumidity)
-		outdoorSpeech = fmt.Sprintf("Outdoor %.0f percent. ", m.outdoorHumidity)
 	}
 
 	if level == "critical" {
 		title = "High Humidity Critical"
 		message = fmt.Sprintf("Humidity at %.0f%% (%s) for 30+ minutes.%s Mold risk - take action!",
 			maxHumidity, formatSensorDetails(sensorDetails), outdoorContext)
-		speech = fmt.Sprintf("Indoor humidity at %.0f percent for over thirty minutes. %sMold risk. Take action.",
-			maxHumidity, outdoorSpeech)
 		priority = ntfy.PriorityHigh
 		tags = []string{"rotating_light", "droplet"}
 	} else {
 		title = "High Humidity Warning"
 		message = fmt.Sprintf("Humidity at %.0f%% (%s) for 30+ minutes.%s Check ventilation.",
 			maxHumidity, formatSensorDetails(sensorDetails), outdoorContext)
-		speech = fmt.Sprintf("Indoor humidity at %.0f percent for over thirty minutes. %sCheck ventilation.",
-			maxHumidity, outdoorSpeech)
 		priority = ntfy.PriorityDefault
 		tags = []string{"warning", "droplet"}
 	}
@@ -1109,26 +1101,17 @@ func (m *Manager) sendAlertNotification(now time.Time, level string) {
 		return
 	}
 
-	// Humidity is never time-critical (mold develops over hours), so humidity
-	// TTS is always deferable — push notification still fires at the priority
-	// set above, but Sonos announcement is suppressed while master is asleep.
 	if err := m.alerter.Send(context.Background(), alert.Alert{
 		Title:    title,
 		Body:     message,
-		Speech:   speech,
-		Urgency:  notify.UrgencyDeferable,
 		Tags:     tags,
 		Priority: priority,
+		PushOnly: true,
 	}); err != nil {
-		if errors.Is(err, notify.ErrSuppressedAsleep) {
-			m.logger.Info("Humidity notification TTS suppressed (sleep protected)",
-				zap.String("level", level))
-		} else {
-			m.logger.Error("Failed to send humidity notification",
-				zap.String("level", level),
-				zap.Error(err))
-			return
-		}
+		m.logger.Error("Failed to send humidity notification",
+			zap.String("level", level),
+			zap.Error(err))
+		return
 	}
 
 	// Update rate limiting timestamps
@@ -1196,9 +1179,9 @@ func (m *Manager) sendResolutionNotification(now time.Time) {
 	if err := m.alerter.Send(context.Background(), alert.Alert{
 		Title:    "Humidity Resolved",
 		Body:     message,
-		Urgency:  notify.UrgencyDeferable,
 		Tags:     []string{"white_check_mark", "droplet"},
 		Priority: ntfy.PriorityDefault,
+		PushOnly: true,
 	}); err != nil {
 		m.logger.Error("Failed to send resolution notification", zap.Error(err))
 		return
