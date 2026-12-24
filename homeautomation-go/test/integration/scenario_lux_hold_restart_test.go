@@ -276,3 +276,85 @@ func TestScenario_LuxHoldReleasedDuringStartupDarknessSample(t *testing.T) {
 		return ok && !lux.Held && len(f.lightCommands(snapshot)) > 0
 	}, 2*time.Second, 10*time.Millisecond)
 }
+
+// A held group can report the automatic target while individual cans are off.
+// Reset must restore those cans only when automatic control calls for light.
+func TestScenario_LightingResetRestoresPartialLuxGroup(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		membership bool
+		member     string
+		daylight   bool
+		roomOff    bool
+		wantOn     bool
+	}{
+		{name: "partial group", membership: true, member: "off", wantOn: true},
+		{name: "all on", membership: true, member: "on"},
+		{name: "daylight target off", membership: true, member: "off", daylight: true},
+		{name: "room off", membership: true, member: "off", roomOff: true},
+		{name: "missing member", membership: true},
+		{name: "single light"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLuxHoldFixture(t)
+			for i := range f.config.LuxCurve.Points {
+				f.config.LuxCurve.Points[i].Lux = 100
+			}
+			f.config.Rooms[0].LuxControl.DaylightFactor = 1
+
+			t.Log("GIVEN: the held cans report the target despite the individual override")
+			const cans = "light.kitchen_cans"
+			attrs := map[string]interface{}{"brightness": 255.0, "color_temp_kelvin": 3000.0}
+			if tc.membership {
+				attrs["entity_id"] = []string{"light.example_can_one", "light.example_can_two"}
+				f.server.SetState("light.example_can_one", "on", map[string]interface{}{"brightness": 255.0, "color_temp_kelvin": 3000.0})
+				if tc.member != "" {
+					f.server.SetState("light.example_can_two", tc.member, map[string]interface{}{"brightness": 255.0, "color_temp_kelvin": 3000.0})
+				}
+			}
+			f.server.SetState(cans, "on", attrs)
+			f.server.SetState(kitchenHoldHelper, "on", nil)
+			if tc.daylight {
+				f.server.SetState("sensor.outdoor_lux", "200", nil)
+			}
+			m := f.start()
+			defer m.Stop()
+			output := func() string {
+				return m.GetShadowState().Outputs.LuxControl["Kitchen"].Decision
+			}
+			require.Eventually(t, func() bool { return output() == "held: manual change, lights left alone" },
+				2*time.Second, 10*time.Millisecond)
+			require.Empty(t, f.lightCommands(0))
+
+			t.Log("WHEN: someone presses Lighting Reset")
+			if tc.roomOff {
+				require.NoError(t, f.stateManager.SetBool("isAnyoneHomeAndAwake", false))
+			}
+			require.NoError(t, f.stateManager.SetBool("lightingReset", true))
+			require.Eventually(t, func() bool { return f.helperState() == "off" },
+				2*time.Second, 10*time.Millisecond)
+			t.Log("THEN: the hold is cleared and only a partial group with an on target is restored")
+			require.Eventually(t, func() bool {
+				f.clock.AdvanceAndProcess(300 * time.Millisecond)
+				if tc.roomOff {
+					return m.GetShadowState().Outputs.Rooms["Kitchen"].TurnedOff
+				}
+				return !m.GetShadowState().Outputs.LuxControl["Kitchen"].Held
+			}, 2*time.Second, 20*time.Millisecond)
+			var restored []ServiceCall
+			for _, call := range f.lightCommands(0) {
+				if call.ServiceData["entity_id"] == cans {
+					restored = append(restored, call)
+				}
+			}
+			if tc.wantOn {
+				// Home Assistant applies the group command to its members, including the off can.
+				require.Len(t, restored, 1)
+				require.EqualValues(t, 100, restored[0].ServiceData["brightness_pct"])
+				require.EqualValues(t, 60, restored[0].ServiceData["transition"])
+			} else {
+				require.Empty(t, restored)
+			}
+		})
+	}
+}
