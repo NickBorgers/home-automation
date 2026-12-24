@@ -138,6 +138,43 @@ flowchart TD
     style MM_sleep fill:#1a1a2e,color:#fff
 ```
 
+### Manual Music Hold
+
+Before applying a zone change, the music plugin checks the playback source on active zone leads. When it
+finds a playing source that differs from the scheduled playlist, it holds automatic playback, grouping,
+and volume changes until the primary sleep state becomes active or someone runs audio reset. The plugin
+resolves the schedule again on release. Restarting the app clears the hold,
+and the next schedule change may replace playback adopted at startup.
+
+```mermaid
+flowchart TD
+    Resolve["Resolve music zones"] --> Release{"Primary sleep or audio reset?"}
+    Release -->|Yes| Resume["Clear hold and apply schedule"]
+    Release -->|No| Held{"Music hold active?"}
+    Held -->|Yes| Preserve["Leave playback alone"]
+    Held -->|No| Override{"Different playback source on an active lead?"}
+    Override -->|Yes| Enable["Enable music hold"]
+    Enable --> Preserve
+    Override -->|No| Schedule["Apply schedule"]
+```
+
+Detection uses the track URI reported by Sonos or Home Assistant. Sonos reports the same kind of track URI
+for every Tidal playlist, so the URI alone cannot show a switch from the scheduled Tidal playlist to another
+one. For Tidal, the plugin also compares the lead's queue (SoCo-CLI `list_queue`) with the queue it saved
+after it loaded the scheduled playlist. The comparison ignores the current-track marker, which moves
+as playback advances. The Sonos app replaces the queue when someone plays another playlist, so a
+different queue starts the hold. If the plugin has no saved queue, or cannot read the queue,
+it treats Tidal playback as scheduled. On startup, adopting existing Tidal playback records the
+current queue as the baseline without confirming which playlist loaded it.
+
+Entering the hold cancels retries of Home Assistant speaker commands and pending SoCo-CLI volume,
+mute, shuffle, repeat, and follower grouping commands. Best-effort unjoin uses the hold context on
+both transports, with a short Home Assistant timeout and a single SoCo-CLI attempt. SoCo-CLI
+commands already sent may finish. A Tidal or M3U start via SoCo-CLI keeps the same context through queue clear,
+playlist load, and playback start.
+A Home Assistant command keeps the same cancellation context across the speaker refresh and retry,
+so even a reset during the refresh cannot renew a pending command.
+
 ### Music Mode Details
 
 | Music Mode | Day Phases | Playlist Style | Notes |

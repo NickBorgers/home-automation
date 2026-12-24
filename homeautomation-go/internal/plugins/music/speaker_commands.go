@@ -1,6 +1,7 @@
 package music
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -52,8 +53,43 @@ func (m *Manager) isHandsOff(speakerName string) bool {
 	return false
 }
 
-// skipHandsOff reports whether to skip a command because the speaker is hands-off, and logs the skip.
+// serviceContext returns the context for a hold-sensitive speaker command, and reports whether the
+// music hold is active. Entering the hold cancels the context.
+func (m *Manager) serviceContext() (context.Context, bool) {
+	m.shadowMu.Lock()
+	defer m.shadowMu.Unlock()
+	if m.shadowState.Outputs.MusicHold {
+		return nil, true
+	}
+	if m.holdCtx == nil {
+		parent := m.ctx
+		if parent == nil {
+			parent = context.Background()
+		}
+		m.holdCtx, m.holdCancel = context.WithCancel(parent)
+	}
+	return m.holdCtx, false
+}
+
+// setMusicHoldLocked turns the music hold on or off. Turning it on cancels the context of pending
+// hold-sensitive speaker commands. The caller holds shadowMu.
+func (m *Manager) setMusicHoldLocked(held bool) {
+	m.shadowState.Outputs.MusicHold = held
+	if held && m.holdCancel != nil {
+		m.holdCancel()
+		m.holdCtx, m.holdCancel = nil, nil
+	}
+}
+
+// skipHandsOff checks the global music hold and the configured speaker rules.
 func (m *Manager) skipHandsOff(speakerName, command string) bool {
+	m.shadowMu.RLock()
+	held := m.shadowState.Outputs.MusicHold
+	m.shadowMu.RUnlock()
+	if held {
+		return true
+	}
+
 	if !m.isHandsOff(speakerName) {
 		return false
 	}
@@ -70,7 +106,15 @@ func (m *Manager) speakerSetVolume(speakerName string, volumePercent int) error 
 		return nil
 	}
 	if m.socoClient != nil {
-		return m.socoClient.SetVolume(speakerName, volumePercent)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
+		}
+		err := m.socoClient.setVolume(ctx, speakerName, volumePercent)
+		if ctx.Err() != nil && (m.ctx == nil || m.ctx.Err() == nil) {
+			return nil
+		}
+		return err
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
 	return m.callServiceWithRetry("media_player", "volume_set", map[string]interface{}{
@@ -86,10 +130,20 @@ func (m *Manager) speakerSetMute(speakerName string, muted bool) error {
 		return nil
 	}
 	if m.socoClient != nil {
-		if muted {
-			return m.socoClient.Mute(speakerName)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
 		}
-		return m.socoClient.Unmute(speakerName)
+		var err error
+		if muted {
+			err = m.socoClient.mute(ctx, speakerName)
+		} else {
+			err = m.socoClient.unmute(ctx, speakerName)
+		}
+		if ctx.Err() != nil && (m.ctx == nil || m.ctx.Err() == nil) {
+			return nil
+		}
+		return err
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
 	return m.callServiceWithRetry("media_player", "volume_mute", map[string]interface{}{
@@ -105,7 +159,11 @@ func (m *Manager) speakerJoinGroup(followerName, leadName string) error {
 		return nil
 	}
 	if m.socoClient != nil {
-		return m.socoClient.GroupSpeaker(followerName, leadName)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
+		}
+		return m.socoClient.groupSpeaker(ctx, followerName, leadName)
 	}
 	leadEntityID := m.getSpeakerEntityID(leadName)
 	followerEntityID := m.getSpeakerEntityID(followerName)
@@ -165,7 +223,11 @@ func (m *Manager) speakerUnjoin(speakerName string) error {
 		return nil
 	}
 	if m.socoClient != nil {
-		return m.socoClient.UngroupSpeaker(speakerName)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
+		}
+		return m.socoClient.ungroupSpeaker(ctx, speakerName)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
 	return m.callServiceWithRetry("media_player", "unjoin", map[string]interface{}{
@@ -183,7 +245,11 @@ func (m *Manager) speakerUnjoinBestEffort(speakerName string, timeout time.Durat
 		return nil
 	}
 	if m.socoClient != nil {
-		return m.socoClient.UngroupSpeakerCtx(m.ctx, speakerName)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
+		}
+		return m.socoClient.UngroupSpeakerCtx(ctx, speakerName)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
 	return m.callServiceBestEffort("media_player", "unjoin", map[string]interface{}{
@@ -194,14 +260,22 @@ func (m *Manager) speakerUnjoinBestEffort(speakerName string, timeout time.Durat
 // speakerPlay resumes playback on a speaker.
 // Routes to SoCo-CLI for direct UPnP control when available.
 func (m *Manager) speakerPlay(speakerName string) error {
+	ctx, held := m.serviceContext()
+	if held {
+		return nil
+	}
+	return m.speakerPlayContext(ctx, speakerName)
+}
+
+func (m *Manager) speakerPlayContext(ctx context.Context, speakerName string) error {
 	if m.skipHandsOff(speakerName, "play") {
 		return nil
 	}
 	if m.socoClient != nil {
-		return m.socoClient.Play(speakerName)
+		return m.socoClient.play(ctx, speakerName)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
-	return m.callServiceWithRetry("media_player", "media_play", map[string]interface{}{
+	return m.callServiceWithRetryContext(ctx, "media_player", "media_play", map[string]interface{}{
 		"entity_id": entityID,
 	})
 }
@@ -220,7 +294,11 @@ func (m *Manager) speakerPlayMedia(speakerName, mediaContentID, mediaContentType
 				zap.String("speaker", speakerName),
 				zap.String("mediaContentType", mediaContentType))
 		}
-		return m.socoClient.PlayURIFromQueue(speakerName, mediaContentID)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
+		}
+		return m.socoClient.playURIFromQueue(ctx, speakerName, mediaContentID)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
 	return m.callServiceWithRetry("media_player", "play_media", map[string]interface{}{
@@ -236,11 +314,15 @@ func (m *Manager) speakerSetShuffle(speakerName string, enabled bool) error {
 	if m.skipHandsOff(speakerName, "shuffle") {
 		return nil
 	}
+	ctx, held := m.serviceContext()
+	if held {
+		return nil
+	}
 	if m.socoClient != nil {
-		return m.socoClient.SetShuffle(speakerName, enabled)
+		return m.socoClient.setShuffle(ctx, speakerName, enabled)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
-	return m.callServiceWithRetry("media_player", "shuffle_set", map[string]interface{}{
+	return m.callServiceWithRetryContext(ctx, "media_player", "shuffle_set", map[string]interface{}{
 		"entity_id": entityID,
 		"shuffle":   enabled,
 	})
@@ -252,11 +334,15 @@ func (m *Manager) speakerSetRepeat(speakerName string, mode string) error {
 	if m.skipHandsOff(speakerName, "repeat") {
 		return nil
 	}
+	ctx, held := m.serviceContext()
+	if held {
+		return nil
+	}
 	if m.socoClient != nil {
-		return m.socoClient.SetRepeat(speakerName, mode)
+		return m.socoClient.setRepeat(ctx, speakerName, mode)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
-	return m.callServiceWithRetry("media_player", "repeat_set", map[string]interface{}{
+	return m.callServiceWithRetryContext(ctx, "media_player", "repeat_set", map[string]interface{}{
 		"entity_id": entityID,
 		"repeat":    mode,
 	})

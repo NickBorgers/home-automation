@@ -136,6 +136,7 @@ type ZoneManager struct {
 	resolutionMu sync.Mutex
 	activeZones  map[string]*Zone  // keyed by zone name
 	speakerZone  map[string]string // speaker -> zone name
+	heldSpeakers map[string]string // assignments saved for cleanup when the hold ends
 
 	// resolving is set to true during ResolveZones to prevent re-entrant calls.
 	// startZone calls setMusicPlaybackType which triggers handleMusicPlaybackTypeChange,
@@ -374,6 +375,11 @@ func (zm *ZoneManager) StopAllZones(reason string) {
 	zm.mu.Lock()
 	defer zm.mu.Unlock()
 
+	zm.clearActiveZones(reason)
+}
+
+// clearActiveZones discards assignments without issuing speaker commands. Call with mu held.
+func (zm *ZoneManager) clearActiveZones(reason string) {
 	zm.logger.Info("Stopping all zones", zap.String("reason", reason))
 
 	for name, zone := range zm.activeZones {
@@ -682,7 +688,11 @@ func (zm *ZoneManager) assignSpeakersToZones() (map[string][]string, []string) {
 	// Find speakers that should be turned off (were playing but now unassigned)
 	zm.mu.RLock()
 	speakersToTurnOff := make([]string, 0)
-	for speaker := range zm.speakerZone {
+	previousAssignments := zm.speakerZone
+	if zm.heldSpeakers != nil {
+		previousAssignments = zm.heldSpeakers
+	}
+	for speaker := range previousAssignments {
 		if _, stillAssigned := assigned[speaker]; !stillAssigned {
 			speakersToTurnOff = append(speakersToTurnOff, speaker)
 		}
@@ -719,6 +729,77 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 		zm.resolving = false
 		zm.mu.Unlock()
 	}()
+
+	asleep, _ := zm.manager.stateManager.GetBool("isMasterAsleep")
+	reset := trigger == "reset"
+	zm.manager.shadowMu.Lock()
+	held := zm.manager.shadowState.Outputs.MusicHold
+	if held && (asleep || reset) {
+		zm.manager.setMusicHoldLocked(false)
+	}
+	zm.manager.shadowMu.Unlock()
+
+	if held && !asleep && !reset {
+		return nil
+	}
+
+	if !asleep && !reset {
+		for _, zone := range zm.GetActiveZones() {
+			if zone.PlaybackStatus != ZonePlaybackPlaying || zm.manager.isHandsOff(zone.LeadSpeaker) {
+				continue
+			}
+			var playbackState, uri string
+			if zm.manager.socoClient != nil {
+				var err error
+				playbackState, uri, err = zm.manager.readSoCoLeadPlayback(zone.LeadSpeaker)
+				if err != nil {
+					continue
+				}
+			} else {
+				speaker, err := zm.manager.haClient.GetState(zm.manager.getSpeakerEntityID(zone.LeadSpeaker))
+				if err != nil || speaker == nil {
+					continue
+				}
+				playbackState = speaker.State
+				uri, _ = stringAttribute(speaker, "media_content_id")
+			}
+			if playbackState != "playing" || uri == "" ||
+				uri == zone.PlaylistURI || strings.HasPrefix(uri, "x-sonos-htastream:") ||
+				strings.HasPrefix(uri, "x-rincon:") {
+				continue
+			}
+
+			// Sonos reports the current track rather than the playlist URI.
+			switch zone.MediaType {
+			case "tidal":
+				// Every Tidal track has the same URI prefix, so the queue tells the playlists apart.
+				if strings.HasPrefix(uri, tidalTrackURIPrefix) && !zm.manager.tidalQueueChanged(zone.LeadSpeaker) {
+					continue
+				}
+			case "music":
+				matches, err := zm.manager.m3uContainsTrack(zone.PlaylistURI, uri)
+				if matches || err != nil {
+					continue
+				}
+			}
+
+			zm.manager.shadowMu.Lock()
+			zm.manager.setMusicHoldLocked(true)
+			zm.manager.shadowMu.Unlock()
+			zm.manager.updateShadowState("music_hold", "Manual playback detected", trigger)
+			zm.logger.Info("Holding music automation for manual playback")
+			zm.manager.cancelAllFadeIns()
+			zm.manager.cancelPlaybackMonitor()
+			// Discard old assignments without fading them. Release must start
+			// fresh instead of handing off the manual stream as scheduled music.
+			zm.mu.Lock()
+			zm.heldSpeakers = zm.speakerZone
+			zm.clearActiveZones("music hold")
+			zm.mu.Unlock()
+			zm.manager.refreshZoneShadowState()
+			return nil
+		}
+	}
 
 	resolutionTime := time.Now()
 
@@ -761,6 +842,14 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	}
 
 	zoneToSpeakers, speakersToTurnOff := zm.assignSpeakersToZones()
+	if held {
+		zm.mu.Lock()
+		zm.heldSpeakers = nil
+		zm.mu.Unlock()
+		for _, speaker := range speakersToTurnOff {
+			zm.manager.fadeOutSingleSpeaker(speaker)
+		}
+	}
 
 	// Determine what changed while holding the lock
 	var zonesToStop []string
@@ -1290,6 +1379,7 @@ func (zm *ZoneManager) executeSeamlessTransition(st seamlessTransition, newSpeak
 		// 1 initial check + however many recovery plays were needed.
 		verificationAttempts = 1 + recoveryAttempts
 
+		zm.manager.moveTidalQueue(oldZone.LeadSpeaker, leadSpeaker)
 		zm.logger.Info("Leader changed during seamless transition, re-applying playback modes",
 			zap.String("old_leader", oldZone.LeadSpeaker),
 			zap.String("new_leader", leadSpeaker))
@@ -1317,7 +1407,7 @@ func (zm *ZoneManager) executeSeamlessTransition(st seamlessTransition, newSpeak
 			if !sharedSet[p.PlayerName] {
 				continue
 			}
-			zm.manager.smoothVolumeAdjust(p.PlayerName, p.Volume)
+			zm.manager.smoothVolumeAdjust(newZone, p.PlayerName, p.Volume)
 		}
 	}()
 

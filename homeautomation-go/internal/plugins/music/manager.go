@@ -119,6 +119,16 @@ type Manager struct {
 	// Populated lazily on first lookup, kept for Manager lifetime — restart re-fetches.
 	m3uCache   map[string]map[string]struct{}
 	m3uCacheMu sync.Mutex
+
+	// holdCtx is the context of hold-sensitive speaker commands. Entering the music hold cancels it,
+	// so a command that is still retrying stops before it resends. Protected by shadowMu.
+	holdCtx    context.Context
+	holdCancel context.CancelFunc
+
+	// tidalQueues maps a lead speaker to the queue listing that automation loaded on it.
+	// A different listing means someone queued other music, even when it is also from Tidal.
+	tidalQueues   map[string]string
+	tidalQueuesMu sync.Mutex
 }
 
 // NewManager creates a new Music manager
@@ -149,6 +159,7 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 		availableSpeakers:  make(map[string]bool),
 		fadeInContexts:     make(map[string]context.CancelFunc),
 		m3uCache:           make(map[string]map[string]struct{}),
+		tidalQueues:        make(map[string]string),
 	}
 }
 
@@ -485,7 +496,7 @@ func (m *Manager) collectMuteConditionVariables() []string {
 // resolution. musicPlaybackType is excluded because it has its own dedicated handler
 // (handleMusicPlaybackTypeChange) that should not trigger zone resolution.
 func (m *Manager) collectZoneTriggerVariables() []string {
-	varMap := make(map[string]bool)
+	varMap := map[string]bool{"isMasterAsleep": true}
 
 	// Only musicPlaybackType is excluded — it has a dedicated handler
 	// (handleMusicPlaybackTypeChange) and should not trigger zone resolution.
