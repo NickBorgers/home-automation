@@ -100,7 +100,8 @@ jobs:
       issue_body_b64: ${{ steps.get-issue.outputs.issue_body_b64 }}
       fix_attempts: ${{ steps.count-attempts.outputs.count }}
       out_of_scope_triaged: ${{ steps.check-out-of-scope-triage.outputs.triaged }}
-      reviews_already_passed: ${{ steps.check-existing-reviews.outputs.already_passed }}
+      reviews_already_passed: ${{ steps.check-existing-reviews.outputs.already_passed == 'true' || steps.approval-coverage.outputs.carried_over == 'true' }}
+      approval_carried_over: ${{ steps.approval-coverage.outputs.carried_over }}
       # Review loop state - see "Review rounds and the stop rule" in AI_GHA_PIPELINES.md
       head_sha: ${{ steps.get-pr.outputs.head_sha }}
       loop_stopped: ${{ steps.review-round.outputs.loop_stopped }}
@@ -303,6 +304,7 @@ jobs:
               core.setOutput('head_ref', pr.head.ref);
               core.setOutput('head_repo', pr.head.repo.full_name);
               core.setOutput('head_sha', pr.head.sha);
+              core.setOutput('base_ref', pr.base.ref);
               core.setOutput('is_draft', pr.draft ? 'true' : 'false');
             } else {
               console.log('No open PR found for this workflow run');
@@ -433,6 +435,7 @@ jobs:
           # The label is PR-wide. A draft run can be cancelled before removing it.
           LABELS=$(gh api repos/${{ github.repository }}/issues/$PR_NUMBER/labels --jq '.[].name' 2>/dev/null || echo "")
           if echo "$LABELS" | grep -q "^agent-reviews-passed$"; then
+            echo "has_label=true" >> $GITHUB_OUTPUT
             HEAD_SHA="${{ steps.get-pr.outputs.head_sha }}"
             REVIEW_STATUS=$(gh api "repos/${{ github.repository }}/commits/$HEAD_SHA/status" \
               --jq '.statuses[] | select(.context == "All Required Agent Reviews") | .state' 2>/dev/null || true)
@@ -445,6 +448,81 @@ jobs:
             echo "No existing reviews found - will run full review cycle"
             echo "already_passed=false" >> $GITHUB_OUTPUT
           fi
+
+      # An approved PR that only took a merge from the base branch keeps its
+      # approval. Full history of the PR head and the base branch, so git can
+      # redo each merge. No PR code runs.
+      - name: Check out PR history for the approval check
+        if: |
+          steps.check-existing-reviews.outputs.has_label == 'true' &&
+          steps.check-existing-reviews.outputs.already_passed != 'true' &&
+          github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+        uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ steps.get-pr.outputs.pr_number }}/head
+          fetch-depth: 0
+          path: pr-history
+          persist-credentials: false
+
+      # The approval carries over when every commit since the approved commit
+      # is a merge from the base branch, and each merge differs from git's own
+      # merge only in the files that had a conflict. So a conflict resolution
+      # needs no new review, but any other change does: a fix commit, a force
+      # push, or an edit to a file that merged cleanly.
+      - name: Check whether the approval covers the current head
+        if: |
+          steps.check-existing-reviews.outputs.has_label == 'true' &&
+          steps.check-existing-reviews.outputs.already_passed != 'true' &&
+          github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+        id: approval-coverage
+        working-directory: pr-history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.get-pr.outputs.head_sha }}
+          BASE_REF: ${{ steps.get-pr.outputs.base_ref }}
+        run: |
+          set -uo pipefail
+          BASE="refs/remotes/origin/${BASE_REF}"
+          full_review() {
+            echo "Full review: $1"
+            echo "carried_over=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          git rev-parse --verify --quiet "${BASE}^{commit}" > /dev/null \
+            || full_review "the base branch $BASE_REF is not in the checkout"
+          git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null \
+            || full_review "the head $HEAD_SHA is not in the checkout"
+
+          SHA="$HEAD_SHA"
+          for _ in 1 2 3 4 5; do
+            read -r _ P1 P2 EXTRA < <(git rev-list --parents -n 1 "$SHA")
+            if [ -z "${P2:-}" ] || [ -n "${EXTRA:-}" ]; then
+              full_review "commit $SHA is not a merge of two parents"
+            fi
+            git merge-base --is-ancestor "$P2" "$BASE" \
+              || full_review "merge $SHA takes commits that are not on $BASE_REF"
+
+            # Files where git's own merge of the two parents stops with a conflict.
+            CONFLICTED=$(git merge-tree --write-tree --name-only --no-messages "$P1" "$P2" | tail -n +2)
+            # Files where the merge commit differs from git's own merge.
+            CHANGED=$(git show --remerge-diff --format= --name-only "$SHA") \
+              || full_review "git show --remerge-diff failed for $SHA"
+            while IFS= read -r FILE; do
+              [ -z "$FILE" ] && continue
+              grep -qxF -- "$FILE" <<< "$CONFLICTED" \
+                || full_review "merge $SHA changes $FILE, which had no conflict"
+            done <<< "$CHANGED"
+
+            STATE=$(gh api "repos/${{ github.repository }}/commits/${P1}/status" \
+              --jq '[.statuses[] | select(.context == "All Required Agent Reviews")][0].state // ""' 2>/dev/null || echo "")
+            if [ "$STATE" = "success" ]; then
+              echo "The approval of $P1 carries over to $HEAD_SHA: only merges from $BASE_REF since"
+              echo "carried_over=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            SHA="$P1"
+          done
+          full_review "no approved commit within 5 merges of the head"
 
       # The review loop keeps its state in the PR: one hidden marker in each
       # Agent Review Summary comment, one in each stop comment, and the
@@ -1930,7 +2008,9 @@ jobs:
           HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/$PR_NUMBER --jq '.head.sha')
 
           # Determine description based on whether this was a skip or full review
-          if [ "${{ steps.check-results.outputs.skipped_with_success }}" = "true" ]; then
+          if [ "${{ needs.get-context.outputs.approval_carried_over }}" = "true" ]; then
+            DESCRIPTION="Approval carried over: only merges from the base branch since the review"
+          elif [ "${{ steps.check-results.outputs.skipped_with_success }}" = "true" ]; then
             DESCRIPTION="Agent reviews already passed (skipped re-review)"
           else
             DESCRIPTION="All agent reviews completed successfully"

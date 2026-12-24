@@ -402,5 +402,124 @@ class ReviewLoopWiringTest(unittest.TestCase):
             self.assertIn(line.replace("*", r"\*"), parser)
 
 
+def git(repo, *args):
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.com")
+    return subprocess.run(["git", "-C", str(repo), *args], env=env, capture_output=True, text=True)
+
+
+def commit_file(repo, name, content, message):
+    Path(repo, name).write_text(content)
+    git(repo, "add", name)
+    git(repo, "commit", "-q", "-m", message)
+    return git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+class ApprovalCarryOverTest(unittest.TestCase):
+    """An approved PR keeps its approval across a merge from the base that only resolves conflicts."""
+
+    GH = 'case "$*" in *"/commits/$APPROVED_SHA/status"*) echo success ;; *) echo "" ;; esac\n'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name, "repo")
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        commit_file(self.repo, "shared.txt", "base\n", "base")
+        commit_file(self.repo, "other.txt", "base\n", "other")
+        git(self.repo, "checkout", "-q", "-b", "feature")
+        self.approved = commit_file(self.repo, "shared.txt", "feature\n", "feature change")
+        git(self.repo, "checkout", "-q", "main")
+
+    def merge_main(self, extra_edit=False):
+        """Merge main into feature. A conflict in shared.txt is resolved; extra_edit also changes other.txt."""
+        git(self.repo, "checkout", "-q", "feature")
+        merged = git(self.repo, "merge", "--no-ff", "--no-commit", "main")
+        if merged.returncode != 0:
+            Path(self.repo, "shared.txt").write_text("feature and main\n")
+        if extra_edit:
+            Path(self.repo, "other.txt").write_text("edited in the merge\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "--no-edit")
+        return git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def run_step(self, head, approved=None):
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
+        script = step_run_block("Check whether the approval covers the current head", {"github.repository": "o/r"})
+        bin_dir = Path(self.tmp.name, "bin")
+        if not bin_dir.exists():
+            fake_bin(self.tmp.name, self.GH)
+        output = Path(self.tmp.name, "out")
+        output.unlink(missing_ok=True)
+        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output), GH_TOKEN="x",
+                   HEAD_SHA=head, BASE_REF="main", APPROVED_SHA=approved or self.approved)
+        result = subprocess.run(["bash", "-c", script], cwd=self.repo, env=env, capture_output=True, text=True,
+                                timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return read_outputs(output)["carried_over"], result.stdout
+
+    def test_conflict_resolution_keeps_the_approval(self):
+        commit_file(self.repo, "shared.txt", "main\n", "main changes the same line")
+        carried, _ = self.run_step(self.merge_main())
+        self.assertEqual(carried, "true")
+
+    def test_clean_merge_keeps_the_approval(self):
+        commit_file(self.repo, "other.txt", "main\n", "main changes another file")
+        carried, _ = self.run_step(self.merge_main())
+        self.assertEqual(carried, "true")
+
+    def test_two_merges_in_a_row_keep_the_approval(self):
+        commit_file(self.repo, "other.txt", "main\n", "main changes another file")
+        self.merge_main()
+        git(self.repo, "checkout", "-q", "main")
+        commit_file(self.repo, "shared.txt", "main\n", "main changes the same line")
+        carried, _ = self.run_step(self.merge_main())
+        self.assertEqual(carried, "true")
+
+    def test_merge_that_edits_a_file_without_a_conflict_gets_a_full_review(self):
+        commit_file(self.repo, "shared.txt", "main\n", "main changes the same line")
+        carried, out = self.run_step(self.merge_main(extra_edit=True))
+        self.assertEqual(carried, "false")
+        self.assertIn("other.txt, which had no conflict", out)
+
+    def test_commit_after_the_approval_gets_a_full_review(self):
+        git(self.repo, "checkout", "-q", "feature")
+        head = commit_file(self.repo, "shared.txt", "more\n", "unreviewed change")
+        carried, out = self.run_step(head)
+        self.assertEqual(carried, "false")
+        self.assertIn("is not a merge of two parents", out)
+
+    def test_merge_from_another_branch_gets_a_full_review(self):
+        git(self.repo, "checkout", "-q", "-b", "side", "main")
+        commit_file(self.repo, "other.txt", "side\n", "not on main")
+        git(self.repo, "checkout", "-q", "feature")
+        git(self.repo, "merge", "-q", "--no-ff", "--no-edit", "side")
+        head = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        carried, out = self.run_step(head)
+        self.assertEqual(carried, "false")
+        self.assertIn("not on main", out)
+
+    def test_merge_on_an_unapproved_commit_gets_a_full_review(self):
+        commit_file(self.repo, "other.txt", "main\n", "main changes another file")
+        carried, _ = self.run_step(self.merge_main(), approved="0" * 40)
+        self.assertEqual(carried, "false")
+
+
+class ConflictResolverWiringTest(unittest.TestCase):
+    def test_resolver_runs_when_an_upstream_job_was_skipped(self):
+        # On a push, `authorize` is skipped. A job below it needs a status function, or GitHub skips it too.
+        workflow = (ROOT / ".github/workflows/ai-assistant.yml").read_text()
+        job = workflow.split("\n  resolve-pr-conflicts:\n", 1)[1].split("\n    strategy:", 1)[0]
+        self.assertIn("always() &&", job)
+        self.assertIn("needs.prepare-targets.result == 'success'", job)
+
+    def test_carry_over_needs_the_label_and_passing_tests(self):
+        step = workflow_step("Check whether the approval covers the current head").split("id:", 1)[0]
+        self.assertIn("steps.check-existing-reviews.outputs.has_label == 'true'", step)
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", step)
+
+
 if __name__ == "__main__":
     unittest.main()

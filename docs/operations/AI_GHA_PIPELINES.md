@@ -54,7 +54,7 @@ Key security measures:
 
 | Workflow | File | Trigger | Purpose |
 |----------|------|---------|---------|
-| AI Assistant | `ai-assistant.yml` | New issues, ai-started label removal, `/autoresolve` comments, pushes to main | Auto-resolve issues, rebase conflicting PRs |
+| AI Assistant | `ai-assistant.yml` | New issues, ai-started label removal, `/autoresolve` comments, pushes to main | Auto-resolve issues, merge the base into conflicting PRs |
 | AI Code Review | `ai-code-review.yml` | PR Tests completion, PR reopened, `/review` comment | Multi-agent code review, fix failures, merge decision |
 | PR Tests | `pr-tests.yml` | PRs, pushes to all branches | Run tests, trigger review pipeline |
 | AI Diagnose Workflow Failure | `ai-diagnose-workflow-failure.yml` | Any workflow failure | Diagnose Actions config problems (not test failures) |
@@ -97,7 +97,7 @@ concurrency:
 
 - Two rapid triggers on the **same** issue or PR cancel the prior run and start the newer one with the freshest state.
 - Triggers on **different** PRs/issues run in parallel.
-- `resolve-pr-conflicts` runs with `max-parallel: 1` so a flood of DIRTY PRs after a big merge doesn't spawn N parallel agents on the self-hosted runner. Each PR's rebase is fast; sequencing is fine.
+- `resolve-pr-conflicts` runs with `max-parallel: 1` so a flood of DIRTY PRs after a big merge doesn't spawn N parallel agents on the self-hosted runner. Each PR's merge is fast; sequencing is fine.
 
 `cancel-in-progress: true` prevents queued work from racing stale context.
 
@@ -136,25 +136,25 @@ Outputs a JSON array `[{pr_number, head_ref}, …]` consumed by `resolve-pr-conf
 
 #### 1.3 `resolve-pr-conflicts`
 
-Rebases a conflicting PR onto its base, resolves conflicts in-context, runs `make unit-tests`, and force-pushes the rebased branch. One matrix instance per target from `prepare-targets`.
+Merges the base branch into a conflicting PR, resolves the conflicts in-context, runs `make unit-tests`, and pushes one merge commit without force. One matrix instance per target from `prepare-targets`.
 
 The same resolver is also used by `ai-code-review.yml` after review agents have posted comments. If tests and review jobs pass but GitHub reports `mergeStateStatus == DIRTY`, the review workflow runs conflict resolution with the PR body, linked issue context, PR comments, review summaries, and inline review comments. The current review run then stops without marking reviews passed; the resolver push starts a fresh PR Tests run and a fresh AI Code Review run for the new head. If conflict resolution itself fails (agent error or push failure), `merge-decision` is skipped for this run — there is no fallback to a manual merge verdict; the next CI run triggered by a new commit or re-run will resume the normal pipeline.
 
-**Condition**: `needs.prepare-targets.outputs.has_targets == 'true'`.
+**Condition**: `always()`, `prepare-targets` succeeded, and `has_targets == 'true'`. The `always()` is required. On a push, `authorize` is skipped, and GitHub skips every job below a skipped job unless its condition calls a status function.
 
 **Workflow**:
 1. Adds the `ai-resolving` label so concurrent push-triggered runs skip this PR (the `prepare-targets` filter excludes labeled PRs).
 2. Runs the agent (`.github/ci/prompts/resolve-pr-conflicts.md`) inside the CI image:
    - Verifies the PR head SHA hasn't moved since the trigger fired; if it has, aborts cleanly with a comment.
    - Confirms `mergeStateStatus == DIRTY`; if already mergeable, comments "no conflict" and exits.
-   - `git rebase origin/<base_ref>`, resolves each conflict by reading both sides plus surrounding code on the new base, preserving the PR's stated intent.
-   - `make unit-tests` to validate, then `git push --force-with-lease`. Hooks run normally; never `--no-verify`.
+   - `git merge --no-commit --no-ff origin/<base_ref>`, then resolves each conflict by reading both sides plus surrounding code on the new base, preserving the PR's stated intent. It edits only the conflicted files.
+   - `make unit-tests` to validate, then one merge commit and a plain `git push`. Hooks run normally; never `--no-verify`.
    - Comments on the PR with what was resolved and the new head SHA.
 3. Removes the `ai-resolving` label (`if: always()`).
 
-**Why `--force-with-lease`**: refuses to push if anyone else has pushed to the branch since we fetched it. If that fails, treat it as the "author pushed newer commits" path and abort cleanly — never overwrite a human's commit.
+**Why a merge and not a rebase**: a merge keeps the commits that the agents reviewed, so git can prove what changed since the review. An approved PR then keeps its approval (see "Approval Carry-Over"), and a PR in review keeps its last reviewed commit for the next round's scope. A plain push also cannot overwrite a commit that the author pushed in the meantime: the push is rejected and the agent stops.
 
-**Why `max-parallel: 1`**: a flood of DIRTY PRs right after a big merge would otherwise spawn N parallel agents on the self-hosted runner. Sequencing keeps load bounded; each rebase is fast.
+**Why `max-parallel: 1`**: a flood of DIRTY PRs right after a big merge would otherwise spawn N parallel agents on the self-hosted runner. Sequencing keeps load bounded; each merge is fast.
 
 #### 1.4 `resolve-issue`
 
@@ -183,7 +183,7 @@ Automatically resolves newly opened issues and re-runs on explicit retry request
 ### Labels
 
 - **`ai-started`** (sticky): added by `resolve-issue` to every issue it processes; removed by hand to retry.
-- **`ai-resolving`** (transient): added by `resolve-pr-conflicts` at job start, removed at job end. Used by `prepare-targets` to skip in-flight PRs so a second push to main mid-rebase doesn't re-fire the agent on the same branch.
+- **`ai-resolving`** (transient): added by `resolve-pr-conflicts` at job start, removed at job end. Used by `prepare-targets` to skip in-flight PRs so a second push to main mid-merge doesn't re-fire the agent on the same branch.
 
 ### Artifacts
 
@@ -307,6 +307,29 @@ The workflow uses the `agent-reviews-passed` label to avoid reviewing the same c
 2. A later run skips the full review cycle only if the label is present and the current head already has a successful `All Required Agent Reviews` commit status
 3. When a PR is **reopened** or the **/review command** is used, the label is removed to allow re-review
 
+### Approval Carry-Over
+
+An approved PR often starts to conflict with the base branch when another PR merges. The conflict resolver
+(`resolve-pr-conflicts` in `ai-assistant.yml`) then merges the base into the PR. That push needs no new
+review when it only resolves conflicts.
+
+`get-context` checks this with git, not with an agent. The approval carries over to the new head when all of
+these hold:
+
+- The PR has the `agent-reviews-passed` label, and PR Tests passed on the new head.
+- Every commit since the approved commit is a merge with two parents, and the second parent is on the base
+  branch. At most five merges are followed.
+- Each merge differs from git's own merge of its parents only in files that had a conflict
+  (`git show --remerge-diff` against `git merge-tree`).
+- The commit below the merges has a successful `All Required Agent Reviews` status.
+
+Then no agent runs, and the new head gets the success status with the description "Approval carried over".
+A fix commit, a rebase, a force push, a merge from another branch, or an edit to a file that merged cleanly
+gets a full review. The same check covers a merge that a person makes, such as the "Update branch" button.
+
+The resolution inside a conflicted file is not reviewed again. PR Tests on the merged head are the check for
+that part. `make test-ai-pipeline` covers each case with a real git repository.
+
 ### Review Rounds and the Stop Rule
 
 A round is one pass of the reviewers and the merge decision. When the merge decision pushes a fix, PR Tests
@@ -368,6 +391,7 @@ Extracts PR and issue context for downstream jobs.
 - `loop_stopped`: Whether the `needs-owner-decision` label stops the review loop for this run
 - `review_round`, `prev_blockers`, `head_sha`: Round number, the last round's count of unfixed blockers, and the PR head
 - `review_scope_b64`: The REVIEW SCOPE block that every review prompt and `merge-decision.md` includes
+- `approval_carried_over`: Whether an earlier approval covers the current head (see "Approval Carry-Over")
 - `is_draft`: Whether the PR is a draft (skips auto-fix and all reviews for TDD support)
 - `config_only`: Whether the PR only modifies files in `configs/` (skips heavy reviews)
 - `has_go_code`: Whether the PR modifies any `.go` files (required for concurrency review)
@@ -590,10 +614,9 @@ itself, inside the agent container. That container has Go, so the repo's hooks c
 - **What the push tests.** `pre-push` tests the working tree, not one commit. The four prompts therefore
   require a clean tree (`git status --porcelain` prints nothing), no edit between the last rebase or merge and
   the push, and `--no-verify` never. The push is the final hook run.
-- **Conflict jobs.** `git rebase --continue` does not run the pre-commit hook for every replayed commit. So
-  `resolve-pr-conflicts.md` requires `make pre-commit` on the final rebased tree. It pushes with
-  `--force-with-lease=refs/heads/${HEAD_REF}:${TRIGGERING_SHA}`. A rejected lease means the author pushed;
-  a hook failure means fix and push again; a network error means retry once, then report.
+- **Conflict jobs.** `resolve-pr-conflicts.md` requires `make pre-commit` on the merged tree before the merge
+  commit. It pushes without force. A non-fast-forward rejection means the author pushed; a hook failure means
+  fix, amend the merge commit and push again; a network error means retry once, then report.
 - **Time.** The hooks run inside the job's existing timeout. They share the test cache with
   `make unit-tests` and `make integration-tests`, so a run that already passed those is cheap.
 - **Guard test.** `make test-ci-agent-hooks` (`.github/ci/test_agent_hooks.py`) fails if a committing agent

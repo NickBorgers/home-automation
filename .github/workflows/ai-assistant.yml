@@ -358,11 +358,17 @@ jobs:
             echo "has_targets=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Reconcile a conflicting PR with its base branch via rebase + push.
+  # Reconcile a conflicting PR with its base branch: merge the base, resolve, push.
   # One matrix job per target produced by prepare-targets.
   resolve-pr-conflicts:
     needs: [prepare-targets]
-    if: needs.prepare-targets.outputs.has_targets == 'true'
+    # always(): on a push, the authorize job is skipped. Without a status
+    # function here, GitHub would skip this job too, because a job upstream
+    # of prepare-targets was skipped.
+    if: |
+      always() &&
+      needs.prepare-targets.result == 'success' &&
+      needs.prepare-targets.outputs.has_targets == 'true'
     strategy:
       fail-fast: false
       # max-parallel: 1 keeps a flood of DIRTY PRs after a big merge from
@@ -396,7 +402,7 @@ jobs:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
         run: |
           gh label create "ai-resolving" --color "fbca04" \
-            --description "AI assistant is rebasing this PR onto its base" \
+            --description "AI assistant is merging the base branch into this PR" \
             --repo ${{ github.repository }} 2>/dev/null || true
           gh pr edit ${{ matrix.target.pr_number }} --add-label "ai-resolving" \
             --repo ${{ github.repository }}
