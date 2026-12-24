@@ -73,6 +73,11 @@ func (m *Manager) startPlaybackMonitor(leadEntityID, leadSpeakerName, musicType 
 	m.playbackMonitorMu.Lock()
 	defer m.playbackMonitorMu.Unlock()
 
+	parent, held := m.serviceContext()
+	if held {
+		return
+	}
+
 	// Cancel any existing monitor
 	if m.playbackMonitorCancel != nil {
 		m.logger.Debug("Cancelling previous playback health monitor for new playback")
@@ -80,7 +85,7 @@ func (m *Manager) startPlaybackMonitor(leadEntityID, leadSpeakerName, musicType 
 	}
 
 	// Create new context for this monitor
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	m.playbackMonitorCancel = cancel
 
 	// Record monitor start in shadow state
@@ -185,7 +190,11 @@ func (m *Manager) monitorPlaybackHealth(ctx context.Context, leadEntityID, leadS
 			m.logger.Info("Attempting playback recovery after auto-pause",
 				zap.String("lead_speaker", leadSpeakerName))
 
-			success := m.attemptPlaybackRecovery(leadSpeakerName)
+			success := m.attemptPlaybackRecovery(ctx, leadSpeakerName)
+			if ctx.Err() != nil {
+				m.recordPlaybackMonitorEnd("cancelled")
+				return
+			}
 			if success {
 				m.logger.Info("Playback recovery successful",
 					zap.String("lead_speaker", leadSpeakerName))
@@ -208,9 +217,12 @@ func (m *Manager) monitorPlaybackHealth(ctx context.Context, leadEntityID, leadS
 // attemptPlaybackRecovery sends a play command to resume playback.
 // Returns true if playback resumed successfully, false otherwise.
 // leadSpeakerName is used for the play command and the state verification.
-func (m *Manager) attemptPlaybackRecovery(leadSpeakerName string) bool {
+func (m *Manager) attemptPlaybackRecovery(ctx context.Context, leadSpeakerName string) bool {
 	// Send play command (routed to SoCo or HA)
-	if err := m.speakerPlay(leadSpeakerName); err != nil {
+	if err := m.speakerPlayContext(ctx, leadSpeakerName); err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
 		m.logger.Error("Failed to send recovery play command",
 			zap.String("speaker", leadSpeakerName),
 			zap.Error(err))
@@ -219,6 +231,10 @@ func (m *Manager) attemptPlaybackRecovery(leadSpeakerName string) bool {
 
 	// Wait for command to take effect
 	m.sleepFunc(playbackRecoveryDelay)
+
+	if ctx.Err() != nil {
+		return false
+	}
 
 	// Verify playback resumed
 	playing, err := m.isPlaybackActive(leadSpeakerName)

@@ -315,6 +315,10 @@ func (c *SoCoClient) UngroupSpeakerCtx(ctx context.Context, speakerName string) 
 
 // Play resumes playback on a speaker.
 func (c *SoCoClient) Play(speakerName string) error {
+	return c.play(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) play(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would play via SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -326,7 +330,7 @@ func (c *SoCoClient) Play(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "play", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "play", speakerName, socoAttemptTimeout)
 }
 
 // AddURIToQueue adds a media URI to the speaker's queue.

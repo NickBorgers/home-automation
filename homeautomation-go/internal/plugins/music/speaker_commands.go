@@ -256,14 +256,22 @@ func (m *Manager) speakerUnjoinBestEffort(speakerName string, timeout time.Durat
 // speakerPlay resumes playback on a speaker.
 // Routes to SoCo-CLI for direct UPnP control when available.
 func (m *Manager) speakerPlay(speakerName string) error {
+	ctx, held := m.serviceContext()
+	if held {
+		return nil
+	}
+	return m.speakerPlayContext(ctx, speakerName)
+}
+
+func (m *Manager) speakerPlayContext(ctx context.Context, speakerName string) error {
 	if m.skipHandsOff(speakerName, "play") {
 		return nil
 	}
 	if m.socoClient != nil {
-		return m.socoClient.Play(speakerName)
+		return m.socoClient.play(ctx, speakerName)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
-	return m.callServiceWithRetry("media_player", "media_play", map[string]interface{}{
+	return m.callServiceWithRetryContext(ctx, "media_player", "media_play", map[string]interface{}{
 		"entity_id": entityID,
 	})
 }

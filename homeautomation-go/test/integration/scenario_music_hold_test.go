@@ -600,3 +600,64 @@ func testQueueRetryHonorsMusicHold(t *testing.T, mediaType, uri, loadAction stri
 			soco.callCount("Lounge", "play_from_queue") != 0
 	}, time.Second, 10*time.Millisecond)
 }
+
+func TestScenario_RecoveryRetryHonorsMusicHold(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	var config music.MusicConfig
+	require.NoError(t, yaml.Unmarshal([]byte(tidalHoldTestConfig), &config))
+	config.Zones[0].Triggers = []music.TriggerCondition{{Variable: "isAnyoneHome", Value: true}}
+	morning := config.Music["morning"]
+	morning.Participants[0].PlayerName = "Lounge"
+	config.Music["morning"] = morning
+
+	soco := newFakeSoCoServer()
+	failed := make(chan struct{})
+	var plays atomic.Int32
+	socoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Lounge/play" && plays.Add(1) == 1 {
+			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+			close(failed)
+			return
+		}
+		soco.ServeHTTP(w, r)
+	}))
+	defer socoServer.Close()
+
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_boolean.master_asleep", "off", nil)
+	server.SetState("input_text.day_phase", "night", nil)
+	logger := testlogger.New()
+	manager := music.NewManager(context.Background(), client, stateManager, &config, logger, false, nil, nil)
+	manager.SetSleepFunc(func(time.Duration) {})
+	manager.SetSoCoClient(music.NewSoCoClient(socoServer.URL, logger, false))
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	t.Log("GIVEN two scheduled zones are playing and one lead pauses")
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(manager, "sleep-prep") == music.ZonePlaybackPlaying
+	}, "first zone should be active")
+	server.SetState("input_text.day_phase", "morning", nil)
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(manager, "morning") == music.ZonePlaybackPlaying
+	}, "second zone should be active")
+	soco.mu.Lock()
+	soco.speakers["Lounge"].transport = "PAUSED_PLAYBACK"
+	soco.mu.Unlock()
+	t.Log("WHEN recovery gets a retryable failure and another zone begins a manual hold")
+	select {
+	case <-failed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the monitor did not attempt playback recovery")
+	}
+	soco.playTidalQueue("Pantry", []string{"listener-track"}, 20)
+	server.SetState("input_text.day_phase", "night", nil)
+	waitForCondition(t, func() bool {
+		return manager.GetShadowState().Outputs.MusicHold
+	}, "manual playback should activate the hold")
+
+	t.Log("THEN recovery does not resend the play command")
+	require.Never(t, func() bool { return plays.Load() > 1 }, time.Second, 10*time.Millisecond)
+}

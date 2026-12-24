@@ -148,6 +148,15 @@ func (m *Manager) callServiceWithRetry(domain, service string, serviceData map[s
 	if held {
 		return nil
 	}
+	return m.callServiceWithRetryContext(ctx, domain, service, serviceData)
+}
+
+func (m *Manager) callServiceWithRetryContext(
+	ctx context.Context, domain, service string, serviceData map[string]interface{},
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	err := m.callService(ctx, domain, service, serviceData)
 	if err == nil {
 		return nil

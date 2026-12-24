@@ -238,7 +238,8 @@ report `PLAYING`, the plugin still fades in. Sonos speakers at volume 0 sometime
 
 ## Post-Playback Health Monitoring
 
-After playback starts successfully, a health monitor watches for Sonos auto-pause events and attempts automatic recovery:
+After playback starts successfully, a health monitor watches for Sonos auto-pause events and attempts automatic recovery.
+A manual music hold cancels the monitor and prevents pending recovery commands from retrying.
 
 ```mermaid
 flowchart TD
