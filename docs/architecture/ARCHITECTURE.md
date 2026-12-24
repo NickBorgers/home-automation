@@ -592,8 +592,12 @@ scheduler also reads `house_map.yaml`.
   Fleet credentials. The plugin can publish local Powerwall readings using only
   `POWERWALL_PROXY_URLS`. With neither it nor `TESLA_CLIENT_ID` set, the plugin stays idle
 - **Energy-Level Charging**: While the car is plugged in at home, charging follows
-  `currentEnergyLevel` — below 50% the car always charges at full speed; at 50% and above,
-  hold at red and yellow, 8 A at green, full speed at white.
+  `currentEnergyLevel`. Below 50%, the car charges at full speed. At 50%, green and white
+  also charge at full speed. Red and yellow hold at or above 50%. Above 50%, green permits
+  8 A and white permits full speed. With Powerwall polling enabled, both require a fresh aggregate
+  reading with at least 60% house battery charge. A lower charge holds charging even with solar
+  surplus. A missing or stale reading also holds charging. See
+  [Tesla energy charging](../flows/TESLA_ENERGY_CHARGING.md) for the polling settings.
   After each command the plugin polls after 15 s to verify the car applied it.
   A sleeping car is woken at most 3 times per 24 hours: once when the plugin has no online read since start,
   to resume charging a car last seen plugged in at home, or to look for an arrival when the last known battery is below 50%.

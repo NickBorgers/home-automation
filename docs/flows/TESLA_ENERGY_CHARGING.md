@@ -14,9 +14,18 @@ the energy level controls charging:
 |--------------|--------------------|
 | `red` | Stop |
 | `yellow` | Stop |
-| `green` | Charge slowly, at 8 A |
-| `white` | Charge at full speed (the most the charger allows) |
+| `green` | Charge slowly, at 8 A, when measured energy supports it |
+| `white` | Charge at full speed when measured energy supports it |
 | unknown | Leave the car alone |
+
+With local or Fleet Powerwall polling enabled, green or white above the vehicle reserve requires a fresh aggregate Powerwall
+reading with at least 60% house battery charge. A lower charge holds charging even with solar surplus. A missing
+reading or one older than 30 minutes also holds charging. A fresh reading that changes eligibility schedules a
+vehicle recheck even if the forecast stays the same. Green and white use the forecast alone when
+`POWERWALL_PROXY_URLS` is unset and `TESLA_ENERGY_POLL_MINUTES=0`.
+
+The configured polling interval is preserved. If it is 30 minutes or longer, readings can expire between polls
+and hold above-reserve charging until a fresh reading arrives.
 
 The plugin never changes the charge limit. The car stops at whatever limit is set in the Tesla app.
 
@@ -50,7 +59,7 @@ The plugin polls at the normal interval during an override. It can take up to on
 
 Each poll that finds the car online runs this check. A battery below 50% overrides the energy level and charges at full
 speed. At exactly 50%, green and white continue at full speed so the minimum reserve cannot become a ceiling; red and
-yellow stop charging. Above 50%, green charges slowly and white charges at full speed. A change
+yellow stop charging. A change
 in `currentEnergyLevel` triggers an immediate poll when the car was last seen plugged in at home. Until the first
 online vehicle-data read succeeds, and whenever the car is not known to be plugged in at home, polls run at least
 every five minutes. That covers an unknown car, an away car, and a car at home unplugged. This discovers an arrival or
@@ -75,7 +84,9 @@ flowchart TD
     Floor -->|No| Plan{Plan from<br/>energy level}
     Plan -->|Hold| Stop[Stop if charging]
     Stop --> Verify[Poll after 15 s and verify stopped]
-    Plan -->|Charge| Amps[Set amps if different]
+    Plan -->|Green or white| Measured{Polling disabled, or fresh reading with<br/>house battery ≥ 60%?}
+    Measured -->|No| Stop
+    Measured -->|Yes| Amps[Set amps if different]
     Amps --> VerifyCharge[Poll after 15 s and verify current]
     VerifyCharge --> Start[Start if stopped]
     Start --> VerifyStart[Poll after 15 s and verify charging]
@@ -96,7 +107,7 @@ The plugin wakes the car when all of these are true:
 | Rule | Condition | Reason |
 |------|-----------|--------|
 | 1. First look | The plugin has had no online read since the app started | The plugin knows nothing about the car, so it looks once. A restart erases what the plugin knew. |
-| 2. Resume charging | The last online read saw the car plugged in at home, below its limit, and the energy level (or the 50% floor) says charge | The car must charge, but it sleeps. |
+| 2. Resume charging | The last online read saw the car plugged in at home, below its limit, and the same charging plan used for an online car says charge | The car must charge, but it sleeps. |
 | 3. Possible arrival | The last known battery is below 50%, and the last read did not see the car plugged in at home | The car may have come home and been plugged in while the plugin was not looking. |
 
 After a wake, the plugin polls again 45 seconds later. That poll starts charging when the car is plugged in at home.
@@ -113,6 +124,7 @@ sequenceDiagram
     participant Car as Tesla Fleet API
 
     Note over Car: Plugged in at home, charging held at red, car asleep (rule 2)
+    Note over T,Car: Vehicle above reserve, fresh aggregate Powerwall reading shows house battery ≥ 60%
     EM->>SM: currentEnergyLevel = white
     SM->>T: level changed
     T->>Car: vehicle list (car is asleep)

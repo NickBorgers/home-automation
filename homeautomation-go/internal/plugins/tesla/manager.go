@@ -292,6 +292,13 @@ func (m *Manager) GetShadowState() *shadowstate.TeslaShadowState {
 	return m.shadowTracker.GetState()
 }
 
+func (m *Manager) powerwallPollInterval() time.Duration {
+	if m.proxyPowerwall != nil {
+		return m.proxyPowerwall.interval
+	}
+	return m.cfg.EnergyPollInterval
+}
+
 // Start begins polling.
 func (m *Manager) Start() error {
 	if m.proxyConfigErr != nil {
@@ -301,7 +308,12 @@ func (m *Manager) Start() error {
 		return nil
 	}
 
-	powerwallInterval := m.cfg.EnergyPollInterval
+	powerwallInterval := m.powerwallPollInterval()
+	if m.charger != nil && powerwallInterval >= powerwallMaxReadingAge {
+		m.logger.Warn("Powerwall polling interval can leave above-reserve Tesla charging waiting for a fresh reading",
+			zap.Duration("pollInterval", powerwallInterval),
+			zap.Duration("maxReadingAge", powerwallMaxReadingAge))
+	}
 	if m.proxyPowerwall != nil {
 		ctx, cancel := context.WithTimeout(m.ctx, powerwallTimeout)
 		m.powerwallMu.Lock()
@@ -311,7 +323,6 @@ func (m *Manager) Start() error {
 		if err != nil {
 			return err
 		}
-		powerwallInterval = m.proxyPowerwall.interval
 		m.logger.Info("Powerwall live status uses local proxies and ignores TESLA_ENERGY_POLL_MINUTES",
 			zap.Duration("pollInterval", powerwallInterval))
 	}
