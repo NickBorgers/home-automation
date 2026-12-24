@@ -69,7 +69,7 @@ YOUR TASK:
      make pre-commit
    If a test fails because the two sides do not fit together, fix it inside the conflicted files when
    you can. If the fix needs a file that merged cleanly, make that fix, and name the file and the reason
-   in your status comment. Do not skip hooks. Do not lower coverage thresholds.
+   in your status comment and say that the edit requires review. Do not skip hooks. Do not lower coverage thresholds.
 
 7. Commit the merge as ONE merge commit, then push without force:
      git commit --no-edit

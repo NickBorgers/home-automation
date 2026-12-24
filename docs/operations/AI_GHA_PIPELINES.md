@@ -312,7 +312,7 @@ The workflow uses the `agent-reviews-passed` label to avoid reviewing the same c
 ### Approval Carry-Over
 
 An approved PR often starts to conflict with the base branch when another PR merges. The conflict resolver
-(`resolve-pr-conflicts` in `ai-assistant.yml`) then merges the base into the PR. A clean merge needs no new review. A conflict resolution gets a small one.
+(`resolve-pr-conflicts` in `ai-assistant.yml`) then merges the base into the PR. An eligible clean merge carries approval over. A conflict resolution gets a scoped review.
 
 `get-context` checks this with git, not with an agent. The approval carries over to the new head when all of
 these hold:
