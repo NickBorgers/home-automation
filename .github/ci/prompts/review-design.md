@@ -99,11 +99,19 @@ Keep severity stable. Read the earlier rounds first: `gh pr view ${PR_NUMBER} --
 raise a finding to BLOCKING when an earlier round listed it as Worth Considering, or a Merge
 Decision accepted or deferred it, unless the code that the finding is about changed or you state
 new evidence. A defect that
-meets all three conditions is BLOCKING whenever you find it, even if earlier rounds missed it.
+meets all three conditions and is inside the REVIEW SCOPE is BLOCKING whenever you find it, even if
+earlier rounds missed it. Outside the REVIEW SCOPE, follow the scope block: open an issue.
+
+Report the class, not one case. When a finding is one case of a pattern, such as the same check
+missing on several paths or the same mistake at several call sites, search the PR for every case
+and list them all in one finding. A later round does not accept a sibling of a finding that an
+earlier round posted.
 
 Ask for the smallest fix. If your finding needs a new mechanism to fix, name the simpler choice
 too, such as removing the part that needs it. Do not ask for code and then fail the PR for its size.
 === END BLOCKING BAR ===
+
+${REVIEW_SCOPE}
 
 IMPORTANT: Do NOT push commits. You are a parallel reviewer — only comment.
 If you find issues that need fixing, describe them precisely so the merge-decision agent can apply fixes.
