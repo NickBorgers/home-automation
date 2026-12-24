@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -54,6 +56,14 @@ type Manager struct {
 	// retry loops overriding newer actions for the same room.
 	roomContexts   map[string]context.CancelFunc
 	roomContextsMu sync.Mutex
+
+	// Dark but awake. darkPending holds the opted-in rooms that still owe their entry turn-off: the
+	// entry was skipped (external control) or failed (a registry or state lookup). darkLuxCtx carries
+	// the lux commands of opted-in rooms; entry cancels it so a command in retry backoff cannot relight.
+	darkMu        sync.Mutex
+	darkPending   map[string]bool
+	darkLuxCtx    context.Context
+	darkLuxCancel context.CancelFunc
 
 	// Tracks the last applied action ("on" or "off") per room so an off→on session
 	// can clear a manual lux hold.
@@ -180,6 +190,10 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("failed to subscribe to isHaveGuests: %w", err)
 	}
 
+	if err := m.subHelper.SubscribeToState("isDarkButAwake", m.handleDarkButAwakeChange); err != nil {
+		return fmt.Errorf("failed to subscribe to isDarkButAwake: %w", err)
+	}
+
 	// Subscribe to Christmas mode: scenes switch to their Christmas variants and back
 	if err := m.subHelper.SubscribeToState("isChristmasMode", m.handleChristmasModeChange); err != nil {
 		return fmt.Errorf("failed to subscribe to isChristmasMode: %w", err)
@@ -238,6 +252,9 @@ func (m *Manager) Start() error {
 		m.logger.Info("lightingReset was already on at startup")
 		m.handleLightingResetChange("lightingReset", false, true)
 	} else {
+		if on, _ := m.stateManager.GetBool("isDarkButAwake"); on {
+			m.handleDarkButAwakeChange("isDarkButAwake", false, true)
+		}
 		m.applyPhaseChangeMissedAtStartup()
 	}
 
@@ -422,6 +439,10 @@ func (m *Manager) handleSleepStateChange(key string, oldValue, newValue interfac
 		zap.Any("old", oldValue),
 		zap.Any("new", newValue))
 
+	if key == "isMasterAsleep" && newValue == true {
+		m.clearDarkButAwake()
+	}
+
 	// Everyone asleep ends the day, and with it every manual hold.
 	if key == "isEveryoneAsleep" && newValue == true {
 		m.clearAllLuxHolds("everyone asleep")
@@ -435,6 +456,91 @@ func (m *Manager) handleSleepStateChange(key string, oldValue, newValue interfac
 	}
 
 	m.evaluateAllRooms(dayPhase, key)
+}
+
+// handleDarkButAwakeChange reconciles the opted-in rooms on entry and exit.
+func (m *Manager) handleDarkButAwakeChange(key string, _, newValue interface{}) {
+	if asleep, _ := m.stateManager.GetBool("isMasterAsleep"); newValue == true && asleep {
+		m.clearDarkButAwake()
+		return
+	}
+	m.startDarkButAwake(newValue == true)
+	dayPhase, err := m.stateManager.GetString("dayPhase")
+	if err != nil {
+		m.logger.Error("Failed to get dayPhase", zap.Error(err))
+		return
+	}
+	for i := range m.config.Rooms {
+		room := &m.config.Rooms[i]
+		if room.DarkButAwake {
+			m.evaluateAndActivateRoom(room, dayPhase, key)
+		}
+	}
+}
+
+// startDarkButAwake marks every opted-in room as owing its entry turn-off when the mode turns on,
+// and cancels their lux commands that wait in a service retry. Mode exit clears the marks.
+func (m *Manager) startDarkButAwake(on bool) {
+	m.darkMu.Lock()
+	defer m.darkMu.Unlock()
+	m.darkPending = make(map[string]bool)
+	if !on {
+		return
+	}
+	for i := range m.config.Rooms {
+		if m.config.Rooms[i].DarkButAwake {
+			m.darkPending[m.config.Rooms[i].HueGroup] = true
+		}
+	}
+	if m.darkLuxCancel != nil {
+		m.darkLuxCancel()
+		m.darkLuxCtx, m.darkLuxCancel = nil, nil
+	}
+}
+
+// darkTurnOffPending reports whether the room still owes its Dark but awake entry turn-off.
+func (m *Manager) darkTurnOffPending(room *RoomConfig) bool {
+	m.darkMu.Lock()
+	defer m.darkMu.Unlock()
+	return m.darkPending[room.HueGroup]
+}
+
+// darkTurnOffDone records that the room's entry turn-off ran, or that a manual hold replaced it.
+func (m *Manager) darkTurnOffDone(room *RoomConfig) {
+	m.darkMu.Lock()
+	defer m.darkMu.Unlock()
+	delete(m.darkPending, room.HueGroup)
+}
+
+// luxCommandContext returns the context for a lux command to the room's lights. For an opted-in
+// room, Dark but awake entry cancels it.
+func (m *Manager) luxCommandContext(room *RoomConfig) context.Context {
+	if !room.DarkButAwake {
+		return m.ctx
+	}
+	m.darkMu.Lock()
+	defer m.darkMu.Unlock()
+	if m.darkLuxCtx == nil {
+		m.darkLuxCtx, m.darkLuxCancel = context.WithCancel(m.ctx)
+	}
+	return m.darkLuxCtx
+}
+
+func (m *Manager) clearDarkButAwake() {
+	if on, _ := m.stateManager.GetBool("isDarkButAwake"); !on || m.readOnly {
+		return
+	}
+	if err := m.stateManager.SetBool("isDarkButAwake", false); err != nil {
+		m.logger.Error("Failed to clear Dark but awake", zap.Error(err))
+	}
+}
+
+func (m *Manager) darkButAwake(room *RoomConfig) bool {
+	if !room.DarkButAwake {
+		return false
+	}
+	on, _ := m.stateManager.GetBool("isDarkButAwake")
+	return on
 }
 
 // handleChristmasModeChange re-applies scenes when Christmas mode turns on or off, so
@@ -519,6 +625,7 @@ func (m *Manager) collectConditionVariables() []string {
 		"isMasterAsleep":   true,
 		"isHaveGuests":     true,
 		"isChristmasMode":  true,
+		"isDarkButAwake":   true,
 		"isBrightMode":     true,
 	}
 
@@ -659,14 +766,14 @@ func (m *Manager) fireRoomDebounce(room *RoomConfig) {
 			zap.Int("coalesced_count", len(triggers)))
 	}
 
+	if slices.Contains(triggers, "isDarkButAwake") {
+		combinedTrigger = "isDarkButAwake"
+	}
 	m.doEvaluateAndActivateRoom(room, dayPhase, combinedTrigger)
 }
 
 // doEvaluateAndActivateRoom evaluates a room's conditions and activates the appropriate scene
 func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, trigger string) {
-	// Cancel any in-flight operation for this room - new evaluation supersedes
-	roomCtx := m.getRoomContext(room.HueGroup)
-
 	m.logger.Debug("Evaluating room",
 		zap.String("room", room.HueGroup),
 		zap.String("area_id", room.HASSAreaID),
@@ -675,6 +782,24 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 
 	// Evaluate conditions in order - first matching condition wins
 	action, matchedVar := m.evaluateConditions(room)
+	if action == "dark" && trigger != "isDarkButAwake" && !m.darkTurnOffPending(room) {
+		// The entry turn-off already ran. Later phase and occupancy changes must not
+		// repeat it, so a light that someone turns on by hand stays on.
+		m.recordAction(room.HueGroup, "suppressed", "Dark but awake suppressed automatic lighting", "", false, trigger)
+		return
+	}
+
+	// A new operation supersedes any in-flight operation for this room.
+	roomCtx := m.getRoomContext(room.HueGroup)
+	if room.DarkButAwake && action == "on" && trigger == "isDarkButAwake" {
+		// Clearing the toggle at bedtime must not recall the awake scene, even
+		// before the derived sleep variables have caught up.
+		asleep, _ := m.stateManager.GetBool("isMasterAsleep")
+		home, _ := m.stateManager.GetBool("isAnyoneHome")
+		if asleep || !home {
+			return
+		}
+	}
 
 	m.logger.Debug("Room evaluation result",
 		zap.String("room", room.HueGroup),
@@ -694,7 +819,7 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 	}
 
 	// A held room keeps the person's setting. Day phase and sun events do not undo it.
-	if action == "on" {
+	if action == "on" || action == "dark" {
 		m.lastRoomActionMu.Lock()
 		wasSkipped := m.lastRoomAction[room.HueGroup] == "skip"
 		m.lastRoomActionMu.Unlock()
@@ -717,6 +842,14 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 	}
 
 	switch action {
+	case "dark":
+		if m.luxHeld(room) {
+			m.recordAction(room.HueGroup, "held", "Dark but awake preserved a manual hold", "", false, trigger)
+			m.darkTurnOffDone(room)
+		} else {
+			m.forgetLuxCommand(room)
+			m.turnOffRoom(roomCtx, room, darkButAwakeEntry)
+		}
 	case "on":
 		m.logger.Info("Room should be turned on with scene",
 			zap.String("room", room.HueGroup),
@@ -775,9 +908,15 @@ func (m *Manager) isTopicRelevant(room *RoomConfig, trigger string) bool {
 	return false
 }
 
-// evaluateConditions evaluates room conditions in order and returns the action to take
-// Returns the action ("on", "off", or "" for no action) and the variable that matched
+// evaluateConditions returns the first room action and matched variable, with the
+// dark action taking precedence over automatic lighting when the room is opted in.
 func (m *Manager) evaluateConditions(room *RoomConfig) (action string, matchedVariable string) {
+	dark := m.darkButAwake(room)
+	if dark {
+		home, _ := m.stateManager.GetBool("isAnyoneHome")
+		asleep, _ := m.stateManager.GetBool("isEveryoneAsleep")
+		dark = home && !asleep
+	}
 	for _, cond := range room.Conditions {
 		if cond.Variable == "" {
 			continue
@@ -801,11 +940,16 @@ func (m *Manager) evaluateConditions(room *RoomConfig) (action string, matchedVa
 				zap.Any("expected", cond.Value),
 				zap.Any("actual", currentValue),
 				zap.String("action", cond.Action))
+			if dark && cond.Action != "skip" {
+				return "dark", "isDarkButAwake"
+			}
 			return cond.Action, cond.Variable
 		}
 	}
 
-	// No condition matched
+	if dark {
+		return "dark", "isDarkButAwake"
+	}
 	return "", ""
 }
 
@@ -869,6 +1013,9 @@ func isPresenceTrigger(trigger string) bool {
 
 // activateScene activates a Hue scene for a room
 func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase string, trigger string) {
+	if m.darkButAwake(room) {
+		return
+	}
 	// Construct scene entity ID: scene.{snake_case(hue_group + " " + day_phase)}
 	// In active lux mode the cans follow the lux curve, so the scene covers only the accent lights.
 	sceneGroup := room.HueGroup
@@ -1245,6 +1392,8 @@ func copyServiceData(src map[string]interface{}) map[string]interface{} {
 }
 
 // turnOffRoom turns off lights in a room
+const darkButAwakeEntry = "dark_but_awake_entry"
+
 func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger string) {
 	// Use light.turn_off with area_id
 	// Note: We intentionally do NOT apply transition_seconds to turn_off commands.
@@ -1278,20 +1427,62 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 		}
 		serviceData["entity_id"] = entities
 	}
-	// An area turn-off already reaches the holiday lights in the area. A turn-off by entity
-	// does not, so name them. Holiday lights go off with the other lights in their room.
 	var holidayOff []string
-	if _, usesArea := serviceData["area_id"]; !usesArea && room.HASSAreaID != "" {
+	reason := "Turned off room"
+	if trigger == darkButAwakeEntry {
+		reason = "Turned off room for Dark but awake"
+		delay := time.Second
+		for ctx.Err() == nil {
+			action, _ := m.evaluateConditions(room)
+			if action != "dark" || !m.darkTurnOffPending(room) {
+				return
+			}
+			if m.luxHeld(room) {
+				m.darkTurnOffDone(room)
+				return
+			}
+			entities, holiday, err := m.darkTurnOffTargets(room, serviceData)
+			if err == nil {
+				if len(entities) == 0 {
+					m.recordAction(room.HueGroup, "suppressed", "Dark but awake found no individual lights", "", false, trigger)
+					m.darkTurnOffDone(room)
+					return
+				}
+				serviceData = map[string]interface{}{"entity_id": entities}
+				holidayOff = holiday
+				break
+			}
+			m.logger.Warn("Could not resolve lights for Dark but awake",
+				zap.String("room", room.HueGroup), zap.Duration("retry_in", delay), zap.Error(err))
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.clock.After(delay):
+				delay = min(2*delay, 15*time.Second)
+			}
+		}
+		if ctx.Err() != nil || !m.darkButAwake(room) {
+			return
+		}
+	} else if _, usesArea := serviceData["area_id"]; !usesArea && room.HASSAreaID != "" {
+		// An area turn-off already reaches holiday lights. For entity targets, name those lights.
 		holidayOff = m.holidayLightsInArea(room.HASSAreaID)
 		if len(holidayOff) > 0 {
 			serviceData["entity_id"] = append(entityIDList(serviceData["entity_id"]), holidayOff...)
 		}
 	}
-
-	reason := "Turned off room"
 	held := map[string][]string(nil)
 	if m.lightHolds != nil {
 		held = m.lightHolds.HeldEntities(m.clock.Now())
+		if trigger == darkButAwakeEntry {
+			// An area turn-off uses individual lights in this mode. A hold on a
+			// group also protects its members from those individual commands.
+			for group, owners := range maps.Clone(held) {
+				for _, member := range m.groupMembers(group) {
+					held[member] = append(held[member], owners...)
+				}
+			}
+		}
 	}
 	// While the away night light is active, no room's turn-off may cover any room's night lights: a
 	// night light can also sit in another room's area or light group.
@@ -1338,6 +1529,9 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 			if len(nightLights) > 0 && !m.readOnly {
 				reason += m.turnOnAwayNightLight(ctx, room)
 			}
+			if trigger == darkButAwakeEntry {
+				m.darkTurnOffDone(room)
+			}
 			m.recordAction(room.HueGroup, "turn_off", reason, "", true, trigger)
 			return
 		}
@@ -1378,6 +1572,9 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 			zap.Any("service_data", serviceData), zap.Strings("away_night_lights", nightLights),
 			zap.String("trigger", trigger))
 		m.recordAction(room.HueGroup, "turn_off", "Would "+reason, "", true, trigger)
+		if trigger == darkButAwakeEntry {
+			m.darkTurnOffDone(room)
+		}
 		return
 	}
 
@@ -1399,6 +1596,9 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 
 	m.logger.Info("Room turned off successfully",
 		zap.String("room", room.HueGroup))
+	if trigger == darkButAwakeEntry {
+		m.darkTurnOffDone(room)
+	}
 	m.recordHolidayLightsOff(room, holidayOff, serviceData)
 
 	if len(nightLights) > 0 {
@@ -1494,6 +1694,57 @@ func (m *Manager) groupMembers(entityID string) []string {
 		}
 	}
 	return members
+}
+
+// darkTurnOffTargets resolves room-only targets before dispatching the entry turn-off.
+func (m *Manager) darkTurnOffTargets(room *RoomConfig, serviceData map[string]interface{}) ([]string, []string, error) {
+	entities, err := m.turnOffEntities(room, serviceData)
+	if err != nil {
+		return nil, nil, err
+	}
+	var holiday []string
+	if room.HASSAreaID != "" {
+		m.areaCacheMu.Lock()
+		err = m.refreshAreaCacheLocked()
+		if err == nil {
+			for id, area := range m.holidayLights {
+				if area == room.HASSAreaID {
+					holiday = append(holiday, id)
+				}
+			}
+		}
+		m.areaCacheMu.Unlock()
+		if err != nil {
+			return nil, nil, err
+		}
+		sort.Strings(holiday)
+	}
+	if _, usesArea := serviceData["area_id"]; !usesArea {
+		return append(entities, holiday...), holiday, nil
+	}
+
+	// Exclude area groups that may span other rooms. Explicit targets are declared room-only.
+	explicit := explicitTurnOffEntities(room)
+	individual := entities[:0]
+	for _, id := range entities {
+		if !slices.Contains(explicit, id) {
+			st, err := m.haClient.GetState(id)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read light %s: %w", id, err)
+			}
+			if st == nil {
+				continue
+			}
+			hueGroup, _ := st.Attributes["is_hue_group"].(bool)
+			members, _ := st.Attributes["entity_id"].([]interface{})
+			if hueGroup || len(members) > 0 {
+				continue
+			}
+		}
+		individual = append(individual, id)
+	}
+	holiday = slices.DeleteFunc(holiday, func(id string) bool { return !slices.Contains(individual, id) })
+	return individual, holiday, nil
 }
 
 const areaEntityCacheTTL = 5 * time.Minute
@@ -1597,7 +1848,7 @@ func (m *Manager) holidayLightsInArea(areaID string) []string {
 
 // turnOnRoomHolidayLights turns on the holiday lights in the room's area while Christmas mode is on.
 func (m *Manager) turnOnRoomHolidayLights(ctx context.Context, room *RoomConfig, trigger string) {
-	if room.HASSAreaID == "" {
+	if room.HASSAreaID == "" || m.darkButAwake(room) {
 		return
 	}
 	if on, err := m.stateManager.GetBool("isChristmasMode"); err != nil || !on {
@@ -1734,6 +1985,7 @@ func (m *Manager) handleLightingResetChange(key string, oldValue, newValue inter
 // Reset re-applies lighting scenes for all rooms based on current day phase
 func (m *Manager) Reset() error {
 	m.logger.Info("Resetting Lighting Control - re-applying scenes for all rooms")
+	m.clearDarkButAwake()
 
 	// Get current day phase
 	dayPhase, err := m.stateManager.GetString("dayPhase")

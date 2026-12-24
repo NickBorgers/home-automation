@@ -50,9 +50,10 @@ type MockHAServer struct {
 	currentUserID string // Returned by auth/current_user: the user that owns the app's token
 	userMu        sync.RWMutex
 
-	entityRegistry json.RawMessage // Returned by config/entity_registry/list; empty list when nil
-	deviceRegistry json.RawMessage // Returned by config/device_registry/list; empty list when nil
-	registryMu     sync.RWMutex
+	entityRegistry  json.RawMessage // Returned by config/entity_registry/list; empty list when nil
+	deviceRegistry  json.RawMessage // Returned by config/device_registry/list; empty list when nil
+	registryMu      sync.RWMutex
+	registryFailure bool // Registry list requests fail while true
 
 	responders   map[string]ServiceResponder // "domain.service" -> responder
 	respondersMu sync.RWMutex
@@ -283,6 +284,14 @@ func (s *MockHAServer) SetRegistries(entities, devices []map[string]interface{})
 	s.deviceRegistry = d
 }
 
+// SetRegistryFailure makes entity and device registry list requests fail, as during a Home Assistant
+// restart, until it is called again with false.
+func (s *MockHAServer) SetRegistryFailure(fail bool) {
+	s.registryMu.Lock()
+	defer s.registryMu.Unlock()
+	s.registryFailure = fail
+}
+
 // SetStateWithContext sets a state with the given change context and
 // broadcasts the change event. A nil context sends no context.
 func (s *MockHAServer) SetStateWithContext(entityID, state string, attributes map[string]interface{}, ctx *StateContext) {
@@ -337,6 +346,7 @@ func (s *MockHAServer) InitializeStates() {
 		"early_wake_active",             // Common areas awake while a bedroom sleeps
 		"front_of_house_person_present", // Person detection at front of house
 		"christmas",                     // Christmas mode (isChristmasMode)
+		"dark_but_awake",                // Common-area lighting suppression (isDarkButAwake)
 		"bright",                        // Bright mode (isBrightMode)
 	}
 
@@ -490,6 +500,17 @@ func (s *MockHAServer) handleRegistryList(wrapper *connWrapper, msg json.RawMess
 	success := true
 	emptyList := json.RawMessage(`[]`)
 	s.registryMu.RLock()
+	if s.registryFailure {
+		s.registryMu.RUnlock()
+		failed := false
+		wrapper.writeMu.Lock()
+		wrapper.conn.WriteJSON(map[string]interface{}{
+			"id": req.ID, "type": "result", "success": failed,
+			"error": map[string]string{"code": "unknown_error", "message": "registry unavailable"},
+		})
+		wrapper.writeMu.Unlock()
+		return
+	}
 	if devices && s.deviceRegistry != nil {
 		emptyList = s.deviceRegistry
 	} else if !devices && s.entityRegistry != nil {

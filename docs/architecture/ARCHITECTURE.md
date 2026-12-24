@@ -1033,7 +1033,7 @@ The existing Node-RED implementation exposes 14 HomeKit accessories via NRCHKB:
 | Button | State variable | Effect |
 |--------|----------------|--------|
 | Reset | `reset` | Calls `Reset()` on every plugin (reset coordinator) |
-| Lighting Reset | `lightingReset` | Lighting plugin only: re-applies scenes for the current day phase |
+| Lighting Reset | `lightingReset` | Clears Dark but awake and Bright mode, then re-applies scenes for the current day phase |
 | Audio Reset | `audioReset` | Music plugin only: stops music and re-resolves it for the current mode |
 
 ---

@@ -19,6 +19,7 @@ type LightingCondition struct {
 
 // RoomConfig represents the configuration for a single room/area
 type RoomConfig struct {
+	DarkButAwake             bool                `yaml:"dark_but_awake"`
 	HueGroup                 string              `yaml:"hue_group"`
 	HASSAreaID               string              `yaml:"hass_area_id"`
 	TurnOffEntityID          string              `yaml:"turn_off_entity_id"`
