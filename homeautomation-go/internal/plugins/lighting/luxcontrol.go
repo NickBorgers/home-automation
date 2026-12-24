@@ -11,6 +11,7 @@ import (
 
 	"homeautomation/internal/clock"
 	"homeautomation/internal/ha"
+	"homeautomation/internal/nudge"
 	"homeautomation/internal/shadowstate"
 
 	"go.uber.org/zap"
@@ -74,6 +75,9 @@ type luxCommand struct {
 	fromOn     bool
 	fromPct    float64
 	fromKelvin int
+	// A bridge can retain different starting reports for individual group members. These
+	// observations supplement the modeled group range during confirmation.
+	memberStarts []*ha.State
 	// followerKelvin is set on a cans command: the color temperature a send_kelvin follower gets.
 	// It is the cans' kelvin, or for brightness-only cans the curve's (Bright mode's) color
 	// temperature, which the cans themselves never get.
@@ -133,6 +137,12 @@ type luxRoomState struct {
 	held       bool
 	heldSince  time.Time
 	heldReason string
+
+	holdGeneration                   uint64
+	cansReports                      uint64
+	nudge                            *luxNudge
+	evaluationOrdinal, targetOrdinal uint64
+	nudgeTarget                      []zap.Field
 	// checking is set while an off-path brightness or color report waits for a fresh read of the
 	// cans (confirmLuxHold). The loop sends nothing meanwhile, so a person's change is kept.
 	checking *luxHoldCheck
@@ -234,7 +244,7 @@ func (m *Manager) restoreLuxHold(room *RoomConfig) time.Time {
 	}
 	m.luxMu.Lock()
 	rs := m.luxRoom(room.HueGroup)
-	rs.held, rs.heldSince, rs.heldReason = true, st.LastChanged, "restored from "+helper
+	m.enterLuxHold(room, rs, st.LastChanged, "restored from "+helper, "restored", nil, nil, "")
 	m.luxMu.Unlock()
 	m.logger.Info("Restored manual hold", zap.String("room", room.HueGroup), zap.Time("held_since", st.LastChanged))
 	return st.LastUpdated
@@ -255,6 +265,17 @@ func (m *Manager) dropRestoredLuxHoldIfOff(room *RoomConfig) {
 		m.logger.Info("Clearing stored manual hold: the room is not on",
 			zap.String("room", room.HueGroup), zap.String("action", action))
 		m.clearLuxHold(room, "room not on at startup")
+		return
+	}
+	m.luxMu.Lock()
+	st := m.luxRoom(room.HueGroup)
+	var start *luxNudgeStart
+	if st.nudge != nil {
+		start, st.nudge.restoring = st.nudge.restoring, nil
+	}
+	m.luxMu.Unlock()
+	if start != nil {
+		go m.readLuxNudgeStart(room, start)
 	}
 }
 
@@ -275,9 +296,10 @@ func (m *Manager) handleLuxHoldHelperChange(room *RoomConfig, newState *ha.State
 		return
 	}
 	if want {
-		st.held, st.heldSince, st.heldReason = true, m.clock.Now(), "hold helper turned on"
+		start := m.enterLuxHold(room, st, m.clock.Now(), "hold helper turned on", "helper", nil, nil, "")
 		m.luxMu.Unlock()
 		m.logger.Info("Manual hold set from Home Assistant", zap.String("room", room.HueGroup))
+		go m.readLuxNudgeStart(room, start)
 		return
 	}
 	m.luxMu.Unlock()
@@ -506,6 +528,8 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	m.luxMu.Lock()
 	st := m.luxRoom(room.HueGroup)
 	rec.Held, rec.HeldSince, rec.HeldReason = st.held, st.heldSince, st.heldReason
+	st.evaluationOrdinal++
+	ordinal, generation := st.evaluationOrdinal, st.holdGeneration
 	checking := st.checking != nil
 	if checking {
 		st.checking.skipped = true // confirmLuxHold evaluates again if the check clears
@@ -528,11 +552,13 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 
 	points, err := resolveCurve(m.config.LuxCurve, now, m.anchorResolver)
 	if err != nil {
+		m.applyLuxNudgeTarget(st, ordinal, nil)
 		finish("curve error, lights left alone: " + err.Error())
 		return
 	}
 	target, ok := targetAt(points, now)
 	if !ok {
+		m.applyLuxNudgeTarget(st, ordinal, nil)
 		finish("curve has no points")
 		return
 	}
@@ -569,7 +595,8 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		}
 	}
 
-	if m.luxGuestsBoost(room) {
+	guestBoost := m.luxGuestsBoost(room)
+	if guestBoost {
 		factor := lc.GuestFactor
 		if factor <= 0 {
 			factor = luxDefaultGuestFactor
@@ -601,7 +628,24 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		note = " (outdoor sensor missing; daylight treated as 0)"
 	}
 
+	var snapshot []zap.Field
+	if !m.readOnly {
+		snapshot = []zap.Field{
+			zap.Time("target_at", m.clock.Now()), zap.Float64("curve_lux", target.Lux),
+			zap.String("curve_point", rec.CurvePoint), zap.Float64("lux_scale", scale),
+			zap.Bool("guest_boost", guestBoost), zap.String("target_source", rec.TargetSource),
+			zap.Float64("target_lux", rec.TargetLux), zap.Float64("outdoor_lux", outdoor),
+			zap.Bool("outdoor_valid", haveOutdoor), zap.Float64("daylight_factor", lc.DaylightFactor),
+			zap.Float64("daylight_estimate_lux", rec.DaylightEstimate), zap.Bool("daylight_applied", !boosted),
+			zap.Float64("needed_lux", rec.NeededLux), zap.Float64("curve_estimate_pct", luxToBrightness(lc.Calibration, rec.NeededLux)),
+		}
+		if lc.HasColorTemp() {
+			snapshot = append(snapshot, zap.Int("target_kelvin", kelvin))
+		}
+		m.applyLuxNudgeTarget(st, ordinal, snapshot)
+	}
 	if rec.Held {
+		m.sampleLuxNudge(room, generation, m.clock.Now(), snapshot)
 		finish("held: manual change, lights left alone" + note)
 		return
 	}
@@ -681,6 +725,12 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		return
 	}
 
+	if luxActive(room) && !m.readOnly {
+		if group, err := m.haClient.GetState(lc.Cans); err == nil && group != nil {
+			cmd.memberStarts = m.readCansMembers(room, group)
+		}
+	}
+
 	// Re-read under lock before sending: a handleCansChange between the first unlock and here
 	// may have started a hold check. Sending now would overwrite the person's change, and the
 	// confirming read would see our own command and clear the check without holding.
@@ -688,6 +738,12 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 	// service call is still in flight. That report must be compared with this command, not
 	// the one before it, or it looks like a manual change.
 	m.luxMu.Lock()
+	if st.held {
+		rec.Held, rec.HeldSince, rec.HeldReason = st.held, st.heldSince, st.heldReason
+		m.luxMu.Unlock()
+		finish("held: manual change, lights left alone" + note)
+		return
+	}
 	if st.checking != nil {
 		st.checking.skipped = true
 		st.checking.targetChanged = st.checking.targetChanged || trigger != "lux_tick"
@@ -820,6 +876,10 @@ func (m *Manager) handleCansChange(room *RoomConfig, newState *ha.State) {
 	// Every report counts toward freshness, also one that arrives while a check runs (the check
 	// reads the light itself) or while another plugin owns the lights.
 	st.lastReportAt = now
+	st.cansReports++
+	if st.nudge != nil {
+		st.nudge.observe(observeLuxCans(newState, action, now), m.haClient.GetDisconnectCount())
+	}
 	if action == "skip" && (newState.Context == nil || newState.Context.ParentID == "") {
 		st.skippedReport = newState
 	}
@@ -863,7 +923,7 @@ func (m *Manager) handleCansChange(room *RoomConfig, newState *ha.State) {
 			zap.Duration("delay", luxHoldConfirmDelay))
 		return
 	}
-	st.held, st.heldSince, st.heldReason = true, now, reason
+	start := m.enterLuxHold(room, st, now, reason, "cans", cmd, newState, action)
 	var stabilizing *luxCommand
 	if contraryTurnOn {
 		stabilizing = &luxCommand{at: now, on: true, kelvin: cmd.kelvin}
@@ -895,6 +955,9 @@ func (m *Manager) handleCansChange(room *RoomConfig, newState *ha.State) {
 			m.logger.Error("Failed to stabilize manual turn-on", zap.String("room", room.HueGroup), zap.Error(err))
 		}
 	}
+	if start != nil {
+		start.event.Log(m.logger)
+	}
 }
 
 // prepareSkippedRoomHandoff resolves a possible manual choice before a skipped room is allowed
@@ -919,22 +982,33 @@ func (m *Manager) prepareSkippedRoomHandoff(room *RoomConfig, dayPhase string) b
 		return true
 	}
 	if report.Context != nil && report.Context.UserID != "" || now.Sub(st.lastReportAt) >= luxHoldConfirmDelay {
-		st.held, st.heldSince, st.heldReason = true, now, "manual choice while external control was active"
+		// The saved report describes the trigger. The cans may have changed since then.
+		start := m.enterLuxHold(room, st, now, "manual choice while external control was active",
+			"cans", nil, report, "skip")
 		st.skippedReport = nil
 		m.luxMu.Unlock()
 		m.setLuxHoldHelper(room, true)
+		if start != nil {
+			start.event.Log(m.logger)
+		}
 		return true
 	}
 	if st.handoffTimer == nil {
 		candidate := report
 		st.handoffTimer = m.clock.AfterFunc(luxHoldConfirmDelay, func() {
 			current, err := m.haClient.GetState(room.LuxControl.Cans)
+			action, _ := m.evaluateConditions(room)
 			m.luxMu.Lock()
 			state := m.luxRoom(room.HueGroup)
 			state.handoffTimer = nil
+			var start *luxNudgeStart
 			if err != nil || sameLightChoice(candidate, current) {
-				state.held, state.heldSince, state.heldReason = true, m.clock.Now(),
-					"manual choice while external control was active"
+				report := current
+				if err != nil {
+					report, action = candidate, "skip"
+				}
+				start = m.enterLuxHold(room, state, m.clock.Now(), "manual choice while external control was active",
+					"cans", nil, report, action)
 			}
 			held := state.held
 			state.skippedReport = nil
@@ -949,6 +1023,9 @@ func (m *Manager) prepareSkippedRoomHandoff(room *RoomConfig, dayPhase string) b
 				freshPhase = dayPhase
 			}
 			m.doEvaluateAndActivateRoom(room, freshPhase, "TV handoff confirmed")
+			if start != nil {
+				start.event.Log(m.logger)
+			}
 		})
 	}
 	m.luxMu.Unlock()
@@ -1054,21 +1131,24 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 	}
 	reason := check.reason
 	offPath, unexplained := 0, 0
+	var fields []zap.Field
 	if err == nil && s != nil {
 		if reason = cansChangeReason(room, st, s, now); reason == "" {
 			m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; the cans are on the fade path")
 			return
 		}
 		if members != nil {
-			offPath, unexplained = luxMembersTally(room, st, members, now)
+			offPath, unexplained = m.luxMembersTally(room, st, members, now, cansReportSource(s) == "home_assistant_user")
 			if offPath == 0 {
 				// The group's report averaged members that have reported since.
 				m.clearLuxHoldCheck(room, check, "Possible manual change not confirmed; every group member is on the fade path")
 				return
 			}
+			fields = append(fields, zap.Int("members", len(members)),
+				zap.Int("off_path_members", offPath), zap.Int("unexplained_members", unexplained))
 		} else {
 			offPath = 1
-			if !luxFadeExplains(room, st, s, st.lastReportAt) {
+			if !luxFadeExplains(room, st, s, st.lastReportAt, false) {
 				unexplained = 1
 			}
 		}
@@ -1089,7 +1169,7 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 					return
 				}
 				if luxActive(room) && !m.readOnly {
-					m.resendLuxCommand(room, st, s, reason, now) // unlocks luxMu
+					m.resendLuxCommand(room, st, s, members, reason, now, fields) // unlocks luxMu
 					return
 				}
 				// The plugin may not write to the lights now, so it cannot check by re-sending.
@@ -1100,13 +1180,13 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 			}
 		}
 	}
-	st.held, st.heldSince, st.heldReason = true, now, reason
 	cmd := st.cmd
 	report := check.last
 	if s != nil {
 		report = s
 	}
 	reportReceivedAt := st.lastReportAt
+	start := m.enterLuxHold(room, st, now, reason, "cans", cmd, report, action, fields...)
 	m.luxMu.Unlock()
 	m.logger.Info("Uncorrelated cans change detected; holding room",
 		zap.String("room", room.HueGroup),
@@ -1125,6 +1205,9 @@ func (m *Manager) confirmLuxHold(room *RoomConfig, check *luxHoldCheck) {
 		zap.Int("off_path_members", offPath),
 		zap.Int("unexplained_members", unexplained))
 	m.setLuxHoldHelper(room, true)
+	if start != nil {
+		start.event.Log(m.logger)
+	}
 }
 
 // clearLuxHoldCheck ends a hold check without holding. If an evaluation was skipped while the
@@ -1175,15 +1258,30 @@ func (m *Manager) readCansMembers(room *RoomConfig, group *ha.State) []*ha.State
 // values within the normal tolerances, agrees however old its report is: a bulb that reached its
 // target sends no new report. A member's report time is Home Assistant's last_updated for it.
 // Caller must hold luxMu.
-func luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, now time.Time) (offPath, unexplained int) {
-	for _, s := range members {
-		if cansChangeReason(room, st, s, now) == "" {
+func (m *Manager) luxMembersTally(
+	room *RoomConfig, st *luxRoomState, members []*ha.State, now time.Time, groupUserChange bool,
+) (offPath, unexplained int) {
+	for i, s := range members {
+		reason := cansChangeReason(room, st, s, now)
+		if reason == "" {
 			continue
 		}
 		offPath++
-		if !luxGroupMemberFadeExplains(room, st, s, now) {
+		// An attributed adjustment keeps the modeled range used before member observations.
+		useMemberStarts := !groupUserChange && cansReportSource(s) != "home_assistant_user"
+		explained := luxGroupMemberFadeExplains(room, st, s, now, useMemberStarts)
+		level := zap.DebugLevel
+		if !explained {
 			unexplained++
+			level = zap.InfoLevel
 		}
+		m.logger.Log(level, "Off-path group member in lux hold check",
+			zap.String("room", room.HueGroup), zap.Int("member_index", i),
+			zap.String("reason", reason), zap.Bool("fade_explains_report", explained),
+			zap.String("state", s.State), zap.Time("last_updated", s.LastUpdated),
+			zap.Any("brightness", s.Attributes["brightness"]),
+			zap.Any("color_mode", s.Attributes["color_mode"]),
+			zap.Any("kelvin", s.Attributes["color_temp_kelvin"]))
 	}
 	return offPath, unexplained
 }
@@ -1192,13 +1290,17 @@ func luxMembersTally(room *RoomConfig, st *luxRoomState, members []*ha.State, no
 // command. The normal wait-and-resend path verifies that it was reporting lag rather than a person.
 // arrived is the caller's clock.Now() so the time comparison uses the same clock as the command.
 // Caller must hold luxMu.
-func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time) bool {
-	if luxFadeExplains(room, st, s, s.LastUpdated) {
+func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time, useMemberStarts bool) bool {
+	reportAt := s.LastUpdated
+	if reportAt.IsZero() {
+		reportAt = arrived
+	}
+	if luxFadeExplains(room, st, s, reportAt, useMemberStarts) {
 		return true
 	}
 	return arrived.Before(luxLateReportEnd(st.cmd)) && st.cmd.on && !st.cmd.fromOn &&
 		st.previous != nil && !st.previous.on && st.previous.fromOn &&
-		withinFades([]*luxCommand{st.previous}, s, room.LuxControl.HasColorTemp())
+		withinFades([]*luxCommand{st.previous}, s, room.LuxControl.HasColorTemp(), useMemberStarts)
 }
 
 // luxFadeExplains reports whether an off-path reading of the cans, whose report arrived at the
@@ -1212,7 +1314,7 @@ func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State,
 // not make a reading fresh. A light that reads off is never explained: a check is only started
 // for a light that reads on, and a person may turn it off while the check waits.
 // Caller must hold luxMu.
-func luxFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time) bool {
+func luxFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time, useMemberStarts bool) bool {
 	if s.State != "on" {
 		return false
 	}
@@ -1220,7 +1322,7 @@ func luxFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived ti
 		return true
 	}
 	return arrived.Before(luxLateReportEnd(st.cmd)) &&
-		withinFades(lateReportFades(st, arrived), s, room.LuxControl.HasColorTemp())
+		withinFades(lateReportFades(st, arrived), s, room.LuxControl.HasColorTemp(), useMemberStarts)
 }
 
 // lateReportFades returns the fades a report that arrived at the given time could describe: the
@@ -1245,11 +1347,13 @@ func lateReportFades(st *luxRoomState, arrived time.Time) []*luxCommand {
 // bridge then reports the lights again. The new command is marked as resent, so the same mismatch
 // after it holds the room.
 // Caller must hold luxMu; it is released here. If the send fails, the room is held as before.
-func (m *Manager) resendLuxCommand(room *RoomConfig, st *luxRoomState, s *ha.State, reason string, now time.Time) {
+func (m *Manager) resendLuxCommand(
+	room *RoomConfig, st *luxRoomState, s *ha.State, members []*ha.State, reason string, now time.Time, fields []zap.Field,
+) {
 	cmd := st.cmd
 	resend := &luxCommand{at: now, transition: maxReturnHomeTransition * time.Second, on: true,
 		pct: cmd.pct, kelvin: cmd.kelvin, followerKelvin: cmd.followerKelvin, fromOn: true, fromPct: cmd.pct,
-		resent: true}
+		resent: true, memberStarts: members}
 	if b, ok := numberAttr(s.Attributes, "brightness"); ok {
 		resend.fromPct = b / 255 * 100
 	}
@@ -1265,10 +1369,12 @@ func (m *Manager) resendLuxCommand(room *RoomConfig, st *luxRoomState, s *ha.Sta
 		zap.String("reason", reason),
 		zap.String("command", describeLuxCommand(resend)))
 	if err := m.sendLuxCommand(room, resend); err != nil {
+		action, _ := m.evaluateConditions(room)
+		var start *luxNudgeStart
 		m.luxMu.Lock()
 		held := !st.held && st.cmd == resend
 		if held {
-			st.held, st.heldSince, st.heldReason = true, now, reason
+			start = m.enterLuxHold(room, st, now, reason, "cans", cmd, s, action, fields...)
 		}
 		m.luxMu.Unlock()
 		m.logger.Error("Failed to send the command again", zap.String("room", room.HueGroup), zap.Error(err))
@@ -1285,6 +1391,9 @@ func (m *Manager) resendLuxCommand(room *RoomConfig, st *luxRoomState, s *ha.Sta
 				zap.String("command_service", luxCommandService(resend)),
 				zap.String("correlation_decision", "accepted after command resend failed"))
 			m.setLuxHoldHelper(room, true)
+			if start != nil {
+				start.event.Log(m.logger)
+			}
 		}
 		return
 	}
@@ -1317,7 +1426,7 @@ func runningFades(cmd, previous *luxCommand) []*luxCommand {
 // temperature, that the running fades (runningFades) pass through, with the normal tolerance.
 // Caller must hold luxMu.
 func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) bool {
-	return withinFades(runningFades(cmd, previous), s, colorTemp)
+	return withinFades(runningFades(cmd, previous), s, colorTemp, false)
 }
 
 // withinFades reports whether a report lies within the range of brightness, and of color
@@ -1327,23 +1436,44 @@ func withinRunningFades(cmd, previous *luxCommand, s *ha.State, colorTemp bool) 
 // unknown too, so color does not narrow the range. An earlier command's unknown starting
 // temperature is simply excluded from the range endpoints. A report outside the range is far off
 // every fade, so it is not a light lagging a fade or a late report of one.
-func withinFades(cmds []*luxCommand, s *ha.State, colorTemp bool) bool {
+func withinFades(cmds []*luxCommand, s *ha.State, colorTemp, useMemberStarts bool) bool {
 	cmd := cmds[0]
-	if b, ok := numberAttr(s.Attributes, "brightness"); ok {
-		var ends []float64
-		for _, c := range cmds {
-			from, to := 0.0, 0.0
-			if c.fromOn {
-				from = c.fromPct
-			}
-			if c.on {
-				to = c.pct
-			}
-			ends = append(ends, from, to)
+	var brightnessEnds, kelvinEnds []float64
+	for _, c := range cmds {
+		from, to := 0.0, 0.0
+		if c.fromOn {
+			from = c.fromPct
 		}
-		if !withinRange(b/255*100, ends, manualBrightnessTolerance) {
-			return false
+		if c.on {
+			to = c.pct
 		}
+		brightnessEnds = append(brightnessEnds, from, to)
+		for _, v := range []int{c.fromKelvin, c.kelvin} {
+			if v != 0 {
+				kelvinEnds = append(kelvinEnds, float64(v))
+			}
+		}
+		if !useMemberStarts {
+			continue
+		}
+		for _, start := range c.memberStarts {
+			if start.EntityID != s.EntityID || start.State != "on" {
+				continue
+			}
+			if b, ok := numberAttr(start.Attributes, "brightness"); ok {
+				brightnessEnds = append(brightnessEnds, b/255*100)
+			}
+			if k, ok := numberAttr(start.Attributes, "color_temp_kelvin"); ok && k > 0 {
+				if _, colored := activeColorMode(start); !colored {
+					kelvinEnds = append(kelvinEnds, k)
+				}
+			}
+			break
+		}
+	}
+	if b, ok := numberAttr(s.Attributes, "brightness"); ok &&
+		!withinRange(b/255*100, brightnessEnds, manualBrightnessTolerance) {
+		return false
 	}
 	if !colorTemp {
 		return true
@@ -1354,18 +1484,9 @@ func withinFades(cmds []*luxCommand, s *ha.State, colorTemp bool) bool {
 	if _, ok := activeColorMode(s); ok {
 		return false // a valid color representation is not on a Kelvin fade
 	}
-	if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok {
-		var ends []float64
-		for _, c := range cmds {
-			for _, v := range []int{c.fromKelvin, c.kelvin} {
-				if v != 0 { // 0 is an unknown color temperature
-					ends = append(ends, float64(v))
-				}
-			}
-		}
-		if len(ends) > 0 && !withinRange(k, ends, manualKelvinTolerance) {
-			return false
-		}
+	if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok && len(kelvinEnds) > 0 &&
+		!withinRange(k, kelvinEnds, manualKelvinTolerance) {
+		return false
 	}
 	return true
 }
@@ -1410,13 +1531,18 @@ func (m *Manager) handleFollowerChange(room *RoomConfig, newState *ha.State, sen
 		return
 	}
 	reason = newState.EntityID + ": " + reason
-	st.held, st.heldSince, st.heldReason = true, now, reason
+	fields := []zap.Field{zap.String("trigger_entity", newState.EntityID), zap.Float64("trigger_commanded_pct", last.pct)}
+	if b, ok := numberAttr(newState.Attributes, "brightness"); ok && newState.State == "on" {
+		fields = append(fields, zap.Float64("trigger_actual_pct", b/255*100))
+	}
+	start := m.enterLuxHold(room, st, now, reason, "follower", st.cmd, nil, "", fields...)
 	m.luxMu.Unlock()
 	m.logger.Info("Manual change to follower light detected; holding room",
 		zap.String("entity_id", newState.EntityID),
 		zap.String("room", room.HueGroup),
 		zap.String("reason", reason))
 	m.setLuxHoldHelper(room, true)
+	go m.readLuxNudgeStart(room, start)
 }
 
 // luxDriveFollowers sets each follower light from the cans command: floor + gain * cans percent,
@@ -1663,6 +1789,15 @@ func (m *Manager) clearLuxHold(room *RoomConfig, reason string) {
 	m.luxMu.Lock()
 	st := m.luxRoom(room.HueGroup)
 	wasHeld := st.held
+	var ended nudge.Event
+	var restored *luxNudgeStart
+	if wasHeld && st.nudge != nil {
+		ended = st.nudge.end(room, reason, m.clock.Now(), st.nudgeTarget)
+		if reason != "room not on at startup" {
+			restored = st.nudge.restoring
+		}
+		st.nudge = nil
+	}
 	st.held, st.heldReason, st.heldSince = false, "", time.Time{}
 	st.cancelHoldCheck()
 	if st.handoffTimer != nil {
@@ -1681,6 +1816,12 @@ func (m *Manager) clearLuxHold(room *RoomConfig, reason string) {
 			zap.String("room", room.HueGroup),
 			zap.String("reason", reason))
 		m.setLuxHoldHelper(room, false)
+		if ended.ID != "" {
+			ended.Log(m.logger)
+		}
+		if restored != nil {
+			restored.event.Log(m.logger)
+		}
 	}
 }
 

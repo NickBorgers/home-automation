@@ -152,7 +152,8 @@ graph TB
     Christmas -.->|Register Shadow| ShadowTracker
 
     Environmental -->|Entity Subscriptions| HAClient
-    Environmental -->|Notifications| Ntfy
+    Environmental -->|"Push notifications, including humidity warnings, critical alerts, and resolutions"| Ntfy
+    Environmental -->|"Spoken leak and freeze alerts"| HAClient
     Environmental -.->|Register Shadow| ShadowTracker
 
     SensorHealth -->|Entity Subscriptions| HAClient

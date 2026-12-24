@@ -1821,6 +1821,7 @@ func (m *Manager) handleSexModeOn() {
 **Why**: Some lights report their new level to the plugin while the service call is still in flight. If the command is recorded only after the call returns, the in-flight callback compares the report against the *previous* command. The report matches the new commanded level but not the old recorded one — so it looks like a manual change and the room is incorrectly held.
 
 **Key details**:
+- In the cans path, `luxEvaluate` reads group-member starting levels outside `luxMu`. After reacquiring the lock, it checks for a confirmed hold and a pending confirmation before recording the command. A light report can start or confirm a hold during the reads.
 - Record the new command under the lock, then release the lock before calling out.
 - On failure, re-acquire the lock and check `st.cmd == newCmd` (pointer identity) before restoring. A concurrent evaluation may have already replaced it; in that case, the rollback must not overwrite the replacement.
 - This is distinct from Lesson 15 (suppress echo-backs from the state manager). That lesson guards against the plugin's own writes echoing back through the HA event bus. This lesson guards against callbacks that arrive *during* the outbound service call, before the plugin has recorded what it sent.

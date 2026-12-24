@@ -68,12 +68,15 @@ jobs:
   # Extract PR and Issue context from workflow_run or workflow_dispatch event
   get-context:
     runs-on: ubuntu-latest
-    # For issue_comment events, skip the job entirely unless the comment contains /review.
-    # This avoids running checkout, API calls, and JS steps for every bot/human comment.
-    if: github.event_name != 'issue_comment' || contains(github.event.comment.body, '/review')
-    # Note: For non-issue_comment events, we don't filter by event type here. The concurrency
-    # group (line 36) prevents duplicate runs for the same branch, and downstream jobs skip
-    # if no PR is found. This allows reviews to run even when push happens before PR creation.
+    permissions:
+      contents: read
+      packages: read
+      statuses: read
+    # A ready-for-review test run can cancel the draft test run on the same SHA.
+    # Cancelled completions must never start a test-failure repair.
+    if: |
+      (github.event_name != 'issue_comment' || contains(github.event.comment.body, '/review')) &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled')
     outputs:
       pr_number: ${{ steps.get-pr.outputs.pr_number }}
       pr_title: ${{ steps.get-pr.outputs.pr_title }}
@@ -98,6 +101,12 @@ jobs:
       fix_attempts: ${{ steps.count-attempts.outputs.count }}
       out_of_scope_triaged: ${{ steps.check-out-of-scope-triage.outputs.triaged }}
       reviews_already_passed: ${{ steps.check-existing-reviews.outputs.already_passed }}
+      # Review loop state - see "Review rounds and the stop rule" in AI_GHA_PIPELINES.md
+      head_sha: ${{ steps.get-pr.outputs.head_sha }}
+      loop_stopped: ${{ steps.review-round.outputs.loop_stopped }}
+      review_round: ${{ steps.review-round.outputs.review_round }}
+      prev_blockers: ${{ steps.review-round.outputs.prev_blockers }}
+      review_scope_b64: ${{ steps.review-round.outputs.review_scope_b64 }}
       # SECURITY: Authorization status - blocks external/untrusted PR authors
       author_authorized: ${{ steps.check-author-auth.outputs.authorized }}
       # File classification - determines which reviews to run
@@ -172,8 +181,13 @@ jobs:
           fi
           echo "Tests passed: $TESTS_PASSED (status: ${STATUS:-not found})"
 
-          # Look up latest PR Tests run_id
-          RUN_ID=$(gh run list --workflow="pr-tests.yml" --branch="$HEAD_REF" --limit=1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || echo "")
+          # Look up the newest completed PR Tests run for the PR head: its SHA,
+          # branch and head repository. The newest run on the branch can be for
+          # another commit.
+          RUN_ID=$(gh api --method GET "repos/${{ github.repository }}/actions/workflows/pr-tests.yml/runs" \
+            -f head_sha="$HEAD_SHA" -f branch="$HEAD_REF" -F per_page=100 2>/dev/null |
+            jq -r --arg sha "$HEAD_SHA" --arg ref "$HEAD_REF" --arg head_repo "$HEAD_REPO" --arg repo "${{ github.repository }}" \
+              '[.workflow_runs[]? | select(.head_sha == $sha and .head_branch == $ref and .head_repository.full_name == $head_repo and .repository.full_name == $repo and .status == "completed")] | sort_by(.created_at) | last | .id // empty' 2>/dev/null || echo "")
           echo "PR Tests run_id: $RUN_ID"
 
           echo "valid=true" >> $GITHUB_OUTPUT
@@ -358,6 +372,7 @@ jobs:
           PR_NUMBER="${{ steps.get-pr.outputs.pr_number }}"
 
           # Get all labels on the PR
+          REVIEW_STATUS=""
           LABELS=$(gh api repos/${{ github.repository }}/issues/$PR_NUMBER/labels --jq '.[].name' 2>/dev/null || echo "")
 
           # Count ai-fix-attempt-N labels
@@ -415,16 +430,99 @@ jobs:
             exit 0
           fi
 
-          # Check if agent-reviews-passed label exists
+          # The label is PR-wide. A draft run can be cancelled before removing it.
           LABELS=$(gh api repos/${{ github.repository }}/issues/$PR_NUMBER/labels --jq '.[].name' 2>/dev/null || echo "")
-
           if echo "$LABELS" | grep -q "^agent-reviews-passed$"; then
-            echo "Agent reviews already passed for this PR - skipping review cycle"
+            HEAD_SHA="${{ steps.get-pr.outputs.head_sha }}"
+            REVIEW_STATUS=$(gh api "repos/${{ github.repository }}/commits/$HEAD_SHA/status" \
+              --jq '.statuses[] | select(.context == "All Required Agent Reviews") | .state' 2>/dev/null || true)
+          fi
+
+          if [ "$REVIEW_STATUS" = "success" ]; then
+            echo "Agent reviews already passed for this commit - skipping review cycle"
             echo "already_passed=true" >> $GITHUB_OUTPUT
           else
             echo "No existing reviews found - will run full review cycle"
             echo "already_passed=false" >> $GITHUB_OUTPUT
           fi
+
+      # The review loop keeps its state in the PR: one hidden marker in each
+      # Agent Review Summary comment, one in each stop comment, and the
+      # needs-owner-decision label. Only markers from github-actions[bot]
+      # count, so a commenter cannot forge a round or a commit.
+      - name: Read review round state
+        if: steps.get-pr.outputs.pr_number != ''
+        id: review-round
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.get-pr.outputs.pr_number }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+        run: |
+          # /review and reopen are the owner's "go again". They start at round 1
+          # and ignore the stop label; all-reviews-passed removes the label.
+          RESTART=false
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            RESTART=true
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ "$EVENT_ACTION" = "reopened" ]; then
+            RESTART=true
+          fi
+
+          LOOP_STOPPED=false
+          LABELS=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/labels" --jq '.[].name' 2>/dev/null || echo "")
+          if [ "$RESTART" = "false" ] && echo "$LABELS" | grep -q "^needs-owner-decision$"; then
+            echo "Review loop is stopped (needs-owner-decision label) - skipping reviews"
+            LOOP_STOPPED=true
+          fi
+
+          # Markers in comment order. A stop marker or a restart marker resets the count.
+          MARKERS=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" 2>/dev/null |
+            jq -r '.[] | select(.user.login == "github-actions[bot]") | .body // "" |
+              scan("<!-- ai-review-(?:round [a-z0-9= ]*|loop-stopped|loop-restart) -->")' 2>/dev/null || echo "")
+          LAST=$(printf '%s\n' "$MARKERS" | awk '/loop-(stopped|restart)/ {last=""; next} /ai-review-round/ {last=$0} END {print last}')
+
+          REVIEW_ROUND=1
+          LAST_SHA=""
+          PREV_BLOCKERS=""
+          if [ "$RESTART" = "false" ] && [ -n "$LAST" ]; then
+            LAST_ROUND=$(printf '%s' "$LAST" | sed -n 's/.* round=\([0-9][0-9]*\) .*/\1/p')
+            LAST_SHA=$(printf '%s' "$LAST" | sed -n 's/.* sha=\([0-9a-f]\{40\}\) .*/\1/p')
+            PREV_BLOCKERS=$(printf '%s' "$LAST" | sed -n 's/.* blockers=\([0-9][0-9]*\) .*/\1/p')
+            if [ -n "$LAST_ROUND" ]; then
+              REVIEW_ROUND=$((LAST_ROUND + 1))
+            fi
+          fi
+          echo "Review round: $REVIEW_ROUND (last reviewed commit: ${LAST_SHA:-none})"
+
+          if [ "$REVIEW_ROUND" -gt 1 ] && [ -n "$LAST_SHA" ]; then
+            SCOPE="=== REVIEW SCOPE: ROUND ${REVIEW_ROUND}, ONLY THE CHANGES SINCE THE LAST ROUND ===
+          The last round reviewed commit ${LAST_SHA} in full. This round reviews only what changed after it.
+          1. Run \`git merge-base --is-ancestor ${LAST_SHA} HEAD\`. If it fails, the branch was rewritten:
+             review the whole PR (\`git diff origin/main...HEAD\`) and ignore the rest of this block.
+          2. Run \`git diff ${LAST_SHA}..HEAD\`. A line is IN SCOPE when that diff changes it and
+             \`git diff origin/main...HEAD\` also contains it. Behavior that those lines turn on is in scope.
+             Each blocker that the last Merge Decision left unfixed is also in scope: say whether it is fixed now.
+          3. All other code is OUT OF SCOPE, including PR code that an earlier round already reviewed. Read it
+             for context only. Do not list a finding about it under Blocking Issues. Do not repeat a finding
+             that an earlier round posted. If you find a defect there that meets the BLOCKING BAR, open an
+             issue for it (\`gh issue create\`) and name the issue in one line under Worth Considering.
+          4. If nothing in scope touches your specialty, say \"No changes in scope this round\" and approve.
+          Where this prompt tells you to read \`git diff origin/main...HEAD\`, use it for context and for the
+          whole-PR checks (alignment and scope). Look for defects only in the lines in scope.
+          === END REVIEW SCOPE ==="
+          else
+            SCOPE="=== REVIEW SCOPE: ROUND ${REVIEW_ROUND}, THE WHOLE PR ===
+          Review the whole PR: \`git diff origin/main...HEAD\`. A later round sees only the changes made after
+          this one, so report every blocker now.
+          === END REVIEW SCOPE ==="
+          fi
+
+          {
+            echo "loop_stopped=$LOOP_STOPPED"
+            echo "review_round=$REVIEW_ROUND"
+            echo "prev_blockers=$PREV_BLOCKERS"
+            echo "review_scope_b64=$(printf '%s' "$SCOPE" | base64 -w0)"
+          } >> "$GITHUB_OUTPUT"
 
       # SECURITY: Check if PR author is authorized to trigger AI reviews
       # This prevents prompt injection and code execution from external/untrusted users
@@ -587,6 +685,7 @@ jobs:
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.reviews_already_passed != 'true' &&
+      needs.get-context.outputs.loop_stopped != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'false' &&
       needs.get-context.outputs.out_of_scope_triaged != 'true' &&
@@ -659,6 +758,11 @@ jobs:
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
           pre_script: |
+            # Activate the git hooks. The agent's own commit and push then run
+            # them here, in the container that has Go. A branch that broke the
+            # installer must not lock the agent out, so a failure only warns.
+            bash .githooks/install-hooks.sh >/dev/null \
+              || echo "WARNING: git hooks were not installed; commit and push will run without them"
             # Actual attempt number (current + 1)
             ATTEMPT=$((ATTEMPT_NUM + 1))
             # Decode base64-encoded bodies (handles special characters safely)
@@ -671,6 +775,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
           FIX_ATTEMPTS: ${{ needs.get-context.outputs.fix_attempts }}
+          HEAD_REPO: ${{ needs.get-context.outputs.head_repo }}
         run: |
           # Check if new commits were pushed by comparing current HEAD to triggering SHA
           git fetch origin ${{ needs.get-context.outputs.head_ref }}
@@ -679,16 +784,26 @@ jobs:
 
           if [ "$CURRENT_HEAD" != "$TRIGGERING_SHA" ]; then
             echo "Fix was pushed (HEAD changed from $TRIGGERING_SHA to $CURRENT_HEAD)"
+
+            # A dispatch runs PR Tests on a branch of this repository. For a
+            # fix pushed to another head repository it would test other code.
+            if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+              echo "::error::The fix was pushed to $HEAD_REPO, but PR Tests can only be dispatched in $GITHUB_REPOSITORY. A maintainer must test $CURRENT_HEAD."
+              exit 1
+            fi
+
             echo "Triggering PR Tests workflow..."
-
-            # Trigger PR Tests and capture the run
-            gh workflow run "PR Tests" --ref "${{ needs.get-context.outputs.head_ref }}" --repo ${{ github.repository }}
-            echo "PR Tests workflow triggered, waiting for it to start..."
-            sleep 10
-
-            # Find the run we just triggered
-            RUN_ID=$(gh run list --workflow="pr-tests.yml" --branch="${{ needs.get-context.outputs.head_ref }}" --limit=1 --json databaseId --jq '.[0].databaseId')
-            echo "Found PR Tests run: $RUN_ID"
+            # Use only the run this dispatch created. The newest run on the
+            # branch can be an older run or one started by another push, and a
+            # search by SHA can match another dispatch of the same commit.
+            # Do not retry: a lost response may still have started a run.
+            RUN_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-tests.yml/dispatches" \
+              -F return_run_details=true -f ref="${{ needs.get-context.outputs.head_ref }}" --jq '.workflow_run_id // empty') || RUN_ID=""
+            if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
+              echo "::error::The PR Tests dispatch returned no run ID. Nothing is reported for $CURRENT_HEAD."
+              exit 1
+            fi
+            echo "Dispatched PR Tests run: $RUN_ID"
 
             # Poll for completion (max 15 minutes)
             MAX_WAIT=900
@@ -696,9 +811,10 @@ jobs:
             POLL_INTERVAL=30
 
             while [ $ELAPSED -lt $MAX_WAIT ]; do
-              STATUS=$(gh run view $RUN_ID --json status,conclusion --jq '.status')
+              RUN_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$RUN_ID" 2>/dev/null) || RUN_JSON='{}'
+              STATUS=$(jq -r '.status // empty' <<< "$RUN_JSON" 2>/dev/null)
               if [ "$STATUS" = "completed" ]; then
-                CONCLUSION=$(gh run view $RUN_ID --json conclusion --jq '.conclusion')
+                CONCLUSION=$(jq -r '.conclusion // empty' <<< "$RUN_JSON")
                 echo "PR Tests completed with conclusion: $CONCLUSION"
                 break
               fi
@@ -711,6 +827,20 @@ jobs:
               echo "Timed out waiting for PR Tests - reviews will not run automatically"
               exit 0
             fi
+
+            # Check the run again before acting on its result.
+            RUN_SHA=$(jq -r '.head_sha // empty' <<< "$RUN_JSON")
+            RUN_REPO=$(jq -r '.repository.full_name // empty' <<< "$RUN_JSON")
+            RUN_HEAD_REPO=$(jq -r '.head_repository.full_name // empty' <<< "$RUN_JSON")
+            if [ "$RUN_SHA" != "$CURRENT_HEAD" ] || [ "$RUN_REPO" != "$GITHUB_REPOSITORY" ] || [ "$RUN_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+              echo "::error::PR Tests run $RUN_ID tested ${RUN_HEAD_REPO:-unknown}@${RUN_SHA:-unknown}, not $GITHUB_REPOSITORY@$CURRENT_HEAD. Nothing is reported."
+              exit 1
+            fi
+            case "$CONCLUSION" in
+              cancelled|skipped|stale)
+                echo "PR Tests run $RUN_ID was $CONCLUSION - no result to report and no fix attempt to start"
+                exit 0 ;;
+            esac
 
             # If tests passed, create a commit status and trigger reviews
             # (workflow_run events don't fire for workflow_dispatch-triggered runs)
@@ -785,6 +915,7 @@ jobs:
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.reviews_already_passed != 'true' &&
+      needs.get-context.outputs.loop_stopped != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
       needs.get-context.outputs.config_only != 'true'
@@ -854,9 +985,12 @@ jobs:
             REPO=${{ github.repository }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
+            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
           pre_script: |
+            REVIEW_SCOPE=$(echo "$REVIEW_SCOPE_B64" | base64 -d 2>/dev/null || echo "")
+            export REVIEW_SCOPE
             CROSS_PR_CONTEXT=$(echo "$CROSS_PR_CONTEXT_B64" | base64 -d 2>/dev/null || echo "")
             export CROSS_PR_CONTEXT
 
@@ -878,6 +1012,7 @@ jobs:
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.reviews_already_passed != 'true' &&
+      needs.get-context.outputs.loop_stopped != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
       needs.get-context.outputs.config_only != 'true'
@@ -955,9 +1090,12 @@ jobs:
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
+            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
           pre_script: |
+            REVIEW_SCOPE=$(echo "$REVIEW_SCOPE_B64" | base64 -d 2>/dev/null || echo "")
+            export REVIEW_SCOPE
             PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
             ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
             CROSS_PR_CONTEXT=$(echo "$CROSS_PR_CONTEXT_B64" | base64 -d 2>/dev/null || echo "")
@@ -984,6 +1122,7 @@ jobs:
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.reviews_already_passed != 'true' &&
+      needs.get-context.outputs.loop_stopped != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
       needs.get-context.outputs.config_only != 'true'
@@ -1055,8 +1194,12 @@ jobs:
             PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
+            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
+          pre_script: |
+            REVIEW_SCOPE=$(echo "$REVIEW_SCOPE_B64" | base64 -d 2>/dev/null || echo "")
+            export REVIEW_SCOPE
 
       - name: Upload test review output
         uses: actions/upload-artifact@v4
@@ -1075,6 +1218,7 @@ jobs:
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.reviews_already_passed != 'true' &&
+      needs.get-context.outputs.loop_stopped != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
       needs.get-context.outputs.has_go_code == 'true'
@@ -1146,8 +1290,12 @@ jobs:
             PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
+            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
+          pre_script: |
+            REVIEW_SCOPE=$(echo "$REVIEW_SCOPE_B64" | base64 -d 2>/dev/null || echo "")
+            export REVIEW_SCOPE
 
       - name: Upload concurrency review output
         uses: actions/upload-artifact@v4
@@ -1166,6 +1314,7 @@ jobs:
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.reviews_already_passed != 'true' &&
+      needs.get-context.outputs.loop_stopped != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
       needs.get-context.outputs.config_only != 'true'
@@ -1241,9 +1390,12 @@ jobs:
             ISSUE_TITLE=${{ needs.get-context.outputs.issue_title }}
             ISSUE_BODY_B64=${{ needs.get-context.outputs.issue_body_b64 }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
+            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
           pre_script: |
+            REVIEW_SCOPE=$(echo "$REVIEW_SCOPE_B64" | base64 -d 2>/dev/null || echo "")
+            export REVIEW_SCOPE
             PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
             ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
             export PR_BODY ISSUE_BODY
@@ -1266,6 +1418,7 @@ jobs:
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.reviews_already_passed != 'true' &&
+      needs.get-context.outputs.loop_stopped != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
       needs.get-context.outputs.merge_state_status == 'DIRTY' &&
@@ -1315,6 +1468,11 @@ jobs:
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.1-terra
           pre_script: |
+            # Activate the git hooks. The agent's own commit and push then run
+            # them here, in the container that has Go. A branch that broke the
+            # installer must not lock the agent out, so a failure only warns.
+            bash .githooks/install-hooks.sh >/dev/null \
+              || echo "WARNING: git hooks were not installed; commit and push will run without them"
             PR_JSON=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
             PR_TITLE=$(echo "$PR_JSON" | jq -r '.title')
             PR_BODY=$(echo "$PR_JSON" | jq -r '.body // ""')
@@ -1367,6 +1525,7 @@ jobs:
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.reviews_already_passed != 'true' &&
+      needs.get-context.outputs.loop_stopped != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
       needs.resolve-merge-conflicts.result == 'skipped' &&
@@ -1379,6 +1538,9 @@ jobs:
     timeout-minutes: 45
     outputs:
       decision: ${{ steps.parse-decision.outputs.decision }}
+      decision_current: ${{ steps.parse-decision.outputs.current }}
+      needs_owner: ${{ steps.parse-decision.outputs.needs_owner }}
+      unfixed_blockers: ${{ steps.parse-decision.outputs.unfixed_blockers }}
     permissions:
       contents: write
       pull-requests: write
@@ -1436,6 +1598,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+      # The parser accepts only a decision comment posted after this point.
+      - name: Record merge decision start
+        id: decision-start
+        if: steps.verify-tests.outputs.verified == 'true'
+        run: echo "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Run merge decision
         if: steps.verify-tests.outputs.verified == 'true'
         uses: ./.github/actions/run-ci-agent
@@ -1455,9 +1623,18 @@ jobs:
             DOCS_REVIEW_RESULT=${{ needs.docs-review.result }}
             CONFIG_ONLY=${{ needs.get-context.outputs.config_only }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
+            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
+            REVIEW_ROUND=${{ needs.get-context.outputs.review_round }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
           pre_script: |
+            REVIEW_SCOPE=$(echo "$REVIEW_SCOPE_B64" | base64 -d 2>/dev/null || echo "")
+            export REVIEW_SCOPE
+            # Activate the git hooks. The agent's own commit and push then run
+            # them here, in the container that has Go. A branch that broke the
+            # installer must not lock the agent out, so a failure only warns.
+            bash .githooks/install-hooks.sh >/dev/null \
+              || echo "WARNING: git hooks were not installed; commit and push will run without them"
             if [ "${CONFIG_ONLY}" = "true" ]; then
               PR_TYPE_DESC="Config-only (reviews were streamlined)"
               CONFIG_NOTE="NOTE: This is a config-only PR. Most reviews were skipped as they don't apply to configuration changes. Focus on validating the config changes are correct and safe."
@@ -1482,22 +1659,44 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          STARTED: ${{ steps.decision-start.outputs.started }}
         run: |
           # Fetch the most recent "Merge Decision" comment from the PR
           # Look for comments containing "## 🚦 Merge Decision" posted by the workflow.
           # Page through every comment: the API returns only the first 30 by
           # default, so a long PR would read an old decision. Each match is
           # one compact JSON line, oldest first; keep the last.
-          COMMENTS=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '.[] | select(.body | contains("## 🚦 Merge Decision")) | @json' | tail -n 1)
+          COMMENTS=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" |
+            jq -c '.[] | select(.body // "" | contains("## 🚦 Merge Decision")) | {body, created_at}' | tail -n 1)
 
-          if [ -z "$COMMENTS" ] || [ "$COMMENTS" = "null" ]; then
-            echo "No merge decision comment found - defaulting to NO-GO"
+          # A comment from an earlier run is not this round's verdict. If the
+          # agent posted nothing in this run, the gate still fails (NO-GO), but
+          # the round marker and the stop rule do not use the old comment.
+          CURRENT=false
+          CREATED=$(echo "$COMMENTS" | jq -r '.created_at // empty')
+          if [ -n "$CREATED" ] && [ -n "$STARTED" ] && [[ ! "$CREATED" < "$STARTED" ]]; then
+            CURRENT=true
+          fi
+          echo "current=$CURRENT" >> $GITHUB_OUTPUT
+
+          if [ "$CURRENT" != "true" ]; then
+            echo "No merge decision comment from this run - defaulting to NO-GO"
             echo "decision=NO-GO" >> $GITHUB_OUTPUT
+            echo "needs_owner=false" >> $GITHUB_OUTPUT
+            echo "unfixed_blockers=" >> $GITHUB_OUTPUT
             exit 0
           fi
 
           COMMENT_BODY=$(echo "$COMMENTS" | jq -r '.body')
+
+          # The stop rule reads these two lines (see "Stop the review loop").
+          NEEDS_OWNER=false
+          if echo "$COMMENT_BODY" | grep -qiE '^\*\*Needs owner decision:\*\*[[:space:]]*yes'; then
+            NEEDS_OWNER=true
+          fi
+          UNFIXED=$(echo "$COMMENT_BODY" | sed -n 's/^\*\*Unfixed blockers:\*\*[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+          echo "needs_owner=$NEEDS_OWNER" >> $GITHUB_OUTPUT
+          echo "unfixed_blockers=$UNFIXED" >> $GITHUB_OUTPUT
 
           # Check for GO or NO-GO in the decision line
           # Looking for patterns like "**Decision: 🟢 GO**" or "**Decision: 🔴 NO-GO**"
@@ -1544,22 +1743,24 @@ jobs:
             exit 0
           fi
 
-          # If reviews already passed, signal success but still create commit status
-          REVIEWS_ALREADY_PASSED="${{ needs.get-context.outputs.reviews_already_passed }}"
-          if [ "$REVIEWS_ALREADY_PASSED" = "true" ]; then
-            echo "Reviews already passed for this PR - skipping re-review"
-            echo "To re-run reviews: close and reopen the PR"
-            echo "skipped_with_success=true" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          # Skip reviews for draft PRs (TDD workflow support)
+          # Skip reviews for draft PRs (TDD workflow support). This check must come
+          # before the "already passed" check: a PR can carry the agent-reviews-passed
+          # label and later be converted back to a draft, and a draft must never pass.
           IS_DRAFT="${{ needs.get-context.outputs.is_draft }}"
           if [ "$IS_DRAFT" = "true" ]; then
             echo "📝 PR is a draft - skipping auto-fix and reviews"
             echo "Draft PRs support TDD workflows where tests may intentionally fail."
             echo "Mark the PR as ready for review to enable auto-fix and agent reviews."
             echo "is_draft=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          # If reviews already passed, signal success but still create commit status
+          REVIEWS_ALREADY_PASSED="${{ needs.get-context.outputs.reviews_already_passed }}"
+          if [ "$REVIEWS_ALREADY_PASSED" = "true" ]; then
+            echo "Reviews already passed for this PR - skipping re-review"
+            echo "To re-run reviews: close and reopen the PR"
+            echo "skipped_with_success=true" >> $GITHUB_OUTPUT
             exit 0
           fi
 
@@ -1572,6 +1773,13 @@ jobs:
             echo "A repository maintainer will need to review this PR manually."
             echo "unauthorized=true" >> $GITHUB_OUTPUT
             exit 0
+          fi
+
+          # A stopped review loop waits for the owner. No agent ran in this run.
+          if [ "${{ needs.get-context.outputs.loop_stopped }}" = "true" ]; then
+            echo "🛑 The review loop is stopped (needs-owner-decision label)"
+            echo "See the 'Review Loop Stopped' comment on the PR. Comment /review to start again."
+            exit 1
           fi
 
           # PR reopen trigger only resets the label — real reviews come from workflow_run
@@ -1681,9 +1889,37 @@ jobs:
           # Signal that we should add the label (only when merge decision is GO)
           echo "should_label=true" >> $GITHUB_OUTPUT
 
+      # A draft gets no success status. Post a pending one so the required check
+      # explains itself; marking the PR ready for review starts a new cycle
+      # (pr-tests.yml listens for ready_for_review) that replaces it.
+      - name: Create pending commit status for draft PR
+        if: |
+          needs.get-context.outputs.pr_number != '' &&
+          steps.check-results.outputs.is_draft == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PR_NUMBER="${{ needs.get-context.outputs.pr_number }}"
+          # Re-read draft state and head together: a delayed draft run must not
+          # overwrite the result of a run that started after the PR became ready.
+          read -r IS_DRAFT_NOW HEAD_SHA < <(gh api "repos/${{ github.repository }}/pulls/${PR_NUMBER}" --jq '"\(.draft) \(.head.sha)"')
+          if [ "$IS_DRAFT_NOW" != "true" ]; then
+            echo "PR is no longer a draft - not posting a pending status"
+            exit 0
+          fi
+          # A draft invalidates earlier approval: drop the label so the
+          # ready_for_review cycle runs the full reviews on the new commits.
+          gh pr edit "$PR_NUMBER" --remove-label "agent-reviews-passed" --repo "${{ github.repository }}" 2>/dev/null || true
+          gh api "repos/${{ github.repository }}/statuses/${HEAD_SHA}" \
+            -f state="pending" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            -f description="Draft PR: agent reviews run when it is marked ready for review" \
+            -f context="All Required Agent Reviews"
+
       - name: Create commit status for reviews
         if: |
           needs.get-context.outputs.pr_number != '' &&
+          steps.check-results.outputs.is_draft != 'true' &&
           steps.check-results.outputs.conflict_resolution_ran != 'true' &&
           (needs.get-context.outputs.tests_passed == 'true' || steps.check-results.outputs.skipped_with_success == 'true')
         env:
@@ -1734,6 +1970,27 @@ jobs:
           echo "Subsequent pushes will skip agent reviews."
           echo "To re-run reviews: close and reopen the PR."
 
+      # /review and reopen are the owner's "go again". The reviews may run in a
+      # later run (after PR Tests), so the reset is saved in a comment. This
+      # step comes before the summary: a round that ran in this same run then
+      # has its marker after the restart marker, and it counts.
+      - name: Restart the review loop
+        if: |
+          always() &&
+          needs.get-context.outputs.pr_number != '' &&
+          (github.event_name == 'issue_comment' ||
+           (github.event_name == 'pull_request' && github.event.action == 'reopened'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh pr edit "$PR_NUMBER" --remove-label "needs-owner-decision" --repo "$REPO" 2>/dev/null || true
+          {
+            echo "🔄 Review loop restarted. The next review is round 1 and covers the whole PR."
+            echo "<!-- ai-review-loop-restart -->"
+          } | gh pr comment "$PR_NUMBER" --body-file - --repo "$REPO"
+
       - name: Post review summary comment
         # Only post summary when reviews actually ran (tests_passed == true)
         # When tests failed, fix-test-failures triggers a new workflow run that will post the summary
@@ -1743,6 +2000,7 @@ jobs:
           needs.get-context.outputs.pr_number != '' &&
           needs.get-context.outputs.is_draft != 'true' &&
           needs.get-context.outputs.reviews_already_passed != 'true' &&
+          needs.get-context.outputs.loop_stopped != 'true' &&
           needs.get-context.outputs.tests_passed == 'true' &&
           steps.check-results.outputs.conflict_resolution_ran != 'true'
         env:
@@ -1759,6 +2017,10 @@ jobs:
           RESOLVE_CONFLICTS_RESULT: ${{ needs.resolve-merge-conflicts.result }}
           MERGE_RESULT: ${{ needs.merge-decision.result }}
           MERGE_DECISION: ${{ needs.merge-decision.outputs.decision }}
+          UNFIXED_BLOCKERS: ${{ needs.merge-decision.outputs.unfixed_blockers }}
+          DECISION_CURRENT: ${{ needs.merge-decision.outputs.decision_current }}
+          REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
+          REVIEWED_SHA: ${{ needs.get-context.outputs.head_sha }}
           CHECK_OUTCOME: ${{ steps.check-results.outcome }}
           CONFIG_ONLY: ${{ needs.get-context.outputs.config_only }}
           RUN_ID: ${{ github.run_id }}
@@ -1787,6 +2049,16 @@ jobs:
 
           # Build the summary comment
           COMMENT="## 📋 Agent Review Summary\n\n"
+          # Round state for the next run ("Read review round state" in get-context).
+          # Only a complete round counts: merge-decision runs only when every
+          # reviewer finished, and DECISION_CURRENT means it posted a verdict in
+          # this run. After an incomplete round, the next run repeats the same
+          # round with the same scope. REVIEWED_SHA is the head when this run
+          # started; a reviewer may have seen a newer commit, never an older one.
+          if [ "$DECISION_CURRENT" = "true" ]; then
+            COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} blockers=${UNFIXED_BLOCKERS} -->\n"
+          fi
+          COMMENT+="**Review round:** ${REVIEW_ROUND:-1} of 3\n\n"
           COMMENT+="**Workflow Run:** [#${RUN_ID}](${SERVER_URL}/${REPO}/actions/runs/${RUN_ID})\n\n"
 
           # Indicate PR type
@@ -1850,3 +2122,58 @@ jobs:
           echo -e "$COMMENT" | gh pr comment "$PR_NUMBER" --body-file - --repo "$REPO"
 
           echo "Posted review summary to PR #$PR_NUMBER"
+
+      # A NO-GO that the agents cannot clear must not start another round.
+      # This runs after the summary comment, so its marker resets the round count.
+      - name: Stop the review loop
+        if: |
+          always() &&
+          needs.get-context.outputs.pr_number != '' &&
+          needs.get-context.outputs.loop_stopped != 'true' &&
+          needs.merge-decision.outputs.decision == 'NO-GO' &&
+          needs.merge-decision.outputs.decision_current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          REPO: ${{ github.repository }}
+          NEEDS_OWNER: ${{ needs.merge-decision.outputs.needs_owner }}
+          UNFIXED_BLOCKERS: ${{ needs.merge-decision.outputs.unfixed_blockers }}
+          PREV_BLOCKERS: ${{ needs.get-context.outputs.prev_blockers }}
+          REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
+        run: |
+          MAX_ROUNDS=3
+          ROUND="${REVIEW_ROUND:-1}"
+          REASON=""
+          if [ "$NEEDS_OWNER" = "true" ]; then
+            REASON="The Merge Decision names a blocker that needs the owner's decision."
+          elif [ "$ROUND" -ge "$MAX_ROUNDS" ]; then
+            REASON="Round $ROUND ended in NO-GO. The limit is $MAX_ROUNDS rounds."
+          elif [ -n "$UNFIXED_BLOCKERS" ] && [ -n "$PREV_BLOCKERS" ] && [ "$UNFIXED_BLOCKERS" -ge "$PREV_BLOCKERS" ]; then
+            REASON="The count of unfixed blockers did not fall: $PREV_BLOCKERS last round, $UNFIXED_BLOCKERS this round."
+          fi
+
+          if [ -z "$REASON" ]; then
+            echo "NO-GO in round $ROUND of $MAX_ROUNDS - the loop continues"
+            exit 0
+          fi
+          echo "Stopping the review loop: $REASON"
+
+          gh label create "needs-owner-decision" \
+            --color "d93f0b" \
+            --description "Agent review loop stopped; the owner must decide" \
+            --repo "$REPO" 2>/dev/null || true
+          gh pr edit "$PR_NUMBER" --add-label "needs-owner-decision" --repo "$REPO"
+
+          {
+            echo "## 🛑 Review Loop Stopped"
+            echo ""
+            echo "<!-- ai-review-loop-stopped -->"
+            echo "**Reason:** $REASON"
+            echo ""
+            echo "The agents do not review or fix this PR again until the owner acts."
+            echo "Every fix that the Merge Decision pushed is on the branch."
+            echo ""
+            echo "**Next step for the owner:** read the last Merge Decision comment. Then decide the open"
+            echo "question, narrow the scope, or close the PR. To start the reviews again at round 1,"
+            echo "comment \`/review\`."
+          } | gh pr comment "$PR_NUMBER" --body-file - --repo "$REPO"

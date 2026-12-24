@@ -220,6 +220,11 @@ jobs:
           # there with GH_TOKEN already injected via --env-file). The exported
           # vars are picked up by envsubst when it expands the prompt template.
           pre_script: |
+            # Activate the git hooks. The agent's own commit and push then run
+            # them here, in the container that has Go. A branch that broke the
+            # installer must not lock the agent out, so a failure only warns.
+            bash .githooks/install-hooks.sh >/dev/null \
+              || echo "WARNING: git hooks were not installed; commit and push will run without them"
             ISSUE_BODY=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.body')
             ISSUE_COMMENTS=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" \
               --jq '.[] | "---\n**\(.user.login)** commented at \(.created_at):\n\(.body)\n"' 2>/dev/null \
@@ -414,6 +419,11 @@ jobs:
           # has PR, issue, and review context available without passing
           # multi-line strings through the workflow YAML.
           pre_script: |
+            # Activate the git hooks. The agent's own commit and push then run
+            # them here, in the container that has Go. A branch that broke the
+            # installer must not lock the agent out, so a failure only warns.
+            bash .githooks/install-hooks.sh >/dev/null \
+              || echo "WARNING: git hooks were not installed; commit and push will run without them"
             PR_JSON=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
             PR_TITLE=$(echo "$PR_JSON" | jq -r '.title')
             PR_BODY=$(echo "$PR_JSON" | jq -r '.body // ""')

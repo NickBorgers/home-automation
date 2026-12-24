@@ -211,17 +211,21 @@ func (s *MockHAServer) Start() error {
 
 // Stop stops the mock server
 func (s *MockHAServer) Stop() error {
+	s.CloseConnections()
+	if s.server != nil {
+		return s.server.Close()
+	}
+	return nil
+}
+
+// CloseConnections drops active WebSockets while the server continues listening.
+func (s *MockHAServer) CloseConnections() {
 	s.connsMu.Lock()
 	for _, wrapper := range s.connections {
 		wrapper.conn.Close()
 	}
 	s.connections = nil
 	s.connsMu.Unlock()
-
-	if s.server != nil {
-		return s.server.Close()
-	}
-	return nil
 }
 
 // SetState sets a state and broadcasts change event
@@ -282,10 +286,16 @@ func (s *MockHAServer) SetRegistries(entities, devices []map[string]interface{})
 // SetStateWithContext sets a state with the given change context and
 // broadcasts the change event. A nil context sends no context.
 func (s *MockHAServer) SetStateWithContext(entityID, state string, attributes map[string]interface{}, ctx *StateContext) {
+	s.SetStateAt(entityID, state, attributes, ctx, time.Now())
+}
+
+// SetStateAt broadcasts a state change with the supplied Home Assistant timestamp.
+func (s *MockHAServer) SetStateAt(
+	entityID, state string, attributes map[string]interface{}, ctx *StateContext, now time.Time,
+) {
 	s.statesMu.Lock()
 	oldState := s.states[entityID]
 
-	now := time.Now()
 	newState := &EntityState{
 		EntityID:    entityID,
 		State:       state,

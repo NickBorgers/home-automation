@@ -21,6 +21,9 @@ name: PR Tests
 
 on:
   pull_request:
+    # ready_for_review: tests and AI reviews are skipped or left pending while a PR is
+    # a draft, so marking it ready must start a fresh cycle.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
       - master
@@ -58,6 +61,14 @@ jobs:
         with:
           fetch-depth: 0  # the tier step needs the merge base of the PR
 
+      # Every CI agent that can commit installs the git hooks in its own container.
+      - name: Check CI agent hook setup
+        run: python3 .github/ci/test_agent_hooks.py
+
+      # A draft PR must never get a passing agent-review status, and ready_for_review must rerun tests.
+      - name: Check draft PR review status
+        run: python3 .github/ci/test_draft_review_status.py
+
       # Same script as the pre-push hook. tier=full runs everything. tier=scoped means only
       # config files that no integration test reads from disk changed, so only the unit
       # tests of the listed packages run. Anything unknown is full.
@@ -74,6 +85,9 @@ jobs:
           else
             echo "tier=full" | tee -a "$GITHUB_OUTPUT"
           fi
+
+      - name: Test AI Code Review workflow steps
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
       - name: Check for code changes
         uses: dorny/paths-filter@v3

@@ -79,6 +79,7 @@ flowchart TD
     Cond -->|off / skip| Stop[Do nothing<br/>existing logic handles it]
     Cond -->|on| Ovr{Manual override<br/>held?}
     Ovr -->|Yes| Hold[Leave lights alone]
+    Hold -.-> Nudge[Sample target and cans when due]
     Ovr -->|No| Target[Target lux + kelvin<br/>from curve]
     Target --> Day[Daylight estimate =<br/>outdoor lux, smoothed<br/>× room daylight factor]
     Day --> Need[Needed = target − daylight]
@@ -88,6 +89,7 @@ flowchart TD
     Bri --> Delta{Change large<br/>enough?}
     Delta -->|No| Skip[No command]
     Delta -->|Yes| Send[light.turn_on<br/>brightness_pct, color_temp_kelvin,<br/>transition 30 s up, 60 s down]
+    Send -.-> Confirm[Use reported member starts<br/>to check late fade reports]
 ```
 
 ### Daylight estimate
@@ -140,7 +142,7 @@ The plugin records each command, for the cans and for each follower light, befor
   - When a fade started from off, its starting color temperature is unknown, so any color is within its range.
   - The loop sends no command while the check runs, so a person's change is not overwritten while the plugin waits. If an evaluation was skipped during the check (a tick, a presence or condition change) and the check clears, the room is evaluated at once instead of at the next tick. If the read fails, the first report decides.
   - Cost: a person who sets a level within the fade's range, within 3 min of the fade ending, sees the plugin's level come back once, when the window ends. Setting it again holds the room. A change outside the range, or after the window, holds within seconds.
-- A light group that lists its member lights (the `entity_id` attribute, as on a Hue room or zone group) is judged per member, with each member's own report time (`last_updated`). Home Assistant computes the group's brightness and color as the average of the members' last reports, and the bridge can report the members one at a time, minutes apart. So the group's level can mix levels from different moments. A member on the fade path, or at the commanded values within the normal tolerances, agrees, however old its report is: a bulb that reached its target sends no new report. When a group turns on from off, a member may also retain a level from the preceding off transition; during the late-report window, that level is verified with the normal wait-and-resend path instead of creating a hold. A member off the path is otherwise judged by the rule above. A member whose last report is from before the command is not evidence either way, so it counts as explained. The room is held when any member off the path cannot be explained. When the cans list no members (a single light), or a member cannot be read, the group's own report decides. The hold log records the member count, the members off the path, and how many of them the fade could not explain.
+- A light group that lists its member lights (the `entity_id` attribute, as on a Hue room or zone group) is judged per member, with each member's own report time (`last_updated`). Home Assistant computes the group's brightness and color as the average of the members' last reports, and the bridge can report the members one at a time, minutes apart. So the group's level can mix levels from different moments. A member on the fade path, or at the commanded values within the normal tolerances, agrees, however old its report is: a bulb that reached its target sends no new report. When a group turns on from off, a member may also retain a level from the preceding off transition; during the late-report window, that level is verified with the normal wait-and-resend path instead of creating a hold. For each relevant fade, the controller includes that member's reported level before the command in the range check. Confirmed reports attributed to a Home Assistant user use the modeled range. The modeled group start can differ from those reports, for example when the bridge retained levels from a preceding transition. A member outside both the modeled and observed range is still off-path. A member whose last report is from before the command is not evidence either way, so it counts as explained. The room is held when any member off the path cannot be explained. When the cans list no members (a single light), or a member cannot be read, the group's own report decides. The hold log records the member count, the members off the path, and how many of them the fade could not explain. Off-path member diagnostics record the difference, report time, state, brightness, color mode and Kelvin. They use the member's index in the group listing and log unexplained reports at info level.
 - Why this rule: earlier versions told a late report from a person by its arrival time (a 1 s report lag, a 5 s settle margin, "fresh" meaning it arrived after the fade ended, per-member report times). Each one held a room when a report arrived later than assumed. The last case: every member of a 7-bulb group reported the target 6 s after a turn-on, then each member reported a level from the first second of the fade, one at a time, 20 s to 2 min later, and Home Assistant kept that level. The lights were at the target the whole time. Only the range a reading lies in, and a fresh write to the bridge, can tell these apart.
 - A turn-on or turn-off against the command is not confirmed; it holds at once unless the Home Assistant
   state context has a parent, which identifies a known automation. Automation-originated reports do not
@@ -187,6 +189,12 @@ Each room in `active` mode stores its hold in a Home Assistant helper, `input_bo
 
 `LIGHTING_CONTROL.md` documents the same per-room hold behavior. Rooms in `active` mode use it. Before lux-target
 lighting, the code (`manager.go`) had no override detection.
+
+### Nudge events
+
+The plugin logs when a lux hold starts and ends, with periodic samples while the room is on
+and the cans reading is valid. After a Home Assistant connection loss, sampling waits for a
+fresh cans observation. The events capture the cans level and the curve's target for later comparison. See the [nudge event schema and restart rules](../reference/NUDGE_EVENTS.md).
 
 ## Interaction with existing behavior
 
