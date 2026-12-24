@@ -521,5 +521,43 @@ class ConflictResolverWiringTest(unittest.TestCase):
         self.assertIn("github.event.workflow_run.conclusion == 'success'", step)
 
 
+    def test_carry_over_requires_tests_for_the_current_head(self):
+        for name in (
+            "Check out PR history for the approval check",
+            "Check whether the approval covers the current head",
+        ):
+            with self.subTest(step=name):
+                step = workflow_step(name)
+                self.assertIn("steps.get-pr.outputs.head_sha == github.event.workflow_run.head_sha &&", step)
+                self.assertIn("steps.verify-test-status.outputs.required_tests_passed == 'true'", step)
+
+    def test_latest_required_test_failure_cannot_qualify_for_carry_over(self):
+        script = step_run_block("Verify latest test status for commit")
+        for conclusion in ("success", "failure"):
+            with self.subTest(conclusion=conclusion), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = fake_bin(tmp, f"echo {conclusion}\n")
+                output = Path(tmp, "out")
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output))
+                subprocess.run(["bash", "-e", "-c", script], env=env, check=True, capture_output=True)
+                self.assertEqual(read_outputs(output).get("required_tests_passed"),
+                                 "true" if conclusion == "success" else None)
+
+    def test_carry_over_publishes_only_to_the_verified_head(self):
+        script = step_run_block("Create commit status for reviews", {
+            "needs.get-context.outputs.approval_carried_over": "true",
+            "needs.get-context.outputs.head_sha": SHA_A,
+        })
+        for live_head in (SHA_A, SHA_B):
+            with self.subTest(live_head=live_head), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = fake_bin(tmp, 'case "$*" in */pulls/*) echo "$LIVE_HEAD";; *) echo "$*";; esac\n')
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", LIVE_HEAD=live_head)
+                result = subprocess.run(["bash", "-e", "-c", script], env=env, check=True,
+                                        capture_output=True, text=True)
+                if live_head == SHA_A:
+                    self.assertIn(f"/statuses/{SHA_A}", result.stdout)
+                else:
+                    self.assertNotIn("/statuses/", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

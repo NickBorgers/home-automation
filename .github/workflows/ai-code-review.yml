@@ -217,6 +217,7 @@ jobs:
             --jq '[.check_runs[] | select(.name == "All Required Tests")] | sort_by(.completed_at) | last | .conclusion' 2>/dev/null || echo "")
 
           if [ "$STATUS" = "success" ]; then
+            echo "required_tests_passed=true" >> "$GITHUB_OUTPUT"
             echo "✅ Latest 'All Required Tests' check passed"
             echo "verified=true" >> $GITHUB_OUTPUT
           elif [ "$STATUS" = "failure" ]; then
@@ -456,7 +457,9 @@ jobs:
         if: |
           steps.check-existing-reviews.outputs.has_label == 'true' &&
           steps.check-existing-reviews.outputs.already_passed != 'true' &&
-          github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+          github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+          steps.get-pr.outputs.head_sha == github.event.workflow_run.head_sha &&
+          steps.verify-test-status.outputs.required_tests_passed == 'true'
         uses: actions/checkout@v4
         with:
           ref: refs/pull/${{ steps.get-pr.outputs.pr_number }}/head
@@ -473,7 +476,9 @@ jobs:
         if: |
           steps.check-existing-reviews.outputs.has_label == 'true' &&
           steps.check-existing-reviews.outputs.already_passed != 'true' &&
-          github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+          github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+          steps.get-pr.outputs.head_sha == github.event.workflow_run.head_sha &&
+          steps.verify-test-status.outputs.required_tests_passed == 'true'
         id: approval-coverage
         working-directory: pr-history
         env:
@@ -2009,6 +2014,12 @@ jobs:
 
           # Determine description based on whether this was a skip or full review
           if [ "${{ needs.get-context.outputs.approval_carried_over }}" = "true" ]; then
+            VERIFIED_SHA="${{ needs.get-context.outputs.head_sha }}"
+            if [ "$HEAD_SHA" != "$VERIFIED_SHA" ]; then
+              echo "PR head moved after the approval check; skipping publication"
+              exit 0
+            fi
+            HEAD_SHA="$VERIFIED_SHA"
             DESCRIPTION="Approval carried over: only merges from the base branch since the review"
           elif [ "${{ steps.check-results.outputs.skipped_with_success }}" = "true" ]; then
             DESCRIPTION="Agent reviews already passed (skipped re-review)"

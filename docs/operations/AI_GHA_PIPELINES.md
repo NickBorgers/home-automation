@@ -72,7 +72,7 @@ The workflow has four primary trigger paths:
 
 - **Issue opened / assigned** (`issues: opened` / `issues: assigned`): Any issue opened by an authorized actor (OWNER / MEMBER / COLLABORATOR) fires the AI automatically. **No opt-in keyword required** in the title or body. This is the primary path for "please fix this." Routed to `resolve-issue`.
 - **`ai-started` label removed** (`issues: unlabeled`): The `resolve-issue` job stamps every issue it processes with an `ai-started` label. Removing that label from an open issue is the "try again" gesture — it re-fires the `resolve-issue` job so the AI takes another pass (useful when the previous attempt got stuck or produced the wrong PR). The unlabeled trigger is ignored unless the removed label is literally `ai-started` **and** the issue is still open.
-- **`/autoresolve` in a comment** (fallback): When a comment contains a plain-text `/autoresolve` token, the AI fires against that comment's context. On an **issue**, it routes to `resolve-issue` (open a PR for the issue). On a **PR**, it routes to `resolve-pr-conflicts` (rebase the PR onto its base, resolve conflicts, run tests, force-push). The `authorize` job strips fenced code blocks, inline code, HTML `<code>` blocks, markdown links, and HTML `<a>` links before searching for the token, so pasted examples and docs never retrigger the workflow.
+- **`/autoresolve` in a comment** (fallback): When a comment contains a plain-text `/autoresolve` token, the AI fires against that comment's context. On an **issue**, it routes to `resolve-issue` (open a PR for the issue). On a **PR**, it routes to `resolve-pr-conflicts` (merge the base into the PR branch, resolve conflicts, run tests, push without force). The `authorize` job strips fenced code blocks, inline code, HTML `<code>` blocks, markdown links, and HTML `<a>` links before searching for the token, so pasted examples and docs never retrigger the workflow.
 - **Push to `main`** (auto-fire conflicts): Every merge to `main` runs `prepare-targets`, which scans open PRs for `mergeStateStatus == DIRTY` and dispatches `resolve-pr-conflicts` onto each. This catches the common case where parallel PRs touch overlapping files — as one merges, the rest flip to DIRTY without any explicit user action. GitHub does not emit a dedicated "PR became DIRTY" event, so push-to-main is the closest reliable signal. There is no authorization gate on this path; branch protection on `main` already restricts who can push.
 
 Why `/autoresolve` and not `@something`? `@ai`, `@autoresolve`, and similar tags are all real GitHub usernames — using them in comments would ping live users. The slash-command style is unambiguously a bot directive and pings nobody.
@@ -147,7 +147,7 @@ The same resolver is also used by `ai-code-review.yml` after review agents have 
 2. Runs the agent (`.github/ci/prompts/resolve-pr-conflicts.md`) inside the CI image:
    - Verifies the PR head SHA hasn't moved since the trigger fired; if it has, aborts cleanly with a comment.
    - Confirms `mergeStateStatus == DIRTY`; if already mergeable, comments "no conflict" and exits.
-   - `git merge --no-commit --no-ff origin/<base_ref>`, then resolves each conflict by reading both sides plus surrounding code on the new base, preserving the PR's stated intent. It edits only the conflicted files.
+   - `git merge --no-commit --no-ff origin/<base_ref>`, then resolves each conflict by reading both sides plus surrounding code on the new base, preserving the PR's stated intent. It edits the conflicted files. If validation requires editing a file that merged cleanly, the resolver reports the edit and the need for a new review.
    - `make unit-tests` to validate, then one merge commit and a plain `git push`. Hooks run normally; never `--no-verify`.
    - Comments on the PR with what was resolved and the new head SHA.
 3. Removes the `ai-resolving` label (`if: always()`).
@@ -272,7 +272,7 @@ Draft PRs are completely skipped by the review pipeline to support TDD workflows
 - `merge-decision` is skipped
 - Summary comment indicates draft status with instructions to mark ready for review
 - The `All Required Agent Reviews` commit status is set to `pending` ("Draft PR: agent reviews run when it is marked ready for review"), never `success`. The ruleset requires only that status, so a draft that skipped every review must not look reviewed. `pending` was chosen over posting nothing so the missing check explains itself on the PR page.
-- The draft check runs before the `agent-reviews-passed` label check, so a PR that carried the label and was converted back to a draft still gets `pending`, not `success`. The draft run checks that the PR is still a draft before it removes the label and posts pending. If the label survives, it can only skip reviews when the current head already has a passing review status.
+- The draft check runs before the `agent-reviews-passed` label check, so a PR that carried the label and was converted back to a draft still gets `pending`, not `success`. The draft run checks that the PR is still a draft before it removes the label and posts pending. If the label survives when the PR is ready for review again, see [Approval Carry-Over](#approval-carry-over) for when a tested head can inherit approval.
 
 **To enable reviews:** Mark the PR as "Ready for review" in GitHub. `pr-tests.yml` listens for `ready_for_review` (in addition to `opened`, `synchronize` and `reopened`), so this starts PR Tests, which then triggers the review pipeline. If the ready run cancels an in-flight draft test run on the same commit, the cancelled completion skips review and repair. `get-context` reads the draft flag from the pull request API at run time, so the new run is not treated as a draft. Converting a PR back to a draft starts nothing; the next push posts a fresh `pending` status.
 
@@ -304,7 +304,7 @@ The summary comment indicates the PR type and shows reviews as "⏭️ Skipped (
 The workflow uses the `agent-reviews-passed` label to avoid reviewing the same commit twice.
 
 1. After all reviews complete successfully, the label is added to the PR
-2. A later run skips the full review cycle only if the label is present and the current head already has a successful `All Required Agent Reviews` commit status
+2. A later run skips the full review cycle if the label is present and the current head has a successful `All Required Agent Reviews` commit status or qualifies under [Approval Carry-Over](#approval-carry-over)
 3. When a PR is **reopened** or the **/review command** is used, the label is removed to allow re-review
 
 ### Approval Carry-Over
@@ -324,7 +324,7 @@ these hold:
 - The commit below the merges has a successful `All Required Agent Reviews` status.
 
 Then no agent runs, and the new head gets the success status with the description "Approval carried over".
-A fix commit, a rebase, a force push, a merge from another branch, or an edit to a file that merged cleanly
+A fix commit, rewritten history that drops the approved commit, a merge from another branch, or an edit to a file that merged cleanly
 gets a full review. The same check covers a merge that a person makes, such as the "Update branch" button.
 
 The resolution inside a conflicted file is not reviewed again. PR Tests on the merged head are the check for
@@ -387,7 +387,7 @@ Extracts PR and issue context for downstream jobs.
 - `fix_attempts`: Number of previous fix attempts (from labels)
 - `out_of_scope_triaged`: Whether this commit already had an unrelated failure triaged and re-run
 - `triggering_sha`: SHA that triggered the workflow (for conflict detection)
-- `reviews_already_passed`: Whether the PR has the `agent-reviews-passed` label and its head has a passing review status
+- `reviews_already_passed`: Whether the labeled PR head has a passing review status or qualifies under [Approval Carry-Over](#approval-carry-over)
 - `loop_stopped`: Whether the `needs-owner-decision` label stops the review loop for this run
 - `review_round`, `prev_blockers`, `head_sha`: Round number, the last round's count of unfixed blockers, and the PR head
 - `review_scope_b64`: The REVIEW SCOPE block that every review prompt and `merge-decision.md` includes
