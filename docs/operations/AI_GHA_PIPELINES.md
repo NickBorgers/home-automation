@@ -832,11 +832,6 @@ Runs the AI assistant to perform a three-phase check:
 | `FETCH_FAILED` | Could not retrieve HA release notes (workflow fails) |
 | Unrecognized | Could not parse AI output (workflow fails) |
 
-### Artifacts
-
-- `deprecation-check-output`: Full AI output in JSONL format
-- Retention: 30 days (longer than default since this runs monthly)
-
 ---
 
 ## Required Secrets
@@ -882,7 +877,7 @@ Required approvals: 0  # AI assistant provides automated review
 
 ## Debugging
 
-Use job results, status messages and workflow summaries to diagnose public workflow runs. Agent conversation files stay local to the job.
+Use job results, status messages and workflow summaries to diagnose public workflow runs. Workflows keep conversation files on the runner for local processing.
 
 ### Common Issues
 
@@ -983,13 +978,6 @@ The review jobs run in parallel (after context gathering and devcontainer build)
 - Prevents infinite loops if the issue can't be fixed automatically
 - Leaves clear trail via labels (`ai-fix-attempt-1`, etc.)
 - Human can review after 3 attempts
-
-### Why Artifact Upload on `always()`?
-
-Conversation logs are uploaded even on failure to help debug:
-- What the AI tried
-- Where it failed
-- Full context for investigation
 
 ---
 

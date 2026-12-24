@@ -189,7 +189,7 @@ Watch for:
 ### Log Locations
 
 - GitHub Actions workflow runs: `Actions` tab
-- AI conversation files: Local to the job
+- AI conversation files: Kept on the runner for local processing
 - Authorization decisions: Visible in `authorize` or `get-context` job logs
 
 ## Maintenance Guidelines
