@@ -657,6 +657,10 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		finish(fmt.Sprintf("room not on (conditions say %q)%s", action, note))
 		return
 	}
+	if dayPhase, err := m.stateManager.GetString("dayPhase"); err == nil && m.christmasSceneOwnsCans(room, dayPhase) {
+		finish("room's Christmas scene owns the cans, lights left alone" + note)
+		return
+	}
 	// Bright mode: the cans go to full brightness at the Bright scenes' color temperature.
 	bright := m.brightModeOn()
 	if bright {
@@ -700,7 +704,7 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 			if rec.TargetSource != "presence_override" || cmd.pct < prev.pct {
 				cmd.pct = clampStep(prev.pct, cmd.pct, maxBrightnessStep)
 			}
-			if kelvin != 0 {
+			if kelvin != 0 && prev.kelvin != 0 { // 0: adopted from cans showing a color
 				cmd.kelvin = int(clampStep(float64(prev.kelvin), float64(kelvin), maxKelvinStep))
 			}
 		}
@@ -797,8 +801,10 @@ func clampStep(from, goal, step float64) float64 {
 // adoptLuxState turns the cans' reported state into a starting command when the plugin has none
 // (after a restart or reset). It returns nil when the cans are off or the report has no usable
 // brightness, and the room is then treated as dark. A missing color temperature takes the
-// target's, so it is not slewed. The command is stamped now with no transition, so manual-change
-// detection compares later reports with what the lights were already showing.
+// target's, so it is not slewed. Cans that show a color get kelvin 0 (unknown), so a white command
+// is always due, also when the brightness already matches. The command is stamped now with no
+// transition, so manual-change detection compares later reports with what the lights were already
+// showing.
 func (m *Manager) adoptLuxState(room *RoomConfig, now time.Time, targetKelvin int) *luxCommand {
 	s, err := m.haClient.GetState(room.LuxControl.Cans)
 	if err != nil || s == nil || s.State != "on" {
@@ -810,7 +816,9 @@ func (m *Manager) adoptLuxState(room *RoomConfig, now time.Time, targetKelvin in
 	}
 	cmd := &luxCommand{at: now, on: true, pct: math.Max(1, math.Min(100, b/255*100)), kelvin: targetKelvin}
 	if room.LuxControl.HasColorTemp() {
-		if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok && k > 0 {
+		if _, colored := activeColorMode(s); colored {
+			cmd.kelvin = 0
+		} else if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok && k > 0 {
 			cmd.kelvin = int(k)
 		}
 	} else {
@@ -1854,7 +1862,7 @@ func (m *Manager) clearAllLuxHolds(reason string) {
 }
 
 // forgetLuxCommand drops the remembered command, so the next tick sends fresh values.
-// Used when another controller (Hue Sync) has had the lights.
+// Used when another controller (Hue Sync) or the room's Christmas scene has the lights.
 func (m *Manager) forgetLuxCommand(room *RoomConfig) {
 	if !luxManaged(room) {
 		return

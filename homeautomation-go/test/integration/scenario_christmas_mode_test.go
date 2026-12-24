@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"homeautomation/internal/clock"
+	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/christmas"
 	"homeautomation/internal/plugins/lighting"
 	"homeautomation/internal/shadowstate"
@@ -253,6 +255,188 @@ func containsAll(ids []string, want ...string) bool {
 		}
 	}
 	return true
+}
+
+// ============================================================================
+// Christmas scene for a whole lux-controlled room
+//
+// User story: "While Christmas mode is on, if my lux-controlled room has a
+// Christmas scene for this day phase, use that scene for the whole room,
+// including the ceiling cans. When the mode ends, or the phase has no such
+// scene, the cans go back to the lux curve."
+//
+// INVARIANTS:
+// - While the room's own Christmas scene applies, the plugin recalls it, then the
+//   accent scene (which can hold lights outside the room), and sends the cans nothing.
+// - The scene's own light reports never hold the room.
+// - When the scene stops applying, the cans get a white command, also when their
+//   brightness already matches the target.
+//
+// All names are made-up examples.
+// ============================================================================
+
+const exampleLoungeCans = "light.example_lounge_cans"
+
+// christmasLounge runs lighting for one lux-controlled room. The curve asks for 50% at 3000 K
+// in the dark, and for no light when the outdoor sensor reads 500. The room has a Christmas
+// scene for "evening" and none for "night".
+type christmasLounge struct {
+	server  *MockHAServer
+	client  *ha.Client
+	manager *lighting.Manager
+	clock   *clock.MockClock
+	scenes  []string // the recalls that give the room its Christmas look, in order
+}
+
+func newChristmasLounge(t *testing.T, accentGroup string, tvPlaying, christmasOn, outdoorLux string) *christmasLounge {
+	t.Helper()
+	server, client, stateManager, cleanup := setupTest(t)
+	t.Cleanup(cleanup)
+	for _, id := range []string{
+		"scene.example_lounge_evening", "scene.example_lounge_evening_christmas", "scene.example_lounge_night",
+		"scene.example_lounge_accent_evening", "scene.example_lounge_accent_evening_christmas",
+		"scene.example_lounge_accent_night",
+	} {
+		server.SetState(id, "2026-01-01T00:00:00+00:00", map[string]interface{}{})
+	}
+	server.SetState("sensor.example_outdoor_lux", outdoorLux, nil)
+	server.SetState(exampleLoungeCans, "off", nil)
+	server.SetState("input_boolean.lux_hold_example_lounge", "off", nil)
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_boolean.tv_playing", tvPlaying, nil)
+	server.SetState("input_boolean.christmas", christmasOn, nil)
+	server.SetState("input_text.day_phase", "evening", nil)
+	require.NoError(t, stateManager.SyncFromHA())
+
+	config := christmasTestConfig()
+	lounge := config.Rooms[2]
+	lounge.Conditions = []lighting.LightingCondition{
+		{Action: "skip", Variable: "isTVPlaying", Value: true},
+		{Action: "on", Variable: "isAnyoneHome", Value: true},
+	}
+	lounge.LuxControl.AccentSceneGroup = accentGroup
+	lounge.LuxControl.DaylightFactor = 1
+	config.Rooms = []lighting.RoomConfig{lounge}
+
+	now := time.Date(2026, 1, 1, 18, 0, 0, 0, time.UTC)
+	l := &christmasLounge{server: server, client: client, clock: clock.NewMockClock(now),
+		scenes: []string{"scene.example_lounge_evening_christmas"}}
+	if accentGroup != "" {
+		l.scenes = append(l.scenes, "scene.example_lounge_accent_evening_christmas")
+	}
+	l.manager = lighting.NewManager(context.Background(), client, stateManager, config, testlogger.New(), false, nil)
+	l.manager.SetClock(l.clock)
+	l.manager.SetAnchorResolver(func(string, time.Time) (time.Time, bool) { return now, true })
+	require.NoError(t, l.manager.Start())
+	t.Cleanup(l.manager.Stop)
+	waitForCondition(t, func() bool { return l.lux().Decision != "" }, "the first lux tick should run")
+	return l
+}
+
+func (l *christmasLounge) lux() shadowstate.LuxControlState {
+	return l.manager.GetShadowState().Outputs.LuxControl["Example Lounge"]
+}
+
+// set changes a Home Assistant state and waits until lighting has handled it.
+func (l *christmasLounge) set(entity, value string, attrs map[string]interface{}) {
+	l.server.SetState(entity, value, attrs)
+	l.client.WaitForHandlers()
+}
+
+// reportSceneColor reports the cans in the scene's color, at the brightness the curve asks for.
+func (l *christmasLounge) reportSceneColor() {
+	l.set(exampleLoungeCans, "on", map[string]interface{}{
+		"brightness": 128.0, "color_mode": "xy", "xy_color": []interface{}{0.6, 0.3},
+	})
+}
+
+// tick runs lux ticks and proves they ran: the recorded outdoor reading is the new one. The
+// advance is longer than the outdoor smoothing window and the hold confirmation delay.
+func (l *christmasLounge) tick(t *testing.T, outdoorLux string, want float64) {
+	t.Helper()
+	l.server.SetState("sensor.example_outdoor_lux", outdoorLux, nil)
+	l.client.WaitForHandlers()
+	l.clock.AdvanceAndProcess(6 * time.Minute)
+	waitForCondition(t, func() bool { return l.lux().OutdoorLux == want }, "a lux tick should read the new outdoor level")
+}
+
+// assertSceneOwnsRoom checks that since snapshot the room got its Christmas scene, then its accent
+// scene, and nothing else.
+func (l *christmasLounge) assertSceneOwnsRoom(t *testing.T, snapshot int) {
+	t.Helper()
+	waitForServiceCallQuiescenceSince(t, l.server, snapshot, 200*time.Millisecond)
+	assert.Equal(t, l.scenes, sceneCallsSince(l.server, snapshot),
+		"the room's Christmas scene comes first, then the accent scene")
+	assert.Empty(t, filterServiceCalls(l.server.GetServiceCallsSince(snapshot), "light", "turn_on"),
+		"the lux curve must not drive the cans")
+	assert.Empty(t, filterServiceCalls(l.server.GetServiceCallsSince(snapshot), "light", "turn_off"),
+		"the lux curve must not drive the cans")
+	assert.Equal(t, "off", l.server.GetState("input_boolean.lux_hold_example_lounge").State,
+		"the scene's light reports must not hold the room")
+}
+
+func TestScenario_UserStory_ChristmasRoomSceneIncludesLuxCans(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, accentGroup, leaveEntity, leaveValue string
+		accentAfter                                []string
+	}{
+		{"mode turns off", "Example Lounge Accent", "input_boolean.christmas", "off",
+			[]string{"scene.example_lounge_accent_evening"}},
+		{"phase without a room scene", "Example Lounge Accent", "input_text.day_phase", "night",
+			[]string{"scene.example_lounge_accent_night"}},
+		{"room with no accent group", "", "input_boolean.christmas", "off", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			t.Log("GIVEN: Daylight is enough, so the last lux command turned the cans off")
+			l := newChristmasLounge(t, tt.accentGroup, "off", "off", "500")
+			require.Contains(t, l.lux().Decision, "off")
+
+			t.Log("WHEN: Christmas mode turns on, the scene colors the cans, and it gets dark outside")
+			snapshot := l.server.ServiceCallCount()
+			l.set("input_boolean.christmas", "on", nil)
+			l.reportSceneColor()
+			l.tick(t, "0", 0)
+
+			t.Log("THEN: The scene keeps the whole room, with no lux command and no hold")
+			l.assertSceneOwnsRoom(t, snapshot)
+
+			t.Log("WHEN: The room's Christmas scene no longer applies")
+			snapshot = l.server.ServiceCallCount()
+			l.set(tt.leaveEntity, tt.leaveValue, nil)
+
+			t.Log("THEN: Only the accent scene is recalled, and the cans turn white although their brightness matches")
+			waitForServiceCallQuiescenceSince(t, l.server, snapshot, 200*time.Millisecond)
+			assert.Equal(t, tt.accentAfter, sceneCallsSince(l.server, snapshot))
+			calls := filterServiceCalls(l.server.GetServiceCallsSince(snapshot), "light", "turn_on")
+			require.Len(t, calls, 1)
+			assert.Equal(t, exampleLoungeCans, calls[0].ServiceData["entity_id"])
+			assert.EqualValues(t, 50, calls[0].ServiceData["brightness_pct"])
+			assert.EqualValues(t, 3000, calls[0].ServiceData["color_temp_kelvin"])
+		})
+	}
+}
+
+func TestScenario_UserStory_ChristmasRoomSceneAfterTVStops(t *testing.T) {
+	t.Parallel()
+	for name, tvAtStart := range map[string]string{"TV starts later": "off", "app starts while the TV plays": "on"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			t.Log("GIVEN: Christmas mode is on, it is dark, and the TV has the room")
+			l := newChristmasLounge(t, "Example Lounge Accent", tvAtStart, "on", "0")
+			l.set("input_boolean.tv_playing", "on", nil)
+
+			t.Log("WHEN: The TV stops")
+			snapshot := l.server.ServiceCallCount()
+			l.set("input_boolean.tv_playing", "off", nil)
+			l.reportSceneColor()
+			l.tick(t, "10", 10)
+
+			t.Log("THEN: The room gets its Christmas scene and the cans stay off the curve, with no hold")
+			l.assertSceneOwnsRoom(t, snapshot)
+		})
+	}
 }
 
 // ============================================================================

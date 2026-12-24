@@ -855,6 +855,10 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			zap.String("room", room.HueGroup),
 			zap.String("day_phase", dayPhase),
 			zap.String("matched_condition", matchedVar))
+		if m.christmasSceneOwnsCans(room, dayPhase) {
+			// Forget first, or the cans' reports of the scene look like a manual change.
+			m.forgetLuxCommand(room)
+		}
 		m.activateScene(roomCtx, room, dayPhase, trigger)
 		m.turnOnRoomHolidayLights(roomCtx, room, trigger)
 		m.setLastRoomAction(room.HueGroup, "on")
@@ -1019,7 +1023,14 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 	// Construct scene entity ID: scene.{snake_case(hue_group + " " + day_phase)}
 	// In active lux mode the cans follow the lux curve, so the scene covers only the accent lights.
 	sceneGroup := room.HueGroup
-	if luxActive(room) {
+	if m.christmasSceneOwnsCans(room, dayPhase) {
+		// The accent group can hold lights outside the room, so recall it too, right after the room's scene.
+		if accent := room.LuxControl.AccentSceneGroup; accent != "" {
+			withAccent := *room // a copy: the config is shared
+			withAccent.CompanionScenes = append([]string{accent}, room.CompanionScenes...)
+			room = &withAccent
+		}
+	} else if luxActive(room) {
 		sceneGroup = room.LuxControl.AccentSceneGroup
 		if sceneGroup == "" {
 			// A room with only cans (Kitchen, Pantry) has no accent scene. Only companions remain.
@@ -1224,6 +1235,16 @@ func (m *Manager) resolveSceneEntity(entityID string) string {
 		return entityID
 	}
 	return variant
+}
+
+// christmasSceneOwnsCans reports whether a lux-controlled room's own Christmas scene for dayPhase
+// lights the whole room, cans included, in place of the lux curve. It is read live, never stored.
+func (m *Manager) christmasSceneOwnsCans(room *RoomConfig, dayPhase string) bool {
+	if !luxActive(room) || m.brightModeOn() {
+		return false
+	}
+	entityID := "scene." + toSnakeCase(room.HueGroup+" "+dayPhase)
+	return m.resolveSceneEntity(entityID) != entityID
 }
 
 // brightSceneSuffix names a group's Bright scene: a Hue scene "Bright" in a group

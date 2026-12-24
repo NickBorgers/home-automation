@@ -739,3 +739,71 @@ rooms:
 	_, err := LoadConfig(path)
 	assert.ErrorContains(t, err, "lux_curve")
 }
+
+// A room Christmas scene exists in every case. A manual hold and Bright mode both win over it.
+func TestLux_ChristmasRoomSceneYieldsToHoldAndBright(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name       string
+		held       bool
+		bright     bool
+		wantScenes []string
+		wantLights int
+	}{
+		{"scene owns the cans", false, false, []string{"scene.living_room_dusk_christmas", "scene.living_accent_dusk"}, 0},
+		{"held room is not changed", true, false, nil, 0},
+		{"Bright mode wins", false, true, []string{"scene.living_accent_dusk"}, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newLuxFixture(t, LuxModeActive, false)
+			f.env.MockHA.SetState("scene.living_room_dusk_christmas", "2026-01-01T00:00:00+00:00", nil)
+			require.NoError(t, f.env.StateMgr.SetString("dayPhase", "dusk"))
+			require.NoError(t, f.env.StateMgr.SetBool("isChristmasMode", true))
+			require.NoError(t, f.env.StateMgr.SetBool("isBrightMode", tt.bright))
+			f.manager.luxMu.Lock()
+			f.manager.luxRoom(f.room.HueGroup).held = tt.held
+			f.manager.luxMu.Unlock()
+			f.env.MockHA.ClearServiceCalls()
+
+			f.manager.doEvaluateAndActivateRoom(f.room, "dusk", "dayPhase")
+			f.manager.luxTick()
+
+			var scenes []string
+			for _, c := range f.env.MockHA.GetServiceCalls() {
+				if c.Domain == "scene" {
+					scenes = append(scenes, c.Data["entity_id"].(string))
+				}
+			}
+			assert.Equal(t, tt.wantScenes, scenes)
+			assert.Empty(t, f.room.CompanionScenes, "the shared room config is not changed")
+			lights := f.lightCalls()
+			require.Len(t, lights, tt.wantLights)
+			if tt.bright {
+				assert.Equal(t, 100, lights[0].Data["brightness_pct"])
+			}
+		})
+	}
+}
+
+// Cans that show a color get a white command even when their brightness is already right.
+func TestLux_ColoredCansReturnToWhiteAtMatchingBrightness(t *testing.T) {
+	t.Parallel()
+	f := newLuxFixture(t, LuxModeActive, false)
+	f.env.MockHA.SetState(luxTestCans, "on", map[string]interface{}{ // 44%, the noon target
+		"brightness": 112.0, "color_mode": "xy", "xy_color": []interface{}{0.6, 0.3},
+	})
+
+	f.manager.luxTick()
+
+	calls := f.lightCalls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, 44, calls[0].Data["brightness_pct"])
+	assert.Equal(t, 5000, calls[0].Data["color_temp_kelvin"], "the color temperature is not slewed")
+
+	// The bridge can still report the old color while the fade runs. That is not a person.
+	f.manager.handleCansChange(f.room, &ha.State{EntityID: luxTestCans, State: "on", Attributes: map[string]interface{}{
+		"brightness": 112.0, "color_mode": "xy", "xy_color": []interface{}{0.5, 0.35},
+	}})
+	assert.False(t, f.checking(), "a late color report during the fade must not start a hold check")
+}

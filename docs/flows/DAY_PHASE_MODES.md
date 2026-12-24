@@ -236,6 +236,18 @@ covers companion scenes and lux accent scenes.
 - When the mode changes, the plugin re-applies scenes at once in every room whose conditions
   say `on`. Rooms that are off, skipped (for example while the TV plays) or held after a manual
   change are left alone.
+- A lux-controlled room can have its own Christmas scene, `scene.{room}_{dayPhase}_christmas`.
+  While that scene exists, the plugin recalls it for the whole room, ceiling cans included. Then it
+  recalls the accent scene (its Christmas variant if there is one), because an accent zone can hold
+  lights outside the room. The accent scene sets a light that is in both. The lux curve sends the
+  cans and follower lights nothing. When the mode ends, or the phase has no such scene, the lux
+  curve drives the cans again.
+  - The entity ID must match exactly. The room name is the room's `hue_group`, not its accent group.
+  - Lights that neither scene contains stay at their last level while the scene owns the room.
+    Examples are a non-Hue dimmer used as the cans, and follower strips. Remove a leftover
+    `<Phase> Christmas` scene from the room where you do not want this.
+  - A manual change to the cans does not hold the room while the scene owns it. The change lasts
+    until the next room evaluation. A hold that is already set still wins.
 - The lighting shadow state records the recalled entity in `rooms.<room>.sceneEntityId`.
 
 ### Bright Mode
