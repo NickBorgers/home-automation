@@ -272,7 +272,11 @@ func (m *Manager) speakerPlayMedia(speakerName, mediaContentID, mediaContentType
 				zap.String("speaker", speakerName),
 				zap.String("mediaContentType", mediaContentType))
 		}
-		return m.socoClient.PlayURIFromQueue(speakerName, mediaContentID)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
+		}
+		return m.socoClient.playURIFromQueue(ctx, speakerName, mediaContentID)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
 	return m.callServiceWithRetry("media_player", "play_media", map[string]interface{}{

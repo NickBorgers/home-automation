@@ -324,6 +324,10 @@ func (c *SoCoClient) Play(speakerName string) error {
 // AddURIToQueue adds a media URI to the speaker's queue.
 // Uses a longer per-attempt timeout since Sonos may need to fetch and parse M3U playlists.
 func (c *SoCoClient) AddURIToQueue(speakerName, uri string) error {
+	return c.addURIToQueue(context.Background(), speakerName, uri)
+}
+
+func (c *SoCoClient) addURIToQueue(ctx context.Context, speakerName, uri string) error {
 	if c.readOnly {
 		c.logger.Info("READ_ONLY: Would add_uri_to_queue via SoCo-CLI",
 			zap.String("speaker", speakerName),
@@ -337,19 +341,23 @@ func (c *SoCoClient) AddURIToQueue(speakerName, uri string) error {
 		url.PathEscape(speakerName),
 		url.PathEscape(uri))
 
-	return c.doGetWithRetry(endpoint, "add_uri_to_queue", speakerName, socoLongTimeout)
+	return c.doGetWithRetryCtx(ctx, endpoint, "add_uri_to_queue", speakerName, socoLongTimeout)
 }
 
 // PlayURIFromQueue clears the queue, adds a URI to the queue, and starts playback.
 // This ensures the content is in the Sonos queue so that repeat mode works correctly.
 func (c *SoCoClient) PlayURIFromQueue(speakerName, uri string) error {
-	if err := c.ClearQueue(speakerName); err != nil {
+	return c.playURIFromQueue(context.Background(), speakerName, uri)
+}
+
+func (c *SoCoClient) playURIFromQueue(ctx context.Context, speakerName, uri string) error {
+	if err := c.clearQueue(ctx, speakerName); err != nil {
 		return fmt.Errorf("clear_queue failed: %w", err)
 	}
-	if err := c.AddURIToQueue(speakerName, uri); err != nil {
+	if err := c.addURIToQueue(ctx, speakerName, uri); err != nil {
 		return fmt.Errorf("add_uri_to_queue failed: %w", err)
 	}
-	if err := c.PlayFromQueue(speakerName); err != nil {
+	if err := c.playFromQueue(ctx, speakerName); err != nil {
 		return fmt.Errorf("play_from_queue failed: %w", err)
 	}
 	return nil

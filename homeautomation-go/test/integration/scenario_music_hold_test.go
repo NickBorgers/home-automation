@@ -480,7 +480,17 @@ func testHAVolumeRetryHonorsMusicHold(t *testing.T, acrossReset bool) {
 	}, 3*time.Second, 20*time.Millisecond)
 }
 
-func TestScenario_TidalQueueRetryHonorsMusicHold(t *testing.T) {
+func TestScenario_QueueRetryHonorsMusicHold(t *testing.T) {
+	t.Run("Tidal", func(t *testing.T) {
+		testQueueRetryHonorsMusicHold(t, "tidal", "https://tidal.com/browse/playlist/scheduled-morning", "sharelink")
+	})
+	t.Run("M3U", func(t *testing.T) {
+		testQueueRetryHonorsMusicHold(t, "music", "http://music.test/morning.m3u", "add_uri_to_queue")
+	})
+}
+
+func testQueueRetryHonorsMusicHold(t *testing.T, mediaType, uri, loadAction string) {
+	t.Helper()
 	server, client, stateManager, cleanup := setupTest(t)
 	defer cleanup()
 
@@ -489,6 +499,9 @@ func TestScenario_TidalQueueRetryHonorsMusicHold(t *testing.T) {
 	config.Zones[0].Triggers = []music.TriggerCondition{{Variable: "isAnyoneHome", Value: true}}
 	morning := config.Music["morning"]
 	morning.Participants[0].PlayerName = "Lounge"
+	morning.PlaybackOptions[0].MediaType = mediaType
+	morning.PlaybackOptions[0].URI = uri
+	config.Music["morning"] = morning
 
 	soco := newFakeSoCoServer()
 	failed := make(chan struct{})
@@ -533,7 +546,7 @@ func TestScenario_TidalQueueRetryHonorsMusicHold(t *testing.T) {
 
 	t.Log("THEN the pending clear never resends and no playlist is loaded")
 	require.Never(t, func() bool {
-		return clears.Load() > 1 || soco.callCount("Lounge", "sharelink") != 0 ||
+		return clears.Load() > 1 || soco.callCount("Lounge", loadAction) != 0 ||
 			soco.callCount("Lounge", "play_from_queue") != 0
 	}, time.Second, 10*time.Millisecond)
 }
