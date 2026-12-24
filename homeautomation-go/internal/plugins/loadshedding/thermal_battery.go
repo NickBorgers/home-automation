@@ -322,6 +322,12 @@ func (m *Manager) activateThermalBattery() {
 	m.thermalBatteryMu.Lock()
 	defer m.thermalBatteryMu.Unlock()
 
+	helper, err := m.haClient.GetState(windowsOpenHelper)
+	if len(m.windowsRecovery) > 0 || (err == nil && helper.State == "on") {
+		m.shadowTracker.RecordThermalBatterySkipped("windows-open mode or recovery")
+		return
+	}
+
 	if m.thermalBatteryActive {
 		// If we're in hysteresis, energy returning to white means resume preheat:
 		// cancel the hysteresis timer and re-apply the most recent step to the same
@@ -934,6 +940,10 @@ func (m *Manager) stopThermalBatteryStepping() {
 func (m *Manager) deactivateThermalBattery(reason string) {
 	m.thermalBatteryMu.Lock()
 	defer m.thermalBatteryMu.Unlock()
+	m.deactivateThermalBatteryLocked(reason)
+}
+
+func (m *Manager) deactivateThermalBatteryLocked(reason string) {
 
 	// Clear deferred state if present (even when not yet active)
 	if m.thermalBatteryDeferred {
@@ -1033,6 +1043,10 @@ func (m *Manager) deactivateThermalBattery(reason string) {
 func (m *Manager) enterThermalBatteryHysteresis() {
 	m.thermalBatteryMu.Lock()
 	defer m.thermalBatteryMu.Unlock()
+
+	if len(m.windowsRecovery) > 0 {
+		return
+	}
 
 	if !m.thermalBatteryActive {
 		return

@@ -455,6 +455,16 @@ func (lst *LoadSheddingTracker) RecordLoadSheddingAction(active bool, actionType
 	lst.State().Metadata.LastUpdated = now
 }
 
+// RecordWindowsPhase tracks whether ventilation or recovery is in progress.
+func (lst *LoadSheddingTracker) RecordWindowsPhase(phase string) {
+	lst.Lock()
+	defer lst.Unlock()
+	if lst.State().Outputs.WindowsPhase != phase {
+		lst.State().Outputs.WindowsPhase = phase
+		lst.State().Metadata.LastUpdated = time.Now()
+	}
+}
+
 // RecordThermalBatteryActivation records a thermal battery activation
 func (lst *LoadSheddingTracker) RecordThermalBatteryActivation(offset float64, savedSetpoints map[string]SavedSetpoint) {
 	lst.Lock()

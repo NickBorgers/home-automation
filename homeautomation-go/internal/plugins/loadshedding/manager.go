@@ -126,6 +126,11 @@ type Manager struct {
 	deferredMu       sync.Mutex
 	deferredStopChan chan struct{}
 
+	// Windows mode recovery is guarded by thermalBatteryMu.
+	windowsRecovery map[string]*windowsRecovery
+	windowsCancel   context.CancelFunc
+	windowsDone     chan struct{}
+
 	// Thermal battery state
 	thermalBatteryActive          bool
 	savedSetpoints                map[string]shadowstate.SavedSetpoint
@@ -265,15 +270,6 @@ func (m *Manager) Start() error {
 
 	m.logger.Info("Starting Load Shedding Manager")
 
-	// Restart safety: if a previous process left thermostat holds enabled (mid-thermal-battery
-	// or mid-hysteresis), clear them so the climate schedule resumes. Skip when current
-	// energy is red — load shedding may legitimately have those holds enabled, and
-	// the energy-change handler below will re-evaluate and re-establish them as needed.
-	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
-		level != energyStateRed {
-		m.clearStaleThermostatHolds()
-	}
-
 	// Subscribe to energy level changes (shadow inputs captured automatically)
 	if err := m.subHelper.SubscribeToState("currentEnergyLevel", m.handleEnergyChange); err != nil {
 		return fmt.Errorf("failed to subscribe to energy level: %w", err)
@@ -288,8 +284,40 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("failed to subscribe to isEveryoneAsleep: %w", err)
 	}
 
-	// Initialize shadow state with current input values (after subscriptions registered)
+	windowsCtx, cancel := context.WithCancel(m.ctx)
+	wake := make(chan struct{}, 1)
+	if err := m.subHelper.SubscribeToEntity(windowsOpenHelper, func(string, *ha.State, *ha.State) {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}); err != nil {
+		cancel()
+		m.subHelper.UnsubscribeAll()
+		return fmt.Errorf("failed to subscribe to windows-open mode: %w", err)
+	}
+	m.windowsCancel = cancel
+	m.windowsDone = make(chan struct{})
+	m.thermalBatteryMu.Lock()
+	m.windowsRecovery = nil
+	m.thermalBatteryMu.Unlock()
+
+	// Capture inputs and restore any saved recovery before applying the initial energy policy.
 	m.subHelper.CaptureInitialInputs()
+	m.reconcileWindows(windowsCtx)
+	// Restart safety: if a previous process left thermostat holds enabled (mid-thermal-battery
+	// or mid-hysteresis), clear them so the climate schedule resumes. Skip when current
+	// energy is red — load shedding may legitimately have those holds enabled, and
+	// the energy-change handler below will re-evaluate and re-establish them as needed.
+	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
+		level != energyStateRed && !m.hasWindowsRecovery() {
+		m.clearStaleThermostatHolds()
+	}
+
+	go func() {
+		defer close(m.windowsDone)
+		m.runWindowsControl(windowsCtx, wake)
+	}()
 
 	// Process initial state
 	currentLevel, err := m.stateManager.GetString("currentEnergyLevel")
@@ -312,6 +340,9 @@ func (m *Manager) Stop() {
 	}
 
 	m.logger.Info("Stopping Load Shedding Manager")
+
+	m.windowsCancel()
+	<-m.windowsDone
 
 	// Stop any thermal battery stepping, deferred, or hysteresis timer goroutines
 	m.thermalBatteryMu.Lock()
@@ -524,7 +555,7 @@ func (m *Manager) enableLoadShedding(energyLevel string, trigger string) {
 	if err != nil {
 		m.logger.Warn("Failed to check thermostat hold state, proceeding with action",
 			zap.Error(err))
-	} else if holdOn {
+	} else if holdOn && !m.hasWindowsRecovery() {
 		m.logger.Info("⏭  Action skipped: Thermostat holds already enabled",
 			zap.String("reason", "Thermostats already in desired state"))
 		// Update our state tracking to match reality
@@ -546,6 +577,9 @@ func (m *Manager) enableLoadShedding(energyLevel string, trigger string) {
 
 // executeEnableLoadShedding performs the actual enable action (called directly or deferred)
 func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) {
+	m.thermalBatteryMu.Lock()
+	defer m.thermalBatteryMu.Unlock()
+
 	// Re-check if load shedding is already enabled (state may have changed)
 	m.stateMu.Lock()
 	alreadyEnabled := m.loadSheddingOn
@@ -587,14 +621,22 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 		zap.Float64("temp_high", tempHighRestricted),
 		zap.Strings("entities", []string{climateHouse, climateSuite}))
 
-	if err := m.haClient.CallService(m.ctx, "climate", "set_temperature", map[string]interface{}{
-		"entity_id":        []string{climateHouse, climateSuite},
-		"target_temp_low":  tempLowRestricted,
-		"target_temp_high": tempHighRestricted,
-	}); err != nil {
-		m.logger.Error("Failed to set thermostat temperature range",
-			zap.Error(err))
-		return
+	climates := make([]string, 0, 2)
+	for _, entity := range []string{climateHouse, climateSuite} {
+		if m.windowsRecovery[entity] == nil {
+			climates = append(climates, entity)
+		}
+	}
+	if len(climates) > 0 {
+		if err := m.haClient.CallService(m.ctx, "climate", "set_temperature", map[string]interface{}{
+			"entity_id":        climates,
+			"target_temp_low":  tempLowRestricted,
+			"target_temp_high": tempHighRestricted,
+		}); err != nil {
+			m.logger.Error("Failed to set thermostat temperature range",
+				zap.Error(err))
+			return
+		}
 	}
 
 	m.logger.Info("✓ Successfully set wider temperature range")
@@ -674,6 +716,9 @@ func (m *Manager) disableLoadShedding(energyLevel string, trigger string) {
 
 // executeDisableLoadShedding performs the actual disable action (called directly or deferred)
 func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string) {
+	m.thermalBatteryMu.Lock()
+	defer m.thermalBatteryMu.Unlock()
+
 	// Re-check if load shedding is already disabled (state may have changed)
 	m.stateMu.Lock()
 	alreadyDisabled := !m.loadSheddingOn
@@ -699,12 +744,21 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 	m.logger.Info("Executing: Disable thermostat hold mode (restore schedule)",
 		zap.Strings("entities", []string{thermostatHoldHouse, thermostatHoldSuite}))
 
-	if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-		"entity_id": []string{thermostatHoldHouse, thermostatHoldSuite},
-	}); err != nil {
-		m.logger.Error("Failed to disable thermostat hold mode",
-			zap.Error(err))
-		return
+	holds := make([]string, 0, 2)
+	if m.windowsRecovery[climateHouse] == nil {
+		holds = append(holds, thermostatHoldHouse)
+	}
+	if m.windowsRecovery[climateSuite] == nil {
+		holds = append(holds, thermostatHoldSuite)
+	}
+	if len(holds) > 0 {
+		if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
+			"entity_id": holds,
+		}); err != nil {
+			m.logger.Error("Failed to disable thermostat hold mode",
+				zap.Error(err))
+			return
+		}
 	}
 
 	m.logger.Info("✓ Successfully disabled thermostat hold mode")

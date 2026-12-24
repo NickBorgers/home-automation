@@ -580,6 +580,7 @@ type GarageOpenEvent struct {
 
 // LoadSheddingOutputs tracks the state of load shedding control outputs
 type LoadSheddingOutputs struct {
+	WindowsPhase       string              `json:"windowsPhase,omitempty"`
 	Active             bool                `json:"active"`
 	LastActionType     string              `json:"lastActionType,omitempty"` // "enable" or "disable"
 	LastActionReason   string              `json:"lastActionReason,omitempty"`

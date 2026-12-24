@@ -389,3 +389,36 @@ flowchart LR
 - [ENERGY_MANAGEMENT.md](./ENERGY_MANAGEMENT.md) - Energy level calculation
 - [DAY_PHASE_MODES.md](./DAY_PHASE_MODES.md) - Schedule configuration
 - [PLUGIN_SYSTEM.md](../reference/PLUGIN_SYSTEM.md) - Plugin architecture
+
+## Windows-Open Mode
+
+Create an [input boolean helper](https://www.home-assistant.io/integrations/input_boolean/) named
+`input_boolean.hvac_windows_open`. Turn it on for ventilation and off once the windows close.
+A Home Assistant automation can drive the helper from window contacts. Create a dedicated
+[input text helper](https://www.home-assistant.io/integrations/input_text/) named
+`input_text.hvac_windows_targets` with a maximum length of 255, an empty or `[]` starting
+value, and no configured initial value so Home Assistant restores it after a restart.
+
+The load shedding plugin saves each running thermostat's mode and targets before turning it off.
+With the windows closed, it restores heating, cooling or an automatic band with an initial demand
+of up to 1°F from room temperature. Each zone can advance towards its saved target by up to
+1°F per two-minute check as its room temperature catches up. Temporary holds protect the
+intermediate targets from the thermostat schedule. A thermostat that was already off stays off. Thermal battery preconditioning waits during ventilation and recovery. Auxiliary heat
+and defrost remain under the thermostat and equipment's control.
+
+The thermostat integration must support `off` and accept `hvac_mode` with `climate.set_temperature`
+when resuming. Check that schedules and other climate automations respect the ventilation helper
+and allow the recovery targets to take effect.
+
+```mermaid
+flowchart TD
+    Open["Windows-open helper turns on"] --> Save["Save each thermostat's mode and targets in Home Assistant"]
+    Save --> Pause["Set HVAC modes to off"]
+    Pause --> Close["Windows-open helper turns off"]
+    Close --> Resume["Resume saved modes with targets near room temperature"]
+    Resume --> Step["Check each zone every two minutes"]
+    Step -->|Room temperature permits| Advance["Advance up to 1°F toward the saved target"]
+    Advance --> Step
+    Step -->|Saved targets reached| Done["Clear saved recovery targets"]
+    Step -->|Windows reopen| Pause
+```
