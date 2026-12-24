@@ -213,6 +213,10 @@ func (c *SoCoClient) setVolume(ctx context.Context, speakerName string, level in
 
 // Mute mutes the speaker.
 func (c *SoCoClient) Mute(speakerName string) error {
+	return c.mute(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) mute(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would mute via SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -224,11 +228,15 @@ func (c *SoCoClient) Mute(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "mute", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "mute", speakerName, socoAttemptTimeout)
 }
 
 // Unmute unmutes the speaker.
 func (c *SoCoClient) Unmute(speakerName string) error {
+	return c.unmute(context.Background(), speakerName)
+}
+
+func (c *SoCoClient) unmute(ctx context.Context, speakerName string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would unmute via SoCo-CLI",
 			zap.String("speaker", speakerName))
@@ -240,7 +248,7 @@ func (c *SoCoClient) Unmute(speakerName string) error {
 		c.baseURL,
 		url.PathEscape(speakerName))
 
-	return c.doGet(endpoint, "unmute", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "unmute", speakerName, socoAttemptTimeout)
 }
 
 // GroupSpeaker adds a follower speaker to the lead speaker's group.

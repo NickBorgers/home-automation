@@ -130,10 +130,20 @@ func (m *Manager) speakerSetMute(speakerName string, muted bool) error {
 		return nil
 	}
 	if m.socoClient != nil {
-		if muted {
-			return m.socoClient.Mute(speakerName)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
 		}
-		return m.socoClient.Unmute(speakerName)
+		var err error
+		if muted {
+			err = m.socoClient.mute(ctx, speakerName)
+		} else {
+			err = m.socoClient.unmute(ctx, speakerName)
+		}
+		if ctx.Err() != nil && (m.ctx == nil || m.ctx.Err() == nil) {
+			return nil
+		}
+		return err
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
 	return m.callServiceWithRetry("media_player", "volume_mute", map[string]interface{}{

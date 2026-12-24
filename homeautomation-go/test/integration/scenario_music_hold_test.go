@@ -272,6 +272,56 @@ func TestScenario_ManualTidalPlaylistSurvivesScheduleChange(t *testing.T) {
 	require.True(t, manager.GetShadowState().Outputs.MusicHold)
 }
 
+func TestScenario_UnmuteRetryHonorsMusicHold(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	var config music.MusicConfig
+	require.NoError(t, yaml.Unmarshal([]byte(tidalHoldTestConfig), &config))
+	soco := newFakeSoCoServer()
+	failed := make(chan struct{})
+	var attempts atomic.Int32
+	socoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Pantry/mute/off" && attempts.Add(1) == 1 {
+			http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+			close(failed)
+			return
+		}
+		soco.ServeHTTP(w, r)
+	}))
+	defer socoServer.Close()
+
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_boolean.master_asleep", "off", nil)
+	server.SetState("input_text.day_phase", "night", nil)
+	logger := testlogger.New()
+	manager := music.NewManager(context.Background(), client, stateManager, &config, logger, false, nil, nil)
+	manager.SetSleepFunc(func(time.Duration) {})
+	manager.SetSoCoClient(music.NewSoCoClient(socoServer.URL, logger, false))
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	t.Log("GIVEN a scheduled Tidal fade-in receives a retryable unmute failure")
+	select {
+	case <-failed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scheduled fade-in did not attempt to unmute")
+	}
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(manager, "sleep-prep") == music.ZonePlaybackPlaying
+	}, "scheduled playback should be active")
+
+	t.Log("WHEN a phase change detects a manual Tidal selection during unmute backoff")
+	soco.playTidalQueue("Pantry", []string{"listener-track"}, 20)
+	server.SetState("input_text.day_phase", "morning", nil)
+	waitForCondition(t, func() bool {
+		return manager.GetShadowState().Outputs.MusicHold
+	}, "manual playback should activate the hold")
+
+	t.Log("THEN the pending unmute does not resend")
+	require.Never(t, func() bool { return attempts.Load() > 1 }, time.Second, 10*time.Millisecond)
+}
+
 // A scheduled Tidal playlist must not trip the hold, so a schedule change still loads the next playlist.
 func TestScenario_ScheduledTidalPlaylistDoesNotTriggerHold(t *testing.T) {
 	server, client, stateManager, cleanup := setupTest(t)
