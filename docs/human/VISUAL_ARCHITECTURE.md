@@ -1036,6 +1036,7 @@ graph LR
     end
 
     subgraph "HA Entities (Sensors)"
+        WindowsOpen["input_boolean.hvac_windows_open"]
         HumiditySensors[sensor.*_humidity]
         WeatherStationHumidity[sensor.weather_station_humidity]
         WeatherStationIlluminance[sensor.weather_station_illuminance]
@@ -1167,6 +1168,7 @@ graph LR
     SexModePlugin -.->|Triggers| Lighting
     SexModePlugin -.->|Controls| EightSleep[Eight Sleep]
 
+    WindowsOpen -->|Direct entity subscription| LoadShedding
     CurrentEnergy --> LoadShedding
     AnyoneHome --> LoadShedding
     EveryoneAsleep --> LoadShedding

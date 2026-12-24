@@ -1762,6 +1762,12 @@ func (m *Manager) handleSexModeOn() {
 - `internal/plugins/music/zone_manager.go` — `resolutionMu` serializes `ResolveZonesWithContext` while the existing `mu` continues to protect individual zone-state accesses. The companion `resolving` flag prevents synchronous same-goroutine re-entry from deadlocking on `resolutionMu`.
 - `internal/plugins/dayphase/manager.go` — `updateMu` prevents a periodic recalculation from publishing a stale phase after a newer explicit reset.
 
+- `internal/plugins/loadshedding/windows_open.go` keeps journal ownership and HVAC writes under
+  `thermalBatteryMu`. That lock also protects the thermal battery handoff. Because Home Assistant
+  can update the helper while a service call is in flight, recovery checks it again after prerequisite
+  writes. Timer handlers also confirm their cancellation channel still belongs to the current timer
+  after acquiring the lock.
+
 **References**: Issues #1171, #1564
 
 ## Lesson 25: A Local State Cache Is Only Valid While Subscribed and Seeded

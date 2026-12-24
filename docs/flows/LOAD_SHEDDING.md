@@ -30,7 +30,7 @@ flowchart TD
     currentLevel --> checkLevel
     checkLevel -->|red| enableLS
     checkLevel -->|green| greenAction["Turn off dehumidifier<br/>Disable load shedding<br/>+ Thermal battery: enter hysteresis if active"]
-    checkLevel -->|white| thermalBattery["Restore dehumidifier<br/>Disable load shedding<br/>+ Activate thermal battery"]
+    checkLevel -->|white| thermalBattery["Restore dehumidifier<br/>Disable load shedding<br/>+ Activate thermal battery if ventilation and recovery are idle"]
     checkLevel -->|yellow| maintain["Turn off dehumidifier<br/>Maintain HVAC and EV charger state<br/>(hysteresis carry)<br/>Deactivate thermal battery"]
 
     style enableLS fill:#e74c3c,color:#fff
@@ -47,7 +47,7 @@ flowchart TD
 flowchart TD
     subgraph Check["Pre-Action Checks"]
         alreadyOn{"Load shedding<br/>already enabled?"}
-        checkHold{"Thermostat holds<br/>already on?"}
+        checkHold{"Thermostat holds already on<br/>and no windows recovery?"}
         rateLimit{"Rate limit<br/>(< 1 hour)?"}
     end
 
@@ -59,7 +59,7 @@ flowchart TD
 
     subgraph Actions["Enable Actions"]
         turnOnHold["Turn on thermostat hold<br/>(both zones)"]
-        setTemp["Set temperature range<br/>65°F - 80°F"]
+        setTemp["Set 65°F - 80°F for zones<br/>without saved recovery targets"]
         turnOffEV["Turn off EV charger<br/>(if configured)"]
     end
 
@@ -85,31 +85,26 @@ flowchart TD
 flowchart TD
     subgraph Check["Pre-Action Checks"]
         alreadyOff{"Load shedding<br/>already disabled?"}
-        checkHold{"Thermostat holds<br/>already off?"}
         rateLimit{"Rate limit<br/>(< 1 hour)?"}
     end
 
     subgraph Skip["Skip Actions"]
         skipOff["Skip<br/>(already disabled)"]
-        skipHold["Skip<br/>(holds already off)"]
         skipRate["Skip<br/>(rate limited)"]
     end
 
     subgraph Actions["Disable Actions"]
-        turnOffHold["Turn off thermostat hold<br/>(both zones)"]
+        turnOffHold["Turn off holds for zones<br/>without saved recovery targets"]
         turnOnEV["Turn on EV charger<br/>(if configured)"]
     end
 
     alreadyOff -->|Yes| skipOff
-    alreadyOff -->|No| checkHold
-    checkHold -->|Yes| skipHold
-    checkHold -->|No| rateLimit
+    alreadyOff -->|No| rateLimit
     rateLimit -->|Yes| skipRate
     rateLimit -->|No| turnOffHold
     turnOffHold --> turnOnEV
 
     style skipOff fill:#95a5a6,color:#fff
-    style skipHold fill:#95a5a6,color:#fff
     style skipRate fill:#f39c12,color:#fff
     style turnOffHold fill:#27ae60,color:#fff
     style turnOnEV fill:#27ae60,color:#fff
@@ -140,7 +135,10 @@ flowchart TD
     activate["Activate thermal battery<br/>Apply first 1°F step"]
     skip["Skip activation"]
 
-    whiteLevel --> checkLS
+    windowsGuard{"Windows open or<br/>recovery pending?"}
+    whiteLevel --> windowsGuard
+    windowsGuard -->|Yes| skip
+    windowsGuard -->|No| checkLS
     checkLS -->|Yes| skip
     checkLS -->|No| checkStaleHolds
     checkStaleHolds -->|Yes| revertHolds
@@ -247,6 +245,10 @@ Thermal battery **hard-deactivates** — or, if deferred, the pending activation
 - Energy level drops to **yellow or red**
 - Nobody is home (`isAnyoneHome` → false)
 - Everyone falls asleep (`isEveryoneAsleep` → true)
+- Ventilation pauses the zones, or recovery starts after a close before the zones report off
+
+Opening the windows stops stepping and hysteresis. During deactivation, zones with saved
+recovery targets keep their targets and holds under windows recovery control.
 
 **Green dip → Hysteresis (not deactivation)**
 
@@ -402,9 +404,13 @@ value, and no configured initial value so Home Assistant restores it after a res
 The load shedding plugin saves each running thermostat's mode and targets before turning it off.
 With the windows closed, it restores heating, cooling or an automatic band with an initial demand
 of up to 1°F from room temperature. Each zone can advance towards its saved target by up to
-1°F per two-minute check as its room temperature catches up. Temporary holds protect the
-intermediate targets from the thermostat schedule. A thermostat that was already off stays off. Thermal battery preconditioning waits during ventilation and recovery. Auxiliary heat
-and defrost remain under the thermostat and equipment's control.
+1°F per two-minute check as its room temperature comes within 0.5°F of the previous step.
+Temporary holds protect the intermediate targets from the thermostat schedule. A thermostat
+that was already off stays off. Thermal battery preconditioning waits during ventilation and
+recovery. Auxiliary heat and defrost remain under the thermostat and equipment's control.
+
+During load shedding, recovery uses the restricted targets and retains the saved targets and
+holds. Once shedding ends, recovery advances toward the saved targets before releasing holds.
 
 The thermostat integration must support `off` and accept `hvac_mode` with `climate.set_temperature`
 when resuming. Check that schedules and other climate automations respect the ventilation helper
@@ -417,8 +423,11 @@ flowchart TD
     Pause --> Close["Windows-open helper turns off"]
     Close --> Resume["Resume saved modes with targets near room temperature"]
     Resume --> Step["Check each zone every two minutes"]
-    Step -->|Room temperature permits| Advance["Advance up to 1°F toward the saved target"]
-    Advance --> Step
-    Step -->|Saved targets reached| Done["Clear saved recovery targets"]
+    Step --> Effective{"Load shedding active?"}
+    Effective -->|Yes| Restricted["Step toward restricted targets and retain journal"]
+    Effective -->|No| Advance["Step toward saved targets as room temperature permits"]
+    Restricted --> Step
+    Advance -->|More recovery needed| Step
+    Advance -->|Saved targets confirmed| Done["Release holds and clear saved recovery targets"]
     Step -->|Windows reopen| Pause
 ```

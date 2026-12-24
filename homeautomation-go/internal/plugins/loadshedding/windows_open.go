@@ -53,27 +53,8 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 		return
 	}
 	open := helper.State == "on"
-	if m.windowsRecovery == nil {
-		journal, err := m.haClient.GetState(windowsTargetsHelper)
-		if err != nil || journal.State == "unavailable" || journal.State == "unknown" {
-			if open {
-				m.logger.Warn("Windows-open mode needs an available recovery targets helper")
-			}
-			return
-		}
-		var targets []shadowstate.SavedSetpoint
-		if journal.State != "" {
-			if err := json.Unmarshal([]byte(journal.State), &targets); err != nil {
-				m.logger.Warn("Cannot read saved windows-open targets", zap.Error(err))
-				return
-			}
-		}
-		m.windowsRecovery = make(map[string]*windowsRecovery)
-		for _, target := range targets {
-			if target.EntityID == climateHouse || target.EntityID == climateSuite {
-				m.windowsRecovery[target.EntityID] = &windowsRecovery{target: target}
-			}
-		}
+	if !m.loadWindowsTargetsLocked(open) {
+		return
 	}
 	if !open && len(m.windowsRecovery) == 0 {
 		m.shadowTracker.RecordWindowsPhase("")
@@ -88,6 +69,13 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 		return
 	}
 
+	if open {
+		m.stopThermalBatteryStepping()
+		m.stopHysteresisTimer()
+	} else {
+		m.deactivateThermalBatteryLocked("windows recovery")
+	}
+
 	allPaused := true
 	for _, zone := range [...]struct{ entity, hold string }{
 		{climateHouse, thermostatHoldHouse}, {climateSuite, thermostatHoldSuite},
@@ -99,8 +87,7 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 			continue
 		}
 		// The helper may have changed during the previous zone's service call.
-		latest, err := m.haClient.GetState(windowsOpenHelper)
-		if err != nil || latest.State != helper.State {
+		if !m.windowsHelperMatches(helper.State) {
 			return
 		}
 		recovery := m.windowsRecovery[entity]
@@ -141,6 +128,9 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 				}
 			}
 
+			if !m.windowsHelperMatches("on") {
+				return
+			}
 			data := map[string]interface{}{"entity_id": entity, "hvac_mode": "off"}
 			m.callWindowsService(ctx, "climate", "set_hvac_mode", data)
 			continue
@@ -150,7 +140,8 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 		}
 
 		target := recovery.target
-		shedding := m.IsLoadSheddingOn()
+		level, _ := m.stateManager.GetString("currentEnergyLevel")
+		shedding := level == energyStateRed || m.IsLoadSheddingOn()
 		if shedding {
 			target.TargetLow, target.TargetHigh = tempLowRestricted, tempHighRestricted
 			switch target.HVACMode {
@@ -182,6 +173,13 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 		last := recovery.last
 		if current.State == "off" {
 			last = shadowstate.SavedSetpoint{}
+		}
+		// Allow the next whole-degree step when the room is within half a degree
+		// of the previous request, so the thermostat can settle inside its deadband.
+		if last.HVACMode != "" {
+			const deadbandAllowance = 0.5
+			heatLimit = math.Floor(room + thermalBatteryStepSize + deadbandAllowance)
+			coolLimit = math.Ceil(room - thermalBatteryStepSize - deadbandAllowance)
 		}
 		switch target.HVACMode {
 		case "heat":
@@ -217,6 +215,9 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 		default:
 			// Non-conditioning modes can resume without a temperature ramp.
 			if current.State != target.HVACMode {
+				if !m.windowsHelperMatches("off") {
+					return
+				}
 				m.callWindowsService(ctx, "climate", "set_hvac_mode", data)
 				continue
 			}
@@ -231,8 +232,11 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 			}
 		}
 		if matches {
-			if step == target {
-				if !shedding && !m.callWindowsService(ctx, "switch", "turn_off",
+			if step == target && !shedding {
+				if !m.windowsHelperMatches("off") {
+					return
+				}
+				if !m.callWindowsService(ctx, "switch", "turn_off",
 					map[string]interface{}{"entity_id": zone.hold}) {
 					continue
 				}
@@ -249,6 +253,9 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 			}
 			recovery.hold = true
 		}
+		if !m.windowsHelperMatches("off") {
+			return
+		}
 		if m.callWindowsService(ctx, "climate", "set_temperature", data) {
 			recovery.last = step
 			recovery.next = time.Now().Add(m.thermalBatteryPollInt)
@@ -256,14 +263,45 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 	}
 
 	if open {
-		m.stopThermalBatteryStepping()
-		m.stopHysteresisTimer()
 		if allPaused {
 			m.deactivateThermalBatteryLocked("windows-open mode")
 		}
 	} else if len(m.windowsRecovery) == 0 {
 		m.shadowTracker.RecordWindowsPhase("")
 	}
+}
+
+// loadWindowsTargetsLocked loads the journal before either HVAC policy can write.
+func (m *Manager) loadWindowsTargetsLocked(warn bool) bool {
+	if m.windowsRecovery != nil {
+		return true
+	}
+	journal, err := m.haClient.GetState(windowsTargetsHelper)
+	if err != nil || journal.State == "unavailable" || journal.State == "unknown" {
+		if warn {
+			m.logger.Warn("Windows-open mode needs an available recovery targets helper")
+		}
+		return false
+	}
+	var targets []shadowstate.SavedSetpoint
+	if journal.State != "" {
+		if err := json.Unmarshal([]byte(journal.State), &targets); err != nil {
+			m.logger.Warn("Cannot read saved windows-open targets", zap.Error(err))
+			return false
+		}
+	}
+	m.windowsRecovery = make(map[string]*windowsRecovery)
+	for _, target := range targets {
+		if target.EntityID == climateHouse || target.EntityID == climateSuite {
+			m.windowsRecovery[target.EntityID] = &windowsRecovery{target: target}
+		}
+	}
+	return true
+}
+
+func (m *Manager) windowsHelperMatches(state string) bool {
+	latest, err := m.haClient.GetState(windowsOpenHelper)
+	return err == nil && latest.State == state
 }
 
 func (m *Manager) callWindowsService(ctx context.Context, domain, service string, data map[string]interface{}) bool {

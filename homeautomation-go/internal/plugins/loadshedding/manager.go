@@ -300,11 +300,11 @@ func (m *Manager) Start() error {
 	m.windowsDone = make(chan struct{})
 	m.thermalBatteryMu.Lock()
 	m.windowsRecovery = nil
+	m.loadWindowsTargetsLocked(false)
 	m.thermalBatteryMu.Unlock()
 
 	// Capture inputs and restore any saved recovery before applying the initial energy policy.
 	m.subHelper.CaptureInitialInputs()
-	m.reconcileWindows(windowsCtx)
 	// Restart safety: if a previous process left thermostat holds enabled (mid-thermal-battery
 	// or mid-hysteresis), clear them so the climate schedule resumes. Skip when current
 	// energy is red — load shedding may legitimately have those holds enabled, and
@@ -314,11 +314,6 @@ func (m *Manager) Start() error {
 		m.clearStaleThermostatHolds()
 	}
 
-	go func() {
-		defer close(m.windowsDone)
-		m.runWindowsControl(windowsCtx, wake)
-	}()
-
 	// Process initial state
 	currentLevel, err := m.stateManager.GetString("currentEnergyLevel")
 	if err != nil {
@@ -327,6 +322,12 @@ func (m *Manager) Start() error {
 		m.logger.Info("Initial energy level", zap.String("level", currentLevel))
 		m.handleEnergyChange("currentEnergyLevel", "", currentLevel)
 	}
+
+	m.reconcileWindows(windowsCtx)
+	go func() {
+		defer close(m.windowsDone)
+		m.runWindowsControl(windowsCtx, wake)
+	}()
 
 	m.enabled = true
 	m.logger.Info("Load Shedding Manager started successfully")

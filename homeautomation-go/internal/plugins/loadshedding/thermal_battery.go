@@ -803,8 +803,8 @@ func (m *Manager) runThermalBatteryStepping(cancelCh <-chan struct{}) {
 		case <-pollTicker.C:
 			m.thermalBatteryMu.Lock()
 
-			// Safety: check if deactivated between select and lock acquire
-			if !m.thermalBatteryActive {
+			// The timer may have been cancelled while waiting for the lock.
+			if cancelCh != m.thermalBatteryStepCancel || !m.thermalBatteryActive {
 				m.thermalBatteryMu.Unlock()
 				return
 			}
@@ -944,7 +944,6 @@ func (m *Manager) deactivateThermalBattery(reason string) {
 }
 
 func (m *Manager) deactivateThermalBatteryLocked(reason string) {
-
 	// Clear deferred state if present (even when not yet active)
 	if m.thermalBatteryDeferred {
 		m.logger.Info("Clearing deferred thermal battery activation", zap.String("reason", reason))
@@ -985,6 +984,9 @@ func (m *Manager) deactivateThermalBatteryLocked(reason string) {
 
 	// Revert each thermostat to its saved setpoint
 	for entityID, sp := range m.savedSetpoints {
+		if m.windowsRecovery[entityID] != nil {
+			continue
+		}
 		data := map[string]interface{}{
 			"entity_id": entityID,
 		}
@@ -1013,13 +1015,19 @@ func (m *Manager) deactivateThermalBatteryLocked(reason string) {
 
 	// Disable thermostat hold mode AFTER reverting setpoints,
 	// so the schedule resumes with the original temperatures in place.
-	m.logger.Info("Thermal battery: disabling thermostat hold mode",
-		zap.Strings("entities", []string{thermostatHoldHouse, thermostatHoldSuite}))
-	if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-		"entity_id": []string{thermostatHoldHouse, thermostatHoldSuite},
-	}); err != nil {
-		m.logger.Error("Failed to disable thermostat hold mode for thermal battery", zap.Error(err))
-		// Continue with deactivation anyway - holds can be manually cleared
+	var holds []string
+	if m.windowsRecovery[climateHouse] == nil {
+		holds = append(holds, thermostatHoldHouse)
+	}
+	if m.windowsRecovery[climateSuite] == nil {
+		holds = append(holds, thermostatHoldSuite)
+	}
+	if len(holds) > 0 {
+		if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
+			"entity_id": holds,
+		}); err != nil {
+			m.logger.Error("Failed to disable thermostat hold mode for thermal battery", zap.Error(err))
+		}
 	}
 
 	m.thermalBatteryActive = false
@@ -1044,7 +1052,7 @@ func (m *Manager) enterThermalBatteryHysteresis() {
 	m.thermalBatteryMu.Lock()
 	defer m.thermalBatteryMu.Unlock()
 
-	if len(m.windowsRecovery) > 0 {
+	if len(m.windowsRecovery) > 0 || m.windowsHelperMatches("on") {
 		return
 	}
 
@@ -1134,7 +1142,7 @@ func (m *Manager) runHysteresisTimer(cancelCh <-chan struct{}) {
 	case <-m.ctx.Done():
 		return
 	case <-timer.C:
-		m.completeHysteresis()
+		m.completeHysteresis(cancelCh)
 	}
 }
 
@@ -1152,11 +1160,11 @@ func (m *Manager) stopHysteresisTimer() {
 // battery active state. Does NOT explicitly revert setpoints — releasing the hold
 // returns the thermostat to its schedule, which is more correct than restoring
 // a possibly stale "saved" value from N hours ago.
-func (m *Manager) completeHysteresis() {
+func (m *Manager) completeHysteresis(cancelCh <-chan struct{}) {
 	m.thermalBatteryMu.Lock()
 	defer m.thermalBatteryMu.Unlock()
 
-	if !m.thermalBatteryHysteresisActive {
+	if cancelCh != m.thermalBatteryHysteresisCancel || !m.thermalBatteryHysteresisActive {
 		return
 	}
 

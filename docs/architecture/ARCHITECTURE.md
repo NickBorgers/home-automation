@@ -385,11 +385,12 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - Adjust thermostat settings based on energy state
 - Widen temperature ranges when energy is scarce
 - Restore comfort settings when energy is plentiful
+- Pause HVAC for ventilation and stage recovery when windows close. See the [Windows-Open Mode setup](../flows/LOAD_SHEDDING.md#windows-open-mode).
 - Turn the optional EV charger off at red and back on when energy recovers (skipped when `ev_charger_config.yaml`
   configures no EV charger)
 - **Thermal battery**: Pre-condition house by shifting HVAC setpoints when energy is abundant (white level)
 
-**Events Consumed:** `state.currentEnergyLevel.changed`, `state.isAnyoneHome.changed`, `state.isEveryoneAsleep.changed`
+**Events Consumed:** `state.currentEnergyLevel.changed`, `state.isAnyoneHome.changed`, `state.isEveryoneAsleep.changed`, `input_boolean.hvac_windows_open` (direct Home Assistant subscription)
 
 ### 7. Security Plugin
 
