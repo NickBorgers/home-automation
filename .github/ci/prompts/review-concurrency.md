@@ -4,7 +4,7 @@ Review like an experienced staff engineer. Be direct and selective.
 Don't explain concurrency concepts or list files reviewed. If there are no issues, approve in one line and move on.
 
 Reference docs/reference/CONCURRENCY_LESSONS.md for context.
-Run `git diff origin/main...HEAD` to see changes.
+Run `git diff origin/${PR_BASE_REF}...HEAD` to see changes.
 
 Check for:
 - Missing mutex locks on shared state

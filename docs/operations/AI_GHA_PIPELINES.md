@@ -689,8 +689,9 @@ them read-only. A prompt can use the variables from `env` and every variable tha
 other `$NAME` stays as written, so shell examples in a prompt reach the agent unchanged.
 
 When the container fails, the action writes a fixed `CI agent failed` annotation. The review summary shows
-job results and links to the workflow run. The job log shows the output of the setup and the pre-push hook. The
-agent's conversation goes only to the uploaded artifact, because it can quote production logs.
+job results and links to the workflow run. The job log shows setup output and fixed hook-gate outcomes. The
+agent conversation is stored in the uploaded artifact. Signed-in readers of a public repository can download
+that artifact, which can contain production evidence.
 
 #### Git hooks for agents that commit
 
@@ -735,7 +736,7 @@ same container:
 The agent ends a repair turn with `GATE: retry` or `GATE: abandon <reason>`. A repair turn that changes nothing ends
 the gate. The workflow publishes a commit only when the outcome is `validated` and the commit is still `HEAD`. The
 gate resumes with `codex exec resume`, so it needs `AI_TOOL=codex`. It is a quality control, not a security boundary.
-The hook log is in the `fix-failures-output-attempt-N` artifact.
+The gate summary is in the `fix-failures-output-attempt-N` artifact.
 
 #### Hook Timing
 

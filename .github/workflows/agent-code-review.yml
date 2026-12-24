@@ -103,6 +103,7 @@ jobs:
       tests_passed: ${{ github.event_name == 'workflow_run' && (steps.pr-head.outputs.tests_passed || 'none') || github.event_name == 'issue_comment' && (steps.review-command.outputs.tests_passed || 'none') || github.event_name == 'workflow_dispatch' && github.event.inputs.tests_passed == 'true' || github.event_name == 'pull_request' && 'none' || 'false' }}
       # The PR head when this run started. Reviews, the Merge Decision
       # marker and the "All Required Agent Reviews" status all refer to it.
+      base_ref: ${{ steps.pr-head.outputs.base_ref }}
       head_sha: ${{ steps.pr-head.outputs.head_sha }}
       run_id: ${{ github.event_name == 'issue_comment' && steps.review-command.outputs.run_id || github.event_name == 'workflow_dispatch' && github.event.inputs.run_id || github.event_name == 'pull_request' && github.run_id || github.event.workflow_run.id }}
       # SHA that triggered this workflow - used to detect if author pushed newer commits.
@@ -509,6 +510,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.get-pr.outputs.pr_number }}
           EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ steps.pr-head.outputs.base_ref }}
           HEAD_SHA: ${{ steps.pr-head.outputs.head_sha }}
         run: |
           set -euo pipefail
@@ -575,10 +577,10 @@ jobs:
           fi
           echo "Review round: $REVIEW_ROUND (last reviewed commit: ${LAST_SHA:-none})"
 
-          FULL_SCOPE="Review the whole PR: \`git diff origin/main...HEAD\`. Also inspect
+          FULL_SCOPE="Review the whole PR: \`git diff origin/${PR_BASE_REF}...HEAD\`. Also inspect
           \`git show --remerge-diff <merge commit>\` for each two-parent base merge on the PR's
-          first-parent history (list with \`git log --first-parent --merges origin/main..HEAD\` and
-          confirm the second parent is on origin/main). Include resolutions that dropped a change
+          first-parent history (list with \`git log --first-parent --merges origin/${PR_BASE_REF}..HEAD\` and
+          confirm the second parent is on origin/${PR_BASE_REF}). Include resolutions that dropped a change
           from the final PR diff."
           if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" != "$HEAD_SHA" ]; then
             SCOPE="=== REVIEW SCOPE: ROUND ${REVIEW_ROUND}, ONLY THE CHANGES SINCE THE LAST ROUND ===
@@ -586,7 +588,7 @@ jobs:
           1. Run \`git merge-base --is-ancestor ${LAST_SHA} HEAD\`. If it fails, the branch was rewritten:
              $FULL_SCOPE Ignore the remaining numbered steps.
           2. Run \`git diff ${LAST_SHA}..HEAD\`. A line is IN SCOPE when that diff changes it and
-             \`git diff origin/main...HEAD\` also contains it. Behavior that those lines turn on is in scope.
+             \`git diff origin/${PR_BASE_REF}...HEAD\` also contains it. Behavior that those lines turn on is in scope.
              Each blocker that the last Merge Decision left unfixed is also in scope: say whether it is fixed now.
              Also in scope, for each merge of the base branch after that commit: every line that
              \`git show --remerge-diff <merge commit>\` prints. That is the conflict resolution. It stays in
@@ -597,7 +599,7 @@ jobs:
              that an earlier round posted. If you find a defect there that meets the BLOCKING BAR, open an
              issue for it (\`gh issue create\`) and name the issue in one line under Worth Considering.
           4. If nothing in scope touches your specialty, say \"No changes in scope this round\" and approve.
-          Where this prompt tells you to read \`git diff origin/main...HEAD\`, use it for context and for the
+          Where this prompt tells you to read \`git diff origin/${PR_BASE_REF}...HEAD\`, use it for context and for the
           whole-PR checks (alignment and scope). Look for defects only in the lines in scope.
           === END REVIEW SCOPE ==="
           else
@@ -1143,6 +1145,7 @@ jobs:
         if: steps.push-fix.outputs.pushed == 'true'
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           FIX_ATTEMPTS: ${{ needs.get-context.outputs.fix_attempts }}
           HEAD_REF: ${{ needs.get-context.outputs.head_ref }}
           HEAD_REPO: ${{ needs.get-context.outputs.head_repo }}
@@ -1228,7 +1231,7 @@ jobs:
 
               echo "Triggering AI Code Review..."
               gh workflow run "AI Code Review" \
-                --ref "main" \
+                --ref "$DEFAULT_BRANCH" \
                 --repo ${{ github.repository }} \
                 -f head_ref="$HEAD_REF" \
                 -f head_repo="$HEAD_REPO" \
@@ -1246,7 +1249,7 @@ jobs:
               if [ "$NEXT_ATTEMPT" -lt 3 ]; then
                 echo "Triggering fix attempt $((NEXT_ATTEMPT + 1))/3..."
                 gh workflow run "AI Code Review" \
-                  --ref "main" \
+                  --ref "$DEFAULT_BRANCH" \
                   --repo ${{ github.repository }} \
                   -f head_ref="$HEAD_REF" \
                   -f head_repo="$HEAD_REPO" \
@@ -1378,6 +1381,7 @@ jobs:
             REPO=${{ github.repository }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
+            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
             REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
@@ -1521,6 +1525,7 @@ jobs:
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
+            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
             REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
@@ -1663,6 +1668,7 @@ jobs:
             PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
+            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
             REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
@@ -1797,6 +1803,7 @@ jobs:
             PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
+            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
             REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
@@ -1936,6 +1943,7 @@ jobs:
             ISSUE_BODY_B64=${{ needs.get-context.outputs.issue_body_b64 }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
+            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
             REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
@@ -2233,6 +2241,7 @@ jobs:
             CONFIG_ONLY=${{ needs.get-context.outputs.config_only }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
             REVIEWED_SHA=${{ needs.get-context.outputs.head_sha }}
+            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
             REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
             REVIEW_ROUND=${{ needs.get-context.outputs.review_round }}
             DECISION_RUN=${{ github.run_id }}-${{ github.run_attempt }}

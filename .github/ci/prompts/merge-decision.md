@@ -1,6 +1,6 @@
 You are the FINAL DECISION MAKER for PR #${PR_NUMBER}.
 
-You have personal responsibility to approve or reject this PR for merge to main and deployment to production.
+You have personal responsibility to approve or reject this PR for merge to ${PR_BASE_REF} and deployment to production.
 You are the last line of defense. Apply the BLOCKING BAR and its explicit rules to all findings.
 An unfixed blocker requires NO-GO regardless of individual approvals.
 
@@ -63,7 +63,7 @@ fix a whole class in one push, and do not leave for the next round what you can 
 
 **YOUR TASK:**
 1. Read ALL review comments: `gh pr view ${PR_NUMBER} --comments`
-2. Read the actual diff: `git diff origin/main...HEAD` (focus on largest changed files)
+2. Read the actual diff: `git diff origin/${PR_BASE_REF}...HEAD` (focus on largest changed files)
 3. ADDRESS ALL FINDINGS:
    Apply the BLOCKING BAR and any applicable explicit rule to every "Blocking Issues" item. Explicit
    rules include alignment or scope FAIL, missing required scenario coverage, weakened assertions,
@@ -107,7 +107,7 @@ fix a whole class in one push, and do not leave for the next round what you can 
    for example `go test -race -run '<TestName>' <package>` for Go, or `python3 -m unittest <test_file>`
    for scripts. Then run `make pre-commit`.
    If you change nothing, run no tests.
-7. Check for merge conflicts: `git fetch origin main && git merge-base --is-ancestor origin/main HEAD || git merge origin/main --no-commit --no-ff`
+7. Check for merge conflicts: `git fetch origin ${PR_BASE_REF} && git merge-base --is-ancestor origin/${PR_BASE_REF} HEAD || git merge origin/${PR_BASE_REF} --no-commit --no-ff`
 8. If there are merge conflicts AND you believe the PR should be merged, resolve them
 9. Make a GO/NO-GO decision
 
@@ -168,7 +168,7 @@ gh pr comment ${PR_NUMBER} --body '## 🚦 Merge Decision
 - [For each finding from reviews: "Fixed: [description]" or "Accepted: [reason]" or "Deferred: [issue link]"
   or "Downgraded: [which BLOCKING BAR condition it fails]", then one of the other three]
 
-[If GO: "Ready for merge to main and production deployment."]
+[If GO: "Ready for merge to ${PR_BASE_REF} and production deployment."]
 [If NO-GO: List only the unfixed blockers that meet the BLOCKING BAR.]
 [If Needs owner decision is yes: "### Decision for the owner", the question, and one line for each option.]
 

@@ -323,7 +323,7 @@ esac
             calls.touch()
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls),
                        GITHUB_REPOSITORY="o/r", GH_TOKEN="x", FIX_ATTEMPTS="0", HEAD_REPO=head_repo,
-                       HEAD_REF="feature", PR_NUMBER="7", PUSHED_SHA=SHA_A,
+                       HEAD_REF="feature", DEFAULT_BRANCH="trunk", PR_NUMBER="7", PUSHED_SHA=SHA_A,
                        FAKE_RUN=json.dumps(run or {}), FAKE_DISPATCH_ID=dispatch_id)
             result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True,
                                     timeout=30)
@@ -335,6 +335,7 @@ esac
                 result, calls = self.run_step(self.run_json(SHA_A, conclusion))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("pr-tests.yml/dispatches -F return_run_details=true -f ref=feature", calls)
+                self.assertIn("--ref trunk", calls)
                 self.assertIn("-f run_id=55", calls)
                 self.assertIn(f"-f tests_passed={passed}", calls)
                 self.assertEqual(f"repos/o/r/statuses/{SHA_A}" in calls, passed == "true")
@@ -395,6 +396,7 @@ esac
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output),
                        GH_TOKEN="x", PR_NUMBER="7", EVENT_NAME=event, FAKE_REOPENED_AT=reopened_at,
                        FAKE_LABELS=labels, FAKE_COMMENTS=json.dumps(comments), HEAD_SHA=head,
+                       PR_BASE_REF="release/next",
                        FAKE_APPROVED_SHA=approved_sha)
             result = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, env=env, capture_output=True,
                                     text=True, timeout=30)
@@ -409,6 +411,7 @@ esac
         self.assertEqual(outputs["review_round"], "1")
         self.assertEqual(outputs["loop_stopped"], "false")
         self.assertIn("THE WHOLE PR", outputs["scope"])
+        self.assertIn("git diff origin/release/next...HEAD", outputs["scope"])
 
     def test_later_round_reviews_only_changes_since_the_last_reviewed_commit(self):
         outputs = self.run_step([round_marker(1, SHA_B, 2), round_marker(2, SHA_A, 1)])

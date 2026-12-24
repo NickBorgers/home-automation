@@ -211,7 +211,7 @@ class HookGateOutcomeTest(GateHarness):
         self.assertEqual(result["validated_sha"], "")
         self.assertEqual(self.hook_runs(), 3)
         self.assertEqual(self.codex_runs(), 2)
-        self.assertIn("hook-gate failed (hook-failed): FAIL: TestX", proc.stderr)
+        self.assertIn("hook-gate failed (hook-failed)", proc.stderr)
 
     def test_dirty_tree_gets_a_repair_turn_before_the_hook_runs(self):
         self.commit()
@@ -327,7 +327,8 @@ class HookGateOutcomeTest(GateHarness):
         proc, result = self.run_gate()
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(result["outcome"], "abandoned")
-        self.assertIn("the runner has no network", proc.stderr)
+        self.assertIn("hook-gate failed (abandoned)", proc.stderr)
+        self.assertNotIn("the runner has no network", proc.stdout + proc.stderr + self.log.read_text())
         self.assertEqual(self.hook_runs(), 1)
 
     def test_resume_that_changes_nothing_is_terminal(self):
@@ -388,7 +389,7 @@ class HookGateOutcomeTest(GateHarness):
         lines = proc.stdout.splitlines() + proc.stderr.splitlines()
         # The runner trims leading spaces before it parses a workflow command.
         self.assertFalse([l for l in lines if l.lstrip().startswith("::")])
-        self.assertIn("::error::forged", self.log.read_text())
+        self.assertNotIn("::error::forged", self.log.read_text())
 
     def test_timeout_during_a_resume_is_terminal(self):
         self.commit()
@@ -405,12 +406,12 @@ class HookGateOutcomeTest(GateHarness):
         self.assertEqual(result["outcome"], "deadline")
         self.assertEqual(self.hook_runs(), 0)
 
-    def test_hook_output_reaches_the_log_and_the_failure_line_quotes_it(self):
+    def test_hook_output_stays_out_of_public_logs(self):
         self.commit()
         self.hook(1, 'echo "warming up"; echo "ERROR: go vet failed"; exit 1')
         proc, result = self.run_gate(repair_turns=0)
-        self.assertIn("go vet failed", self.log.read_text())
-        self.assertIn("hook-gate failed (hook-failed): ERROR: go vet failed", proc.stderr)
+        self.assertNotIn("go vet failed", proc.stdout + proc.stderr + self.log.read_text())
+        self.assertIn("hook-gate failed (hook-failed)", proc.stderr)
 
 
 class PrePushHelperTest(unittest.TestCase):

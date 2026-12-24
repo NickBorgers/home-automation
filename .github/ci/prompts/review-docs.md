@@ -7,7 +7,7 @@ Context (if available):
 Issue #${ISSUE_NUMBER}: ${ISSUE_TITLE}
 PR: ${PR_TITLE}
 
-Run `git diff origin/main...HEAD` to see changes.
+Run `git diff origin/${PR_BASE_REF}...HEAD` to see changes.
 
 Only check docs relevant to the actual code changes:
 - Plugin changes → VISUAL_ARCHITECTURE.md, ARCHITECTURE.md, docs/flows/

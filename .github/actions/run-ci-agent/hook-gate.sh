@@ -41,7 +41,7 @@
 #   HOOK_MIN_SECONDS        least time worth starting a command (default 30)
 #   HOOK_HELPER             path of run-pre-push-hook.sh
 #   HOOK_RESULT_FILE        where to write the result
-#   HOOK_LOG_FILE           hook output and gate notes (kept in the artifact)
+#   HOOK_LOG_FILE           gate notes (kept in the artifact)
 #   CI_AGENT_OUTPUT_FILE    JSONL of the first turn; resume turns are appended
 set -uo pipefail
 
@@ -62,8 +62,8 @@ trap 'rm -rf "$SCRATCH"' EXIT
 note() { printf '[hook-gate] %s\n' "$*" | tee -a "$LOG" >&2; }
 
 # Write the result atomically, print one summary line, and leave.
-finish() { # outcome validated_sha detail
-  local outcome="$1" sha="${2:-}" detail="${3:-}"
+finish() { # outcome validated_sha
+  local outcome="$1" sha="${2:-}"
   printf 'outcome=%s\nvalidated_sha=%s\n' "$outcome" "$sha" > "$HOOK_RESULT_FILE.tmp"
   mv "$HOOK_RESULT_FILE.tmp" "$HOOK_RESULT_FILE"
   case "$outcome" in
@@ -71,8 +71,7 @@ finish() { # outcome validated_sha detail
       note "outcome: $outcome ${sha}"
       exit 0 ;;
     *)
-      echo "hook-gate failed ($outcome): ${detail:-no detail}" >&2
-      echo "hook-gate failed ($outcome): ${detail:-no detail}" >> "$LOG"
+      note "hook-gate failed ($outcome)"
       exit 1 ;;
   esac
 }
@@ -138,10 +137,10 @@ repairs=0
 while :; do
   head="$(git rev-parse HEAD)"
   if [ "$head" = "$OLD" ] && git diff --quiet HEAD && git diff --cached --quiet; then
-    finish no-candidate "" "HEAD is the expected old SHA"
+    finish no-candidate
   fi
   if ! git merge-base --is-ancestor "$OLD" "$head"; then
-    finish not-descendant "" "HEAD $head does not descend from $OLD"
+    finish not-descendant
   fi
 
   problem=""
@@ -153,19 +152,15 @@ while :; do
     problem="the working tree is not clean (uncommitted or untracked files). Commit them or discard them."
     git status --short > "$detail_file"
   else
-    run_for="$(budget "$RUN_CAP")" || finish deadline "" "no time left to run the pre-push hook"
+    run_for="$(budget "$RUN_CAP")" || finish deadline
     note "running the pre-push hook on $head (cap ${run_for}s)"
     timeout -k "$KILL_AFTER" "${run_for}s" bash "$HELPER" "$OLD" "$head" "$HOOK_DEST_REF" > "$SCRATCH/hook.out" 2>&1
     rc=$?
-    # The log file keeps the raw output. The live log gets a "| " prefix. The
-    # runner trims leading spaces before it looks for "::", so only a visible
-    # prefix keeps a line from acting as a workflow command.
-    tee -a "$LOG" < "$SCRATCH/hook.out" | sed 's/^/| /'
     if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-      finish hook-timeout "" "the pre-push hook ran past ${run_for}s"
+      finish hook-timeout
     fi
     if [ "$(git rev-parse HEAD)" != "$head" ]; then
-      finish hook-moved-head "" "the hook moved HEAD from $head"
+      finish hook-moved-head
     fi
     if [ "$rc" -ne 0 ]; then
       problem="the pre-push hook failed (exit $rc)."
@@ -181,18 +176,17 @@ while :; do
   fi
 
   if [ "$repairs" -ge "$REPAIR_TURNS" ]; then
-    detail="${last_detail:-$problem}"
     case "$problem" in
-      "the working tree"*) finish dirty-tree "" "$problem" ;;
-      "the pre-push hook passed"*) finish hook-dirtied-tree "" "$detail" ;;
-      *) finish hook-failed "" "$detail" ;;
+      "the working tree"*) finish dirty-tree ;;
+      "the pre-push hook passed"*) finish hook-dirtied-tree ;;
+      *) finish hook-failed ;;
     esac
   fi
 
   id="$(thread_id)"
-  [ -n "$id" ] || finish resume-failed "" "no thread_id in the first turn's output; cannot resume. $problem ${last_detail}"
+  [ -n "$id" ] || finish resume-failed
 
-  turn_for="$(budget "$RESUME_CAP" "$RUN_CAP")" || finish deadline "" "no time left for a repair turn. $problem ${last_detail}"
+  turn_for="$(budget "$RESUME_CAP" "$RUN_CAP")" || finish deadline
   repairs=$((repairs + 1))
   note "repair turn $repairs/$REPAIR_TURNS: $problem (cap ${turn_for}s)"
   before="$(tree_state)"
@@ -207,16 +201,16 @@ while :; do
     < /dev/null >> "$CI_AGENT_OUTPUT_FILE" 2>&1
   rc=$?
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-    finish resume-timeout "" "the repair turn ran past ${turn_for}s"
+    finish resume-timeout
   fi
   if [ "$rc" -ne 0 ]; then
-    finish resume-failed "" "codex exec resume exited $rc"
+    finish resume-failed
   fi
   verdict="$(grep -E '^GATE:' "$SCRATCH/last.md" 2>/dev/null | tail -n 1 || true)"
   case "$verdict" in
-    "GATE: abandon"*) finish abandoned "" "${verdict#GATE: abandon }" ;;
+    "GATE: abandon"*) finish abandoned ;;
   esac
   if [ "$(tree_state)" = "$before" ]; then
-    finish resume-no-change "" "the repair turn changed nothing. $problem ${last_detail}"
+    finish resume-no-change
   fi
 done
