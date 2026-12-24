@@ -320,7 +320,7 @@ test-classify: ## Test the change classifier used by the pre-push hook and CI
 test-ci-agent-hooks: ## Test that every committing CI agent installs the git hooks in its own container
 	@python3 .github/ci/test_agent_hooks.py
 
-test-ai-pipeline: ## Test shell steps of the AI Code Review workflow
+test-ai-pipeline: ## Test the shared agent pipeline: workflow steps, hook gate, run-ci-agent
 	@python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
 test-ci-draft-review-status: ## Test that draft PRs never get a passing agent-review status

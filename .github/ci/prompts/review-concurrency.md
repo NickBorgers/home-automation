@@ -17,7 +17,8 @@ ALSO CHECK TEST CODE (test helpers have real race conditions caught by -race):
 - Test helpers with counters/accumulators accessed from goroutines without sync.
 - Run: `grep -rn 'append(' ` in test files near httptest.NewServer and check for mutex.
 
-Run `make unit-tests` (uses -race flag).
+PR Tests already ran the unit tests with `-race` on this head, and they passed. Do not run them
+again. You do not change code, so a new run tells you nothing new. Find races by reading the code.
 
 === BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
 A finding is BLOCKING only when all three of these hold:

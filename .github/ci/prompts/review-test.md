@@ -21,7 +21,8 @@ ANTI-PATTERNS TO FLAG AS BLOCKING:
   flag NEW tests that exercise the removed path instead of the current production path.
 - Config-value tests: a new or changed test that copies a value from configs/ into Go and asserts
   it back (a volume, multiplier, URI, speaker list or entity id). Ask for its removal. A config-only
-  change needs no test (see "Config changes get no new test" in AGENTS.md).
+  change needs no test (see "Config changes get no new test" in AGENTS.md). Tests
+  may still load real config to exercise runtime behavior or a rule that spans entries.
 - time.Sleep in new test code: flag unless there is a comment explaining why polling/channels
   won't work. Check for existing helpers like waitForProcessing(), waitForServiceCallsToStabilize().
 
@@ -33,11 +34,11 @@ cover. If the named exception does not fit the diff, flag it as BLOCKING too. Ne
 of a config-only change.
 Reference existing patterns in test/integration/scenario_*_test.go.
 
-For a bug fix that changes code, check the scenario test against the production logs, not the issue's
-story. Query Loki for the incident window. Flag as BLOCKING a test that replays a sequence production
-did not log, such as a state write that never happened. The replay needs the first wrong event and the
-code path the fix changes. It does not need the rest of the incident. When the test fails without the
-fix and passes with it on that path, do not ask for more of the logged sequence.
+For a production bug fix that changes code, compare the scenario test with the Loki and InfluxDB timeline.
+Flag as BLOCKING a test that replays a sequence production did not record or fails to cover the first
+wrong event. The replay needs the first wrong event and the code path the fix changes. It does not need
+the rest of the incident. When the test fails without the fix and passes with it on that path, do not ask
+for more of the recorded sequence.
 
 The replay rule does not apply to a config-only change: one whose only runtime change is values in
 `configs/`, even when the PR also adds tests or docs. Such a PR needs no test. If it adds tests anyway,
@@ -46,7 +47,9 @@ check them against the anti-patterns above only. Do not block on how completely 
 The scenario-test rule covers behavior changes. A change that adds a declaration, a constant or a
 state variable that nothing reads yet has no behavior to replay. Do not ask it for a scenario test.
 
-Run `make unit-tests` to verify.
+PR Tests already passed on this head, and the checkout is set up. Do not run the test suites
+(`make unit-tests`, `make integration-tests`, `go test`). You do not change code, so a new run
+tells you nothing that PR Tests did not. Read the tests instead.
 
 === BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
 A finding is BLOCKING only when all three of these hold:
