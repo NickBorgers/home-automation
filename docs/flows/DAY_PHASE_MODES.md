@@ -143,7 +143,8 @@ flowchart TD
 Before applying a zone change, the music plugin checks the playback source on active zone leads. When it
 finds a playing source that differs from the scheduled playlist, it holds automatic playback, grouping,
 and volume changes until the primary sleep state becomes active or someone runs audio reset. The plugin
-resolves the schedule again on release. The hold is kept in memory during the plugin run.
+resolves the schedule again on release. Restarting the app clears the hold,
+and the next schedule change may replace playback adopted at startup.
 
 ```mermaid
 flowchart TD

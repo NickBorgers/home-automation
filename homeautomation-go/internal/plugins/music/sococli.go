@@ -377,6 +377,10 @@ func (c *SoCoClient) playURIFromQueue(ctx context.Context, speakerName, uri stri
 
 // SetShuffle enables or disables shuffle mode on a speaker.
 func (c *SoCoClient) SetShuffle(speakerName string, enabled bool) error {
+	return c.setShuffle(context.Background(), speakerName, enabled)
+}
+
+func (c *SoCoClient) setShuffle(ctx context.Context, speakerName string, enabled bool) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would set shuffle via SoCo-CLI",
 			zap.String("speaker", speakerName),
@@ -395,7 +399,7 @@ func (c *SoCoClient) SetShuffle(speakerName string, enabled bool) error {
 		url.PathEscape(speakerName),
 		state)
 
-	return c.doGet(endpoint, "shuffle", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "shuffle", speakerName, socoAttemptTimeout)
 }
 
 // =============================================================================
@@ -486,6 +490,10 @@ func parseSoCoGroup(groups, speakerName string) []string {
 // SetRepeat sets the repeat mode on a speaker.
 // mode should be "all", "one", or "off".
 func (c *SoCoClient) SetRepeat(speakerName string, mode string) error {
+	return c.setRepeat(context.Background(), speakerName, mode)
+}
+
+func (c *SoCoClient) setRepeat(ctx context.Context, speakerName string, mode string) error {
 	if c.readOnly {
 		c.logger.Debug("READ_ONLY: Would set repeat via SoCo-CLI",
 			zap.String("speaker", speakerName),
@@ -499,17 +507,12 @@ func (c *SoCoClient) SetRepeat(speakerName string, mode string) error {
 		url.PathEscape(speakerName),
 		url.PathEscape(mode))
 
-	return c.doGet(endpoint, "repeat", speakerName)
+	return c.doGetWithRetryCtx(ctx, endpoint, "repeat", speakerName, socoAttemptTimeout)
 }
 
 // =============================================================================
 // HTTP helpers
 // =============================================================================
-
-// doGet performs a GET request with retry logic and per-attempt timeouts.
-func (c *SoCoClient) doGet(endpoint, action, speaker string) error {
-	return c.doGetWithRetry(endpoint, action, speaker, socoAttemptTimeout)
-}
 
 // doGetWithRetry performs a GET request and retries only when the failed attempt
 // surely did not run (see isRetryableError). Each attempt uses attemptTimeout.

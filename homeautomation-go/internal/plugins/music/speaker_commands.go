@@ -245,7 +245,11 @@ func (m *Manager) speakerUnjoinBestEffort(speakerName string, timeout time.Durat
 		return nil
 	}
 	if m.socoClient != nil {
-		return m.socoClient.UngroupSpeakerCtx(m.ctx, speakerName)
+		ctx, held := m.serviceContext()
+		if held {
+			return nil
+		}
+		return m.socoClient.UngroupSpeakerCtx(ctx, speakerName)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
 	return m.callServiceBestEffort("media_player", "unjoin", map[string]interface{}{
@@ -310,11 +314,15 @@ func (m *Manager) speakerSetShuffle(speakerName string, enabled bool) error {
 	if m.skipHandsOff(speakerName, "shuffle") {
 		return nil
 	}
+	ctx, held := m.serviceContext()
+	if held {
+		return nil
+	}
 	if m.socoClient != nil {
-		return m.socoClient.SetShuffle(speakerName, enabled)
+		return m.socoClient.setShuffle(ctx, speakerName, enabled)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
-	return m.callServiceWithRetry("media_player", "shuffle_set", map[string]interface{}{
+	return m.callServiceWithRetryContext(ctx, "media_player", "shuffle_set", map[string]interface{}{
 		"entity_id": entityID,
 		"shuffle":   enabled,
 	})
@@ -326,11 +334,15 @@ func (m *Manager) speakerSetRepeat(speakerName string, mode string) error {
 	if m.skipHandsOff(speakerName, "repeat") {
 		return nil
 	}
+	ctx, held := m.serviceContext()
+	if held {
+		return nil
+	}
 	if m.socoClient != nil {
-		return m.socoClient.SetRepeat(speakerName, mode)
+		return m.socoClient.setRepeat(ctx, speakerName, mode)
 	}
 	entityID := m.getSpeakerEntityID(speakerName)
-	return m.callServiceWithRetry("media_player", "repeat_set", map[string]interface{}{
+	return m.callServiceWithRetryContext(ctx, "media_player", "repeat_set", map[string]interface{}{
 		"entity_id": entityID,
 		"repeat":    mode,
 	})

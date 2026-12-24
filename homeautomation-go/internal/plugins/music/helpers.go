@@ -125,7 +125,11 @@ func (m *Manager) callServiceBestEffort(domain, service string, serviceData map[
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(m.ctx, timeout)
+	parent, held := m.serviceContext()
+	if held {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	m.logger.Debug("Calling HA service (best-effort)",
