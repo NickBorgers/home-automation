@@ -197,6 +197,7 @@ class HookGateOutcomeTest(GateHarness):
         self.assertIn("GATE: abandon", args)
         # The resume turn's JSONL joins the first turn's output.
         self.assertIn('"turn.completed"', self.output.read_text())
+        self.assertNotIn('"turn.completed"', proc.stdout + proc.stderr)
 
     def test_hook_that_keeps_failing_ends_after_all_repair_turns(self):
         self.commit("bad\n")

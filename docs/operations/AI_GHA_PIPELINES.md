@@ -689,7 +689,8 @@ them read-only. A prompt can use the variables from `env` and every variable tha
 other `$NAME` stays as written, so shell examples in a prompt reach the agent unchanged.
 
 When the container fails, the action writes a fixed `CI agent failed` annotation. The review summary shows
-job results and links to the workflow run.
+job results and links to the workflow run. The job log shows the output of the setup and the pre-push hook. The
+agent's conversation goes only to the uploaded artifact, because it can quote production logs.
 
 #### Git hooks for agents that commit
 

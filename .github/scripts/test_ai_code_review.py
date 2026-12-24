@@ -1199,7 +1199,7 @@ class ReviewCommentConcurrencyTest(unittest.TestCase):
 
 class PublicFailureOutputTest(unittest.TestCase):
     def test_run_agent_uses_fixed_failure_annotations(self):
-        failure_handling = ACTION.split("' >/dev/null 2>&1 || DOCKER_EXIT=$?", 1)[1]
+        failure_handling = ACTION.split("' 2>&1 || DOCKER_EXIT=$?", 1)[1]
         failure_handling = failure_handling.split("# Read the gate result", 1)[0]
         self.assertIn("Agent container timed out", failure_handling)
         self.assertIn("Agent container was killed", failure_handling)

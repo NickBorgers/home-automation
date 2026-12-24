@@ -204,8 +204,8 @@ while :; do
     --dangerously-bypass-approvals-and-sandbox \
     -o "$SCRATCH/last.md" \
     "$id" "$(cat "$SCRATCH/prompt.txt")" \
-    < /dev/null 2>&1 | tee -a "$CI_AGENT_OUTPUT_FILE"
-  rc=${PIPESTATUS[0]}
+    < /dev/null >> "$CI_AGENT_OUTPUT_FILE" 2>&1
+  rc=$?
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
     finish resume-timeout "" "the repair turn ran past ${turn_for}s"
   fi

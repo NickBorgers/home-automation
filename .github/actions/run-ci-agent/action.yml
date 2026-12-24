@@ -302,7 +302,7 @@ runs:
         # this step — on a non-zero exit (timeout's 124, SIGKILL's 137,
         # an agent crash) we still need to copy the staged log to the
         # caller-requested path so upload-artifact has something to grab.
-        # Without this, the partial conversation log `tee` flushed inside
+        # Without this, the partial conversation log written inside
         # the container is stranded at $STAGED_OUTPUT_FILE and the artifact
         # upload finds nothing.
         DOCKER_EXIT=0
@@ -382,9 +382,11 @@ runs:
               [ "$INITIAL_SECONDS" -ge 60 ] || INITIAL_SECONDS=60
             fi
             DEADLINE_EPOCH=$(( $(date +%s) + DEADLINE_SECONDS ))
+            # The conversation can quote production logs, and anyone can read
+            # the job log of a public repository. So it goes only to the output
+            # file. Setup errors above still reach the job log.
             timeout -k 30s "${INITIAL_SECONDS}s" bash "$TOOLS/run-ai.sh" "$PROMPT" \
-              < /dev/null 2>&1 \
-              | tee "$CI_AGENT_OUTPUT_FILE"
+              < /dev/null > "$CI_AGENT_OUTPUT_FILE" 2>&1
             if [ "${CI_AGENT_HOOK_GATE:-false}" = true ]; then
               # A repair turn calls codex directly and needs the key that
               # run-ai.sh maps for the first turn.
@@ -398,7 +400,7 @@ runs:
               HOOK_HELPER="$TOOLS/run-pre-push-hook.sh" \
                 bash "$TOOLS/hook-gate.sh"
             fi
-          ' >/dev/null 2>&1 || DOCKER_EXIT=$?
+          ' 2>&1 || DOCKER_EXIT=$?
 
         case "$DOCKER_EXIT" in
           0) ;;

@@ -162,7 +162,7 @@ class ContainerScriptTest(unittest.TestCase):
                    PROMPT_FILE="prompt.md", RULES_FILE=".github/ci/repo-rules.md")
         subprocess.run(["bash", "-c", stage], cwd=self.work, env=env, check=True, capture_output=True, text=True)
         outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
-        script = ACTION.split("          -lc '\n", 1)[1].split("\n          ' >/dev/null", 1)[0]
+        script = ACTION.split("          -lc '\n", 1)[1].split("\n          ' 2>&1", 1)[0]
         self.assertNotIn("'", script, "a quote ends the container script early")
         # The mounts of `docker run`, as plain paths.
         script = script.replace("/tmp/ci-agent-tools", outputs["tools_dir"])
@@ -185,6 +185,14 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertNotIn("RULES FROM THE WORKSPACE", prompt)
         self.assertIn('PR 7 derived "$CURRENT_HEAD" ${UNKNOWN} setup=true', prompt)
         self.assertEqual((self.stub / "key").read_text(), "key=k\n")
+
+    def test_conversation_goes_to_the_output_file_and_not_to_the_job_log(self):
+        # The job log of a public repository is public. The conversation can quote production logs.
+        result = self.run_action(setup="echo setup says hello")
+        self.assertIn("thread.started", (self.tmp / "log").read_text())
+        self.assertNotIn("thread.started", result.stdout + result.stderr)
+        # Setup output stays visible, so a failed setup can be diagnosed.
+        self.assertIn("setup says hello", result.stdout)
 
     def test_rules_come_from_the_default_branch_when_it_has_them(self):
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
