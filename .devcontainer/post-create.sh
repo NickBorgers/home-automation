@@ -148,14 +148,12 @@ else
 fi
 
 # Link developer's host ~/.claude user-level customizations into the container.
-# The host directory is bind-mounted read-only at the same absolute path via
-# devcontainer.json; this links the pieces we want into the container user's
+# The host directory is bind-mounted read-only outside the container home.
+# This links the pieces we want into the container user's
 # $HOME/.claude. Missing pieces (or an empty mount on a CI runner) are a no-op.
 #
 # `plugins` is deliberately absent. The image installs its own plugin set at
-# build time, and linking the host directory over it would hide those. Host
-# plugin hooks named in settings.json still resolve, because the host ~/.claude
-# is mounted at its own absolute path.
+# build time, and linking the host directory over it would hide those.
 if [ -n "${CLAUDE_HOST_CONFIG_DIR:-}" ] \
    && [ -d "$CLAUDE_HOST_CONFIG_DIR" ] \
    && [ "$CLAUDE_HOST_CONFIG_DIR" != "$HOME/.claude" ]; then

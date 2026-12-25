@@ -1,7 +1,6 @@
 #!/bin/bash
-# Self-test: the devcontainer scripts hand over nothing of the host's Claude
-# login. Runs init-host-credentials.sh against FAKE credentials in a throwaway
-# HOME, so it never touches the real ~/.claude or this directory's files.
+# Self-test: run credential staging against fake credentials in a throwaway
+# home, then check that the host Claude config mount leaves room for a login.
 # Usage: bash .devcontainer/test-claude-token.sh
 set -euo pipefail
 
@@ -36,4 +35,14 @@ done
 if grep -lE 'CLAUDE_CODE_OAUTH_TOKEN' "$SRC"/*.sh "$SRC"/devcontainer.json | grep -v '/test-claude-token.sh$'; then
   fail "the devcontainer must not set CLAUDE_CODE_OAUTH_TOKEN"
 fi
-echo "OK: nothing of the host Claude login reaches the container"
+# The host config bind must leave the container login directory writable even
+# when the host and container both use /home/vscode.
+config="$SRC/devcontainer.json"
+mount_target="$(sed -n 's/.*source=${localEnv:HOME}\/\.claude,target=\([^,]*\),.*/\1/p' "$config")"
+config_dir="$(sed -n 's/.*"CLAUDE_HOST_CONFIG_DIR": "\([^"]*\)".*/\1/p' "$config")"
+case "$mount_target" in
+  /mnt/devcontainer-host/*) ;;
+  *) fail "host Claude config must mount outside the container home" ;;
+esac
+[ "$mount_target" = "$config_dir" ] || fail "the host Claude config path must match its mount"
+echo "OK: Claude login directory is separate from the host config mount and no host token is staged"

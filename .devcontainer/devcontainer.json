@@ -38,15 +38,15 @@
     // Live read-only bind-mount of the developer's host ~/.claude so their
     // global Claude Code customizations (CLAUDE.md, settings.json, hooks/,
     // agents/, skills/, output-styles/) follow them into the devcontainer.
-    // Mounted at the same absolute path as on the host so absolute paths
-    // inside settings.json resolve verbatim. Read-only on purpose: this
+    // Mount outside the container home so Claude can write its own login.
+    // Read-only on purpose: this
     // container runs repo-controlled code, which must not be able to write a
     // hook that the host agent later runs. On CI runners without ~/.claude,
     // Docker creates an empty directory and post-create.sh no-ops.
     // The mount also exposes .credentials.json, but post-create.sh never links or
     // copies it: Claude's refresh token rotates, so a container that used it could
     // log the host out. Run /login once in the container instead.
-    "source=${localEnv:HOME}/.claude,target=${localEnv:HOME}/.claude,type=bind,readonly,consistency=cached",
+    "source=${localEnv:HOME}/.claude,target=/mnt/devcontainer-host/claude-config,type=bind,readonly,consistency=cached",
     // Per-project state -- memory, sessions, plans -- is the one part Claude
     // Code writes as it works, so it gets its own writable mount. These are
     // data files, not executable configuration. link-claude-project.sh
@@ -71,7 +71,7 @@
     "OPENAI_API_KEY": "fake-key",
     "TERM": "xterm-256color",
     "LANG": "en_US.UTF-8",
-    "CLAUDE_HOST_CONFIG_DIR": "${localEnv:HOME}/.claude",
+    "CLAUDE_HOST_CONFIG_DIR": "/mnt/devcontainer-host/claude-config",
     "CLAUDE_HOST_PROJECTS_DIR": "/mnt/devcontainer-host/claude-projects",
     "HOST_BASHRC": "${localEnv:HOME}/.bashrc"
   },

@@ -75,8 +75,8 @@ The devcontainer automatically:
 - Installs git hooks (pre-commit and pre-push validation)
 - Installs GitHub CLI, Claude Code CLI, and Playwright (with Chromium)
 - Configures VS Code extensions for Go and Mermaid
-- Imports your host GitHub CLI token, unless a persistent `~/.config/gh` is mounted. Your host Claude login is never handed over: run `/login` in Claude Code once in the container
-- Carries your host Claude Code setup into the container: `CLAUDE.md`, `settings.json`, `hooks/`, `agents/`, `skills/`, and `output-styles/` read-only, plus this project's state (memory, sessions, plans) on a writable mount so work done in the container persists. The repo is mounted at its host path, which is what lets the container find that project state — Claude Code names it after the working directory
+- Imports your host GitHub CLI token, unless a persistent `~/.config/gh` is mounted. Run `/login` in Claude Code once in the container to create its own login. The scripts do not copy or export a host Claude token, although the read-only host configuration mount still exposes the host credential file
+- Carries your host Claude Code setup into the container: `CLAUDE.md`, `settings.json`, `hooks/`, `agents/`, `skills/`, and `output-styles/` read-only, plus this project's state (memory, sessions, plans) on a writable mount so work done in the container persists. The repo is mounted at its host path, which is what lets the container find that project state — Claude Code names it after the working directory. Absolute paths in host Claude settings must also resolve inside the container
 
 ### Manual Setup (Without Devcontainer)
 
