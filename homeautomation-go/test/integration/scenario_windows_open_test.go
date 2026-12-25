@@ -34,6 +34,7 @@ func testWindowsRecovery(t *testing.T, mode, restartLevel string) {
 	const windows = "input_boolean.hvac_windows_open"
 	const heating = "climate.most_of_house_thermostat"
 	const cooling = "climate.primary_suite_thermostat"
+	const charger = "switch.example_ev"
 
 	// GIVEN: The two zones have different modes and comfort targets.
 	server.SetState(windows, "off", nil)
@@ -61,7 +62,7 @@ func testWindowsRecovery(t *testing.T, mode, restartLevel string) {
 
 	startManager := func() *loadshedding.Manager {
 		manager := loadshedding.NewManager(context.Background(), client, state, testlogger.New(),
-			false, shadowstate.NewSubscriptionRegistry(), nil, config.EVChargerConfig{})
+			false, shadowstate.NewSubscriptionRegistry(), nil, config.EVChargerConfig{Switch: charger})
 		manager.SetThermalBatteryPollIntervalForTesting(100 * time.Millisecond)
 		manager.SetRateLimitIntervalForTesting(0)
 		require.NoError(t, manager.Start())
@@ -95,6 +96,27 @@ func testWindowsRecovery(t *testing.T, mode, restartLevel string) {
 			journal, err := client.GetState("input_text.hvac_shedding_targets")
 			require.NoError(t, err)
 			require.Contains(t, journal.State, "74", "an unavailable zone still needs its comfort snapshot")
+			require.NotNil(t, server.FindServiceCall("switch", "turn_on", charger),
+				"restore charging before the unavailable thermostat returns")
+			chargerCalls := func(action string) int {
+				count := 0
+				for _, call := range server.GetServiceCalls() {
+					if call.Domain == "switch" && call.Service == action && call.ServiceData["entity_id"] == charger {
+						count++
+					}
+				}
+				return count
+			}
+			for range 2 {
+				sheds := chargerCalls("turn_off")
+				require.NoError(t, state.SetString("currentEnergyLevel", "red"))
+				require.Eventually(t, func() bool { return chargerCalls("turn_off") > sheds },
+					2*time.Second, 10*time.Millisecond, "red must shed charging even while HVAC handoff is pending")
+				restores := chargerCalls("turn_on")
+				require.NoError(t, state.SetString("currentEnergyLevel", "green"))
+				require.Eventually(t, func() bool { return chargerCalls("turn_on") > restores },
+					2*time.Second, 10*time.Millisecond)
+			}
 			server.SetState(cooling, mode, map[string]interface{}{
 				"target_temp_low": 65.0, "target_temp_high": 80.0, "current_temperature": 74.0,
 			})
@@ -394,10 +416,19 @@ func TestScenario_WindowsOpen_StaleSheddingJournalDoesNotReplaceNewComfort(t *te
 
 	// The schedule resumed and has a new target when the controller restarts.
 	server.SetServiceResponder("input_text", "set_value", nil)
-	server.SetState(climate, "heat", map[string]interface{}{"temperature": 72.0})
+	server.SetState(climate, "unavailable", nil)
+	require.Eventually(t, func() bool {
+		current, err := client.GetState(climate)
+		return err == nil && current.State == "unavailable"
+	}, 2*time.Second, 10*time.Millisecond)
 	require.NoError(t, state.SetString("currentEnergyLevel", "yellow"))
 	manager = start()
 	defer manager.Stop()
+	server.SetState(climate, "heat", map[string]interface{}{"temperature": 72.0})
+	require.Eventually(t, func() bool {
+		current, err := client.GetState(climate)
+		return err == nil && current.Attributes["temperature"] == 72.0
+	}, 2*time.Second, 10*time.Millisecond)
 	require.NoError(t, state.SetString("currentEnergyLevel", "red"))
 	require.Eventually(t, func() bool {
 		saved, err := client.GetState(journal)

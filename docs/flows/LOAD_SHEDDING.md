@@ -101,10 +101,9 @@ flowchart TD
     alreadyOff -->|Yes| skipOff
     alreadyOff -->|No| rateLimit
     rateLimit -->|Yes| skipRate
-    rateLimit -->|No| handoff --> handedOff
+    rateLimit -->|No| turnOnEV --> handoff --> handedOff
     handedOff -->|No| retry
     handedOff -->|Yes| turnOffHold
-    turnOffHold --> turnOnEV
 
     style skipOff fill:#95a5a6,color:#fff
     style skipRate fill:#f39c12,color:#fff
@@ -413,12 +412,12 @@ Temporary holds protect the intermediate targets from the thermostat schedule. A
 that was already off stays off. Thermal battery preconditioning waits during ventilation and
 recovery. Auxiliary heat and defrost remain under the thermostat and equipment's control.
 
-During load shedding, recovery uses the restricted targets and retains the saved targets and
-holds. If shedding began first, ventilation uses the pre-shedding comfort targets, which survive
+Recovery uses restricted targets and retains the saved targets and holds at red, while
+load shedding is applied, or at yellow with a retained shedding snapshot. If shedding began first, ventilation uses the pre-shedding comfort targets, which survive
 an application restart. Startup checks the reported HVAC targets before reusing a restored snapshot.
 The snapshot does not mark shedding as applied, so red still runs the HVAC and EV actions.
-When energy recovers with windows open, the controller keeps the snapshot and holds until it
-can save the ventilation targets. It retries a failed snapshot clear during normal energy.
+When energy recovers, the controller restores the configured EV charger independently. With
+windows open, it keeps the snapshot and HVAC holds until it can save the ventilation targets. It retries a failed snapshot clear during normal energy.
 Once shedding ends, recovery confirms those comfort targets before releasing
 holds. If the application restarts while the pre-shedding helper write is unavailable, ventilation can
 use the thermostat's currently reported targets for that session.
@@ -435,7 +434,7 @@ flowchart TD
     Pause --> Close["Windows-open helper turns off"]
     Close --> Resume["Resume saved modes with targets near room temperature"]
     Resume --> Step["Check each zone every two minutes"]
-    Step --> Effective{"Load shedding active?"}
+    Step --> Effective{"Red, shedding applied, or<br/>yellow with a shedding snapshot?"}
     Effective -->|Yes| Restricted["Step toward restricted targets and retain journal"]
     Effective -->|No| Advance["Step toward saved targets as room temperature permits"]
     Restricted --> Step

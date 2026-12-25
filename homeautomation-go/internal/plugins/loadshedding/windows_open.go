@@ -119,7 +119,8 @@ func (m *Manager) reconcileWindowsLocked(ctx context.Context) {
 			if recovery == nil {
 				saved := climateTargets(entity, current)
 				// Prefer the comfort target from before either policy changed it.
-				if baseline, ok := m.sheddingTargets[entity]; ok && baseline.HVACMode == current.State {
+				if baseline, ok := m.sheddingTargets[entity]; ok && baseline.HVACMode == current.State &&
+					(!m.unverifiedSheddingTargets[entity] || hasRestrictedTargets(entity, current)) {
 					saved = baseline
 				} else if baseline, ok := m.savedSetpoints[entity]; ok && baseline.HVACMode == current.State {
 					saved = baseline
@@ -343,22 +344,27 @@ func climateTargets(entity string, current *ha.State) shadowstate.SavedSetpoint 
 // disable. Keep it only where restrictions are still observable or the zone
 // is unavailable and cannot yet be checked.
 func (m *Manager) validateRestoredSheddingTargetsLocked() {
+	m.unverifiedSheddingTargets = make(map[string]bool)
 	for entity := range m.sheddingTargets {
 		current, err := m.haClient.GetState(entity)
 		if err != nil || current.State == "unknown" || current.State == "unavailable" {
+			m.unverifiedSheddingTargets[entity] = true
 			continue
 		}
-		target := climateTargets(entity, current)
-		restrictedBand := current.Attributes["target_temp_low"] == tempLowRestricted &&
-			current.Attributes["target_temp_high"] == tempHighRestricted
-		restrictedSingle := (target.HVACMode == "heat" && target.TargetTemp == tempLowRestricted) ||
-			(target.HVACMode == "cool" && target.TargetTemp == tempHighRestricted)
-		if !restrictedBand && !restrictedSingle && m.windowsRecovery[entity] == nil {
+		if !hasRestrictedTargets(entity, current) && m.windowsRecovery[entity] == nil {
 			delete(m.sheddingTargets, entity)
 			m.sheddingJournalNeedsClear = true
 		}
 	}
 	m.sheddingJournalNeedsClear = m.sheddingJournalNeedsClear && len(m.sheddingTargets) == 0
+}
+
+func hasRestrictedTargets(entity string, current *ha.State) bool {
+	target := climateTargets(entity, current)
+	return (current.Attributes["target_temp_low"] == tempLowRestricted &&
+		current.Attributes["target_temp_high"] == tempHighRestricted) ||
+		(target.HVACMode == "heat" && target.TargetTemp == tempLowRestricted) ||
+		(target.HVACMode == "cool" && target.TargetTemp == tempHighRestricted)
 }
 
 func (m *Manager) captureSheddingTargetsLocked() {
@@ -369,12 +375,19 @@ func (m *Manager) captureSheddingTargetsLocked() {
 		m.sheddingTargets = make(map[string]shadowstate.SavedSetpoint)
 	}
 	for _, entity := range []string{climateHouse, climateSuite} {
-		if _, exists := m.sheddingTargets[entity]; exists || m.windowsRecovery[entity] != nil {
+		if _, exists := m.sheddingTargets[entity]; (exists && !m.unverifiedSheddingTargets[entity]) ||
+			m.windowsRecovery[entity] != nil {
 			continue
 		}
 		current, err := m.haClient.GetState(entity)
 		if err != nil || current.State == "off" || current.State == "unavailable" || current.State == "unknown" {
 			continue
+		}
+		if m.unverifiedSheddingTargets[entity] {
+			delete(m.unverifiedSheddingTargets, entity)
+			if hasRestrictedTargets(entity, current) {
+				continue
+			}
 		}
 		m.sheddingTargets[entity] = climateTargets(entity, current)
 	}
