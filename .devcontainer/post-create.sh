@@ -106,12 +106,6 @@ else
     echo "Warning: No gh token found; gh CLI credentials not available."
 fi
 
-# Claude Code login: the container gets only the host's short-lived access
-# token (CLAUDE_CODE_OAUTH_TOKEN, exported from .claude-oauth-token), never
-# ~/.claude/.credentials.json. That file carries a refresh token, which rotates
-# on use and would log the host out if the container refreshed it.
-bash "$SCRIPT_DIR/wire-claude-token.sh" "$SCRIPT_DIR/.claude-oauth-token"
-
 # Merge host Claude Code config into container config (written by initializeCommand)
 # The container .claude.json has plugin settings from the Dockerfile build;
 # the host .claude.json has hasCompletedOnboarding and account info.
