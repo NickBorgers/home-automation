@@ -220,6 +220,24 @@ func (m *Manager) step(button Button, target Target, direction string) {
 		ReadOnly:    m.readOnly,
 	}
 
+	var pathSkipped string
+	if m.stateManager != nil && (button.SleepTarget != "" ||
+		(!m.readOnly && direction == directionUp && button.PathLights != nil)) {
+		awake, err := m.stateManager.GetBool("isAnyoneHomeAndAwake")
+		switch {
+		case err != nil:
+			m.logger.Error("Cannot read isAnyoneHomeAndAwake for Pico press", zap.Error(err))
+			pathSkipped = "cannot read isAnyoneHomeAndAwake: " + err.Error()
+		case awake:
+			pathSkipped = "house awake: path lights skipped"
+		case button.SleepTarget != "":
+			target = m.targets[button.SleepTarget]
+		}
+		if err == nil {
+			m.shadowTracker.UpdateCurrentInputs(map[string]interface{}{"isAnyoneHomeAndAwake": awake})
+		}
+	}
+
 	from, err := m.currentPct(target)
 	if err != nil {
 		press.Decision = "could not read the reference light"
@@ -267,7 +285,10 @@ func (m *Manager) step(button Button, target Target, direction string) {
 		if button.PathLights != nil {
 			switch {
 			case direction == directionUp:
-				press.PathLights = m.lightPath(button)
+				press.PathLights = pathSkipped
+				if pathSkipped == "" {
+					press.PathLights = m.lightPath(button)
+				}
 			case off:
 				press.PathLights = m.clearPath(button.DeviceID, "the target turned off")
 			}
@@ -379,17 +400,6 @@ func (m *Manager) wakeHouse(button Button, target Target) string {
 // asleep. It remembers what it turned on and (re)starts the off_after timer. Caller holds m.mu.
 func (m *Manager) lightPath(button Button) string {
 	pl := button.PathLights
-	awake, err := m.stateManager.GetBool("isAnyoneHomeAndAwake")
-	if err != nil {
-		// Unknown: leave the lights alone rather than light a path in an awake house.
-		m.logger.Error("Path lights: cannot read isAnyoneHomeAndAwake", zap.Error(err))
-		return "cannot read isAnyoneHomeAndAwake: " + err.Error()
-	}
-	m.shadowTracker.UpdateCurrentInputs(map[string]interface{}{"isAnyoneHomeAndAwake": awake})
-	if awake {
-		return "house awake: path lights skipped"
-	}
-
 	path := m.paths[button.DeviceID]
 	if path == nil {
 		path = &litPath{}
