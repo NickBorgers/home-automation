@@ -557,10 +557,19 @@ class StopReviewLoopTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return read_outputs(output)
 
-    def stop(self, stop_reason="", hand_off="false", unfixed="", implement="pushed", result="success", live_head=None):
+    def stop(self, stop_reason="", hand_off="false", unfixed="", implement="pushed", result="success", live_head=None, read_failures=0):
         script = step_run_block("Stop the review loop")
         with tempfile.TemporaryDirectory() as tmp:
-            gh = 'if [ "$1" = api ]; then echo "$LIVE_HEAD"; exit 0; fi\n' + self.GH
+            gh = """if [ "$1" = api ]; then
+  reads=$(cat "$READS")
+  echo $((reads + 1)) > "$READS"
+  if [ "$reads" -lt "$READ_FAILURES" ]; then exit 1; fi
+  echo "$MOCK_HEAD"
+  exit 0
+fi
+""" + self.GH
+            reads = Path(tmp, "reads")
+            reads.write_text("0")
             bin_dir = fake_bin(tmp, gh)
             calls = Path(tmp, "calls")
             calls.write_text("")
@@ -568,7 +577,8 @@ class StopReviewLoopTest(unittest.TestCase):
                        PR_NUMBER="7", REPO="o/r", STOP_REASON=stop_reason, HAND_OFF=hand_off,
                        UNFIXED_BLOCKERS=unfixed, IMPLEMENT_OUTCOME=implement, IMPLEMENT_RESULT=result,
                        REVIEW_ROUND="1", DECISION_HEAD=SHA_A, REVIEWED_SHA=SHA_A,
-                       LIVE_HEAD=SHA_A if live_head is None else live_head)
+                       MOCK_HEAD=SHA_A if live_head is None else live_head,
+                       READS=str(reads), READ_FAILURES=str(read_failures))
             run = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, env=env, capture_output=True,
                                  text=True, stdin=subprocess.DEVNULL, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -633,6 +643,12 @@ class StopReviewLoopTest(unittest.TestCase):
             with self.subTest(outcome=outcome, result=result):
                 self.assertEqual(self.stop(hand_off="true", unfixed="2", implement=outcome,
                                            result=result, live_head=SHA_B), "")
+
+    def test_stop_requires_a_successful_live_head_lookup(self):
+        self.assert_stopped(self.stop(hand_off="true", implement="nothing", read_failures=1))
+        self.assertEqual(self.stop(hand_off="true", implement="nothing", live_head=SHA_B, read_failures=1), "")
+        self.assertEqual(self.stop(hand_off="true", result="failure", implement="", read_failures=3), "")
+        self.assertEqual(self.stop(unfixed="0", read_failures=3), "")
 
     def test_no_go_with_zero_blockers_stops_only_on_the_reviewed_head(self):
         self.assert_stopped(self.stop(unfixed="0"), "no unfixed blocker")

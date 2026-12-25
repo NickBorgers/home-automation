@@ -3077,8 +3077,20 @@ jobs:
             exit 0
           fi
           if [ "$HAND_OFF" = "true" ] || [ -n "${EXPECTED_SHA:-}" ]; then
-            LIVE_HEAD=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.head.sha') || LIVE_HEAD=""
-            if [ -n "$LIVE_HEAD" ] && [ "$LIVE_HEAD" != "${EXPECTED_SHA:-$DECISION_HEAD}" ]; then
+            LIVE_HEAD=""
+            for attempt in 1 2 3; do
+              if LIVE_HEAD=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.head.sha') &&
+                 [[ "$LIVE_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
+                break
+              fi
+              LIVE_HEAD=""
+              if [ "$attempt" -lt 3 ]; then sleep 1; fi
+            done
+            if [ -z "$LIVE_HEAD" ]; then
+              echo "::warning::Could not confirm the live PR head. Skipping the review-loop stop."
+              exit 0
+            fi
+            if [ "$LIVE_HEAD" != "${EXPECTED_SHA:-$DECISION_HEAD}" ]; then
               echo "The PR head moved to $LIVE_HEAD. That head gets its own round."
               exit 0
             fi

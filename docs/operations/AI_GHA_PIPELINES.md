@@ -809,7 +809,8 @@ Comments of other users do not reach the prompt.
 1. Checks out the PR branch without stored credentials. The checkout and live PR head must both match
    the reviewed SHA, or the full `Pushed head` SHA recorded by Merge Decision after a successful push.
    A different head gets its own round. Before stopping a hand-off that produced no push, the workflow
-   checks the live head again against the same expected SHA.
+   checks the live head again against the same expected SHA. If the lookup still fails after retries,
+   the workflow skips the stop. The owner can use `/review` if the PR needs another round.
 2. The agent fixes exactly the listed blockers and keeps the feature. It writes the failing scenario test
    first, uses the smallest mechanism, updates docs and diagrams, and documents a known limit instead of
    coding it. It commits and does not push. It writes a per-blocker report to `.git/implement-blockers-report.md`
