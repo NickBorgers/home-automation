@@ -764,8 +764,7 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 				uri, _ = stringAttribute(speaker, "media_content_id")
 			}
 			if playbackState != "playing" || uri == "" ||
-				uri == zone.PlaylistURI || strings.HasPrefix(uri, "x-sonos-htastream:") ||
-				strings.HasPrefix(uri, "x-rincon:") {
+				uri == zone.PlaylistURI || isNonMusicURI(uri) {
 				continue
 			}
 
@@ -783,20 +782,10 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 				}
 			}
 
-			zm.manager.shadowMu.Lock()
-			zm.manager.setMusicHoldLocked(true)
-			zm.manager.shadowMu.Unlock()
-			zm.manager.updateShadowState("music_hold", "Manual playback detected", trigger)
-			zm.logger.Info("Holding music automation for manual playback")
-			zm.manager.cancelAllFadeIns()
-			zm.manager.cancelPlaybackMonitor()
-			// Discard old assignments without fading them. Release must start
-			// fresh instead of handing off the manual stream as scheduled music.
-			zm.mu.Lock()
-			zm.heldSpeakers = zm.speakerZone
-			zm.clearActiveZones("music hold")
-			zm.mu.Unlock()
-			zm.manager.refreshZoneShadowState()
+			zm.mu.RLock()
+			assignments := zm.speakerZone
+			zm.mu.RUnlock()
+			zm.enterMusicHold(assignments, trigger)
 			return nil
 		}
 	}
@@ -842,6 +831,12 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	}
 
 	zoneToSpeakers, speakersToTurnOff := zm.assignSpeakersToZones()
+	// Check the same startup plan that resolution will apply. No speakers have been managed yet.
+	if trigger == "startup" && !asleep && zm.manager.startupPlaybackIsManual(zoneToSpeakers) {
+		zm.enterMusicHold(nil, trigger)
+		return nil
+	}
+
 	if held {
 		zm.mu.Lock()
 		zm.heldSpeakers = nil
@@ -1043,6 +1038,25 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	}
 
 	return nil
+}
+
+// enterMusicHold stops automatic playback so that manual playback continues. It keeps assignments, so
+// that the release can turn off speakers that the schedule no longer uses. Call with resolutionMu held.
+func (zm *ZoneManager) enterMusicHold(assignments map[string]string, trigger string) {
+	zm.manager.shadowMu.Lock()
+	zm.manager.setMusicHoldLocked(true)
+	zm.manager.shadowMu.Unlock()
+	zm.manager.updateShadowState("music_hold", "Manual playback detected", trigger)
+	zm.logger.Info("Holding music automation for manual playback", zap.String("trigger", trigger))
+	zm.manager.cancelAllFadeIns()
+	zm.manager.cancelPlaybackMonitor()
+	// Discard old assignments without fading them. Release must start
+	// fresh instead of handing off the manual stream as scheduled music.
+	zm.mu.Lock()
+	zm.heldSpeakers = assignments
+	zm.clearActiveZones("music hold")
+	zm.mu.Unlock()
+	zm.manager.refreshZoneShadowState()
 }
 
 // getZoneSpeakers returns the speaker names for a zone (must hold mu.RLock)

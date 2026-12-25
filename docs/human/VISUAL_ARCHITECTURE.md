@@ -725,7 +725,7 @@ Zone-based music orchestration. All music selection is driven by zone trigger ev
 
 ```mermaid
 flowchart TD
-    Start([State Change Detected:<br/>dayPhase, isAnyoneHome,<br/>isAnyoneAsleep, etc.]) --> ZoneResolve[Zone Manager:<br/>ResolveZones]
+    Start([Startup or State Change:<br/>dayPhase, isAnyoneHome,<br/>isAnyoneAsleep, etc.]) --> ZoneResolve[Zone Manager:<br/>ResolveZones]
 
     ZoneResolve --> Hold{Manual music hold keeps playback?}
     Hold -->|Yes| Preserve([Leave playback alone])
@@ -750,7 +750,11 @@ flowchart TD
     WinddownZone -->|No Match| Skip5([Skip])
 
     Priority --> AssignSpeakers[Assign Speakers to Zones<br/>Higher priority wins conflicts]
-    AssignSpeakers --> Changes{Zone Changes?}
+    AssignSpeakers --> StartupCheck{Startup with primary sleep inactive?}
+    StartupCheck -->|Yes| ManualSource{Manual playback on a scheduled lead?}
+    ManualSource -->|Yes| Preserve
+    ManualSource -->|No| Changes{Zone Changes?}
+    StartupCheck -->|No| Changes
 
     Changes -->|Zones to Stop| StopZone[Stop Zone:<br/>Fade out speakers]
     Changes -->|Zones to Start| StartZone[Start Zone:<br/>Orchestrate playback]
@@ -793,12 +797,13 @@ flowchart TD
 **Reference:** See `homeautomation-go/internal/plugins/music/zone_manager.go` and `config.go` for implementation details.
 
 **Zone Resolution:**
-1. State change triggers `ResolveZones` in the zone manager
+1. Startup or a state change triggers `ResolveZones` in the zone manager
 2. The [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) can preserve playback and end resolution before zone triggers are evaluated. Primary sleep or audio reset releases the hold.
 3. All zone trigger conditions are evaluated against current state
 4. Matching zones are sorted by priority (sleep=100 > morning=50 > day/evening=40)
 5. Speakers are assigned to highest-priority zone (no speaker shared between zones)
-6. Zones that lost all speakers are stopped; new zones are started
+6. At startup, while primary sleep is inactive, manual playback on a scheduled lead enters the hold and ends resolution.
+7. Zones that lost all speakers are stopped; new zones are started
 
 **Playback Sequence (per zone):**
 1. Select playlist with rotation
