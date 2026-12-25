@@ -159,8 +159,10 @@ type luxRoomState struct {
 	// christmasScene is the room's own Christmas scene that the plugin last tried to recall.
 	// christmasOwns is set from just before that recall until the recall fails or the scene stops
 	// applying. While it is set, the lux curve sends the cans and followers nothing.
-	christmasScene string
-	christmasOwns  bool
+	christmasScene   string
+	christmasOwns    bool
+	christmasAttempt uint64
+	christmasRetryAt time.Time
 	// sendCtx is the context of the room's lux writes (luxCommandContext). The handoff to the
 	// Christmas scene cancels it, so a write that waits in a service retry cannot land after the recall.
 	sendCtx    context.Context
@@ -1902,32 +1904,36 @@ func (m *Manager) clearAllLuxHolds(reason string) {
 // scene is recalled. It cancels lux writes that wait in a service retry and refuses new ones
 // (luxCommandContext), so none can land after the recall. It forgets the last command, or the
 // scene's own light reports would look like a manual change.
-func (m *Manager) beginChristmasHandoff(room *RoomConfig, scene string) {
+func (m *Manager) beginChristmasHandoff(room *RoomConfig, scene string) uint64 {
 	m.luxMu.Lock()
 	st := m.luxRoom(room.HueGroup)
 	st.christmasScene, st.christmasOwns = scene, true
+	st.christmasAttempt++
+	attempt := st.christmasAttempt
 	if st.sendCancel != nil {
 		st.sendCancel()
 		st.sendCtx, st.sendCancel = nil, nil
 	}
 	m.luxMu.Unlock()
 	m.forgetLuxCommand(room)
+	return attempt
 }
 
 // endChristmasHandoff gives the room back to the lux curve after the recall of its Christmas scene
-// failed. Ticks do not retry the recall; the next room evaluation does.
-func (m *Manager) endChristmasHandoff(room *RoomConfig, scene string) {
+// failed or was canceled. A newer attempt can already own the same scene.
+func (m *Manager) endChristmasHandoff(room *RoomConfig, attempt uint64) {
 	m.luxMu.Lock()
 	defer m.luxMu.Unlock()
-	if st := m.luxRoom(room.HueGroup); st.christmasScene == scene {
+	if st := m.luxRoom(room.HueGroup); st.christmasAttempt == attempt && st.christmasOwns {
 		st.christmasOwns = false
+		st.christmasRetryAt = m.clock.Now().Add(10 * time.Minute)
 	}
 }
 
 // christmasSceneState reads whether the room's own Christmas scene applies (roomChristmasScene) and
 // compares it with the last recall. owns: the plugin recalled that scene, or is recalling it now, so
 // the lux curve leaves the room to it. due: the scene applies, but the plugin has not tried to
-// recall it, for example after a restart, a phase change, or an outage of the scene. A scene that
+// recall it or the retry delay has elapsed. A scene that
 // no longer applies gives the room back to the curve.
 func (m *Manager) christmasSceneState(room *RoomConfig, dayPhase string) (owns, due bool) {
 	scene, applies := m.roomChristmasScene(room, dayPhase)
@@ -1941,7 +1947,7 @@ func (m *Manager) christmasSceneState(room *RoomConfig, dayPhase string) (owns, 
 	case st.christmasScene != scene:
 		return false, true
 	}
-	return st.christmasOwns, false
+	return st.christmasOwns, !st.christmasOwns && !m.clock.Now().Before(st.christmasRetryAt)
 }
 
 // forgetLuxCommand drops the remembered command, so the next tick sends fresh values.

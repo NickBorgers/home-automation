@@ -1034,16 +1034,19 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 	if scene, ok := m.roomChristmasScene(room, dayPhase); ok {
 		// The room's own Christmas scene lights the whole room, cans included. The accent group can
 		// hold lights outside the room, so it is recalled too, right after the room's scene.
-		m.beginChristmasHandoff(room, scene)
+		attempt := m.beginChristmasHandoff(room, scene)
 		withAccent := *room // a copy: the config is shared
 		if accent := room.LuxControl.AccentSceneGroup; accent != "" {
 			withAccent.CompanionScenes = append([]string{accent}, room.CompanionScenes...)
 		}
-		if m.recallScene(ctx, &withAccent, room.HueGroup, dayPhase, trigger) || ctx.Err() != nil {
+		if m.recallScene(ctx, &withAccent, room.HueGroup, dayPhase, trigger) {
 			return
 		}
 		// Rejected: the lux curve and the accent scene keep the room.
-		m.endChristmasHandoff(room, scene)
+		m.endChristmasHandoff(room, attempt)
+		if ctx.Err() != nil {
+			return
+		}
 	}
 	// In active lux mode the cans follow the lux curve, so the scene covers only the accent lights.
 	sceneGroup := room.HueGroup

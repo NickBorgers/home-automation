@@ -256,11 +256,12 @@ covers companion scenes and lux accent scenes.
     which recalls it. This covers a start while the mode is on, and a scene that comes back after an
     outage. When the scene becomes `unavailable`, the curve takes the room back at the next tick.
   - If Home Assistant rejects the recall, the plugin recalls the accent scene and the curve keeps
-    the room. Ticks do not retry the recall; the next room evaluation does.
+    the room. Ticks retry after ten minutes if the scene still applies. A room evaluation can
+    trigger an earlier attempt.
   - Just before the recall, the plugin cancels lux writes to the cans and followers that wait in a
-    service retry, for example during a reconnect, and sends no new ones while the scene owns the room.
+    service retry, for example during a reconnect, and sends no new ones during the recall or while the scene owns the room.
   - The entity ID must match exactly. The room name is the room's `hue_group`, not its accent group.
-  - Lights that neither scene contains stay at their last level while the scene owns the room.
+  - Lights that neither scene contains stay at their last level during the recall or while the scene owns the room.
     Examples are a non-Hue dimmer used as the cans, and follower strips. Remove a leftover
     `<Phase> Christmas` scene from the room where you do not want this.
   - A manual change to the cans does not hold the room while the scene owns it. The change lasts

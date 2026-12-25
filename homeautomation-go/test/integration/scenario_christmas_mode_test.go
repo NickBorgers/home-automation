@@ -549,9 +549,10 @@ func TestScenario_UserStory_ChristmasRoomSceneAfterHueRecovers(t *testing.T) {
 func TestScenario_UserStory_ChristmasRoomSceneRejected(t *testing.T) {
 	t.Parallel()
 	t.Log("GIVEN: It is dark, the curve drives the cans and the strip, and Home Assistant rejects the room's scene")
+	var recovered atomic.Bool
 	l := newChristmasLounge(t, "Example Lounge Accent", "off", "off", "0", func(s *MockHAServer) {
 		s.SetServiceResponder("scene", "turn_on", func(call ServiceCall) (interface{}, error) {
-			if call.ServiceData["entity_id"] == exampleLoungeRoomScene {
+			if call.ServiceData["entity_id"] == exampleLoungeRoomScene && !recovered.Load() {
 				return nil, errors.New("scene rejected")
 			}
 			return nil, nil
@@ -574,6 +575,14 @@ func TestScenario_UserStory_ChristmasRoomSceneRejected(t *testing.T) {
 	t.Log("THEN: The curve still drives the cans and the strip, and the tick does not retry the rejected scene")
 	l.assertCurveDrives(t, snapshot, 30)
 	assert.Empty(t, sceneCallsSince(l.server, snapshot))
+
+	t.Log("WHEN: Hue accepts recalls again without a scene state change or another room event")
+	recovered.Store(true)
+	snapshot = l.server.ServiceCallCount()
+	l.tick(t, "30", 30)
+
+	t.Log("THEN: A later tick recalls the scene and gives it the room")
+	l.assertSceneOwnsRoom(t, snapshot)
 }
 
 func TestScenario_UserStory_ChristmasRoomSceneCancelsPendingLuxWrites(t *testing.T) {
@@ -616,7 +625,7 @@ func TestScenario_UserStory_ChristmasRoomSceneCancelsPendingLuxWrites(t *testing
 
 			t.Log("WHEN: The connection returns and Christmas mode turns on, so the room recalls its scene")
 			l.set("input_boolean.christmas", "on", nil)
-			require.True(t, recalled.Load(), "the room's Christmas scene is recalled")
+			waitForCondition(t, recalled.Load, "the room's Christmas scene is recalled")
 
 			t.Log("THEN: The pending write never lands after the recall, and the next tick sends nothing")
 			snapshot := l.server.ServiceCallCount()
