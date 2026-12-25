@@ -56,7 +56,8 @@ Rules for the guest flag:
 Two things to watch:
 
 - If a guest is still up when the primary bedroom goes to sleep, and nobody marks the guest asleep, the
-  house stays awake all night. The empty-rooms path prevents this where it is configured.
+  house stays awake all night. The optional empty-rooms path can put the house to sleep once every
+  watched area reports known vacancy for the full configured wait.
 - A guest whom the empty-rooms path marked asleep may still be awake in their own room. The common areas
   sleep anyway. The guest's Pico and early wake still work for them.
 - If `have_guests` stays on after the guests leave, the house never sleeps while someone is home.

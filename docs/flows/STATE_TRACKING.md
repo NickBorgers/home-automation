@@ -164,8 +164,9 @@ flowchart TD
 
 - The areas are the rooms where a guest who is still up would be. The rule reads them from the
   occupancy hub that room presence publishes, in every room presence mode.
-- An area that is not known never counts as empty. That is an area room presence does not publish, or
-  one whose cameras are all offline.
+- Unpublished areas and areas reported as unknown never count as empty.
+  After a restart during a camera outage, an unobserved area can report as empty and the rule can
+  infer that a guest is asleep.
 - A person in a listed area stops the count. The count starts again from zero when the areas are empty
   again. The rule cannot tell a guest from a host, so a host who gets up also stops it.
 - If Home Assistant rejects the write and the conditions still hold, the rule waits another

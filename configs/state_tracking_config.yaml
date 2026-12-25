@@ -11,9 +11,11 @@
 # guest_asleep_when_empty: marks the guest asleep (isGuestAsleep) without anyone
 # pressing anything. While guests are here (isHaveGuests) and the master bedroom
 # is asleep, the guest is marked asleep once every listed area has been empty for
-# empty_for. A person in a listed area starts the wait again. An area that room
-# presence does not know (not configured, or its cameras are offline) never counts
-# as empty. Nothing here marks the guest awake again.
+# empty_for. A person in a listed area starts the wait again. Unpublished areas
+# and areas reported as unknown never count as empty. Nothing here marks the
+# guest awake again.
+# After a restart during a camera outage, an unobserved area can report as empty
+# and the rule can infer that a guest is asleep.
 #
 # areas are room presence area names: the rooms where a guest who is still up
 # would be. The names below are made-up examples. Leave the key unset to turn
