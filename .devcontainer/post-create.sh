@@ -91,8 +91,13 @@ else
 fi
 
 # Set up gh CLI credentials from host token (written by initializeCommand)
+# A launcher may mount a persistent gh config that holds the project's own login.
+# Leave that alone: logging in here would overwrite it with the host's token.
 REPO_TOKEN_FILE="$REPO_ROOT/.devcontainer/.gh-token"
-if [ -s "$REPO_TOKEN_FILE" ]; then
+if grep -qF " $HOME/.config/gh " /proc/self/mountinfo; then
+    echo "gh config is mounted; keeping its login (none yet? run: gh auth login)."
+    rm -f "$REPO_TOKEN_FILE"
+elif [ -s "$REPO_TOKEN_FILE" ]; then
     echo "Setting up GitHub CLI credentials..."
     GH_TOKEN=$(cat "$REPO_TOKEN_FILE")
     echo "$GH_TOKEN" | gh auth login --with-token 2>/dev/null && echo "gh auth configured." || echo "Warning: gh auth login failed."
