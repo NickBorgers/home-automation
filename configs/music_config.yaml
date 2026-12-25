@@ -4,17 +4,26 @@
 # Higher priority zones claim speakers first.
 # Triggers use AND logic - all conditions must match for zone activation.
 zones:
-  # sleep-prep: Whole-house sleep sounds BEFORE master goes to bed
-  # Helps direct people to bed during night phase
+  # sleep-prep stays active in common areas while guests are present and awake.
   - name: "sleep-prep"
     priority: 90  # Below sleep but above other zones
-    trigger:
-      - variable: dayPhase
-        value: night
-      - variable: isAnyoneHome
-        value: true
-      - variable: isMasterAsleep
-        value: false
+    trigger_groups:
+      - triggers:
+          - variable: dayPhase
+            value: night
+          - variable: isAnyoneHome
+            value: true
+          - variable: isMasterAsleep
+            value: false
+      - triggers:
+          - variable: dayPhase
+            value: night
+          - variable: isAnyoneHome
+            value: true
+          - variable: isHaveGuests
+            value: true
+          - variable: isGuestAsleep
+            value: false
 
   # sleep: Primary Bed and Primary Bath sleep sounds AFTER master goes to bed
   # Doesn't restart during wake sequence (sleephygiene fades out Primary Bed and Primary Bath)
@@ -493,11 +502,7 @@ music:
       - uri: http://rain-sounds.nickborgers.net:8080/playlists/winddown-sakamoto-12.m3u
         media_type: music
         volume_multiplier: 1.0
-  # sleep-prep: Whole-house rain sounds before master goes to bed
-  # Plays during night phase to help direct people to bed
-  # NOTE: Pantry must be first (leader/coordinator). It has the strongest Wi-Fi link,
-  # and a weak leader would cut the sleep sounds in Primary Bed. When transitioning to sleep,
-  # the whole-house group stops and Primary Bed continues solo (no leader handoff needed).
+  # Use Pantry as coordinator so common-area rain can continue when bedroom speakers move to sleep.
   sleep-prep:
     participants:
       - player_name: "Pantry"
@@ -523,9 +528,15 @@ music:
       - player_name: "Primary Bed"
         base_volume: 15
         leave_muted_if: []
+        exclude_if:
+          - variable: isMasterAsleep
+            value: true
       - player_name: "Primary Bath"
         base_volume: 9
         leave_muted_if: []
+        exclude_if:
+          - variable: isMasterAsleep
+            value: true
       - player_name: "Sitting"
         base_volume: 9
         leave_muted_if:
@@ -545,7 +556,6 @@ music:
         volume_multiplier: 1.6
 
   # sleep: Primary Bed and Primary Bath rain sounds after master goes to bed
-  # Rest of house doesn't need sleep sounds once master is in bed
   sleep:
     participants:
       - player_name: "Primary Bed"
