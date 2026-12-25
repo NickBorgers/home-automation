@@ -545,15 +545,6 @@ class StopReviewLoopTest(unittest.TestCase):
     """
 
     GH = 'echo "$*" >> "$CALLS"\ncat >> "$CALLS" 2>/dev/null || true\n'
-    # Also answers the PR head, the PR Tests runs of a head, and the dispatch of the review.
-    STOP_GH = """echo "$*" >> "$CALLS"
-case "$*" in
-  *"/pulls/"*) echo "$LIVE_HEAD"; exit 0 ;;
-  *"/actions/workflows/pr-tests.yml/runs"*) echo "$RUNNING"; exit 0 ;;
-  "workflow run"*) echo "dispatch token=$GH_TOKEN" >> "$CALLS"; exit "$DISPATCH_EXIT" ;;
-esac
-cat >> "$CALLS" 2>/dev/null || true
-"""
 
     def rule(self, round_number, needs_owner="false", unfixed="", previous=""):
         script = step_run_block("Apply the stop rule")
@@ -566,20 +557,18 @@ cat >> "$CALLS" 2>/dev/null || true
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return read_outputs(output)
 
-    def stop(self, stop_reason="", hand_off="false", unfixed="", implement="pushed", result="success",
-             current="true", live_head=SHA_A, **env_values):
+    def stop(self, stop_reason="", hand_off="false", unfixed="", implement="pushed", result="success", live_head=None):
         script = step_run_block("Stop the review loop")
         with tempfile.TemporaryDirectory() as tmp:
-            bin_dir = fake_bin(tmp, self.STOP_GH)
+            gh = 'if [ "$1" = api ]; then echo "$LIVE_HEAD"; exit 0; fi\n' + self.GH
+            bin_dir = fake_bin(tmp, gh)
             calls = Path(tmp, "calls")
             calls.write_text("")
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls), GH_TOKEN="x",
                        PR_NUMBER="7", REPO="o/r", STOP_REASON=stop_reason, HAND_OFF=hand_off,
                        UNFIXED_BLOCKERS=unfixed, IMPLEMENT_OUTCOME=implement, IMPLEMENT_RESULT=result,
-                       REVIEW_ROUND="1", HEAD_SHA=SHA_A, LIVE_HEAD=live_head, DECISION_CURRENT=current,
-                       RUNNING="0", DISPATCH_EXIT="0", DISPATCH_TOKEN="pat", DEFAULT_BRANCH="main",
-                       HEAD_REF="feature", HEAD_REPO="o/r", TESTS_RUN_ID="99", ROUND_RETRIED="false")
-            env.update(env_values)
+                       REVIEW_ROUND="1", DECISION_HEAD=SHA_A, REVIEWED_SHA=SHA_A,
+                       LIVE_HEAD=SHA_A if live_head is None else live_head)
             run = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, env=env, capture_output=True,
                                  text=True, stdin=subprocess.DEVNULL, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -639,22 +628,24 @@ cat >> "$CALLS" 2>/dev/null || true
             with self.subTest(implement=implement, result=result):
                 self.assert_stopped(self.run_step(1, unfixed="2", implement=implement, result=result), reason)
 
+    def test_author_push_during_hand_off_prevents_stale_stop(self):
+        for outcome, result in (("nothing", "success"), ("", "failure"), ("", "cancelled")):
+            with self.subTest(outcome=outcome, result=result):
+                self.assertEqual(self.stop(hand_off="true", unfixed="2", implement=outcome,
+                                           result=result, live_head=SHA_B), "")
+
+    def test_no_go_with_zero_blockers_stops_only_on_the_reviewed_head(self):
+        self.assert_stopped(self.stop(unfixed="0"), "no unfixed blocker")
+        self.assertEqual(self.stop(unfixed="0", live_head=SHA_B), "")
+
     def test_new_head_after_a_hand_off_continues(self):
         # pushed: the implementation starts the next round. head-moved: another push does.
         for implement in ("pushed", "head-moved"):
             with self.subTest(implement=implement):
                 self.assertEqual(self.run_step(1, unfixed="2", implement=implement), "")
 
-    def test_no_go_with_nothing_to_hand_off_stops_unless_the_merge_decision_pushed(self):
-        # The Merge Decision pushed a fix: that head starts the next round.
-        calls = self.stop(hand_off="false", unfixed="0", implement="", result="skipped", live_head=SHA_B)
-        self.assertNotIn("--add-label", calls)
-        # No push, or a head that cannot be read: nothing starts a round, so stop.
-        for live_head in (SHA_A, ""):
-            with self.subTest(live_head=live_head[:1]):
-                self.assert_stopped(self.stop(hand_off="false", unfixed="0", implement="", result="skipped",
-                                              live_head=live_head),
-                                    "no unfixed blocker to hand off, and it pushed no fix")
+    def test_no_go_without_a_hand_off_ignores_the_implementation_job(self):
+        self.assertEqual(self.stop(hand_off="false", implement="", result="skipped"), "")
 
     def test_missing_rule_result_stops_instead_of_leaving_the_pr_idle(self):
         self.assert_stopped(self.stop(hand_off="", implement="", result="skipped"), "stop rule gave no result")
@@ -1491,130 +1482,6 @@ esac
                         self.assertNotIn("agent would run", result.stdout)
 
 
-class RoundWithoutVerdictTest(unittest.TestCase):
-    """A round that ends without a verdict of this run is retried once per head, then stops the loop."""
-
-    # One reviewer failed before its agent started, so merge-decision was skipped.
-    FAILED_REVIEWER = dict(current="", stop_reason="", hand_off="", implement="", result="skipped",
-                           AI_RESULT="success", DESIGN_RESULT="success", TEST_RESULT="success",
-                           CONCURRENCY_RESULT="failure", DOCS_RESULT="success",
-                           RESOLVE_CONFLICTS_RESULT="skipped", MERGE_RESULT="skipped")
-
-    def stop(self, **values):
-        return StopReviewLoopTest().stop(**{**self.FAILED_REVIEWER, **values})
-
-    def test_first_round_without_a_verdict_is_retried_by_a_review_dispatch(self):
-        calls = self.stop()
-        self.assertNotIn("--add-label", calls)
-        self.assertIn(f"<!-- ai-review-retry sha={SHA_A} -->", calls)
-        self.assertIn("`concurrency-review` (failure)", calls)
-        self.assertIn("workflow run AI Code Review --ref main --repo o/r -f head_ref=feature -f head_repo=o/r "
-                      "-f pr_number=7 -f tests_passed=true -f run_id=99", calls)
-        self.assertIn("dispatch token=pat", calls)
-        # The marker is posted before the dispatch, so the retry run sees it.
-        self.assertLess(calls.index("ai-review-retry"), calls.index("workflow run"))
-
-    def test_retry_marker_is_the_one_get_context_reads(self):
-        calls = self.stop()
-        marker = next(line for line in calls.splitlines() if line.startswith("<!-- ai-review-retry"))
-        state = ReviewRoundStateTest().run_step([comment(marker + "\nretried\n")], head=SHA_A)
-        self.assertEqual(state["round_retried"], "true")
-
-    def test_second_round_without_a_verdict_on_the_head_stops_and_names_the_job(self):
-        calls = self.stop(ROUND_RETRIED="true")
-        StopReviewLoopTest().assert_stopped(calls, "ended without a verdict for an infrastructure reason")
-        self.assertIn("failed job: `concurrency-review` (failure)", calls)
-        self.assertIn("also ended without a verdict", calls)
-        self.assertNotIn("workflow run", calls)
-
-    def test_a_merge_decision_that_posted_nothing_is_retried_too(self):
-        calls = self.stop(CONCURRENCY_RESULT="success", MERGE_RESULT="success", ROUND_RETRIED="true")
-        StopReviewLoopTest().assert_stopped(calls, "the Merge Decision posted no verdict for this run")
-        calls = self.stop(MERGE_RESULT="failure", CONCURRENCY_RESULT="success")
-        self.assertIn("`merge-decision` (failure)", calls)
-        self.assertIn("workflow run", calls)
-
-    def test_new_head_or_running_tests_start_their_own_round(self):
-        for values in ({"live_head": SHA_B}, {"RUNNING": "1"}):
-            with self.subTest(values):
-                calls = self.stop(ROUND_RETRIED="true", **values)
-                self.assertNotIn("--add-label", calls)
-                self.assertNotIn("ai-review-retry", calls)
-                self.assertNotIn("workflow run", calls)
-
-    def test_retry_that_cannot_start_stops_the_loop(self):
-        calls = self.stop(DISPATCH_EXIT="1")
-        StopReviewLoopTest().assert_stopped(calls, "its retry could not be started")
-
-    def test_step_covers_a_missing_verdict_but_not_a_cancelled_run_or_a_conflict_push(self):
-        condition = " ".join(workflow_step("Stop the review loop").split("env:", 1)[0].split())
-        for term in ("needs.merge-decision.outputs.decision_current != 'true'",
-                     "needs.get-context.outputs.tests_passed == 'true'",
-                     "needs.get-context.outputs.is_draft != 'true'",
-                     "needs.get-context.outputs.go_carried_over != 'true'",
-                     "needs.resolve-merge-conflicts.result != 'success'", "!cancelled()"):
-            self.assertIn(term, condition)
-        self.assertIn("DISPATCH_TOKEN: ${{ secrets.WORKFLOW_PAT }}", workflow_step("Stop the review loop"))
-
-    def test_retry_marker_is_per_head_trusted_and_reset_by_a_stop_or_restart(self):
-        retry = comment(f"<!-- ai-review-retry sha={SHA_A} -->\nretried\n")
-        run = ReviewRoundStateTest().run_step
-        self.assertEqual(run([retry], head=SHA_A)["round_retried"], "true")
-        self.assertEqual(run([retry], head=SHA_B)["round_retried"], "false")
-        self.assertEqual(run([comment(retry["body"], "someone")], head=SHA_A)["round_retried"], "false")
-        self.assertEqual(run([retry, comment(STOP_MARKER)], head=SHA_A)["round_retried"], "false")
-        self.assertEqual(run([retry], head=SHA_A, event="issue_comment")["round_retried"], "false")
-        # A retry marker is not a round: the round and its scope stay the same.
-        state = run([round_marker(1, SHA_B, 2), retry], head=SHA_A)
-        self.assertEqual(state["review_round"], "2")
-        self.assertEqual(state["prev_blockers"], "2")
-
-
-class VerifyTestsHeadReadTest(unittest.TestCase):
-    """A transient API error on the PR head read does not fail a reviewer before its agent starts."""
-
-    GH = """case "$*" in
-  *"/pulls/"*)
-    n=$(cat "$COUNT" 2>/dev/null || echo 0); echo $((n + 1)) > "$COUNT"
-    if [ "$n" -lt "$FAILURES" ]; then echo "net/http: TLS handshake timeout" >&2; exit 1; fi
-    echo "$HEAD" ;;
-  *check-runs*) echo success ;;
-esac
-"""
-
-    def run_step(self, failures):
-        script = step_run_block("Verify tests passed on current commit",
-                                {"github.repository": "o/r", "needs.get-context.outputs.pr_number": "7"})
-        with tempfile.TemporaryDirectory() as tmp:
-            bin_dir = fake_bin(tmp, self.GH)
-            output = Path(tmp, "out")
-            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output),
-                       COUNT=str(Path(tmp, "count")), FAILURES=str(failures), HEAD=SHA_A, GH_TOKEN="x")
-            result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True,
-                                    timeout=30)
-            return result, read_outputs(output)
-
-    def test_transient_failure_is_retried(self):
-        result, outputs = self.run_step(failures=2)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(outputs["verified"], "true")
-        self.assertIn(f"Checking test status for commit {SHA_A}", result.stdout)
-
-    def test_head_that_stays_unreadable_fails_the_job(self):
-        result, outputs = self.run_step(failures=5)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Could not read the PR head after 5 attempts", result.stdout)
-        self.assertEqual(outputs, {})
-
-    def test_every_verify_step_retries_the_head_read(self):
-        steps = REVIEW_WORKFLOW.split("      - name: Verify tests passed on current commit\n")[1:]
-        self.assertEqual(len(steps), 6)
-        for step in steps:
-            step = step.split("\n      - name: ", 1)[0]
-            self.assertIn("for READ_TRY in 1 2 3 4 5; do", step)
-            self.assertNotRegex(step, r"(?m)^          HEAD_SHA=\$\(gh api")
-
-
 def job_condition(name):
     """The `if: |` expression of a job, on one line."""
     return " ".join(job_block(name).split("    if: |\n", 1)[1].split("\n    runs-on:", 1)[0].split())
@@ -1708,6 +1575,34 @@ class ImplementBlockersTest(unittest.TestCase):
         task = subprocess.run(["base64", "-d"], input=outputs["blockers_b64"], capture_output=True,
                               text=True).stdout
         self.assertIn("Accepted: a nit", task)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_hand_off_accepts_only_the_decision_head(self):
+        body = ("## 🚦 Merge Decision\n<!-- ai-review-decision run=2-1 -->\n"
+                "**Decision: 🔴 NO-GO**\n**Unfixed blockers:** 1\n")
+        script = step_run_block("Check the PR head before the agent starts", workflow=job_text("implement-blockers"))
+        for pushed in ("", SHA_B):
+            suffix = f"**Pushed head:** `{pushed}`\n" if pushed else ""
+            expected = self.decision_outputs(body + suffix)["decision_head"]
+            self.assertEqual(expected, pushed or SHA_A)
+            for checkout, remote in ((expected, expected), ("c" * 40, "c" * 40), (expected, "c" * 40)):
+                with self.subTest(pushed=pushed, checkout=checkout, remote=remote):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        bin_dir = fake_bin(tmp, 'echo "$REMOTE_HEAD"\n')
+                        git = Path(bin_dir, "git")
+                        git.write_text('#!/bin/sh\necho "$CHECKOUT_HEAD"\n')
+                        git.chmod(0o755)
+                        output = Path(tmp, "out")
+                        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+                                   GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="o/r", PR_NUMBER="7",
+                                   EXPECTED_SHA=expected, CHECKOUT_HEAD=checkout, REMOTE_HEAD=remote)
+                        subprocess.run(["bash", "-e", "-c", script], env=env, check=True,
+                                       capture_output=True, timeout=30)
+                        outputs = read_outputs(output)
+                        if checkout == remote == expected:
+                            self.assertEqual(outputs["start_sha"], expected)
+                        else:
+                            self.assertEqual(outputs["outcome"], "head-moved")
 
     def test_task_comes_from_the_decision_and_comments_are_filtered_context(self):
         job = job_text("implement-blockers")

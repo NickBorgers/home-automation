@@ -199,7 +199,7 @@ gh pr comment ${PR_NUMBER} --body '## 🚦 Merge Decision
   or "Downgraded: [which BLOCKING BAR condition it fails]", then one of the other three]
 
 [If GO: "Ready for merge to ${PR_BASE_REF} and production deployment."]
-[If you made fixes: "Applied fixes (pushed as <short sha>): [brief description]"]
+[After a successful push, add a line formatted exactly as **Pushed head:** `<full 40-character SHA of the commit you pushed>`. Then summarize the fixes.]
 
 [If NO-GO: "### Unfixed blockers", then one numbered item per unfixed blocker that meets the BLOCKING BAR,
  as IF NO-GO describes.]
