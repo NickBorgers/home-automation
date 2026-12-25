@@ -879,7 +879,7 @@ Required approvals: 0  # AI assistant provides automated review
 
 ### Agent diagnostics
 
-Public workflow runs report fixed diagnostics. The deprecation check parses its result on the runner and removes the local output afterward. Agent transcripts can contain private tool output and must stay out of public logs, summaries, and artifacts.
+Use job results, fixed status messages and workflow summaries to diagnose public workflow runs. The deprecation check parses its result on the runner and removes the local output afterward. Agent transcripts can contain private tool output and must stay out of public logs, summaries, and artifacts.
 
 ### Common Issues
 

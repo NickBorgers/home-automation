@@ -155,7 +155,8 @@ runs:
         set -euo pipefail
 
         # Stage output only when a caller needs to parse the agent result.
-        # The staging directory must be visible to the Docker daemon.
+        # The staging directory must be visible to the Docker daemon and
+        # writable by the container, which runs with the runner's uid and gid.
         OUTPUT_MOUNT=()
         STAGED_OUTPUT_FILE=/dev/null
         if [ -n "$CI_AGENT_OUTPUT_FILE" ]; then
@@ -205,6 +206,8 @@ runs:
             # preamble existed has no copy, so it is optional.
             PREAMBLE=.github/ci/prompts/_preamble.md
             PROMPT=$( { [ -f "$PREAMBLE" ] && cat "$PREAMBLE"; cat "$CI_AGENT_PROMPT_FILE"; } | envsubst)
+            # The inner timeout gives the agent up to 90 minutes and returns
+            # status 124 on timeout, distinct from SIGKILL status 137.
             timeout 90m bash .devcontainer/run-ai.sh "$PROMPT" >"$CI_AGENT_OUTPUT_FILE" 2>&1
           ' || DOCKER_EXIT=$?
 
