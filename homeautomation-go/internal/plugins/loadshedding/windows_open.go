@@ -46,11 +46,14 @@ func (m *Manager) runWindowsControl(ctx context.Context, wake <-chan struct{}) {
 		level, _ := m.stateManager.GetString("currentEnergyLevel")
 		m.thermalBatteryMu.Lock()
 		pendingHandoff := len(m.sheddingTargets) > 0
+		m.stateMu.Lock()
+		pendingChargerRestore := m.nonHVACLoadsShed
+		m.stateMu.Unlock()
 		if m.sheddingJournalNeedsClear && !m.readOnly {
 			m.sheddingJournalNeedsClear = !m.saveHVACTargets(ctx, sheddingTargetsHelper, []shadowstate.SavedSetpoint{})
 		}
 		m.thermalBatteryMu.Unlock()
-		if !m.readOnly && pendingHandoff && (level == energyStateGreen || level == energyStateWhite) {
+		if !m.readOnly && (pendingHandoff || pendingChargerRestore) && (level == energyStateGreen || level == energyStateWhite) {
 			m.disableLoadShedding(level, "HVAC recovery")
 		}
 	}

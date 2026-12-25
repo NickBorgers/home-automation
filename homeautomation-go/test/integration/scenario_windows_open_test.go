@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,7 +86,17 @@ func testWindowsRecovery(t *testing.T, mode, restartLevel string) {
 				cool.Attributes["target_temp_high"] == 80.0
 		}, 2*time.Second, 10*time.Millisecond)
 		manager.Stop()
+		var restoresAttempted atomic.Int32
 		if restartLevel == "green" {
+			server.SetServiceResponder("switch", "turn_on", func(call ServiceCall) (interface{}, error) {
+				if call.ServiceData["entity_id"] == charger && restoresAttempted.Add(1) == 1 {
+					return nil, fmt.Errorf("charger temporarily unavailable")
+				}
+				if _, ok := call.ServiceData["entity_id"].([]interface{}); ok {
+					return nil, fmt.Errorf("thermostat hold temporarily unavailable")
+				}
+				return nil, nil
+			})
 			// Energy recovers and ventilation starts while the controller is down.
 			server.SetState(windows, "on", nil)
 			server.SetState(cooling, "unavailable", nil)
@@ -96,8 +107,8 @@ func testWindowsRecovery(t *testing.T, mode, restartLevel string) {
 			journal, err := client.GetState("input_text.hvac_shedding_targets")
 			require.NoError(t, err)
 			require.Contains(t, journal.State, "74", "an unavailable zone still needs its comfort snapshot")
-			require.NotNil(t, server.FindServiceCall("switch", "turn_on", charger),
-				"restore charging before the unavailable thermostat returns")
+			require.Eventually(t, func() bool { return restoresAttempted.Load() >= 2 },
+				2*time.Second, 10*time.Millisecond, "retry charging restoration before the thermostat returns")
 			chargerCalls := func(action string) int {
 				count := 0
 				for _, call := range server.GetServiceCalls() {
@@ -117,6 +128,7 @@ func testWindowsRecovery(t *testing.T, mode, restartLevel string) {
 				require.Eventually(t, func() bool { return chargerCalls("turn_on") > restores },
 					2*time.Second, 10*time.Millisecond)
 			}
+			server.SetServiceResponder("switch", "turn_on", nil)
 			server.SetState(cooling, mode, map[string]interface{}{
 				"target_temp_low": 65.0, "target_temp_high": 80.0, "current_temperature": 74.0,
 			})
@@ -375,11 +387,23 @@ func TestScenario_WindowsOpen_RestartAfterIncompleteShedding(t *testing.T) {
 
 	require.NoError(t, state.SetString("currentEnergyLevel", "red"))
 	require.Eventually(t, func() bool {
-		return server.FindServiceCall("switch", "turn_off", "switch.example_ev") != nil
+		count := 0
+		for _, call := range server.GetServiceCalls() {
+			if call.Domain == "switch" && call.Service == "turn_off" &&
+				call.ServiceData["entity_id"] == "switch.example_ev" {
+				count++
+			}
+		}
+		return count >= 2
 	}, 2*time.Second, 10*time.Millisecond)
 }
 
 func TestScenario_WindowsOpen_StaleSheddingJournalDoesNotReplaceNewComfort(t *testing.T) {
+	t.Run("red first", func(t *testing.T) { testStaleSheddingJournal(t, false) })
+	t.Run("ventilation first", func(t *testing.T) { testStaleSheddingJournal(t, true) })
+}
+
+func testStaleSheddingJournal(t *testing.T, ventilateFirst bool) {
 	server, client, state, cleanup := setupTest(t)
 	defer cleanup()
 
@@ -429,6 +453,14 @@ func TestScenario_WindowsOpen_StaleSheddingJournalDoesNotReplaceNewComfort(t *te
 		current, err := client.GetState(climate)
 		return err == nil && current.Attributes["temperature"] == 72.0
 	}, 2*time.Second, 10*time.Millisecond)
+	if ventilateFirst {
+		server.SetState("input_boolean.hvac_windows_open", "on", nil)
+		require.Eventually(t, func() bool {
+			saved, err := client.GetState("input_text.hvac_windows_targets")
+			return err == nil && strings.Contains(saved.State, "72")
+		}, 2*time.Second, 10*time.Millisecond, "ventilation must capture the new target before red")
+		return
+	}
 	require.NoError(t, state.SetString("currentEnergyLevel", "red"))
 	require.Eventually(t, func() bool {
 		saved, err := client.GetState(journal)

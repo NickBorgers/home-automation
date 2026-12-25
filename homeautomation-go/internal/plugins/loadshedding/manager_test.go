@@ -77,6 +77,7 @@ func TestLoadShedding_EnergyStateGreen(t *testing.T) {
 	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	// Manually set loadSheddingOn to true to simulate that load shedding was previously enabled
 	ls.loadSheddingOn = true
+	ls.nonHVACLoadsShed = true
 
 	err = ls.Start()
 	assert.NoError(t, err)
@@ -129,6 +130,7 @@ func TestLoadShedding_EnergyStateWhite(t *testing.T) {
 	ls := NewManager(context.Background(), env.MockHA, env.StateMgr, env.Logger, false, nil, nil, testEVCharger)
 	// Manually set loadSheddingOn to true to simulate that load shedding was previously enabled
 	ls.loadSheddingOn = true
+	ls.nonHVACLoadsShed = true
 
 	err = ls.Start()
 	assert.NoError(t, err)

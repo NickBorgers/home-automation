@@ -65,10 +65,9 @@ flowchart TD
     alreadyOn -->|Yes| skipOn
     alreadyOn -->|No| rateLimit
     rateLimit -->|Yes| skipRate
-    rateLimit -->|No| saveComfort
+    rateLimit -->|No| turnOffEV --> saveComfort
     saveComfort --> turnOnHold
     turnOnHold --> setTemp
-    setTemp --> turnOffEV
 
     style skipOn fill:#95a5a6,color:#fff
     style skipRate fill:#f39c12,color:#fff
@@ -81,7 +80,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     subgraph Check["Pre-Action Checks"]
-        alreadyOff{"Load shedding disabled and<br/>no saved targets to hand off?"}
+        alreadyOff{"Load shedding disabled and<br/>no EV restore or saved targets to hand off?"}
         rateLimit{"Rate limit<br/>(< 1 hour)?"}
     end
 
@@ -416,7 +415,7 @@ Recovery uses restricted targets and retains the saved targets and holds at red,
 load shedding is applied, or at yellow with a retained shedding snapshot. If shedding began first, ventilation uses the pre-shedding comfort targets, which survive
 an application restart. Startup checks the reported HVAC targets before reusing a restored snapshot.
 The snapshot does not mark shedding as applied, so red still runs the HVAC and EV actions.
-When energy recovers, the controller restores the configured EV charger independently. With
+When energy recovers, the controller restores the configured EV charger independently and retries a failed restore. With
 windows open, it keeps the snapshot and HVAC holds until it can save the ventilation targets. It retries a failed snapshot clear during normal energy.
 Once shedding ends, recovery confirms those comfort targets before releasing
 holds. If the application restarts while the pre-shedding helper write is unavailable, ventilation can
