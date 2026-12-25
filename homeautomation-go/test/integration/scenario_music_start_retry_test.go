@@ -525,7 +525,10 @@ func TestScenario_ExplicitSexMusicSurvivesRetryAndAutomaticModeRestore(t *testin
 	t.Log("THEN: sex music remains active and Primary Bed stays assigned to the sex zone")
 	waitForStringState(t, stateManager, "musicPlaybackType", "sex",
 		"active sex mode should reject an automatic music type replacement")
-	require.Equal(t, music.ZonePlaybackPlaying, zonePlaybackStatus(musicMgr, "sex"))
+	// The rejected change can start the zone again, so wait for playback instead of reading it once.
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(musicMgr, "sex") == music.ZonePlaybackPlaying
+	}, "sex music should be playing after the replacement is rejected")
 	var primaryBedZone string
 	for _, activeZone := range musicMgr.GetActiveZones() {
 		for _, participant := range activeZone.Participants {
