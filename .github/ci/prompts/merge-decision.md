@@ -30,6 +30,12 @@ A finding is BLOCKING only when all three of these hold:
 3. The result matters. The household would notice wrong behavior, someone would act on a wrong
    decision or record, the process crashes or leaks in normal use, private data is exposed, or a
    test cannot fail for the regression it exists to catch.
+   A known limit does not matter. It is a brief wrong state in behavior that this PR adds, which
+   occurs only when a restart, an outage or a state change falls inside a short window, and which
+   corrects itself or which a person corrects in one step. This system is not safety critical, and
+   the owner accepts such gaps. List one under Worth Considering and ask for one sentence of
+   documentation. Three things are never a known limit: a path that guards safety, security or a
+   leak alert, a case that main handles correctly today, and a wrong state that lasts.
 A rule in this prompt or in AGENTS.md that says BLOCKING still applies, with its stated exceptions.
 
 Everything else is Worth Considering, however true it is. Examples: more exact wording in docs or
@@ -102,12 +108,9 @@ fix a whole class in one push, and do not leave for the next round what you can 
    If the fix needs a small mechanism, such as a guard, a cancel or one remembered value, build it
    and add its scenario test. Do not clear a blocker by removing the behavior that the issue or the
    PR description asks for.
-   Accept a rare edge case as a known limit only if it falls below the shared BLOCKING BAR, no
-   explicit blocking rule applies, and the effect is limited to a brief wrong state that corrects
-   itself or that a person corrects in one step. Examples: a window that opens only
-   during a restart or an outage, or a state change between two button presses. Write one sentence
-   in the docs or the PR description, list it under "Accepted", and do not count it as a blocker.
-   This does not apply to a path that guards safety, security or a leak alert.
+   A known limit, as condition 3 of the BLOCKING BAR defines it, is not a blocker. Write its one
+   sentence in the docs or the PR description and list it under "Accepted". An explicit blocking
+   rule, such as a required scenario test, still applies to the rest of the PR.
    Do not delete an existing assertion or test case to satisfy
    a finding unless the finding says that assertion is wrong.
    PR Tests already passed on this head, and the checkout is set up. Do not
