@@ -30,6 +30,12 @@ A finding is BLOCKING only when all three of these hold:
 3. The result matters. The household would notice wrong behavior, someone would act on a wrong
    decision or record, the process crashes or leaks in normal use, private data is exposed, or a
    test cannot fail for the regression it exists to catch.
+   A known limit does not matter. It is a brief wrong state in behavior that this PR adds, which
+   occurs only when a restart, an outage or a state change falls inside a short window, and which
+   corrects itself or which a person corrects in one step. This system is not safety critical, and
+   the owner accepts such gaps. List one under Worth Considering and ask for one sentence of
+   documentation. Three things are never a known limit: a path that guards safety, security or a
+   leak alert, a case that main handles correctly today, and a wrong state that lasts.
 A rule in this prompt or in AGENTS.md that says BLOCKING still applies, with its stated exceptions.
 
 Everything else is Worth Considering, however true it is. Examples: more exact wording in docs or
@@ -98,9 +104,14 @@ fix a whole class in one push, and do not leave for the next round what you can 
    after applying step 3 to review findings and step 4 to your own findings. Include applicable
    explicit blocking rules and honor their exceptions. Search for and fix every instance of the
    same defect in one push.
-   Make the smallest change that fixes the finding. Prefer to narrow or remove code over adding a
-   new mechanism. If a blocker needs a new mechanism or a redesign, do not build it: rule NO-GO and
-   describe the choice for the author. Do not delete an existing assertion or test case to satisfy
+   Make the smallest change that fixes the finding. Implementation is your job, not the owner's.
+   If the fix needs a small mechanism, such as a guard, a cancel or one remembered value, build it
+   and add its scenario test. Do not clear a blocker by removing the behavior that the issue or the
+   PR description asks for.
+   A known limit, as condition 3 of the BLOCKING BAR defines it, is not a blocker. Write its one
+   sentence in the docs or the PR description and list it under "Accepted". An explicit blocking
+   rule, such as a required scenario test, still applies to the rest of the PR.
+   Do not delete an existing assertion or test case to satisfy
    a finding unless the finding says that assertion is wrong.
    PR Tests already passed on this head, and the checkout is set up. Do not
    run tests before you change something. After you change code, test only what you changed:
@@ -126,12 +137,18 @@ gives the new head its own review round.
 **IF NO-GO:** List only the blockers that meet the bar and that you could not fix. Say what the
 author must do for each.
 
-**NEEDS OWNER DECISION.** Answer `yes` when an unfixed blocker needs a choice that only the owner can
-make. Examples: a requirement that the linked issue does not state, a narrower scope, a redesign, or a
-trade between two behaviors. Then add a `### Decision for the owner` section. State the question in one
-sentence and give each option one line. `yes` stops the review loop until the owner answers, so no
-further round spends money on a PR that agents cannot finish. Answer `no` when the remaining work needs
-no such choice.
+**NEEDS OWNER DECISION.** The owner expects agents to handle implementation. Answer `yes` only when an
+unfixed blocker is one of these two:
+- What the issue or the PR description asks for cannot be built as asked. Say what makes it impossible.
+- Two things the owner asked for conflict. Quote or name both.
+Answer `no` in every other case. These are never owner decisions:
+- A blocker with a known fix, whatever its size. Fix it, or list it as unfixed with the fix named.
+- "Keep the feature or remove it", when the issue or the PR description asks for the feature.
+- How to implement something: which mechanism, which state to track, which test to add.
+- An edge case that step 6 lets you accept as a known limit.
+If an owner comment on this PR already answers a question, follow it and do not ask again.
+When the answer is `yes`, add a `### Decision for the owner` section. State the conflict in one sentence
+and give each option one line. `yes` stops the review loop until the owner answers.
 
 **PUSH EVERY FIX, ON GO AND ON NO-GO.** If you made a fix, commit and push it before you post
 the decision comment. Push only changes that pass your tests and `make pre-commit`. Revert a failed

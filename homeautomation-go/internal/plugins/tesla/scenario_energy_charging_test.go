@@ -43,6 +43,7 @@ type fakeCar struct {
 	battery  int
 	limit    int
 	amps     int
+	maxAmps  int
 
 	// wakeFails keeps the car asleep after a wake, like a car with no signal.
 	wakeFails bool
@@ -55,7 +56,7 @@ type fakeCar struct {
 // newFakeCar returns a car parked at home, plugged in, not charging, asleep,
 // with an 80% limit and the charger at full current.
 func newFakeCar(battery int) *fakeCar {
-	return &fakeCar{atHome: true, plugged: true, battery: battery, limit: 80, amps: scenarioMaxAmps}
+	return &fakeCar{atHome: true, plugged: true, battery: battery, limit: 80, amps: scenarioMaxAmps, maxAmps: scenarioMaxAmps}
 }
 
 func (c *fakeCar) Vehicles(context.Context) ([]teslaapi.VehicleSummary, error) {
@@ -95,7 +96,7 @@ func (c *fakeCar) VehicleData(context.Context, string) (*teslaapi.VehicleData, e
 			ChargeLimitSOC:          c.limit,
 			ChargingState:           state,
 			ChargeCurrentRequest:    c.amps,
-			ChargeCurrentRequestMax: scenarioMaxAmps,
+			ChargeCurrentRequestMax: c.maxAmps,
 		},
 		DriveState: teslaapi.DriveState{Latitude: lat, Longitude: homeLon},
 	}, nil

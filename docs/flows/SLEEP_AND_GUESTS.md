@@ -56,21 +56,21 @@ Two things to watch:
 
 ## Night walk: the guest's Pico
 
-The Pico by the guest door ("Hallway Between Bedrooms") drives the `back hall` target. It also has
-`path_lights`.
+The Pico by the guest door ("Hallway Between Bedrooms") selects its target on each press from
+the current awake state. It also has `path_lights`.
 
 | House | Up press | Down press to off |
 |-------|----------|-------------------|
-| Awake | Back hall light on at 30% | Back hall light off |
-| Asleep | Back hall light on at 30%, plus each path light that is off | Back hall light off, plus the path lights this plugin turned on |
+| Awake | Downward light (`back hall`) on at 30% | Downward light off |
+| Asleep | Upward light (`back hall night`) on at 30%, plus each path light that is off | Upward light off, plus the path lights this plugin turned on |
 
 - The path lights are the two north living cans and the guest's bathroom light. They come on at 5%.
   The cans get 2200 K. The bathroom light is a brightness-only dimmer, so it gets no color temperature.
 - The path lights turn off by themselves after 15 minutes if nobody presses down. The back hall light
   has no timer.
 - The guest's Pico never starts early wake.
-- The other back hall Pico for the hall light ("Hallway Hall Light Switch by Living") drives the same
-  `back hall` target, without path lights.
+- The other back hall Pico for the hall light ("Hallway Hall Light Switch by Living") always drives
+  the `back hall` target, without path lights.
 - The lighting plugin turns the Back Hall and Kids Bathroom groups off when the house goes to sleep.
   While the house stays asleep, it turns them off again only when the day phase, the sun event or
   presence changes. A Pico press does not make it act.
@@ -114,8 +114,9 @@ awake. Early wake is not needed for that case.
   it unmutes when `guest_asleep` turns off.
 - While the TV plays, the music plugin sends the Soundbar no command at all (`hands_off`).
 - The day, evening and winddown zones need `isAnyoneAsleep = false`. So while a guest is marked asleep,
-  those zones do not start, even though the house is awake. The sleep-prep zone (night, primary bedroom
-  awake) does not check the guest, so it can play with the Soundbar muted. Morning music still plays through its wake-latch
+  those zones do not start, even though the house is awake. At night, sleep-prep can play while the
+  primary bedroom is awake, with the Soundbar muted if a guest is asleep. When the primary bedroom sleeps,
+  sleep-prep continues in common areas while guests are present and awake. Morning music still plays through its wake-latch
   and early-wake triggers.
 - The sleep zone follows `isMasterAsleep` only. A guest asleep alone does not start rain sounds in the
   primary bedroom.
@@ -126,7 +127,7 @@ awake. Early wake is not needed for that case.
 |----------|------|
 | The sleep rule table | `TestScenario_GuestStay_HouseSleepsOnlyWhenEveryoneIsAsleep` |
 | The primary bedroom waking wakes the house while the guest sleeps in | `TestScenario_GuestStay_HostsWakingWakesTheHouse` |
-| Night walk with everyone asleep (shipped `pico_config.yaml`) | `TestScenario_GuestNightWalk_PicoLightsTheWay` |
+| Night walk with everyone asleep (synthetic sleep target) | `TestScenario_GuestNightWalk_PicoLightsTheWay` |
 | The guest's Pico while the house is awake | `TestScenario_GuestNightWalk_HostsUpPicoLightsOnlyTheBackHall` |
 | A guest up first starts early wake from a kitchen wall switch | `TestScenario_EarlyWake_GuestUpFirstKitchenSwitchWakesHouse` |
 | The Soundbar stays muted for a sleeping guest (shipped `music_config.yaml`) | `TestScenario_EarlyWake_GuestAsleepKeepsSoundbarMuted` |

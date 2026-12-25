@@ -78,6 +78,9 @@ type Button struct {
 	// Target is the name of the target this Pico steps.
 	Target string `yaml:"target"`
 
+	// SleepTarget overrides Target while nobody is home and awake.
+	SleepTarget string `yaml:"sleep_target"`
+
 	// PathLights, if set, light a dim night path on an up-press while the house is asleep.
 	PathLights *PathLights `yaml:"path_lights"`
 }
@@ -178,6 +181,16 @@ func (c *Config) Validate() error {
 		}
 		if !targets[b.Target] {
 			return fmt.Errorf("buttons[%d] (%s): unknown target %q", i, b.Name, b.Target)
+		}
+		if b.SleepTarget != "" {
+			if !targets[b.SleepTarget] {
+				return fmt.Errorf("buttons[%d] (%s): unknown sleep_target %q", i, b.Name, b.SleepTarget)
+			}
+			if b.PathLights != nil {
+				if err := b.PathLights.validate(c.target(b.SleepTarget)); err != nil {
+					return fmt.Errorf("buttons[%d] (%s): path_lights with sleep_target: %w", i, b.Name, err)
+				}
+			}
 		}
 		if b.PathLights != nil {
 			if err := b.PathLights.validate(c.target(b.Target)); err != nil {

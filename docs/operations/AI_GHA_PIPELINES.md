@@ -431,6 +431,17 @@ when one of these holds:
 | The count of unfixed blockers did not fall | `**Unfixed blockers:** N`, compared with the last round |
 | Round 3 ended in NO-GO | the round counter |
 
+The Merge Decision answers `yes` only when an unfixed blocker exists because the issue or PR request
+cannot be built as asked or because two owner requirements conflict. Follow any answer the owner
+already gave on the PR. A blocker with a known fix is implementation work for the agent.
+
+The shared blocking bar defines a known limit: a brief wrong state in behavior the PR adds, which occurs
+only when a restart, an outage or a state change falls inside a short window, and which corrects itself or
+which a person corrects in one step. A known limit is not a blocker. Reviewers list it under Worth
+Considering, and the Merge Decision documents it in one sentence. Three things are never a known limit: a
+path that guards safety, security or a leak alert, a case that `main` handles correctly today, and a wrong
+state that lasts. Explicit blocking rules still apply.
+
 To stop the loop, the job adds the `needs-owner-decision` label and posts a "Review Loop Stopped" comment.
 While the label is on the PR, a push starts no reviewer, no merge decision, no test repair and no conflict
 resolution. The `All Required Agent Reviews` job fails with a message that points to the comment. The fixes
