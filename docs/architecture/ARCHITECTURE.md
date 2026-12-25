@@ -226,7 +226,7 @@ type StateManager interface {
 
 See **[docs/reference/migration_mapping.md](../reference/migration_mapping.md)** for complete mapping.
 
-- **Boolean (36), examples:** isAnyoneHome, isEveryoneAsleep, isTVPlaying, isDarkOutside
+- **Boolean (38), examples:** isAnyoneHome, isEveryoneAsleep, isTVPlaying, isDarkOutside
 - **Number (3):** alarmTime, remainingSolarGeneration, thisHourSolarGeneration
 - **Text (8):** dayPhase, sunevent, musicPlaybackType, currentlyPlayingMusicUri, musicPlaylistRotation, batteryEnergyLevel, currentEnergyLevel, solarProductionEnergyLevel
 - **Local-only (5):** didOwnerJustReturnHome (bool), currentlyPlayingMusic (JSON), tvRoomTargetLux (number), tvRoomBrightnessPct (number), isFrontDoorSuspect (bool)
@@ -333,8 +333,8 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - **Playback Control**: Mode change → Build participant groups → Set volumes → Start playback (all speaker commands via SoCo-CLI when configured, fallback to HA)
 - **Shutdown on Exit**: When everyone leaves, zone resolution stops scheduled playback if it proceeds.
   An active [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) preserves playback until
-  primary sleep, audio reset, or someone turns off its helper, `input_boolean.music_hold`.
-- **Startup Restoration**: On plugin start → Restore a stored manual hold unless primary sleep ended it.
+  primary sleep, audio reset, or turning off the Music Hold helper. At startup, the plugin restores an
+  enabled helper while primary sleep is inactive and clears it when primary sleep is active or happened while the app was down.
 
 **Events Consumed:** `state.dayPhase.changed`, `state.isAnyoneHome.changed`, `state.isMasterAsleep.changed`, `state.isGuestAsleep.changed`, `state.isAssistantHere.changed`, `state.isTVPlaying.changed`
 

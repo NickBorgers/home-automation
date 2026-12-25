@@ -972,7 +972,6 @@ graph LR
         ResetTV[resetTV]
         LightingReset[lightingReset]
         AudioReset[audioReset]
-        MusicHold[isMusicHoldActive<br/>input_boolean.music_hold]
         NickNearHome[isNickNearHome]
         CarolineNearHome[isCarolineNearHome]
         NickOffice[isNickOfficeOccupied]
@@ -1001,6 +1000,7 @@ graph LR
     end
 
     subgraph "Output State Variables"
+        MusicHold[isMusicHoldActive]
         MusicType[musicPlaybackType]
         MusicURI[currentlyPlayingMusicUri]
         FadeOut[isFadeOutInProgress]
@@ -1105,6 +1105,8 @@ graph LR
     DayPhase --> Music
     WakeActive --> Music
     AnyoneHomeAndAwake --> Music
+    MusicHold -.-> Music
+    Music --> MusicHold
     Music --> MusicType
     Music --> MusicURI
 
@@ -1154,8 +1156,6 @@ graph LR
     TV --> AppleTVPlaying
     LightingReset --> Lighting
     AudioReset --> Music
-    MusicHold --> Music
-    Music --> MusicHold
     TV --> TVon
     TV --> TVPlaying
 
