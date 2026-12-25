@@ -114,8 +114,9 @@ awake. Early wake is not needed for that case.
   it unmutes when `guest_asleep` turns off.
 - While the TV plays, the music plugin sends the Soundbar no command at all (`hands_off`).
 - The day, evening and winddown zones need `isAnyoneAsleep = false`. So while a guest is marked asleep,
-  those zones do not start, even though the house is awake. The sleep-prep zone (night, primary bedroom
-  awake) does not check the guest, so it can play with the Soundbar muted. Morning music still plays through its wake-latch
+  those zones do not start, even though the house is awake. At night, sleep-prep can play while the
+  primary bedroom is awake, with the Soundbar muted if a guest is asleep. When the primary bedroom sleeps,
+  sleep-prep continues in common areas while guests are present and awake. Morning music still plays through its wake-latch
   and early-wake triggers.
 - The sleep zone follows `isMasterAsleep` only. A guest asleep alone does not start rain sounds in the
   primary bedroom.
