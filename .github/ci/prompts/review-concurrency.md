@@ -20,7 +20,7 @@ ALSO CHECK TEST CODE (test helpers have real race conditions caught by -race):
 PR Tests already ran the unit tests with `-race` on this head, and they passed. Do not run them
 again. You do not change code, so a new run tells you nothing new. Find races by reading the code.
 
-=== BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
+=== BLOCKING BAR (the same text is in every review prompt, merge-decision.md and implement-blockers.md) ===
 A finding is BLOCKING only when all three of these hold:
 1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
    problem that main already has goes under Worth Considering.

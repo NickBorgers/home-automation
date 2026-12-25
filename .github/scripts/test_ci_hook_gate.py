@@ -513,6 +513,7 @@ class CommittingJobsWiringTest(unittest.TestCase):
         (REVIEW, "resolve-merge-conflicts"),
         (REVIEW, "merge-decision"),
         (REVIEW, "fix-test-failures"),
+        (REVIEW, "implement-blockers"),
     )
 
     def test_every_committing_agent_job_runs_the_setup_command(self):
@@ -539,11 +540,27 @@ class CommittingJobsWiringTest(unittest.TestCase):
         self.assertIn('origin "$VALIDATED_SHA:refs/heads/$HEAD_REF"', push)
         self.assertNotIn('push origin "$LOCAL_HEAD', push)
 
+    def test_implementation_job_gates_the_agent_commit_and_publishes_the_validated_sha(self):
+        job = job_text(REVIEW, "implement-blockers")
+        agent = job.split("- name: Run agent to implement the unfixed blockers", 1)[1].split("- name: Push", 1)[0]
+        self.assertIn("hook_gate: 'true'", agent)
+        self.assertIn("hook_expected_old_sha: ${{ steps.head-check.outputs.start_sha }}", agent)
+        self.assertIn("hook_dest_ref: refs/heads/${{ needs.get-context.outputs.head_ref }}", agent)
+        self.assertIn("AI_TOOL=codex", agent)
+        push = job.split("- name: Push the implementation if the PR head has not moved", 1)[1]
+        push = push.split("- name: Post the implementation report", 1)[0]
+        self.assertIn("VALIDATED_SHA: ${{ steps.implement.outputs.validated_sha }}", push)
+        self.assertIn("-c core.hooksPath=/dev/null", push)
+        self.assertIn('--force-with-lease="refs/heads/$HEAD_REF:$START_SHA"', push)
+        self.assertIn('origin "$VALIDATED_SHA:refs/heads/$HEAD_REF"', push)
+
     def test_runner_never_runs_the_hooks_for_the_fix_push(self):
-        # No runner step of the fix job calls the hook or sets the hooks path on.
-        job = job_text(REVIEW, "fix-test-failures")
-        self.assertNotIn(".githooks/pre-push", job)
-        self.assertNotIn("run-pre-push-hook", job)
+        # No runner step of a gated job calls the hook or sets the hooks path on.
+        for name in ("fix-test-failures", "implement-blockers"):
+            with self.subTest(name):
+                job = job_text(REVIEW, name)
+                self.assertNotIn(".githooks/pre-push", job)
+                self.assertNotIn("run-pre-push-hook", job)
 
     def test_agent_cannot_edit_the_gate_that_judges_it(self):
         self.assertIn('-v "$CI_AGENT_TOOLS_DIR:/tmp/ci-agent-tools:ro"', ACTION)

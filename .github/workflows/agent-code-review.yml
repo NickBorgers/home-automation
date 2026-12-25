@@ -2093,6 +2093,10 @@ jobs:
       decision_current: ${{ steps.parse-decision.outputs.current }}
       needs_owner: ${{ steps.parse-decision.outputs.needs_owner }}
       unfixed_blockers: ${{ steps.parse-decision.outputs.unfixed_blockers }}
+      blockers_b64: ${{ steps.parse-decision.outputs.blockers_b64 }}
+      # What follows a NO-GO of this run (see "Apply the stop rule").
+      stop_reason: ${{ steps.next-step.outputs.stop_reason }}
+      hand_off: ${{ steps.next-step.outputs.hand_off }}
     permissions:
       contents: write
       pull-requests: write
@@ -2247,10 +2251,16 @@ jobs:
               echo "decision=NO-GO" >> $GITHUB_OUTPUT
             fi
           elif grep -Fxq '**Decision: 🔴 NO-GO**' <<< "$COMMENT_BODY"; then
+            # The task of the implementation agent: the "### Unfixed blockers"
+            # section of this comment, or the whole comment if it has none.
+            # The comment is trusted: this run's marker, from the WORKFLOW_PAT account.
+            BLOCKERS=$(awk '/^### Unfixed blockers[[:space:]]*$/ {on=1; next} on && /^##?#? / {exit} on' <<< "$COMMENT_BODY")
+            [ -n "$(tr -d '[:space:]' <<< "$BLOCKERS")" ] || BLOCKERS="$COMMENT_BODY"
             {
               echo "current=true"
               echo "needs_owner=$NEEDS_OWNER"
               echo "unfixed_blockers=$UNFIXED"
+              echo "blockers_b64=$(printf '%s' "${BLOCKERS:0:20000}" | base64 -w0)"
             } >> "$GITHUB_OUTPUT"
             echo "Merge decision: NO-GO"
             echo "decision=NO-GO" >> $GITHUB_OUTPUT
@@ -2261,11 +2271,299 @@ jobs:
             echo "decision=NO-GO" >> $GITHUB_OUTPUT
           fi
 
+      # The stop rule, in one place. After a NO-GO of this run it decides
+      # whether the loop stops (all-reviews-passed posts the stop) or the
+      # unfixed blockers go to implement-blockers. The rule runs on this
+      # round's Merge Decision before any hand-off, and an implementation run
+      # writes no count of its own. So the next round compares its count with
+      # the count of the round that handed off.
+      - name: Apply the stop rule
+        id: next-step
+        if: |
+          always() &&
+          steps.parse-decision.outputs.current == 'true' &&
+          steps.parse-decision.outputs.decision == 'NO-GO'
+        env:
+          NEEDS_OWNER: ${{ steps.parse-decision.outputs.needs_owner }}
+          UNFIXED_BLOCKERS: ${{ steps.parse-decision.outputs.unfixed_blockers }}
+          PREV_BLOCKERS: ${{ needs.get-context.outputs.prev_blockers }}
+          REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
+        run: |
+          MAX_ROUNDS=3
+          ROUND="${REVIEW_ROUND:-1}"
+          REASON=""
+          if [ "$NEEDS_OWNER" = "true" ]; then
+            REASON="The Merge Decision names a blocker that needs the owner's decision."
+          elif [ "$ROUND" -ge "$MAX_ROUNDS" ]; then
+            REASON="Round $ROUND ended in NO-GO. The limit is $MAX_ROUNDS rounds."
+          elif [ -n "$UNFIXED_BLOCKERS" ] && [ -n "$PREV_BLOCKERS" ] && [ "$UNFIXED_BLOCKERS" -ge "$PREV_BLOCKERS" ]; then
+            REASON="The count of unfixed blockers did not fall: $PREV_BLOCKERS last round, $UNFIXED_BLOCKERS this round."
+          fi
+
+          # When the loop goes on, unfixed blockers go to the implementation
+          # agent. Its run is part of this round.
+          HAND_OFF=false
+          if [ -z "$REASON" ] && [[ "$UNFIXED_BLOCKERS" =~ ^[0-9]+$ ]] && [ "$UNFIXED_BLOCKERS" -gt 0 ]; then
+            HAND_OFF=true
+          fi
+          echo "Round $ROUND of $MAX_ROUNDS: stop='${REASON}' hand_off=$HAND_OFF"
+          echo "stop_reason=$REASON" >> "$GITHUB_OUTPUT"
+          echo "hand_off=$HAND_OFF" >> "$GITHUB_OUTPUT"
+
+  # A NO-GO whose blockers have a known fix that was too large for the Merge
+  # Decision. An implementation agent builds the fixes on the PR branch. It
+  # commits; the hook gate runs the pre-push hook on its commit; this job
+  # pushes the validated commit with WORKFLOW_PAT, so PR Tests and the next
+  # round start as after any push. The run belongs to the round that handed
+  # off, so it stays inside the round limit. If it pushes nothing, the stop
+  # step in all-reviews-passed hands the PR to the owner.
+  implement-blockers:
+    needs: [get-context, merge-decision]
+    if: |
+      always() &&
+      needs.get-context.outputs.pr_number != '' &&
+      needs.get-context.outputs.is_draft != 'true' &&
+      needs.get-context.outputs.go_carried_over != 'true' &&
+      needs.get-context.outputs.loop_stopped != 'true' &&
+      needs.get-context.outputs.same_head_no_go != 'true' &&
+      needs.get-context.outputs.author_authorized == 'true' &&
+      needs.get-context.outputs.head_repo == github.repository &&
+      needs.get-context.outputs.tests_passed == 'true' &&
+      needs.merge-decision.result == 'success' &&
+      needs.merge-decision.outputs.decision == 'NO-GO' &&
+      needs.merge-decision.outputs.decision_current == 'true' &&
+      needs.merge-decision.outputs.hand_off == 'true'
+    runs-on: [self-hosted, homelab]
+    # Above the agent step's 90-minute deadline, plus setup and image pulls.
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      packages: read
+    outputs:
+      # pushed: a new head starts the next round. head-moved: another push
+      # did, and that push gets its own round. nothing, or empty after a
+      # failure: the stop step stops the loop.
+      outcome: ${{ steps.push.outputs.outcome || steps.head-check.outputs.outcome }}
+      pushed_sha: ${{ steps.push.outputs.pushed_sha }}
+
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.get-context.outputs.head_ref }}
+          repository: ${{ needs.get-context.outputs.head_repo }}
+          fetch-depth: 0
+          token: ${{ secrets.WORKFLOW_PAT }}
+          # The agent commits but does not push. The push step publishes
+          # only the commit that the hook gate validated.
+          persist-credentials: false
+
+      # The agent builds on the current head. That is the reviewed head, or
+      # a descendant with the fixes that the Merge Decision pushed. A head
+      # that does not descend from the reviewed head (a force push) gets its
+      # own round, so the agent does not start.
+      - name: Check the PR head before the agent starts
+        id: head-check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          REVIEWED_SHA: ${{ needs.get-context.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          LOCAL_HEAD=$(git rev-parse HEAD)
+          REMOTE_HEAD=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.head.sha')
+          if [ "$LOCAL_HEAD" != "$REMOTE_HEAD" ] || ! git merge-base --is-ancestor "$REVIEWED_SHA" "$LOCAL_HEAD"; then
+            echo "The PR head is $REMOTE_HEAD (checkout: $LOCAL_HEAD), not a descendant of the reviewed head $REVIEWED_SHA."
+            echo "That push gets its own review round. The implementation agent does not start."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            echo "outcome=head-moved" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "The implementation agent starts on $LOCAL_HEAD"
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+          echo "start_sha=$LOCAL_HEAD" >> "$GITHUB_OUTPUT"
+
+      # The prompts, the scripts and the run-ci-agent action, from this
+      # workflow's own revision. The path is inside .git, so the PR's work
+      # tree stays clean.
+      - name: Checkout pipeline files
+        if: steps.head-check.outputs.proceed == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.get-context.outputs.pipeline_repo }}
+          ref: ${{ needs.get-context.outputs.pipeline_sha }}
+          path: .git/ci-pipeline
+          persist-credentials: false
+          sparse-checkout: |
+            .devcontainer
+            .github/actions/run-ci-agent
+            .github/ci/prompts
+            .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Run agent to implement the unfixed blockers
+        id: implement
+        if: steps.head-check.outputs.proceed == 'true'
+        uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
+        with:
+          image: ${{ inputs.ci_image }}
+          prompt_file: .git/ci-pipeline/.github/ci/prompts/implement-blockers.md
+          output_file: ${{ runner.temp }}/implement-blockers-output.jsonl
+          # The agent commits. The gate runs the pre-push hook on that commit
+          # inside the agent container and lets the agent fix failures. The
+          # push step then publishes only the SHA the gate validated.
+          hook_gate: 'true'
+          hook_expected_old_sha: ${{ steps.head-check.outputs.start_sha }}
+          hook_dest_ref: refs/heads/${{ needs.get-context.outputs.head_ref }}
+          # One deadline for the first turn, every hook run and every repair
+          # turn. See "Hook Timing" in docs/operations/AI_GHA_PIPELINES.md.
+          hook_run_cap_minutes: 15
+          setup_command: ${{ inputs.setup_command }}
+          timeout_minutes: 90
+          env: |
+            AI_API_KEY=${{ secrets.AI_API_KEY }}
+            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
+            PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
+            PR_TITLE=${{ needs.get-context.outputs.pr_title }}
+            PR_BODY_B64=${{ needs.get-context.outputs.pr_body_b64 }}
+            ISSUE_NUMBER=${{ needs.get-context.outputs.issue_number }}
+            ISSUE_TITLE=${{ needs.get-context.outputs.issue_title }}
+            ISSUE_BODY_B64=${{ needs.get-context.outputs.issue_body_b64 }}
+            REPO=${{ github.repository }}
+            HEAD_REF=${{ needs.get-context.outputs.head_ref }}
+            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
+            START_SHA=${{ steps.head-check.outputs.start_sha }}
+            REVIEW_ROUND=${{ needs.get-context.outputs.review_round }}
+            UNFIXED_BLOCKERS=${{ needs.merge-decision.outputs.unfixed_blockers }}
+            BLOCKERS_B64=${{ needs.merge-decision.outputs.blockers_b64 }}
+            AI_TOOL=codex
+            CODEX_MODEL=gpt-6.2-sol
+          # The task is the trusted Merge Decision text above. PR comments are
+          # context only, and only from authors who may start the agents.
+          pre_script: |
+            PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
+            ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
+            BLOCKERS=$(printf '%s' "$BLOCKERS_B64" | base64 -d 2>/dev/null || echo "")
+            NEXT_ROUND=$((REVIEW_ROUND + 1))
+            OWNER_COMMENTS=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
+              --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") |
+                "---\n**\(.user.login) at \(.created_at):**\n\(.body // "")\n"' 2>/dev/null | tail -c 40000 || true)
+            export PR_BODY ISSUE_BODY BLOCKERS NEXT_ROUND OWNER_COMMENTS
+
+      # This step, not the agent, pushes. It publishes only the SHA that the
+      # hook gate validated, with WORKFLOW_PAT so the push starts PR Tests and
+      # the next round. The lease on the start SHA rejects the push if the
+      # branch moved, so a push by the author always wins.
+      - name: Push the implementation if the PR head has not moved
+        id: push
+        if: steps.head-check.outputs.proceed == 'true' && steps.implement.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
+          HEAD_REF: ${{ needs.get-context.outputs.head_ref }}
+          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          START_SHA: ${{ steps.head-check.outputs.start_sha }}
+          GATE_OUTCOME: ${{ steps.implement.outputs.gate_outcome }}
+          VALIDATED_SHA: ${{ steps.implement.outputs.validated_sha }}
+        run: |
+          set -euo pipefail
+          LOCAL_HEAD=$(git rev-parse HEAD)
+          if [ "$GATE_OUTCOME" = "no-candidate" ]; then
+            if [ "$LOCAL_HEAD" != "$START_SHA" ]; then
+              echo "::error::The hook gate saw no commit, but HEAD is now $LOCAL_HEAD - not pushing"
+              exit 1
+            fi
+            echo "The implementation agent made no commit - nothing to push"
+            echo "outcome=nothing" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GATE_OUTCOME" != "validated" ]; then
+            echo "::error::The hook gate did not validate a commit (outcome: '${GATE_OUTCOME:-none}'). Nothing is pushed."
+            exit 1
+          fi
+          if [ "$VALIDATED_SHA" != "$LOCAL_HEAD" ]; then
+            echo "::error::HEAD $LOCAL_HEAD is not the validated commit $VALIDATED_SHA - not pushing"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$START_SHA" "$VALIDATED_SHA"; then
+            echo "::error::Validated commit $VALIDATED_SHA does not build on $START_SHA - not pushing"
+            exit 1
+          fi
+
+          REMOTE_HEAD=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.head.sha')
+          AUTH=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          AUTH_HEADER="http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH"
+          PUSH_OK=false
+          if [ "$REMOTE_HEAD" = "$START_SHA" ]; then
+            # The hook already ran in the agent container on this exact SHA.
+            if git -c core.hooksPath=/dev/null -c "$AUTH_HEADER" push \
+                --force-with-lease="refs/heads/$HEAD_REF:$START_SHA" \
+                origin "$VALIDATED_SHA:refs/heads/$HEAD_REF"; then
+              PUSH_OK=true
+            fi
+          fi
+          if [ "$PUSH_OK" != "true" ]; then
+            # Ask git, not the API, so a just-rejected push sees the new head.
+            if [ "$REMOTE_HEAD" = "$START_SHA" ]; then
+              REMOTE_HEAD=$(git -c "$AUTH_HEADER" ls-remote origin "refs/heads/$HEAD_REF" | cut -f1) || REMOTE_HEAD=""
+            fi
+            if [ -z "$REMOTE_HEAD" ] || [ "$REMOTE_HEAD" = "$START_SHA" ]; then
+              echo "::error::Push failed although the PR head did not move"
+              exit 1
+            fi
+            echo "PR head moved to $REMOTE_HEAD while the agent worked - nothing pushed"
+            echo "outcome=head-moved" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Pushed $START_SHA..$VALIDATED_SHA"
+          echo "outcome=pushed" >> "$GITHUB_OUTPUT"
+          echo "pushed_sha=$VALIDATED_SHA" >> "$GITHUB_OUTPUT"
+
+      # The agent writes its per-blocker report to a file in .git. This step
+      # posts it once the push result is known, so the comment never claims
+      # a fix that did not reach the branch.
+      - name: Post the implementation report
+        if: always() && steps.head-check.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          OUTCOME: ${{ steps.push.outputs.outcome }}
+          PUSHED_SHA: ${{ steps.push.outputs.pushed_sha }}
+          START_SHA: ${{ steps.head-check.outputs.start_sha }}
+          REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
+        run: |
+          set -uo pipefail
+          REPORT_FILE=.git/implement-blockers-report.md
+          case "$OUTCOME" in
+            pushed) STATUS="Pushed \`${PUSHED_SHA:0:7}\` on top of \`${START_SHA:0:7}\`. PR Tests and review round $((${REVIEW_ROUND:-1} + 1)) start from this push." ;;
+            head-moved) STATUS="New commits reached the PR branch while the agent worked, so nothing was pushed. Those commits get their own review round." ;;
+            nothing) STATUS="The agent made no commit, so nothing was pushed. The review loop stops." ;;
+            *) STATUS="The agent, the hook gate or the push failed, so nothing was pushed. The job log names the step. The review loop stops." ;;
+          esac
+          {
+            echo "## 🛠️ Implementation of Unfixed Blockers"
+            echo
+            echo "$STATUS"
+            echo
+            if [ -s "$REPORT_FILE" ]; then
+              head -c 6000 "$REPORT_FILE"
+            else
+              echo "The agent wrote no report."
+            fi
+            echo
+            echo
+            echo "🤖 Generated by AI Code Review workflow"
+          } > "$RUNNER_TEMP/implement-report.md"
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/implement-report.md" || true
+
   # Aggregator job - use this as the required check for branch protection
   all-reviews-passed:
     name: All Required Agent Reviews
     runs-on: ubuntu-latest
-    needs: [get-context, fix-test-failures, ai-review, design-review, test-review, concurrency-review, docs-review, resolve-merge-conflicts, merge-decision]
+    needs: [get-context, fix-test-failures, ai-review, design-review, test-review, concurrency-review, docs-review, resolve-merge-conflicts, merge-decision, implement-blockers]
     if: always() && needs.get-context.outputs.author_authorized == 'true'
     permissions:
       contents: read  # Required for actions/checkout
@@ -2605,6 +2903,10 @@ jobs:
           MERGE_DECISION: ${{ needs.merge-decision.outputs.decision }}
           UNFIXED_BLOCKERS: ${{ needs.merge-decision.outputs.unfixed_blockers }}
           DECISION_CURRENT: ${{ needs.merge-decision.outputs.decision_current }}
+          HAND_OFF: ${{ needs.merge-decision.outputs.hand_off }}
+          IMPLEMENT_RESULT: ${{ needs.implement-blockers.result }}
+          IMPLEMENT_OUTCOME: ${{ needs.implement-blockers.outputs.outcome }}
+          IMPLEMENT_SHA: ${{ needs.implement-blockers.outputs.pushed_sha }}
           REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
           REVIEWED_SHA: ${{ needs.get-context.outputs.head_sha }}
           CHECK_OUTCOME: ${{ steps.check-results.outcome }}
@@ -2667,6 +2969,19 @@ jobs:
             COMMENT+="**Status:** ✅ All reviews completed successfully\n\n"
           fi
 
+          # The hand-off of unfixed blockers to the implementation agent.
+          IMPLEMENT_TEXT=""
+          if [ "$HAND_OFF" = "true" ]; then
+            COMMENT+="**Implementation run:** started for ${UNFIXED_BLOCKERS:-the} unfixed blocker(s) of this round."
+            COMMENT+=" Its report is the \"Implementation of Unfixed Blockers\" comment.\n\n"
+            case "$IMPLEMENT_OUTCOME" in
+              pushed) IMPLEMENT_TEXT="✅ Pushed \`${IMPLEMENT_SHA:0:7}\`: round $((${REVIEW_ROUND:-1} + 1)) reviews it" ;;
+              head-moved) IMPLEMENT_TEXT="⏭️ Not pushed: the PR head moved, and that push gets its own round" ;;
+              nothing) IMPLEMENT_TEXT="❌ Pushed nothing" ;;
+              *) IMPLEMENT_TEXT="$(format_result "$IMPLEMENT_RESULT")" ;;
+            esac
+          fi
+
           COMMENT+="### Agent Status\n\n"
           COMMENT+="| Agent | Status |\n"
           COMMENT+="|-------|--------|\n"
@@ -2696,6 +3011,9 @@ jobs:
             COMMENT+="| 🔧 Resolve Merge Conflicts | $(format_result "$RESOLVE_CONFLICTS_RESULT") |\n"
             # Show actual merge decision verdict instead of just job status
             COMMENT+="| 🚦 Merge Decision | $(format_merge_decision "$MERGE_DECISION") |\n"
+            if [ -n "$IMPLEMENT_TEXT" ]; then
+              COMMENT+="| 🛠️ Implement Blockers | ${IMPLEMENT_TEXT} |\n"
+            fi
           fi
 
           FOOTER="\n---\n"
@@ -2714,6 +3032,9 @@ jobs:
 
       # A NO-GO that the agents cannot clear must not start another round.
       # This runs after the summary comment, so its marker resets the round count.
+      # The stop rule itself is "Apply the stop rule" in merge-decision. After
+      # a hand-off, a new head must come from the implementation run or from
+      # another push. Otherwise nothing starts the next round, so stop here.
       - name: Stop the review loop
         if: |
           always() &&
@@ -2726,24 +3047,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
           REPO: ${{ github.repository }}
-          NEEDS_OWNER: ${{ needs.merge-decision.outputs.needs_owner }}
+          STOP_REASON: ${{ needs.merge-decision.outputs.stop_reason }}
+          HAND_OFF: ${{ needs.merge-decision.outputs.hand_off }}
           UNFIXED_BLOCKERS: ${{ needs.merge-decision.outputs.unfixed_blockers }}
-          PREV_BLOCKERS: ${{ needs.get-context.outputs.prev_blockers }}
+          IMPLEMENT_RESULT: ${{ needs.implement-blockers.result }}
+          IMPLEMENT_OUTCOME: ${{ needs.implement-blockers.outputs.outcome }}
           REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
         run: |
-          MAX_ROUNDS=3
-          ROUND="${REVIEW_ROUND:-1}"
-          REASON=""
-          if [ "$NEEDS_OWNER" = "true" ]; then
-            REASON="The Merge Decision names a blocker that needs the owner's decision."
-          elif [ "$ROUND" -ge "$MAX_ROUNDS" ]; then
-            REASON="Round $ROUND ended in NO-GO. The limit is $MAX_ROUNDS rounds."
-          elif [ -n "$UNFIXED_BLOCKERS" ] && [ -n "$PREV_BLOCKERS" ] && [ "$UNFIXED_BLOCKERS" -ge "$PREV_BLOCKERS" ]; then
-            REASON="The count of unfixed blockers did not fall: $PREV_BLOCKERS last round, $UNFIXED_BLOCKERS this round."
+          REASON="$STOP_REASON"
+          if [ -z "$REASON" ]; then
+            case "$HAND_OFF:$IMPLEMENT_OUTCOME" in
+              false:*|true:pushed|true:head-moved) ;;
+              true:nothing) REASON="The implementation agent pushed no change for the ${UNFIXED_BLOCKERS} unfixed blocker(s)." ;;
+              true:*) REASON="The implementation agent ended without a push (job result: ${IMPLEMENT_RESULT:-none})." ;;
+              # The rule step gave no answer. Stop rather than leave the PR idle.
+              *) REASON="The stop rule gave no result for this NO-GO." ;;
+            esac
           fi
 
           if [ -z "$REASON" ]; then
-            echo "NO-GO in round $ROUND of $MAX_ROUNDS - the loop continues"
+            echo "NO-GO in round ${REVIEW_ROUND:-1} of 3 - the loop continues"
             exit 0
           fi
           echo "Stopping the review loop: $REASON"
@@ -2761,9 +3084,10 @@ jobs:
             echo "**Reason:** $REASON"
             echo ""
             echo "The agents do not review or fix this PR again until the owner acts."
-            echo "Every fix that the Merge Decision pushed is on the branch."
+            echo "Every fix that the Merge Decision or the implementation agent pushed is on the branch."
             echo ""
-            echo "**Next step for the owner:** read the last Merge Decision comment. Then decide the open"
+            echo "**Next step for the owner:** read the last Merge Decision comment and, after a hand-off, the"
+            echo "\"Implementation of Unfixed Blockers\" comment. Then decide the open"
             echo "question, narrow the scope, or close the PR. To start the reviews again at round 1,"
             echo "comment \`/review\`."
           } | gh pr comment "$PR_NUMBER" --body-file - --repo "$REPO"

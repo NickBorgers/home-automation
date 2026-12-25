@@ -328,6 +328,9 @@ fix-test-failures                    ┌──────────┼──�
      │                                          ▼
      │                                    merge-decision
      │                                          │
+     │                                          ├── (NO-GO, hand-off) ──► implement-blockers
+     │                                          │                        (pushes: next round)
+     │                                          │◄──────────────────────────────┘
      └──────────────────────────────────────────┤
                                                 ▼
                                        all-reviews-passed
@@ -409,7 +412,7 @@ ancestor. `make test-ai-pipeline` covers each case with a real git repository.
 ### Review Rounds and the Stop Rule
 
 A round is one pass of the reviewers and the merge decision. When the merge decision pushes a fix, PR Tests
-run on the new head and start the next round. Three rules keep that loop short.
+run on the new head and start the next round. Four rules keep that loop short.
 
 **1. Follow-up reviews use the last reviewed commit.** The first review and an explicit restart cover the
 whole PR. A push after a GO starts at round 1 with the previously reviewed SHA as its scope anchor.
@@ -423,17 +426,40 @@ case in one finding, and the merge decision fixes every case in one push. A late
 sibling of an earlier finding. Without this rule, a reviewer can report one call site per round.
 
 **3. The loop stops when agents cannot finish the PR.** After a NO-GO, `all-reviews-passed` stops the loop
-when one of these holds:
+when one of these holds. The step "Apply the stop rule" in `merge-decision` decides the first three, so the
+hand-off in rule 4 and the stop use one rule:
 
 | Condition | Source |
 |-----------|--------|
 | The blocker needs the owner's decision | `**Needs owner decision:** yes` in the Merge Decision comment |
 | The count of unfixed blockers did not fall | `**Unfixed blockers:** N`, compared with the last round |
 | Round 3 ended in NO-GO | the round counter |
+| A hand-off (rule 4) ended without a new head | the result of `implement-blockers` |
 
 The Merge Decision answers `yes` only when an unfixed blocker exists because the issue or PR request
 cannot be built as asked or because two owner requirements conflict. Follow any answer the owner
-already gave on the PR. A blocker with a known fix is implementation work for the agent.
+already gave on the PR. A blocker with a known fix is implementation work for the agents.
+
+**4. Large fixes go to an implementation agent.** The Merge Decision has a small budget. It may leave a
+blocker with a known fix unfixed, with `Needs owner decision: no`, when the fix is too large for it. It
+names each such fix as a task under `### Unfixed blockers`. When a NO-GO leaves at least one unfixed blocker
+and none of the first three conditions stops the loop, `implement-blockers` gets those blockers as its task
+(see [2.9](#29-implement-blockers)). It also runs when the Merge Decision pushed some fixes; it builds on them.
+Its push starts PR Tests and the next round in the normal way.
+
+How this stays bounded:
+
+- **The implementation run is part of the round that handed off.** It writes no round marker and no count.
+  Round 1 or round 2 can hand off. Round 3 never does, because a NO-GO in round 3 stops the loop. So a loop
+  has at most two implementation runs.
+- **The stop rule runs first.** "Apply the stop rule" in `merge-decision` decides on this round's count
+  before any hand-off. A hand-off is never compared with itself. The next round compares its count with the
+  count of the round that handed off, so the implementation must lower the count. New blockers in its own
+  code count too. If the count does not fall, the loop stops: the PR does not converge.
+- **No new head, no next round, so the loop stops.** If the implementation agent makes no commit, the hook
+  gate or the push fails, the job fails or the job cannot start (for example on a fork), the stop step adds the
+  label and names the reason. A push by someone else during the run (outcome `head-moved`) starts its own
+  round, so the loop goes on.
 
 The shared blocking bar defines a known limit: a brief wrong state in behavior the PR adds, which occurs
 only when a restart, an outage or a state change falls inside a short window, and which corrects itself or
@@ -445,7 +471,7 @@ state that lasts. Explicit blocking rules still apply.
 To stop the loop, the job adds the `needs-owner-decision` label and posts a "Review Loop Stopped" comment.
 While the label is on the PR, a push starts no reviewer, no merge decision, no test repair and no conflict
 resolution. The `All Required Agent Reviews` job fails with a message that points to the comment. The fixes
-that the Merge Decision pushed stay on the branch.
+that the Merge Decision and the implementation agent pushed stay on the branch.
 
 **To start again**, the owner comments `/review` or reopens the PR. Both remove the label and post a short
 "Review loop restarted" comment. The next round is round 1 and reviews the whole PR. The comment saves the
@@ -666,7 +692,7 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 6. Resolves merge conflicts if the PR should be merged
 7. Makes a GO/NO-GO decision based on all review results and its own verification
 
-**Blocking bar.** The five review prompts and `merge-decision.md` carry the same `BLOCKING BAR` block. A finding blocks when it is in the PR, normal operation reaches it, and the result matters. Explicit blocking rules also apply, subject to their stated exceptions. From round 2 the finding must also be inside the REVIEW SCOPE. The block also holds the rule to report a whole class of defect in one finding. Edit the block in all six prompts together.
+**Blocking bar.** The five review prompts, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. A finding blocks when it is in the PR, normal operation reaches it, and the result matters. Explicit blocking rules also apply, subject to their stated exceptions. From round 2 the finding must also be inside the REVIEW SCOPE. The block also holds the rule to report a whole class of defect in one finding. Edit the block in all seven prompts together. The implementation agent does not judge findings; it uses the block to recognize a known limit.
 
 **Override rule.** The merge-decision agent applies the same conditions and explicit rules to its own findings. An unfixed blocker requires NO-GO regardless of individual approvals.
 
@@ -677,9 +703,9 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 
 **Replay rule scope**: Reviewers ask a code bug fix to replay the first wrong production event and the path the fix changes, not the whole incident. They do not ask a config-only change for a replay.
 
-**Actions**: Applies fixes identified by reviewers, resolves merge conflicts, and posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes every fix it makes, on GO and on NO-GO: the container is deleted at the end of the job, so an unpushed fix is lost and the next round repeats the same findings. This is the **only agent that pushes commits** in the review pipeline.
+**Actions**: Applies fixes identified by reviewers, resolves merge conflicts, and posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes every fix it makes, on GO and on NO-GO: the container is deleted at the end of the job, so an unpushed fix is lost and the next round repeats the same findings. It is the only reviewer that pushes. Its budget is small: a fix that is too large for it, it names under `### Unfixed blockers` with `Needs owner decision: no`, and `implement-blockers` builds it.
 
-**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from the `WORKFLOW_PAT` account. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
+**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from the `WORKFLOW_PAT` account. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason` and `hand_off`. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
 
 #### Agent containers and timeouts
 
@@ -700,9 +726,9 @@ because readers of a public repository can see both.
 
 #### Git hooks for agents that commit
 
-Four prompts commit or push: `resolve-issue.md`, `resolve-pr-conflicts.md` (two call sites),
-`merge-decision.md` and `fix-test-failures.md`. The first three push themselves. The test fixer only commits (see
-"Hook Gate"). All of this happens inside the agent container. That container has Go, so the repo's hooks can
+Five prompts commit or push: `resolve-issue.md`, `resolve-pr-conflicts.md` (two call sites),
+`merge-decision.md`, `fix-test-failures.md` and `implement-blockers.md`. The first three push themselves. The test
+fixer and the implementation agent only commit (see "Hook Gate"). All of this happens inside the agent container. That container has Go, so the repo's hooks can
 run there.
 
 - **Activation.** Every agent job runs the caller's `setup_command` before the prompt. Here that is
@@ -728,8 +754,8 @@ run there.
 
 #### Hook Gate
 
-The test fixer commits but does not push. `run-ci-agent` runs `hook-gate.sh` after the agent's first turn, in the
-same container:
+The test fixer and the implementation agent commit but do not push. `run-ci-agent` runs `hook-gate.sh` after the
+agent's first turn, in the same container:
 
 1. `HEAD` equals the tested commit and no tracked change remains: outcome `no-candidate`. Nothing is pushed.
 2. `HEAD` does not descend from the tested commit: the gate fails.
@@ -752,6 +778,7 @@ is left to run the hook once more.
 | Job | Agent deadline | One hook run | Repair turns | Job timeout |
 |-----|----------------|--------------|--------------|-------------|
 | `fix-test-failures` | 90 min | at most 15 min | 2, at most 10 min each | 135 min |
+| `implement-blockers` | 90 min | at most 15 min | 2, at most 10 min each | 120 min |
 | `resolve-issue` | 90 min | in the agent's own push | none | 120 min |
 | `merge-decision` | 60 min | in the agent's own push | none | 90 min |
 | Both conflict resolvers | 60 min | in the agent's own push | none | 120 min |
@@ -761,7 +788,38 @@ is left to run the hook once more.
 The job timeout leaves room for the wait for the test status (7 minutes), three image pulls (17 minutes) and, in the
 fix job, the PR Tests run (15 minutes).
 
-#### 2.9 `all-reviews-passed`
+#### 2.9 `implement-blockers`
+
+Builds the fixes that the Merge Decision named but left unfixed. See rule 4 under "Review Rounds and the Stop
+Rule" for when it runs and how it counts.
+
+**Condition**: The PR is authorized, ready and from this repository. Tests passed. The `merge-decision` job
+succeeded with a NO-GO of this run, and "Apply the stop rule" answered `hand_off=true`: no owner decision, the
+loop does not stop, and at least one blocker is unfixed. A stopped loop, a carried-over GO and a NO-GO head
+that is tested again skip it, as they skip every other agent job.
+
+**Task and context.** The task is the `### Unfixed blockers` section of the Merge Decision comment that this
+run's parser accepted: it carries the run marker and comes from the `WORKFLOW_PAT` account. The prompt
+`implement-blockers.md` also gets the PR description, the linked issue and the PR comments of owners, members
+and collaborators. Those are context, not tasks, so an owner's answer to an earlier question reaches the agent.
+Comments of other users do not reach the prompt.
+
+**Workflow**:
+1. Checks out the PR branch without stored credentials. If the head does not descend from the reviewed
+   head, it stops with outcome `head-moved`: that push gets its own round
+2. The agent fixes exactly the listed blockers and keeps the feature. It writes the failing scenario test
+   first, uses the smallest mechanism, updates docs and diagrams, and documents a known limit instead of
+   coding it. It commits and does not push. It writes a per-blocker report to `.git/implement-blockers-report.md`
+3. The hook gate runs the pre-push hook on that commit and gives the agent its failures (see "Hook Gate")
+4. The workflow pushes the validated commit with `WORKFLOW_PAT` and `--force-with-lease` on the start commit.
+   The push starts PR Tests and the next round. A push by the author in the meantime wins (outcome `head-moved`)
+5. Posts the report as the "Implementation of Unfixed Blockers" comment, with a line that says whether the
+   push happened
+
+**Outputs**: `outcome` (`pushed`, `head-moved`, `nothing`, or empty after a failure) and `pushed_sha`. The stop
+step reads `outcome`.
+
+#### 2.10 `all-reviews-passed`
 
 Aggregator job for branch protection.
 
@@ -777,9 +835,9 @@ A GO verdict alone is not enough. If any review job failed or was cancelled, the
 **Post-Review Actions**:
 1. Creates the `All Required Agent Reviews` commit status on the commit that this run reviewed, only after a GO. A fix that the merge decision pushed is a new commit and gets its own round
 2. Records a carried-over GO as a short Merge Decision comment for the new head
-3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO), the round number and the hidden round marker
+3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO), the round number and the hidden round marker. After a hand-off it says that an implementation run started and shows its result. The job waits for `implement-blockers`, so the summary comes after that run
 4. Removes the `needs-owner-decision` label on `/review` or reopen
-5. Applies the stop rule after a NO-GO (see "Review Rounds and the Stop Rule")
+5. Posts the stop after a NO-GO when the stop rule says so, or when a hand-off ended without a new head (see "Review Rounds and the Stop Rule")
 6. With `merge_issue_prs_on_go`, squash-merges a PR of the issue agent. The newest GO must name the current head, both required checks must pass on it and the merge state must be `CLEAN`
 
 ---

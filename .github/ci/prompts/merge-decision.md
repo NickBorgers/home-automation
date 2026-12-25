@@ -18,7 +18,7 @@ ${CONFIG_NOTE}
 RECENT PROJECT CONTEXT (last 10 merged PRs and recent changes to files in this PR):
 ${CROSS_PR_CONTEXT}
 
-=== BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
+=== BLOCKING BAR (the same text is in every review prompt, merge-decision.md and implement-blockers.md) ===
 A finding is BLOCKING only when all three of these hold:
 1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
    problem that main already has goes under Worth Considering.
@@ -66,6 +66,9 @@ ${REVIEW_SCOPE}
 pipeline stops the loop and hands the PR to the owner when a NO-GO needs the owner's decision, when the
 count of unfixed blockers does not fall from one round to the next, or when round 3 ends in NO-GO. So
 fix a whole class in one push, and do not leave for the next round what you can decide now.
+When the loop does not stop and your NO-GO leaves blockers unfixed, the pipeline hands them to an
+implementation agent with a full budget. It builds the fixes you name under "Unfixed blockers", and its
+push starts the next round.
 
 **YOUR TASK:**
 1. Read ALL review comments: `gh pr view ${PR_NUMBER} --comments`
@@ -104,10 +107,14 @@ fix a whole class in one push, and do not leave for the next round what you can 
    after applying step 3 to review findings and step 4 to your own findings. Include applicable
    explicit blocking rules and honor their exceptions. Search for and fix every instance of the
    same defect in one push.
-   Make the smallest change that fixes the finding. Implementation is your job, not the owner's.
+   Make the smallest change that fixes the finding. Implementation is the agents' job, not the owner's.
    If the fix needs a small mechanism, such as a guard, a cancel or one remembered value, build it
    and add its scenario test. Do not clear a blocker by removing the behavior that the issue or the
    PR description asks for.
+   Your budget is small. A fix that is too large for it, such as new state per room or per device,
+   cancelling pending writes, or several new scenario tests, you may leave unfixed with
+   `Needs owner decision: no`. The implementation agent builds it. Name it under "Unfixed blockers" as
+   a task (see IF NO-GO). Still fix every blocker that fits your budget, and push those fixes.
    A known limit, as condition 3 of the BLOCKING BAR defines it, is not a blocker. Write its one
    sentence in the docs or the PR description and list it under "Accepted". An explicit blocking
    rule, such as a required scenario test, still applies to the rest of the PR.
@@ -134,15 +141,21 @@ cannot be pushed to the PR branch.
 "My fix made a new head that needs review" is not a blocker and not a reason for NO-GO. The workflow
 gives the new head its own review round.
 
-**IF NO-GO:** List only the blockers that meet the bar and that you could not fix. Say what the
-author must do for each.
+**IF NO-GO:** List only the blockers that meet the bar and that you could not fix, under the heading
+`### Unfixed blockers`, one numbered item each. The implementation agent gets this section as its
+whole task and reads nothing else as a task, so name each fix concretely enough to build:
+- what is wrong and where (file and function), and the sequence that reaches it;
+- the fix to build: the mechanism and where it goes, and a simpler choice if one exists;
+- the scenario test that proves it, or "known limit: document in <doc>" when condition 3 applies.
+Put no other heading inside the section. The count of items is the `Unfixed blockers` number.
 
 **NEEDS OWNER DECISION.** The owner expects agents to handle implementation. Answer `yes` only when an
 unfixed blocker is one of these two:
 - What the issue or the PR description asks for cannot be built as asked. Say what makes it impossible.
 - Two things the owner asked for conflict. Quote or name both.
 Answer `no` in every other case. These are never owner decisions:
-- A blocker with a known fix, whatever its size. Fix it, or list it as unfixed with the fix named.
+- A blocker with a known fix, whatever its size. Fix it, or list it as unfixed with the fix named. The
+  pipeline hands an unfixed blocker to the implementation agent.
 - "Keep the feature or remove it", when the issue or the PR description asks for the feature.
 - How to implement something: which mechanism, which state to track, which test to add.
 - An edge case that step 6 lets you accept as a known limit.
@@ -186,7 +199,8 @@ gh pr comment ${PR_NUMBER} --body '## 🚦 Merge Decision
   or "Downgraded: [which BLOCKING BAR condition it fails]", then one of the other three]
 
 [If GO: "Ready for merge to ${PR_BASE_REF} and production deployment."]
-[If NO-GO: List only the unfixed blockers that meet the BLOCKING BAR.]
-[If Needs owner decision is yes: "### Decision for the owner", the question, and one line for each option.]
+[If you made fixes: "Applied fixes (pushed as <short sha>): [brief description]"]
 
-[If you made fixes: "Applied fixes (pushed as <short sha>): [brief description]"]'
+[If NO-GO: "### Unfixed blockers", then one numbered item per unfixed blocker that meets the BLOCKING BAR,
+ as IF NO-GO describes.]
+[If Needs owner decision is yes: "### Decision for the owner", the question, and one line for each option.]'

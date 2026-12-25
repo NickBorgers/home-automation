@@ -25,7 +25,7 @@ Check for:
   Flag as BLOCKING a fix that changes a path the evidence shows did not run or leaves the logged path unguarded.
   Treat the PR's account of the cause as a lead, not a fact.
 
-=== BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
+=== BLOCKING BAR (the same text is in every review prompt, merge-decision.md and implement-blockers.md) ===
 A finding is BLOCKING only when all three of these hold:
 1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
    problem that main already has goes under Worth Considering.

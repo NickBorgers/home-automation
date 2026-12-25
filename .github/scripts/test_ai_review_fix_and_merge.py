@@ -59,10 +59,8 @@ def git(cwd, *args):
     ).stdout.strip()
 
 
-class PushFixStepTest(unittest.TestCase):
-    """The workflow, not the agent, pushes a fix, and only onto the tested commit."""
-
-    script = step_script("- name: Push fix if PR head has not moved")
+class PushStepHarness(unittest.TestCase):
+    """A bare origin with the PR branch at the tested commit, a clone, and an author who can push."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -98,6 +96,16 @@ class PushFixStepTest(unittest.TestCase):
     def remote_head(self):
         return git(self.work, "--git-dir", str(self.origin), "rev-parse", f"refs/heads/{BRANCH}")
 
+    def read(self, name):
+        path = self.tmp / name
+        return path.read_text() if path.exists() else ""
+
+
+class PushFixStepTest(PushStepHarness):
+    """The workflow, not the agent, pushes a fix, and only onto the tested commit."""
+
+    script = step_script("- name: Push fix if PR head has not moved")
+
     def run_step(self, outcome=None, validated=None):
         """Run the push step. By default the gate saw what the checkout holds now."""
         head = git(self.work, "rev-parse", "HEAD")
@@ -121,10 +129,6 @@ class PushFixStepTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=60)
         outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
         return result, outputs
-
-    def read(self, name):
-        path = self.tmp / name
-        return path.read_text() if path.exists() else ""
 
     def test_no_agent_commit_pushes_nothing_and_uses_no_attempt(self):
         result, outputs = self.run_step()
@@ -228,6 +232,86 @@ class PushFixStepTest(unittest.TestCase):
         result, outputs = self.run_step(outcome="no-candidate", validated="")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.remote_head(), self.tested)
+
+
+class ImplementPushStepTest(PushStepHarness):
+    """The implementation agent commits. The workflow pushes the validated commit, and an author's push wins."""
+
+    script = step_script("- name: Push the implementation if the PR head has not moved")
+
+    def run_step(self, outcome=None, validated=None):
+        head = git(self.work, "rev-parse", "HEAD")
+        if outcome is None:
+            outcome = "no-candidate" if head == self.tested else "validated"
+        if validated is None:
+            validated = head if outcome == "validated" else ""
+        out = self.tmp / "out"
+        out.write_text("")
+        env = dict(
+            os.environ,
+            PATH=f"{self.tmp}/bin:{os.environ['PATH']}",
+            STUB_DIR=str(self.tmp), BRANCH=BRANCH, HEAD_REF=BRANCH, PR_NUMBER="7",
+            START_SHA=self.tested, GH_TOKEN="x", PUSH_TOKEN="secret",
+            GITHUB_REPOSITORY="o/r", GITHUB_OUTPUT=str(out),
+            GATE_OUTCOME=outcome, VALIDATED_SHA=validated,
+        )
+        result = subprocess.run(["bash", "-e", "-c", self.script], cwd=self.work, env=env,
+                                capture_output=True, text=True, timeout=60)
+        outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+        return result, outputs
+
+    def test_no_agent_commit_pushes_nothing(self):
+        # The stop step reads "nothing" and stops the loop with a label.
+        result, outputs = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs, {"outcome": "nothing"})
+        self.assertEqual(self.remote_head(), self.tested)
+
+    def test_validated_commit_on_unmoved_head_is_pushed(self):
+        fix = self.agent_commits()
+        result, outputs = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs, {"outcome": "pushed", "pushed_sha": fix})
+        self.assertEqual(self.remote_head(), fix)
+        self.assertIn("gh api repos/o/r/pulls/7", self.read("gh.log"))
+
+    def test_author_push_wins_before_and_during_the_push(self):
+        for race in ("before", "during"):
+            with self.subTest(race=race):
+                self.setUp()
+                if race == "before":
+                    subprocess.run(["bash", str(self.tmp / "author_push.sh")], check=True)
+                else:
+                    (self.tmp / "author_pushes_after_read").write_text("")
+                self.agent_commits()
+                result, outputs = self.run_step()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(outputs, {"outcome": "head-moved"})
+                subject = git(self.work, "--git-dir", str(self.origin), "log", "-1", "--format=%s",
+                              self.remote_head())
+                self.assertEqual(subject, "author")
+
+    def test_unvalidated_or_changed_commits_are_refused(self):
+        # A failed job has no outcome, and the stop step stops the loop.
+        validated = self.agent_commits()
+        for outcome, sha in (("", ""), ("hook-failed", ""), ("no-candidate", "")):
+            with self.subTest(outcome=outcome):
+                result, outputs = self.run_step(outcome=outcome, validated=sha)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(outputs, {})
+                self.assertEqual(self.remote_head(), self.tested)
+        (self.work / "f").write_text("changed after the gate\n")
+        git(self.work, "commit", "-qam", "Late edit")
+        result, outputs = self.run_step(outcome="validated", validated=validated)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.remote_head(), self.tested)
+
+    def test_push_failure_on_unmoved_head_fails_the_job(self):
+        self.agent_commits()
+        git(self.work, "remote", "set-url", "origin", str(self.tmp / "missing.git"))
+        result, outputs = self.run_step()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(outputs, {})
 
 
 class FixJobOrderTest(unittest.TestCase):
