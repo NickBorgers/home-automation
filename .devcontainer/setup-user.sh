@@ -76,7 +76,7 @@ echo "$TARGET_USER ALL=(ALL) NOPASSWD:ALL" | sudo tee /etc/sudoers.d/"$TARGET_US
 sudo chmod 0440 /etc/sudoers.d/"$TARGET_USER"
 
 # Copy prebuilt AI tooling config and caches from the default vscode user
-if [ -d /home/vscode/.claude ]; then
+if [ -d /home/vscode/.claude ] && [ "${CLAUDE_HOST_CONFIG_ORIGINAL:-}" != "/home/$TARGET_USER/.claude" ]; then
     sudo cp -r /home/vscode/.claude /home/"$TARGET_USER"/.claude 2>/dev/null || true
 fi
 if [ -d /home/vscode/.codex ]; then

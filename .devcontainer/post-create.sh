@@ -157,6 +157,7 @@ fi
 if [ -n "${CLAUDE_HOST_CONFIG_DIR:-}" ] \
    && [ -d "$CLAUDE_HOST_CONFIG_DIR" ] \
    && [ "$CLAUDE_HOST_CONFIG_DIR" != "$HOME/.claude" ]; then
+    bash "$SCRIPT_DIR/link-claude-host-config.sh"
     mkdir -p "$HOME/.claude"
     for item in CLAUDE.md settings.json hooks agents skills output-styles; do
         src="$CLAUDE_HOST_CONFIG_DIR/$item"

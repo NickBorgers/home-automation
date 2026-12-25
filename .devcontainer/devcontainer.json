@@ -71,6 +71,7 @@
     "OPENAI_API_KEY": "fake-key",
     "TERM": "xterm-256color",
     "LANG": "en_US.UTF-8",
+    "CLAUDE_HOST_CONFIG_ORIGINAL": "${localEnv:HOME}/.claude",
     "CLAUDE_HOST_CONFIG_DIR": "/mnt/devcontainer-host/claude-config",
     "CLAUDE_HOST_PROJECTS_DIR": "/mnt/devcontainer-host/claude-projects",
     "HOST_BASHRC": "${localEnv:HOME}/.bashrc"

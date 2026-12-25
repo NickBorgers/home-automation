@@ -46,3 +46,15 @@ case "$mount_target" in
 esac
 [ "$mount_target" = "$config_dir" ] || fail "the host Claude config path must match its mount"
 echo "OK: Claude login directory is separate from the host config mount and no host token is staged"
+
+# Simulate the existing host bashrc mount's parent and use an unprivileged ln.
+mkdir -p "$TMP/host" "$TMP/mount/hooks" "$TMP/bin"
+printf '#!/bin/bash\nexec "$@"\n' >"$TMP/bin/sudo"
+chmod +x "$TMP/bin/sudo"
+touch "$TMP/mount/hooks/example"
+for original in "$TMP/home/.claude" "$TMP/host/.claude"; do
+  PATH="$TMP/bin:$PATH" HOME="$TMP/home" CLAUDE_HOST_CONFIG_ORIGINAL="$original" \
+    CLAUDE_HOST_CONFIG_DIR="$TMP/mount" bash "$SRC/link-claude-host-config.sh"
+done
+[ ! -L "$TMP/home/.claude" ] || fail "the container login directory must stay separate"
+[ -f "$TMP/host/.claude/hooks/example" ] || fail "an absolute host hook path must still resolve"
