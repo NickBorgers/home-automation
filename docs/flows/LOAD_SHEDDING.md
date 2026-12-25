@@ -47,33 +47,30 @@ flowchart TD
 flowchart TD
     subgraph Check["Pre-Action Checks"]
         alreadyOn{"Load shedding<br/>already enabled?"}
-        checkHold{"Thermostat holds already on<br/>and no windows recovery?"}
         rateLimit{"Rate limit<br/>(< 1 hour)?"}
     end
 
     subgraph Skip["Skip Actions"]
         skipOn["Skip<br/>(already enabled)"]
-        skipHold["Skip<br/>(holds already on)"]
         skipRate["Skip<br/>(rate limited)"]
     end
 
     subgraph Actions["Enable Actions"]
+        saveComfort["Save comfort targets for windows-open recovery<br/>when configured"]
         turnOnHold["Turn on thermostat hold<br/>(both zones)"]
         setTemp["Set 65°F - 80°F for zones<br/>without saved recovery targets"]
         turnOffEV["Turn off EV charger<br/>(if configured)"]
     end
 
     alreadyOn -->|Yes| skipOn
-    alreadyOn -->|No| checkHold
-    checkHold -->|Yes| skipHold
-    checkHold -->|No| rateLimit
+    alreadyOn -->|No| rateLimit
     rateLimit -->|Yes| skipRate
-    rateLimit -->|No| turnOnHold
+    rateLimit -->|No| saveComfort
+    saveComfort --> turnOnHold
     turnOnHold --> setTemp
     setTemp --> turnOffEV
 
     style skipOn fill:#95a5a6,color:#fff
-    style skipHold fill:#95a5a6,color:#fff
     style skipRate fill:#f39c12,color:#fff
     style setTemp fill:#e74c3c,color:#fff
     style turnOffEV fill:#e74c3c,color:#fff
@@ -400,6 +397,8 @@ A Home Assistant automation can drive the helper from window contacts. Create a 
 [input text helper](https://www.home-assistant.io/integrations/input_text/) named
 `input_text.hvac_windows_targets` with a maximum length of 255, an empty or `[]` starting
 value, and no configured initial value so Home Assistant restores it after a restart.
+Create `input_text.hvac_shedding_targets` with the same settings to retain comfort targets
+from before load shedding widens the band.
 
 The load shedding plugin saves each running thermostat's mode and targets before turning it off.
 With the windows closed, it restores heating, cooling or an automatic band with an initial demand
@@ -410,7 +409,10 @@ that was already off stays off. Thermal battery preconditioning waits during ven
 recovery. Auxiliary heat and defrost remain under the thermostat and equipment's control.
 
 During load shedding, recovery uses the restricted targets and retains the saved targets and
-holds. Once shedding ends, recovery advances toward the saved targets before releasing holds.
+holds. If shedding began first, ventilation uses the pre-shedding comfort targets, which survive
+an application restart. Once shedding ends, recovery confirms those comfort targets before releasing
+holds. If the application restarts while the pre-shedding helper write is unavailable, ventilation can
+use the thermostat's currently reported targets for that session.
 
 The thermostat integration must support `off` and accept `hvac_mode` with `climate.set_temperature`
 when resuming. Check that schedules and other climate automations respect the ventilation helper
@@ -418,7 +420,7 @@ and allow the recovery targets to take effect.
 
 ```mermaid
 flowchart TD
-    Open["Windows-open helper turns on"] --> Save["Save each thermostat's mode and targets in Home Assistant"]
+    Open["Windows-open helper turns on"] --> Save["Save each thermostat's mode and comfort targets<br/>Use pre-shedding targets when available"]
     Save --> Pause["Set HVAC modes to off"]
     Pause --> Close["Windows-open helper turns off"]
     Close --> Resume["Resume saved modes with targets near room temperature"]

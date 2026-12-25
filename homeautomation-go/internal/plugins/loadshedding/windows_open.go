@@ -6,14 +6,16 @@ import (
 	"math"
 	"time"
 
+	"homeautomation/internal/ha"
 	"homeautomation/internal/shadowstate"
 
 	"go.uber.org/zap"
 )
 
 const (
-	windowsOpenHelper    = "input_boolean.hvac_windows_open"
-	windowsTargetsHelper = "input_text.hvac_windows_targets"
+	windowsOpenHelper     = "input_boolean.hvac_windows_open"
+	windowsTargetsHelper  = "input_text.hvac_windows_targets"
+	sheddingTargetsHelper = "input_text.hvac_shedding_targets"
 )
 
 type windowsRecovery struct {
@@ -47,7 +49,10 @@ func (m *Manager) runWindowsControl(ctx context.Context, wake <-chan struct{}) {
 func (m *Manager) reconcileWindows(ctx context.Context) {
 	m.thermalBatteryMu.Lock()
 	defer m.thermalBatteryMu.Unlock()
+	m.reconcileWindowsLocked(ctx)
+}
 
+func (m *Manager) reconcileWindowsLocked(ctx context.Context) {
 	helper, err := m.haClient.GetState(windowsOpenHelper)
 	if err != nil || (helper.State != "on" && helper.State != "off") {
 		return
@@ -102,12 +107,11 @@ func (m *Manager) reconcileWindows(ctx context.Context) {
 			}
 			allPaused = false
 			if recovery == nil {
-				saved := shadowstate.SavedSetpoint{EntityID: entity, HVACMode: current.State}
-				saved.TargetTemp, _ = current.Attributes["temperature"].(float64)
-				saved.TargetLow, _ = current.Attributes["target_temp_low"].(float64)
-				saved.TargetHigh, _ = current.Attributes["target_temp_high"].(float64)
-				// Recover to the comfort band when ventilation interrupts preconditioning.
-				if baseline, ok := m.savedSetpoints[entity]; ok && baseline.HVACMode == current.State {
+				saved := climateTargets(entity, current)
+				// Prefer the comfort target from before either policy changed it.
+				if baseline, ok := m.sheddingTargets[entity]; ok && baseline.HVACMode == current.State {
+					saved = baseline
+				} else if baseline, ok := m.savedSetpoints[entity]; ok && baseline.HVACMode == current.State {
 					saved = baseline
 				}
 				switch saved.HVACMode {
@@ -276,27 +280,78 @@ func (m *Manager) loadWindowsTargetsLocked(warn bool) bool {
 	if m.windowsRecovery != nil {
 		return true
 	}
-	journal, err := m.haClient.GetState(windowsTargetsHelper)
-	if err != nil || journal.State == "unavailable" || journal.State == "unknown" {
+	targets, ok := m.loadHVACTargets(windowsTargetsHelper)
+	if !ok {
 		if warn {
 			m.logger.Warn("Windows-open mode needs an available recovery targets helper")
 		}
 		return false
 	}
+	m.windowsRecovery = make(map[string]*windowsRecovery)
+	for entity, target := range targets {
+		m.windowsRecovery[entity] = &windowsRecovery{target: target}
+	}
+	return true
+}
+
+func (m *Manager) loadHVACTargets(helper string) (map[string]shadowstate.SavedSetpoint, bool) {
+	journal, err := m.haClient.GetState(helper)
+	if err != nil || journal.State == "unavailable" || journal.State == "unknown" {
+		return nil, false
+	}
 	var targets []shadowstate.SavedSetpoint
 	if journal.State != "" {
 		if err := json.Unmarshal([]byte(journal.State), &targets); err != nil {
-			m.logger.Warn("Cannot read saved windows-open targets", zap.Error(err))
-			return false
+			m.logger.Warn("Cannot read saved HVAC targets", zap.String("helper", helper), zap.Error(err))
+			return nil, false
 		}
 	}
-	m.windowsRecovery = make(map[string]*windowsRecovery)
+	byEntity := make(map[string]shadowstate.SavedSetpoint, len(targets))
 	for _, target := range targets {
 		if target.EntityID == climateHouse || target.EntityID == climateSuite {
-			m.windowsRecovery[target.EntityID] = &windowsRecovery{target: target}
+			byEntity[target.EntityID] = target
 		}
 	}
-	return true
+	return byEntity, true
+}
+
+func climateTargets(entity string, current *ha.State) shadowstate.SavedSetpoint {
+	saved := shadowstate.SavedSetpoint{EntityID: entity, HVACMode: current.State}
+	saved.TargetTemp, _ = current.Attributes["temperature"].(float64)
+	saved.TargetLow, _ = current.Attributes["target_temp_low"].(float64)
+	saved.TargetHigh, _ = current.Attributes["target_temp_high"].(float64)
+	if saved.HVACMode == "heat" || saved.HVACMode == "cool" {
+		saved.TargetLow, saved.TargetHigh = 0, 0
+	} else if saved.HVACMode == "heat_cool" || saved.HVACMode == "auto" {
+		saved.TargetTemp = 0
+	}
+	return saved
+}
+
+func (m *Manager) captureSheddingTargetsLocked() {
+	if len(m.sheddingTargets) > 0 {
+		return
+	}
+	if _, err := m.haClient.GetState(windowsOpenHelper); err != nil {
+		return
+	}
+	targets := make([]shadowstate.SavedSetpoint, 0, 2)
+	m.sheddingTargets = make(map[string]shadowstate.SavedSetpoint)
+	for _, entity := range []string{climateHouse, climateSuite} {
+		if m.windowsRecovery[entity] != nil {
+			continue
+		}
+		current, err := m.haClient.GetState(entity)
+		if err != nil || current.State == "off" || current.State == "unavailable" || current.State == "unknown" {
+			continue
+		}
+		target := climateTargets(entity, current)
+		targets = append(targets, target)
+		m.sheddingTargets[entity] = target
+	}
+	if len(targets) > 0 {
+		m.saveHVACTargets(m.ctx, sheddingTargetsHelper, targets)
+	}
 }
 
 func (m *Manager) windowsHelperMatches(state string) bool {
@@ -319,17 +374,21 @@ func (m *Manager) saveWindowsTargets(ctx context.Context) bool {
 	for _, recovery := range m.windowsRecovery {
 		targets = append(targets, recovery.target)
 	}
+	return m.saveHVACTargets(ctx, windowsTargetsHelper, targets)
+}
+
+func (m *Manager) saveHVACTargets(ctx context.Context, helper string, targets []shadowstate.SavedSetpoint) bool {
 	value, err := json.Marshal(targets)
 	if err != nil || len(value) > 255 {
-		m.logger.Warn("Cannot encode windows-open recovery targets", zap.Error(err))
+		m.logger.Warn("Cannot encode saved HVAC targets", zap.String("helper", helper), zap.Error(err))
 		return false
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := m.haClient.CallService(callCtx, "input_text", "set_value", map[string]interface{}{
-		"entity_id": windowsTargetsHelper, "value": string(value),
+		"entity_id": helper, "value": string(value),
 	}); err != nil {
-		m.logger.Warn("Cannot save windows-open recovery targets", zap.Error(err))
+		m.logger.Warn("Cannot save HVAC targets", zap.String("helper", helper), zap.Error(err))
 		return false
 	}
 	return true

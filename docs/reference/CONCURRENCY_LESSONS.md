@@ -1766,7 +1766,8 @@ func (m *Manager) handleSexModeOn() {
   `thermalBatteryMu`. That lock also protects the thermal battery handoff. Because Home Assistant
   can update the helper while a service call is in flight, recovery checks it again after prerequisite
   writes. Timer handlers also confirm their cancellation channel still belongs to the current timer
-  after acquiring the lock.
+  after acquiring the lock. A hold state alone cannot establish that load shedding ran, because
+  recovery also uses those switches and Home Assistant may still report a hold during handoff.
 
 **References**: Issues #1171, #1564
 
