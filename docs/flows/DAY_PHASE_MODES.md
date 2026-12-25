@@ -150,7 +150,8 @@ zone. It holds when the lead speaker of a scheduled zone is playing a source tha
 have started, such as a Spotify Connect stream. Music from another configured mode does not start the hold,
 because it may be left over from before the restart. If the plugin cannot fetch a playlist that it needs for
 this check, it treats the playback as scheduled. Paused music does not start the hold. A Tidal playlist that
-a listener chose does not start the hold at startup, because its track URIs look the same as scheduled ones.
+a listener chose does not start the hold at startup when a configured mode uses Tidal, because Sonos reports
+the same track URI format for both sources.
 
 ```mermaid
 flowchart TD

@@ -109,11 +109,22 @@ func (m *Manager) adoptStartupZonePlayback(zone *Zone, selected PlaybackOption, 
 // no configured mode could have started. The app has no memory of what it played before a restart,
 // so music from another configured mode counts as leftover automation, not as a manual choice.
 func (m *Manager) startupPlaybackIsManual(zoneToSpeakers map[string][]string) bool {
+nextLead:
 	for zoneName, speakers := range zoneToSpeakers {
 		if len(speakers) == 0 || m.isHandsOff(speakers[0]) {
 			continue
 		}
-		lead, err := m.readStartupLead(speakers[0])
+		var state, uri string
+		var err error
+		if m.socoClient != nil {
+			state, uri, err = m.readSoCoLeadPlayback(speakers[0])
+		} else {
+			var lead *startupLead
+			lead, err = m.readStartupLead(speakers[0])
+			if err == nil {
+				state, uri = lead.state, lead.uri
+			}
+		}
 		if err != nil {
 			m.logger.Warn("Failed to read the lead speaker at startup; manual playback cannot be detected",
 				zap.String("zone", zoneName),
@@ -121,37 +132,31 @@ func (m *Manager) startupPlaybackIsManual(zoneToSpeakers map[string][]string) bo
 				zap.Error(err))
 			continue
 		}
-		if lead.state == "playing" && lead.uri != "" && !isNonMusicURI(lead.uri) &&
-			!m.mayBeAutomationTrack(lead.uri) {
-			return true
+		if state != "playing" || uri == "" || isNonMusicURI(uri) {
+			continue
 		}
-	}
-	return false
-}
-
-// mayBeAutomationTrack reports whether any configured mode could have started the track. It reports
-// true when a playlist cannot be read, so playback that cannot be checked is treated as scheduled.
-func (m *Manager) mayBeAutomationTrack(uri string) bool {
-	for _, mode := range m.config.Music {
-		for _, option := range mode.PlaybackOptions {
-			if option.URI == uri || (option.MediaType == "tidal" && strings.HasPrefix(uri, tidalTrackURIPrefix)) {
-				return true
-			}
-			// Tracks from an m3u playlist play over HTTP. Other sources need no playlist fetch.
-			if option.MediaType != "music" || !strings.HasPrefix(uri, "http") {
-				continue
-			}
-			contains, err := m.m3uContainsTrack(option.URI, uri)
-			if err != nil {
-				m.logger.Warn("Failed to fetch m3u playlist at startup; treating playback as scheduled",
-					zap.String("playlist", option.URI),
-					zap.Error(err))
-				return true
-			}
-			if contains {
-				return true
+		for _, mode := range m.config.Music {
+			for _, option := range mode.PlaybackOptions {
+				if option.URI == uri || (option.MediaType == "tidal" && strings.HasPrefix(uri, tidalTrackURIPrefix)) {
+					continue nextLead
+				}
+				// Tracks from an m3u playlist play over HTTP. Other sources need no playlist fetch.
+				if option.MediaType != "music" || !strings.HasPrefix(uri, "http") {
+					continue
+				}
+				contains, err := m.m3uContainsTrack(option.URI, uri)
+				if err != nil {
+					m.logger.Warn("Failed to fetch m3u playlist at startup; treating playback as scheduled",
+						zap.String("playlist", option.URI),
+						zap.Error(err))
+					continue nextLead
+				}
+				if contains {
+					continue nextLead
+				}
 			}
 		}
+		return true
 	}
 	return false
 }

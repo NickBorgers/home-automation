@@ -790,22 +790,6 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 		}
 	}
 
-	// After a restart there are no active zones to check, so look at the speakers that the schedule
-	// is about to take over.
-	if trigger == "startup" && !asleep {
-		zoneToSpeakers, _ := zm.assignSpeakersToZones()
-		if zm.manager.startupPlaybackIsManual(zoneToSpeakers) {
-			assignments := make(map[string]string)
-			for zoneName, speakers := range zoneToSpeakers {
-				for _, speaker := range speakers {
-					assignments[speaker] = zoneName
-				}
-			}
-			zm.enterMusicHold(assignments, trigger)
-			return nil
-		}
-	}
-
 	resolutionTime := time.Now()
 
 	// Build base log fields
@@ -847,6 +831,12 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	}
 
 	zoneToSpeakers, speakersToTurnOff := zm.assignSpeakersToZones()
+	// Check the same startup plan that resolution will apply. No speakers have been managed yet.
+	if trigger == "startup" && !asleep && zm.manager.startupPlaybackIsManual(zoneToSpeakers) {
+		zm.enterMusicHold(nil, trigger)
+		return nil
+	}
+
 	if held {
 		zm.mu.Lock()
 		zm.heldSpeakers = nil

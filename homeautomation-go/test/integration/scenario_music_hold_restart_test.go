@@ -54,6 +54,7 @@ func testManualMusicSurvivesRestart(t *testing.T, useSoCo bool, release string) 
 	socoServer := httptest.NewServer(soco)
 	defer socoServer.Close()
 	soco.setPlaying("Pantry", manualSpotifyURI, 20)
+	soco.setPlaying("Lounge", manualSpotifyURI, 25)
 	server.SetState("media_player.pantry", "playing", map[string]interface{}{
 		"media_content_id": manualSpotifyURI,
 		"group_members":    []interface{}{"media_player.pantry"},
@@ -92,15 +93,21 @@ func testManualMusicSurvivesRestart(t *testing.T, useSoCo bool, release string) 
 	require.Never(t, func() bool { return !undisturbed() }, 500*time.Millisecond, 10*time.Millisecond)
 
 	t.Log("WHEN T+5min the hold is released")
+	zone := "sleep-prep"
 	if release == "sleep" {
+		zone = "sleep"
 		server.SetState("input_boolean.master_asleep", "on", nil)
 	} else {
 		server.SetState("input_boolean.audio_reset", "on", nil)
 	}
 	t.Log("THEN the schedule takes over again")
 	waitForCondition(t, func() bool {
-		return !manager.GetShadowState().Outputs.MusicHold && !undisturbed()
+		return !manager.GetShadowState().Outputs.MusicHold &&
+			zonePlaybackStatus(manager, zone) == music.ZonePlaybackPlaying
 	}, "automation should resume after the release")
+	if useSoCo && release == "sleep" {
+		require.Equal(t, 25, soco.volume("Lounge"), "release should leave an unmanaged speaker alone")
+	}
 }
 
 // TestScenario_RestartDoesNotHoldAutomationMusic checks playback that a restart must not mistake for
