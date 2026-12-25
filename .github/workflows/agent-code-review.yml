@@ -125,6 +125,10 @@ jobs:
       loop_stopped: ${{ steps.review-round.outputs.loop_stopped }}
       review_round: ${{ steps.review-round.outputs.review_round }}
       prev_blockers: ${{ steps.review-round.outputs.prev_blockers }}
+      # 'true' when a round on head_sha already ended without a verdict and
+      # was retried once (the ai-review-retry marker, since the last stop or
+      # restart). A second round without a verdict then stops the loop.
+      round_retried: ${{ steps.review-round.outputs.round_retried }}
       review_scope_b64: ${{ steps.review-round.outputs.review_scope_b64 }}
       go_carried_over: ${{ steps.go-coverage.outputs.go_carried_over == 'true' }}
       go_reviewed_head: ${{ steps.latest-decision.outputs.go_reviewed_head }}
@@ -542,8 +546,14 @@ jobs:
           # Markers in comment order. A stop marker or a restart marker resets the count.
           MARKERS=$(jq -r '.[] | select(.user.login == "github-actions[bot]") | .body // "" |
               split("\n")[:3][] |
-              select(test("^<!-- ai-review-(round [a-z0-9= -]*|loop-stopped|loop-restart( reopened_at=([0-9TZ:-]+|none))?) -->$"))' <<< "$COMMENTS")
+              select(test("^<!-- ai-review-(round [a-z0-9= -]*|retry sha=[0-9a-f]{40}|loop-stopped|loop-restart( reopened_at=([0-9TZ:-]+|none))?) -->$"))' <<< "$COMMENTS")
           LAST=$(printf '%s\n' "$MARKERS" | awk '/loop-(stopped|restart)/ {last=""; next} /ai-review-round/ {last=$0} END {print last}')
+          # One automatic retry per head for a round that ended without a verdict.
+          ROUND_RETRIED=false
+          if [ "$RESTART" = "false" ]; then
+            ROUND_RETRIED=$(printf '%s\n' "$MARKERS" | awk -v want="<!-- ai-review-retry sha=${HEAD_SHA} -->" \
+              'BEGIN {r="false"} /loop-(stopped|restart)/ {r="false"; next} $0 == want {r="true"} END {print r}')
+          fi
 
           REVIEW_ROUND=1
           LAST_SHA=""
@@ -616,6 +626,7 @@ jobs:
             echo "same_head_no_go=$SAME_HEAD_NO_GO"
             echo "review_round=$REVIEW_ROUND"
             echo "prev_blockers=$PREV_BLOCKERS"
+            echo "round_retried=$ROUND_RETRIED"
             echo "review_scope_b64=$(printf '%s' "$SCOPE" | base64 -w0)"
           } >> "$GITHUB_OUTPUT"
 
@@ -1302,7 +1313,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Get the current HEAD SHA of the PR
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
+          # A transient API error (such as a TLS handshake timeout) must not
+          # fail the job before the agent starts. Retry the read a few times.
+          HEAD_SHA=""
+          for READ_TRY in 1 2 3 4 5; do
+            HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha') || HEAD_SHA=""
+            [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && break
+            HEAD_SHA=""
+            echo "Read $READ_TRY/5 of the PR head failed, retrying in 10s..."
+            if [ "$READ_TRY" -lt 5 ]; then sleep 10; fi
+          done
+          if [ -z "$HEAD_SHA" ]; then
+            echo "::error::Could not read the PR head after 5 attempts"
+            exit 1
+          fi
           echo "Checking test status for commit $HEAD_SHA"
 
           # Retry loop - check run may not be visible immediately after workflow triggers
@@ -1433,7 +1457,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Get the current HEAD SHA of the PR
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
+          # A transient API error (such as a TLS handshake timeout) must not
+          # fail the job before the agent starts. Retry the read a few times.
+          HEAD_SHA=""
+          for READ_TRY in 1 2 3 4 5; do
+            HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha') || HEAD_SHA=""
+            [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && break
+            HEAD_SHA=""
+            echo "Read $READ_TRY/5 of the PR head failed, retrying in 10s..."
+            if [ "$READ_TRY" -lt 5 ]; then sleep 10; fi
+          done
+          if [ -z "$HEAD_SHA" ]; then
+            echo "::error::Could not read the PR head after 5 attempts"
+            exit 1
+          fi
           echo "Checking test status for commit $HEAD_SHA"
 
           # Retry loop - check run may not be visible immediately after workflow triggers
@@ -1574,7 +1611,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Get the current HEAD SHA of the PR
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
+          # A transient API error (such as a TLS handshake timeout) must not
+          # fail the job before the agent starts. Retry the read a few times.
+          HEAD_SHA=""
+          for READ_TRY in 1 2 3 4 5; do
+            HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha') || HEAD_SHA=""
+            [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && break
+            HEAD_SHA=""
+            echo "Read $READ_TRY/5 of the PR head failed, retrying in 10s..."
+            if [ "$READ_TRY" -lt 5 ]; then sleep 10; fi
+          done
+          if [ -z "$HEAD_SHA" ]; then
+            echo "::error::Could not read the PR head after 5 attempts"
+            exit 1
+          fi
           echo "Checking test status for commit $HEAD_SHA"
 
           # Retry loop - check run may not be visible immediately after workflow triggers
@@ -1701,7 +1751,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Get the current HEAD SHA of the PR
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
+          # A transient API error (such as a TLS handshake timeout) must not
+          # fail the job before the agent starts. Retry the read a few times.
+          HEAD_SHA=""
+          for READ_TRY in 1 2 3 4 5; do
+            HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha') || HEAD_SHA=""
+            [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && break
+            HEAD_SHA=""
+            echo "Read $READ_TRY/5 of the PR head failed, retrying in 10s..."
+            if [ "$READ_TRY" -lt 5 ]; then sleep 10; fi
+          done
+          if [ -z "$HEAD_SHA" ]; then
+            echo "::error::Could not read the PR head after 5 attempts"
+            exit 1
+          fi
           echo "Checking test status for commit $HEAD_SHA"
 
           # Retry loop - check run may not be visible immediately after workflow triggers
@@ -1828,7 +1891,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Get the current HEAD SHA of the PR
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
+          # A transient API error (such as a TLS handshake timeout) must not
+          # fail the job before the agent starts. Retry the read a few times.
+          HEAD_SHA=""
+          for READ_TRY in 1 2 3 4 5; do
+            HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha') || HEAD_SHA=""
+            [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && break
+            HEAD_SHA=""
+            echo "Read $READ_TRY/5 of the PR head failed, retrying in 10s..."
+            if [ "$READ_TRY" -lt 5 ]; then sleep 10; fi
+          done
+          if [ -z "$HEAD_SHA" ]; then
+            echo "::error::Could not read the PR head after 5 attempts"
+            exit 1
+          fi
           echo "Checking test status for commit $HEAD_SHA"
 
           # Retry loop - check run may not be visible immediately after workflow triggers
@@ -2110,7 +2186,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
+          # A transient API error (such as a TLS handshake timeout) must not
+          # fail the job before the agent starts. Retry the read a few times.
+          HEAD_SHA=""
+          for READ_TRY in 1 2 3 4 5; do
+            HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha') || HEAD_SHA=""
+            [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && break
+            HEAD_SHA=""
+            echo "Read $READ_TRY/5 of the PR head failed, retrying in 10s..."
+            if [ "$READ_TRY" -lt 5 ]; then sleep 10; fi
+          done
+          if [ -z "$HEAD_SHA" ]; then
+            echo "::error::Could not read the PR head after 5 attempts"
+            exit 1
+          fi
           echo "Checking test status for commit $HEAD_SHA"
 
           # Retry loop - check run may not be visible immediately after workflow triggers
@@ -3030,34 +3119,127 @@ jobs:
           echo "Posted review summary to PR #$PR_NUMBER"
 
 
-      # A NO-GO that the agents cannot clear must not start another round.
-      # This runs after the summary comment, so its marker resets the round count.
-      # The stop rule itself is "Apply the stop rule" in merge-decision. After
-      # a hand-off, a new head must come from the implementation run or from
-      # another push. Otherwise nothing starts the next round, so stop here.
+      # A round must never end with the PR idle and unlabelled. This step
+      # covers two endings, and runs after the summary comment, so its stop
+      # marker resets the round count.
+      # 1. A NO-GO of this run. The stop rule is "Apply the stop rule" in
+      #    merge-decision. After a hand-off, a new head must come from the
+      #    implementation run or another push; with nothing to hand off, from
+      #    a fix that the Merge Decision pushed. Otherwise stop here.
+      # 2. No verdict of this run, because a job failed (an infrastructure
+      #    failure, not a finding). Retry the round once per head with a
+      #    workflow_dispatch of the review, as fix-test-failures starts one.
+      #    A second round without a verdict on the same head stops the loop.
+      #    A cancelled run is a person's choice, so it is not retried.
       - name: Stop the review loop
         if: |
           always() &&
           needs.get-context.outputs.pr_number != '' &&
           needs.get-context.outputs.loop_stopped != 'true' &&
           needs.get-context.outputs.same_head_no_go != 'true' &&
-          needs.merge-decision.outputs.decision == 'NO-GO' &&
-          needs.merge-decision.outputs.decision_current == 'true'
+          (needs.merge-decision.outputs.decision == 'NO-GO' &&
+           needs.merge-decision.outputs.decision_current == 'true' ||
+           !cancelled() &&
+           needs.get-context.outputs.tests_passed == 'true' &&
+           needs.get-context.outputs.is_draft != 'true' &&
+           needs.get-context.outputs.go_carried_over != 'true' &&
+           needs.merge-decision.outputs.decision_current != 'true' &&
+           needs.resolve-merge-conflicts.result != 'success')
         env:
           GH_TOKEN: ${{ github.token }}
+          DISPATCH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
           REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_REF: ${{ needs.get-context.outputs.head_ref }}
+          HEAD_REPO: ${{ needs.get-context.outputs.head_repo }}
+          TESTS_RUN_ID: ${{ needs.get-context.outputs.run_id }}
+          DECISION_CURRENT: ${{ needs.merge-decision.outputs.decision_current }}
+          ROUND_RETRIED: ${{ needs.get-context.outputs.round_retried }}
+          AI_RESULT: ${{ needs.ai-review.result }}
+          DESIGN_RESULT: ${{ needs.design-review.result }}
+          TEST_RESULT: ${{ needs.test-review.result }}
+          CONCURRENCY_RESULT: ${{ needs.concurrency-review.result }}
+          DOCS_RESULT: ${{ needs.docs-review.result }}
+          RESOLVE_CONFLICTS_RESULT: ${{ needs.resolve-merge-conflicts.result }}
+          MERGE_RESULT: ${{ needs.merge-decision.result }}
           STOP_REASON: ${{ needs.merge-decision.outputs.stop_reason }}
           HAND_OFF: ${{ needs.merge-decision.outputs.hand_off }}
           UNFIXED_BLOCKERS: ${{ needs.merge-decision.outputs.unfixed_blockers }}
           IMPLEMENT_RESULT: ${{ needs.implement-blockers.result }}
           IMPLEMENT_OUTCOME: ${{ needs.implement-blockers.outputs.outcome }}
           REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
+          HEAD_SHA: ${{ needs.get-context.outputs.head_sha }}
         run: |
-          REASON="$STOP_REASON"
+          # The PR head now. Empty when it cannot be read.
+          live_head() {
+            local head="" try
+            for try in 1 2 3; do
+              head=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha') && [ -n "$head" ] && break
+              head=""
+              if [ "$try" -lt 3 ]; then sleep 10; fi
+            done
+            printf '%s' "$head"
+          }
+
+          REASON=""
+          if [ "$DECISION_CURRENT" != "true" ]; then
+            FAILED=""
+            for PAIR in "ai-review=$AI_RESULT" "design-review=$DESIGN_RESULT" "test-review=$TEST_RESULT" \
+                "concurrency-review=$CONCURRENCY_RESULT" "docs-review=$DOCS_RESULT" \
+                "resolve-merge-conflicts=$RESOLVE_CONFLICTS_RESULT" "merge-decision=$MERGE_RESULT"; do
+              case "${PAIR#*=}" in
+                failure|cancelled) FAILED="${FAILED:+$FAILED, }\`${PAIR%%=*}\` (${PAIR#*=})" ;;
+              esac
+            done
+            WHY="${FAILED:+failed job: $FAILED}"
+            WHY="${WHY:-the Merge Decision posted no verdict for this run}"
+            echo "Round ${REVIEW_ROUND:-1} ended without a verdict: $WHY"
+
+            # A new head, or PR Tests still running on this one, starts its own round.
+            LIVE_HEAD=$(live_head)
+            if [ -n "$LIVE_HEAD" ] && [ "$LIVE_HEAD" != "$HEAD_SHA" ]; then
+              echo "The PR head moved to $LIVE_HEAD - that head gets its own round"
+              exit 0
+            fi
+            RUNNING=$(gh api "repos/${REPO}/actions/workflows/pr-tests.yml/runs?head_sha=${HEAD_SHA}&per_page=50" \
+              --jq '[.workflow_runs[] | select(.status != "completed")] | length') || RUNNING=0
+            if [[ "$RUNNING" =~ ^[0-9]+$ ]] && [ "$RUNNING" -gt 0 ]; then
+              echo "PR Tests are running on $HEAD_SHA - their result starts the review"
+              exit 0
+            fi
+
+            if [ "$ROUND_RETRIED" != "true" ]; then
+              # The marker comes first: the retry run reads it at its start.
+              {
+                echo "<!-- ai-review-retry sha=${HEAD_SHA} -->"
+                echo "🔁 Review round ${REVIEW_ROUND:-1} ended without a verdict ($WHY). It is retried once on \`${HEAD_SHA:0:7}\`."
+              } | gh pr comment "$PR_NUMBER" --body-file - --repo "$REPO"
+              if GH_TOKEN="$DISPATCH_TOKEN" gh workflow run "AI Code Review" --ref "$DEFAULT_BRANCH" --repo "$REPO" \
+                  -f head_ref="$HEAD_REF" -f head_repo="$HEAD_REPO" -f pr_number="$PR_NUMBER" \
+                  -f tests_passed="true" -f run_id="$TESTS_RUN_ID"; then
+                echo "Retry of round ${REVIEW_ROUND:-1} dispatched"
+                exit 0
+              fi
+              REASON="Round ${REVIEW_ROUND:-1} ended without a verdict for an infrastructure reason ($WHY), and its retry could not be started."
+            else
+              REASON="Round ${REVIEW_ROUND:-1} ended without a verdict for an infrastructure reason ($WHY). Its one automatic retry on this head also ended without a verdict."
+            fi
+          else
+            REASON="$STOP_REASON"
+          fi
+
           if [ -z "$REASON" ]; then
             case "$HAND_OFF:$IMPLEMENT_OUTCOME" in
-              false:*|true:pushed|true:head-moved) ;;
+              true:pushed|true:head-moved) ;;
+              # Nothing to hand off. Only a fix that the Merge Decision pushed
+              # starts the next round. If the head did not move (or cannot be
+              # read), nothing will, so stop.
+              false:*)
+                LIVE_HEAD=$(live_head)
+                if [ -z "$LIVE_HEAD" ] || [ "$LIVE_HEAD" = "$HEAD_SHA" ]; then
+                  REASON="The Merge Decision ended in NO-GO with no unfixed blocker to hand off, and it pushed no fix."
+                fi ;;
               true:nothing) REASON="The implementation agent pushed no change for the ${UNFIXED_BLOCKERS} unfixed blocker(s)." ;;
               true:*) REASON="The implementation agent ended without a push (job result: ${IMPLEMENT_RESULT:-none})." ;;
               # The rule step gave no answer. Stop rather than leave the PR idle.

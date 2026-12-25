@@ -412,7 +412,7 @@ ancestor. `make test-ai-pipeline` covers each case with a real git repository.
 ### Review Rounds and the Stop Rule
 
 A round is one pass of the reviewers and the merge decision. When the merge decision pushes a fix, PR Tests
-run on the new head and start the next round. Four rules keep that loop short.
+run on the new head and start the next round. Five rules keep that loop short, and a round never ends with the PR idle and unlabelled.
 
 **1. Follow-up reviews use the last reviewed commit.** The first review and an explicit restart cover the
 whole PR. A push after a GO starts at round 1 with the previously reviewed SHA as its scope anchor.
@@ -435,6 +435,8 @@ hand-off in rule 4 and the stop use one rule:
 | The count of unfixed blockers did not fall | `**Unfixed blockers:** N`, compared with the last round |
 | Round 3 ended in NO-GO | the round counter |
 | A hand-off (rule 4) ended without a new head | the result of `implement-blockers` |
+| A NO-GO with no unfixed blocker to hand off, and the Merge Decision pushed no fix | the count and the live PR head |
+| A round without a verdict, after its one retry (rule 5) | the `ai-review-retry` marker of the head |
 
 The Merge Decision answers `yes` only when an unfixed blocker exists because the issue or PR request
 cannot be built as asked or because two owner requirements conflict. Follow any answer the owner
@@ -461,6 +463,25 @@ How this stays bounded:
   label and names the reason. A push by someone else during the run (outcome `head-moved`) starts its own
   round, so the loop goes on.
 
+**5. A round without a verdict is retried once, then stops.** A round can end with no Merge Decision of the
+run: a reviewer, the conflict resolver or `merge-decision` failed (for example a transient API error before
+the agent started, which skips `merge-decision`), or the Merge Decision posted no verdict. That is an
+infrastructure failure, not a finding. "Stop the review loop" then handles it, unless the run was cancelled
+or a conflict resolution pushed a new head:
+
+- If the PR head moved, or PR Tests are running on the head, that head or that test run starts its own round.
+  The step does nothing.
+- Otherwise, on the first such round for this head, it posts a comment with the hidden marker
+  `<!-- ai-review-retry sha=<head> -->` and starts the review again with a `workflow_dispatch` of
+  `AI Code Review` (`tests_passed=true` and the PR Tests run of the head). This is the same dispatch that
+  `fix-test-failures` uses. The incomplete round wrote no round marker, so the retry repeats the same round with
+  the same scope.
+- If `get-context` already saw a retry marker for this head, or the dispatch fails, the step stops the loop. The
+  reason says that the round ended without a verdict for an infrastructure reason and names each failed job.
+
+The retry marker counts only from `github-actions[bot]`, only for the head it names, and only after the last
+stop or restart marker. So there is one automatic retry per head and loop, and `/review` gives a fresh one.
+
 The shared blocking bar defines a known limit: a brief wrong state in behavior the PR adds, which occurs
 only when a restart, an outage or a state change falls inside a short window, and which corrects itself or
 which a person corrects in one step. A known limit is not a blocker. Reviewers list it under Worth
@@ -481,7 +502,8 @@ restart, because the reviews can run in a later workflow run, after PR Tests fin
 the round number, the reviewed commit, the count of unfixed blockers and the verdict. A round is complete when every
 reviewer finished and the merge decision posted its comment in that run. The decision comment carries a hidden marker
 with the run ID and attempt, and it must come from the `WORKFLOW_PAT` account. After an incomplete round, the next
-run repeats the same round with the same scope, and the stop rule does not apply. The parser ignores a Merge
+run repeats the same round with the same scope, and the count rule does not apply. Rule 5 starts that run
+once per head. The parser ignores a Merge
 Decision comment from an earlier run. The stop comment and the restart comment carry markers that reset the
 count. The reviewed commit is the PR head when the run started. A reviewer checks out the branch later, so it
 can see a newer commit but never an older one; the next round then reviews a little too much, never too little. `get-context` reads only markers in comments from `github-actions[bot]`, so a commenter cannot forge
@@ -507,6 +529,7 @@ Extracts PR and issue context for downstream jobs.
 - `same_head_no_go`: Whether this commit already got a NO-GO. A test re-run on it starts no new round
 - `loop_stopped`: Whether the `needs-owner-decision` label stops the review loop for this run
 - `review_round`, `prev_blockers`, `head_sha`: Round number, the last round's count of unfixed blockers, and the PR head
+- `round_retried`: Whether a round on this head already ended without a verdict and was retried (rule 5)
 - `review_scope_b64`: The REVIEW SCOPE block that every review prompt and `merge-decision.md` includes
 - `is_draft`: Whether the PR is a draft (skips auto-fix and all reviews for TDD support)
 - `config_only`: Whether the PR only modifies files in `configs/` (skips heavy reviews)
@@ -605,7 +628,7 @@ General code quality review. Runs in parallel with other reviews. Includes cross
 
 **Actions**: Comments on issues found. Does not push fixes (comment-only; merge-decision applies fixes).
 
-**All reviewers**: They do not run tests, because PR Tests already passed on the head. After each reviewer, a "Verify comment was posted" step posts a fallback comment if the PR has none from that reviewer.
+**All reviewers**: They do not run tests, because PR Tests already passed on the head. The pre-flight check reads the PR head up to 5 times, 10 seconds apart, so a transient API error such as a TLS handshake timeout does not fail the job before the agent starts. A head that stays unreadable fails the job, and rule 5 retries the round. After each reviewer, a "Verify comment was posted" step posts a fallback comment if the PR has none from that reviewer.
 
 #### 2.5 `test-review`
 
@@ -679,7 +702,7 @@ Final decision maker that synthesizes all reviews and makes a go/no-go call.
 
 **Condition**: Tests passed on current commit (verified via commit status check), and every review job
 finished with `success` or `skipped`. If a reviewer fails, times out, or is cancelled, `merge-decision` does
-not run, and `all-reviews-passed` fails. A GO without every review would be a decision made on missing input.
+not run, and `all-reviews-passed` fails and retries the round once (rule 5 under "Review Rounds and the Stop Rule"). A GO without every review would be a decision made on missing input.
 
 **Pre-Flight Check**: Before running, verifies that "All Required Tests" commit status is `success` on the current HEAD.
 
@@ -837,7 +860,7 @@ A GO verdict alone is not enough. If any review job failed or was cancelled, the
 2. Records a carried-over GO as a short Merge Decision comment for the new head
 3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO), the round number and the hidden round marker. After a hand-off it says that an implementation run started and shows its result. The job waits for `implement-blockers`, so the summary comes after that run
 4. Removes the `needs-owner-decision` label on `/review` or reopen
-5. Posts the stop after a NO-GO when the stop rule says so, or when a hand-off ended without a new head (see "Review Rounds and the Stop Rule")
+5. Posts the stop after a NO-GO when the stop rule says so, when a hand-off ended without a new head, or when a NO-GO with nothing to hand off pushed nothing. Retries a round without a verdict once per head, then stops (see "Review Rounds and the Stop Rule")
 6. With `merge_issue_prs_on_go`, squash-merges a PR of the issue agent. The newest GO must name the current head, both required checks must pass on it and the merge state must be `CLEAN`
 
 ---
