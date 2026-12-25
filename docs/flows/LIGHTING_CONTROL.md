@@ -354,8 +354,8 @@ No room in `hue_config.yaml` lists a companion now. The Kitchen did, but its und
 
 The optional top-level `color_tracking` block in `hue_config.yaml` names one source light, one target
 light, and an optional `kelvin_adjustment`. The checked-in configuration tracks the Living cans to
-only the Back Hall bottom with a -1000 K adjustment. The Back Hall top is never targeted, so accent
-scenes remain independently controlled.
+only the Back Hall bottom with a -1000 K adjustment. This color-tracking rule leaves the Back Hall top available
+for independent control.
 
 While the source is on, the lighting plugin caches its active color. Home Assistant's `color_mode`
 selects `color_temp_kelvin`, `xy_color`, or `hs_color`; when `color_mode` is absent, the precedence is

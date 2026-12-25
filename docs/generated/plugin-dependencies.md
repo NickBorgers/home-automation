@@ -28,6 +28,7 @@ graph LR
         isFadeOutInProgress["isFadeOutInProgress"]
         isFreeEnergyAvailable["isFreeEnergyAvailable"]
         isGridAvailable["isGridAvailable"]
+        isGuestAsleep["isGuestAsleep"]
         isHaveGuests["isHaveGuests"]
         isMasterAsleep["isMasterAsleep"]
         isMusicHoldActive["isMusicHoldActive"]
@@ -143,6 +144,7 @@ graph LR
     sleephygiene --> isWakeSequenceActive
     sleephygiene --> musicPlaybackType
     statetracking --> didOwnerJustReturnHome
+    statetracking --> isGuestAsleep
     statetracking --> isMasterAsleep
     tv --> isAppleTVPlaying
     tv --> isTVPlaying

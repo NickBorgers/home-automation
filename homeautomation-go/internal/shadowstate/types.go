@@ -775,6 +775,10 @@ type StateTrackingTimers struct {
 	WakeDetectionStarted    time.Time `json:"wakeDetectionStarted,omitempty"`
 	OwnerReturnResetActive  bool      `json:"ownerReturnResetActive"`
 	OwnerReturnResetStarted time.Time `json:"ownerReturnResetStarted,omitempty"`
+	// GuestAsleepInferenceActive is true while the watched areas are empty and the count to mark the
+	// guest asleep runs.
+	GuestAsleepInferenceActive  bool      `json:"guestAsleepInferenceActive"`
+	GuestAsleepInferenceStarted time.Time `json:"guestAsleepInferenceStarted,omitempty"`
 }
 
 // ArrivalAnnouncement tracks the last TTS arrival announcement made
