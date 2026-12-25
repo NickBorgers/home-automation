@@ -75,6 +75,7 @@ func (m *Manager) serviceContext() (context.Context, bool) {
 // hold-sensitive speaker commands. The caller holds shadowMu.
 func (m *Manager) setMusicHoldLocked(held bool) {
 	m.shadowState.Outputs.MusicHold = held
+	m.holdReleasing = false
 	if held && m.holdCancel != nil {
 		m.holdCancel()
 		m.holdCtx, m.holdCancel = nil, nil

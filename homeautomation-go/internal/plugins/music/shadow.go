@@ -25,6 +25,9 @@ func (m *Manager) captureCurrentInputs() map[string]interface{} {
 	if val, err := m.stateManager.GetBool("isMasterAsleep"); err == nil {
 		inputs["isMasterAsleep"] = val
 	}
+	if val, err := m.stateManager.GetBool("isMusicHoldActive"); err == nil {
+		inputs["isMusicHoldActive"] = val
+	}
 	if val, err := m.stateManager.GetBool("isEveryoneAsleep"); err == nil {
 		inputs["isEveryoneAsleep"] = val
 	}

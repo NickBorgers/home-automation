@@ -211,6 +211,9 @@ func (m *Manager) callServiceWithRetryContext(
 func (m *Manager) Reset() error {
 	m.logger.Info("Resetting Music - stopping all zones and re-resolving")
 
+	// Clear the stored hold first, so that a restart during the reset cannot bring it back
+	_ = m.storeMusicHoldRelease()
+
 	// Stop all active zones and current playback
 	if m.zoneManager != nil {
 		m.zoneManager.StopAllZones("reset")

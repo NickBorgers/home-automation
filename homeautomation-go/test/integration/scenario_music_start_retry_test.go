@@ -256,6 +256,13 @@ func (f *fakeSoCoServer) setPaused(speaker string) {
 	f.speakers[speaker].transport = "PAUSED_PLAYBACK"
 }
 
+// transport reports the speaker's Sonos transport state.
+func (f *fakeSoCoServer) transport(speaker string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.speakers[speaker].transport
+}
+
 // advanceQueue moves playback to the next queued track without editing the queue.
 func (f *fakeSoCoServer) advanceQueue(speaker string) {
 	f.mu.Lock()

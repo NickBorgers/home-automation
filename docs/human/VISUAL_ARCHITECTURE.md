@@ -952,8 +952,8 @@ flowchart TD
 
 ## State Variable Dependency Graph
 
-The graph shows plugin dependencies for a subset of the 52 registered state variables. The registry
-contains 36 synchronized booleans, 3 synchronized numbers, 8 synchronized strings, and 5 local-only variables.
+The graph shows plugin dependencies for a subset of the 54 registered state variables. The registry
+contains 38 synchronized booleans, 3 synchronized numbers, 8 synchronized strings, and 5 local-only variables.
 
 ```mermaid
 graph LR
@@ -972,6 +972,7 @@ graph LR
         ResetTV[resetTV]
         LightingReset[lightingReset]
         AudioReset[audioReset]
+        MusicHold[isMusicHoldActive<br/>input_boolean.music_hold]
         NickNearHome[isNickNearHome]
         CarolineNearHome[isCarolineNearHome]
         NickOffice[isNickOfficeOccupied]
@@ -1153,6 +1154,8 @@ graph LR
     TV --> AppleTVPlaying
     LightingReset --> Lighting
     AudioReset --> Music
+    MusicHold --> Music
+    Music --> MusicHold
     TV --> TVon
     TV --> TVPlaying
 
@@ -1261,7 +1264,7 @@ graph LR
 
 | Category | Count | Examples |
 |----------|-------|----------|
-| **Boolean** | 36 | isAnyoneHome, isEveryoneAsleep, isTVPlaying, isDarkOutside |
+| **Boolean** | 38 | isAnyoneHome, isEveryoneAsleep, isTVPlaying, isDarkOutside |
 | **Number** | 3 | alarmTime, remainingSolarGeneration, thisHourSolarGeneration |
 | **String (computed)** | 5 | dayPhase, sunevent, batteryEnergyLevel, currentEnergyLevel, solarProductionEnergyLevel |
 | **String (output)** | 3 | musicPlaybackType, currentlyPlayingMusicUri, musicPlaylistRotation |

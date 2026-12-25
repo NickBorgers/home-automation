@@ -151,7 +151,12 @@ Assistant restores it after its own restart. Turn the helper on to start a hold 
 release one. A request to hold during primary sleep turns the helper back off.
 
 After an app restart, a stored hold continues whatever the speakers are playing, even if the music is paused.
-If the primary sleep state is active at startup, the plugin clears the stored hold instead.
+The plugin clears the stored hold instead if the primary sleep state is active at startup, or if it changed
+more than a minute after the hold began. That change means that someone slept while the app was down.
+If a write to the helper fails, the hold still works, and the plugin writes it again at the next chance.
+
+The plugin detects manual playback only when the schedule changes or the app starts. Turn on Music Hold to
+protect a Tidal playlist that you chose if a restart may come before the next schedule change.
 
 Without a stored hold, the plugin checks for manual playback at startup, before it starts any zone. It holds
 when the lead speaker of a scheduled zone is playing a source that no configured mode could

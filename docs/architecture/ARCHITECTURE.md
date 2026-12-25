@@ -168,7 +168,7 @@ This document describes the architecture for a Golang-based home automation syst
 │  │  Input Helpers   │  │   Devices    │  │   Services        │   │
 │  │  (49 variables)  │  │              │  │                   │   │
 │  │                  │  │ - Sonos      │  │ - call_service    │   │
-│  │ - Booleans (36)  │  │ - Hue        │  │ - set_value       │   │
+│  │ - Booleans (38)  │  │ - Hue        │  │ - set_value       │   │
 │  │ - Numbers (3)    │  │ - Apple TV   │  │ - turn_on/off     │   │
 │  │ - Text (8)       │  │ - Bravia TV  │  │ - media_player.*  │   │
 │  │                  │  │ - Lutron     │  │                   │   │
@@ -333,7 +333,8 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - **Playback Control**: Mode change → Build participant groups → Set volumes → Start playback (all speaker commands via SoCo-CLI when configured, fallback to HA)
 - **Shutdown on Exit**: When everyone leaves, zone resolution stops scheduled playback if it proceeds.
   An active [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) preserves playback until
-  primary sleep or audio reset during the plugin run.
+  primary sleep, audio reset, or someone turns off its helper, `input_boolean.music_hold`.
+- **Startup Restoration**: On plugin start → Restore a stored manual hold unless primary sleep ended it.
 
 **Events Consumed:** `state.dayPhase.changed`, `state.isAnyoneHome.changed`, `state.isMasterAsleep.changed`, `state.isGuestAsleep.changed`, `state.isAssistantHere.changed`, `state.isTVPlaying.changed`
 

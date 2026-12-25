@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"homeautomation/internal/ha"
@@ -124,6 +125,12 @@ type Manager struct {
 	// so a command that is still retrying stops before it resends. Protected by shadowMu.
 	holdCtx    context.Context
 	holdCancel context.CancelFunc
+
+	// These track the Home Assistant helper that stores the music hold. See music_hold.go.
+	holdStoreMu   sync.Mutex  // serializes writes to the helper
+	holdWanted    atomic.Bool // the value the plugin last wrote or tried to write
+	holdUnsaved   atomic.Bool // the last write is still running, or it failed
+	holdReleasing bool        // a reset cleared the helper but has not released the hold yet; protected by shadowMu
 
 	// tidalQueues maps a lead speaker to the queue listing that automation loaded on it.
 	// A different listing means someone queued other music, even when it is also from Tidal.
@@ -334,8 +341,9 @@ func (m *Manager) Start() error {
 // handleAudioResetChange responds to the manual audio reset trigger
 // (input_boolean.audio_reset, exposed to HomeKit via the Home Assistant bridge).
 // The name avoids the word "music": Siri heard "turn on music reset" as "play some music".
-// It acts on the false → true edge only. It clears the boolean first, so the reset
-// cannot fire again after a restart. It then runs Reset in a goroutine, because
+// It acts on the false → true edge only. It clears the stored music hold and then the boolean,
+// so the reset cannot fire again after a restart. If the hold cannot be cleared, the boolean stays
+// on until the reset has cleared it, so that a restart runs the reset again. It then runs Reset in a goroutine, because
 // Reset blocks on speaker calls and the state callback must return quickly.
 func (m *Manager) handleAudioResetChange(key string, oldValue, newValue interface{}) {
 	triggered, ok := newValue.(bool)
@@ -349,15 +357,24 @@ func (m *Manager) handleAudioResetChange(key string, oldValue, newValue interfac
 
 	m.logger.Info("Manual audio reset triggered via audioReset state variable")
 
-	if m.readOnly {
-		m.logger.Info("READ-ONLY: Would turn audioReset boolean off")
-	} else if err := m.stateManager.SetBool("audioReset", false); err != nil {
-		m.logger.Error("Failed to turn audioReset off", zap.Error(err))
+	acknowledge := func() {
+		if m.readOnly {
+			m.logger.Info("READ-ONLY: Would turn audioReset boolean off")
+		} else if err := m.stateManager.SetBool("audioReset", false); err != nil {
+			m.logger.Error("Failed to turn audioReset off", zap.Error(err))
+		}
+	}
+	holdCleared := m.storeMusicHoldRelease() == nil
+	if holdCleared {
+		acknowledge()
 	}
 
 	go func() {
 		if err := m.Reset(); err != nil {
 			m.logger.Error("Audio reset failed", zap.Error(err))
+		}
+		if !holdCleared && !m.holdUnsaved.Load() {
+			acknowledge()
 		}
 	}()
 }

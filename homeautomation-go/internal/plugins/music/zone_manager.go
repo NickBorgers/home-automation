@@ -732,19 +732,18 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 
 	asleep, _ := zm.manager.stateManager.GetBool("isMasterAsleep")
 	reset := trigger == "reset" || trigger == musicHoldReleaseTrigger
-	if trigger == "startup" && !asleep {
-		if stored, _ := zm.manager.stateManager.GetBool("isMusicHoldActive"); stored {
-			zm.enterMusicHold(nil, "Restored after a restart", trigger)
-			return nil
-		}
+	if trigger == "startup" && !asleep && zm.manager.storedHoldApplies() {
+		zm.enterMusicHold(nil, "Restored after a restart", trigger)
+		return nil
 	}
-	defer zm.manager.storeMusicHold()
 	zm.manager.shadowMu.Lock()
 	held := zm.manager.shadowState.Outputs.MusicHold
 	if held && (asleep || reset) {
 		zm.manager.setMusicHoldLocked(false)
 	}
 	zm.manager.shadowMu.Unlock()
+	// Store a release before any speaker command, so that a restart cannot bring the hold back.
+	_ = zm.manager.storeMusicHold()
 
 	if held && !asleep && !reset {
 		return nil
@@ -1065,6 +1064,7 @@ func (zm *ZoneManager) enterMusicHold(assignments map[string]string, reason, tri
 	zm.clearActiveZones("music hold")
 	zm.mu.Unlock()
 	zm.manager.refreshZoneShadowState()
+	_ = zm.manager.storeMusicHold()
 }
 
 // getZoneSpeakers returns the speaker names for a zone (must hold mu.RLock)
