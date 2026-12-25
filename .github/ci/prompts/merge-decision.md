@@ -102,8 +102,9 @@ fix a whole class in one push, and do not leave for the next round what you can 
    If the fix needs a small mechanism, such as a guard, a cancel or one remembered value, build it
    and add its scenario test. Do not clear a blocker by removing the behavior that the issue or the
    PR description asks for.
-   Accept a rare edge case as a known limit when no finding shows harm beyond a brief wrong state
-   that corrects itself or that a person corrects in one step. Examples: a window that opens only
+   Accept a rare edge case as a known limit only if it falls below the shared BLOCKING BAR, no
+   explicit blocking rule applies, and the effect is limited to a brief wrong state that corrects
+   itself or that a person corrects in one step. Examples: a window that opens only
    during a restart or an outage, or a state change between two button presses. Write one sentence
    in the docs or the PR description, list it under "Accepted", and do not count it as a blocker.
    This does not apply to a path that guards safety, security or a leak alert.
