@@ -143,8 +143,14 @@ flowchart TD
 Before applying a zone change, the music plugin checks the playback source on active zone leads. When it
 finds a playing source that differs from the scheduled playlist, it holds automatic playback, grouping,
 and volume changes until the primary sleep state becomes active or someone runs audio reset. The plugin
-resolves the schedule again on release. Restarting the app clears the hold,
-and the next schedule change may replace playback adopted at startup.
+resolves the schedule again on release.
+
+The hold is not saved across a restart. Instead, the plugin checks again at startup, before it starts any
+zone. It holds when the lead speaker of a scheduled zone is playing a source that no configured mode could
+have started, such as a Spotify Connect stream. Music from another configured mode does not start the hold,
+because it may be left over from before the restart. If the plugin cannot fetch a playlist that it needs for
+this check, it treats the playback as scheduled. Paused music does not start the hold. A Tidal playlist that
+a listener chose does not start the hold at startup, because its track URIs look the same as scheduled ones.
 
 ```mermaid
 flowchart TD
@@ -152,7 +158,7 @@ flowchart TD
     Release -->|Yes| Resume["Clear hold and apply schedule"]
     Release -->|No| Held{"Music hold active?"}
     Held -->|Yes| Preserve["Leave playback alone"]
-    Held -->|No| Override{"Different playback source on an active lead?"}
+    Held -->|No| Override{"Manual source on an active lead, or on a scheduled lead at startup?"}
     Override -->|Yes| Enable["Enable music hold"]
     Enable --> Preserve
     Override -->|No| Schedule["Apply schedule"]
