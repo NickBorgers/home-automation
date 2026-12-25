@@ -24,7 +24,7 @@ divergence from production code paths.
 
 **YOUR TASK:**
 1. Read the issue/PR description to understand the problem being solved.
-2. Examine the code changes (`git diff origin/main...HEAD`).
+2. Examine the code changes (`git diff origin/${PR_BASE_REF}...HEAD`).
 3. Validate: does the PR solve the stated problem? Gaps between intent and delivery are blocking.
 4. ALIGNMENT CHECK: Compare the issue's proposed solution against the PR's implementation strategy.
    - Quote (verbatim) the issue's proposed algorithm, data sources, or config keys. If the
@@ -48,12 +48,12 @@ divergence from production code paths.
      ### Blocking Issues so reviewers scanning that section cannot miss it.
 5. SCOPE CHECK (did the PR do too MUCH?): Compare the PR title/issue description against
    the actual diff.
-   - Run: `git diff --stat origin/main...HEAD`
+   - Run: `git diff --stat origin/${PR_BASE_REF}...HEAD`
    - If the title suggests a narrow fix but the diff introduces new abstractions,
      new files, or >300 lines of non-test code beyond what the title implies,
      flag as BLOCKING scope creep.
-   - Count only what differs from main. A file whose content equals `origin/main`
-     (`git diff --quiet origin/main HEAD -- <file>`) is not part of the PR, even when the
+   - Count only what differs from the PR base. A file whose content equals `origin/${PR_BASE_REF}`
+     (`git diff --quiet origin/${PR_BASE_REF} HEAD -- <file>`) is not part of the PR, even when the
      three-dot diff lists it.
    - Code that an earlier review round or Merge Decision on this PR asked for is not scope
      creep. If you now think that code should go, name the earlier finding you would withdraw
