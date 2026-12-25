@@ -436,20 +436,22 @@ These modes are not tied to day phases:
 flowchart LR
     subgraph Triggers["Special Triggers"]
         alarm["Alarm fires"]
-        nightPhase["Night and someone home, with<br/>the bedroom awake or guests awake"]
+        nightPhase["Night, someone home, bedroom awake"]
+        guestNight["Night, someone home, guests present and awake"]
         sleepState["isMasterAsleep=true +<br/>isWakeSequenceActive=false"]
         manual["Manual selection"]
     end
 
     subgraph SpecialModes["Special Music Modes"]
         wakeup["wakeup"]
-        sleepPrep["sleep-prep<br/>(whole-house rain)"]
+        sleepPrep["sleep-prep (night rain)"]
         sleep["sleep<br/>(bedroom-only rain)"]
         sex["sex"]
     end
 
     alarm --> wakeup
     nightPhase --> sleepPrep
+    guestNight -->|"Common areas while the bedroom sleeps"| sleepPrep
     sleepState --> sleep
     manual --> sex
 
@@ -459,7 +461,8 @@ flowchart LR
     style sex fill:#e84393,color:#fff
 ```
 
-> The sleep music zones can run together.
+> The sleep music zones can run together. While both are active, the shared playback type
+> reports the higher-priority sleep zone so the scheduled bedroom wake fade can begin.
 > - **sleep-prep**: Rain during the night phase. While the primary bedroom sleeps, the zone continues in common areas if guests are present and awake.
 > - **sleep**: Primary Bed and Primary Bath rain sounds after master is asleep, but NOT during wake sequence (sleephygiene manages the bedroom fade-out during wake)
 

@@ -1295,7 +1295,7 @@ func (zm *ZoneManager) executeSeamlessTransition(st seamlessTransition, newSpeak
 	zm.mu.Unlock()
 
 	// Update musicPlaybackType
-	if err := zm.manager.setMusicPlaybackType(st.startingZone); err != nil {
+	if err := zm.manager.setMusicPlaybackType(zm.playbackTypeForZoneStart(newZone)); err != nil {
 		zm.logger.Warn("Failed to update musicPlaybackType for seamless transition",
 			zap.String("zone", st.startingZone),
 			zap.Error(err))
@@ -1519,12 +1519,8 @@ func (zm *ZoneManager) startZone(zoneName string, speakers []string, trigger str
 	}
 	zm.mu.Unlock()
 
-	// Update musicPlaybackType to reflect the active zone. This keeps shadow
-	// state and other plugin consumers (e.g., sleephygiene, sexmode) informed
-	// about the current playback context. The fade-in safety check (fadein.go)
-	// no longer reads musicPlaybackType when a zone manager is present; it uses
-	// IsZoneActive() instead, which is immune to multi-zone write-ordering races.
-	if err := zm.manager.setMusicPlaybackType(zoneName); err != nil {
+	// Publish the playback context for consumers of the shared helper.
+	if err := zm.manager.setMusicPlaybackType(zm.playbackTypeForZoneStart(zone)); err != nil {
 		zm.logger.Warn("Failed to update musicPlaybackType for zone",
 			zap.String("zone", zoneName),
 			zap.Error(err))
@@ -1540,6 +1536,15 @@ func (zm *ZoneManager) startZone(zoneName string, speakers []string, trigger str
 	go zm.runZoneStart(zone, playbackOption, trigger)
 
 	return nil
+}
+
+// playbackTypeForZoneStart preserves bedroom sleep as the wake handler's playback context
+// when common-area sleep-prep starts alongside it.
+func (zm *ZoneManager) playbackTypeForZoneStart(started *Zone) string {
+	if started.Name == "sleep-prep" && zm.IsZoneActive("sleep") {
+		return "sleep"
+	}
+	return started.Name
 }
 
 // runZoneStart runs the zone's start sequence until it succeeds. After a
