@@ -96,10 +96,16 @@ RUN cd ~/.claude/plugins/cache/playwright-skill/playwright-skill/*/skills/playwr
     && npm install \
     && npx playwright install chromium chrome
 
-# Install Codex CLI (baked into image to avoid runtime downloads during CI runs)
-RUN curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+# Install Codex CLI (baked into image to avoid runtime downloads during CI runs).
+# The installer puts the binary under CODEX_HOME, by default ~/.codex, and links
+# ~/.local/bin/codex to it. A launcher may mount a persistent directory over
+# ~/.codex to keep the login, which would hide the binary. So install it
+# elsewhere. CODEX_HOME is set for this step only: at runtime Codex still uses
+# ~/.codex for its config and login.
+RUN mkdir -p "$HOME/.local/share/codex" \
+    && curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
     "https://github.com/openai/codex/releases/download/rust-v${CODEX_CLI_VERSION}/install.sh" \
-    | sh -s -- --release "${CODEX_CLI_VERSION}"
+    | CODEX_HOME="$HOME/.local/share/codex" sh -s -- --release "${CODEX_CLI_VERSION}"
 
 # Switch back to root so onCreateCommand can create users dynamically.
 # The devcontainer's remoteUser setting ensures all commands run as the correct
