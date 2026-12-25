@@ -12,16 +12,18 @@ ${CROSS_PR_CONTEXT}
 Consider whether this PR contradicts, duplicates, or undermines recent changes. Flag test/config
 divergence from production code paths.
 
-Use: `make unit-tests`, `make integration-tests`, `make pre-commit` to verify code.
+PR Tests already passed on this head, and the checkout is set up. Do not run `make unit-tests`,
+`make integration-tests`, `make pre-commit` or `go test`. You do not change code, so a new run tells
+you nothing that PR Tests did not.
 
 Check for:
 - Shadow state pattern compliance (docs/reference/SHADOW_STATE.md)
 - Missing mutex locks on WebSocket writes
 - Race conditions
 - Missing error handling
-- For a PR that fixes a production bug: query Loki and InfluxDB for the incident window and find the first
-  event that went wrong. Flag as BLOCKING a fix that changes a code path the logs show did not run, or that
-  leaves the logged path unguarded. Do not trust the PR description's account of the cause.
+- For a production bug fix, query Loki and InfluxDB for the incident window and find the first wrong event.
+  Flag as BLOCKING a fix that changes a path the evidence shows did not run or leaves the logged path unguarded.
+  Treat the PR's account of the cause as a lead, not a fact.
 
 === BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
 A finding is BLOCKING only when all three of these hold:
