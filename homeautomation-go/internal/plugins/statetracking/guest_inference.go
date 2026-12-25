@@ -34,6 +34,9 @@ func (m *Manager) startGuestInference() error {
 			return err
 		}
 	}
+	m.timerMutex.Lock()
+	m.guestInferenceStopped = false
+	m.timerMutex.Unlock()
 	m.guestUnsub = m.guestHub.Subscribe(m.evaluateGuestInference)
 	m.logger.Info("Guest asleep is inferred from empty areas",
 		zap.Strings("areas", m.guestAreas), zap.Duration("empty_for", m.guestEmptyFor))
@@ -49,9 +52,11 @@ func (m *Manager) stopGuestInference() {
 	}
 	m.timerMutex.Lock()
 	defer m.timerMutex.Unlock()
+	m.guestInferenceStopped = true
 	if m.guestSleepTimer != nil {
 		m.guestSleepTimer.Stop()
 		m.guestSleepTimer = nil
+		m.shadowTracker.UpdateGuestAsleepInferenceTimer(false)
 	}
 }
 
@@ -61,6 +66,9 @@ func (m *Manager) evaluateGuestInference() {
 	m.timerMutex.Lock()
 	defer m.timerMutex.Unlock()
 
+	if m.guestInferenceStopped {
+		return
+	}
 	if reason := m.guestInferenceBlocked(); reason != "" {
 		if m.guestSleepTimer != nil {
 			m.guestSleepTimer.Stop()
@@ -127,6 +135,7 @@ func (m *Manager) inferGuestAsleep() {
 			m.logger.Debug("Skipping isGuestAsleep update in read-only mode")
 		} else {
 			m.logger.Error("Failed to set isGuestAsleep", zap.Error(err))
+			m.evaluateGuestInference()
 		}
 	}
 }

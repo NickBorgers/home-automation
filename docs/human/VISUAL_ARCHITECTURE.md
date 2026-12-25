@@ -1072,6 +1072,7 @@ graph LR
     StateTracking --> AnyoneHome
     StateTracking --> AnyoneAsleep
     StateTracking --> EveryoneAsleep
+    StateTracking -->|Optional empty-area rule| GuestAsleep
     StateTracking --> OwnerJustReturned
 
     AnyoneHome --> AnyoneHomeAndAwake

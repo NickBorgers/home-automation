@@ -82,12 +82,13 @@ type Manager struct {
 	masterBedroomDoorSensor string
 
 	// The empty-rooms rule for guest sleep (see guest_inference.go). guestHub nil turns it off.
-	// guestSleepTimer is guarded by timerMutex.
-	guestHub        *occupancy.Hub
-	guestAreas      []string
-	guestEmptyFor   time.Duration
-	guestSleepTimer clock.Timer
-	guestUnsub      func()
+	// guestSleepTimer and guestInferenceStopped are guarded by timerMutex.
+	guestHub              *occupancy.Hub
+	guestAreas            []string
+	guestEmptyFor         time.Duration
+	guestSleepTimer       clock.Timer
+	guestUnsub            func()
+	guestInferenceStopped bool
 
 	// SoCo-CLI base URL for querying Sonos speaker groups (optional)
 	socoCliURL string

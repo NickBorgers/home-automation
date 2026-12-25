@@ -156,6 +156,7 @@ flowchart TD
     count -->|"empty_for passes"| recheck
     recheck -->|No| stop
     recheck -->|Yes| setAsleep
+    setAsleep -->|"Write fails and conditions still hold"| count
 
     style setAsleep fill:#6c5ce7,color:#fff
     style stop fill:#e74c3c,color:#fff
@@ -167,6 +168,8 @@ flowchart TD
   one whose cameras are all offline.
 - A person in a listed area stops the count. The count starts again from zero when the areas are empty
   again. The rule cannot tell a guest from a host, so a host who gets up also stops it.
+- If Home Assistant rejects the write and the conditions still hold, the rule waits another
+  `empty_for` before trying again.
 - The rule only sets `isGuestAsleep`. It never clears it. See
   [SLEEP_AND_GUESTS.md](./SLEEP_AND_GUESTS.md) for what clears the flag.
 - `/api/shadow/statetracking` shows `timerStates.guestAsleepInferenceActive` while the count runs.

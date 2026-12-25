@@ -2,6 +2,8 @@ package integration
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,6 +97,7 @@ func (s *guestInferScenario) guestsHereHostsAsleep() {
 	waitForBoolState(s.t, s.manager, "isHaveGuests", true)
 	s.server.SetState("input_boolean.master_asleep", "on", nil)
 	waitForBoolState(s.t, s.manager, "isMasterAsleep", true)
+	waitForProcessing(s.t, s.manager)
 }
 
 var (
@@ -191,4 +194,33 @@ func TestScenario_GuestAsleepInferred_NotWhileThePrimaryBedroomIsAwake(t *testin
 	t.Log("THEN: the guest is not inferred asleep")
 	s.clock.Advance(3 * guestInferEmptyFor)
 	requireStaysFalse(t, s.manager, "isGuestAsleep", "the count stopped when the primary bedroom woke")
+}
+
+func TestScenario_GuestAsleepInferred_RetriesFailedWrite(t *testing.T) {
+	t.Parallel()
+	s, cleanup := setupGuestInferScenario(t)
+	defer cleanup()
+
+	t.Log("GIVEN: guests are here, the primary bedroom sleeps, and the watched rooms are empty")
+	s.guestsHereHostsAsleep()
+	s.publish(areaEmpty, areaEmpty)
+	s.waitCounting(true, "empty rooms must start the count")
+
+	var failed atomic.Bool
+	s.server.SetServiceResponder("input_boolean", "turn_on", func(call ServiceCall) (interface{}, error) {
+		if call.ServiceData["entity_id"] == "input_boolean.guest_asleep" && failed.CompareAndSwap(false, true) {
+			return nil, errors.New("guest sleep helper temporarily unavailable")
+		}
+		return nil, nil
+	})
+
+	t.Log("WHEN: Home Assistant rejects the helper write at expiry")
+	s.clock.Advance(guestInferEmptyFor)
+	require.True(t, failed.Load(), "the first guest sleep write must fail")
+	waitForBoolState(t, s.manager, "isGuestAsleep", false)
+
+	t.Log("THEN: the guest is marked asleep on a later attempt with unchanged inputs")
+	s.clock.Advance(guestInferEmptyFor)
+	waitForServerState(t, s.server, "input_boolean.guest_asleep", "on")
+	waitForBoolState(t, s.manager, "isEveryoneAsleep", true)
 }
