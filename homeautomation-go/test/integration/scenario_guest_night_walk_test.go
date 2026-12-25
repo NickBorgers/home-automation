@@ -37,7 +37,7 @@ import (
 //     the master asleep leaves the house awake. With no guests, the master
 //     asleep puts the house to sleep.
 //   - While the house is awake, the guest's Pico lights only the back hall.
-//   - An up press on the guest's Pico turns on the back hall target at on_pct
+//   - An up press while asleep turns on the upward hall light at on_pct
 //     and the path lights (two north living cans and the bathroom light) at
 //     their brightness and kelvin.
 //   - The guest's Pico never starts early wake.
@@ -47,6 +47,7 @@ import (
 // ============================================================================
 
 const (
+	guestHallUpLight    = "light.back_hall_top"
 	guestDoorButtonName = "Hallway Between Bedrooms"
 	guestBathroomLight  = "light.kids_bathroom_main_lights"
 )
@@ -85,6 +86,7 @@ func setupGuestWalkTest(t *testing.T) (*guestWalkEnv, func()) {
 	}
 	require.NotEmpty(t, target.Lights, "the guest's Pico must drive a target with lights")
 
+	server.SetState(guestHallUpLight, "off", nil)
 	for _, l := range target.Lights {
 		server.SetState(l, "off", map[string]interface{}{})
 	}
@@ -159,11 +161,9 @@ func TestScenario_GuestNightWalk_PicoLightsTheWay(t *testing.T) {
 	snapshot := env.server.ServiceCallCount()
 	env.press("on")
 
-	t.Log("THEN: the back hall turns on at on_pct")
-	for _, l := range env.target.Lights {
-		data := env.requireLightCall(t, snapshot, "turn_on", l)
-		assert.EqualValues(t, env.cfg.OnPct, data["brightness_pct"], "back hall level for %s", l)
-	}
+	t.Log("THEN: the upward hall light turns on at on_pct")
+	data := env.requireLightCall(t, snapshot, "turn_on", guestHallUpLight)
+	assert.EqualValues(t, env.cfg.OnPct, data["brightness_pct"])
 
 	t.Log("AND: the two north living cans and the bathroom light turn on dim and warm")
 	pl := env.button.PathLights
@@ -185,9 +185,12 @@ func TestScenario_GuestNightWalk_PicoLightsTheWay(t *testing.T) {
 	requireStaysFalse(t, env.manager, "isAnyoneHomeAndAwake", "the house must stay asleep")
 
 	t.Log("WHEN: Home Assistant reports the lights on, and the guest presses down on the way back")
-	for _, l := range env.target.Lights {
-		env.server.SetState(l, "on", map[string]interface{}{"brightness": float64(env.cfg.OnPct) * 255 / 100})
+	for _, c := range env.server.GetServiceCallsSince(snapshot) {
+		for _, l := range env.target.Lights {
+			assert.NotEqual(t, l, c.ServiceData["entity_id"], "leave the normal hall target alone during the night walk")
+		}
 	}
+	env.server.SetState(guestHallUpLight, "on", map[string]interface{}{"brightness": float64(env.cfg.OnPct) * 255 / 100})
 	for _, l := range pl.Lights {
 		env.server.SetState(l, "on", map[string]interface{}{"brightness": float64(pl.BrightnessPct) * 255 / 100})
 	}
@@ -197,7 +200,7 @@ func TestScenario_GuestNightWalk_PicoLightsTheWay(t *testing.T) {
 	env.press("off")
 
 	t.Log("THEN: the back hall and the path lights turn off")
-	for _, l := range append(append([]string{}, env.target.Lights...), pl.Lights...) {
+	for _, l := range append([]string{guestHallUpLight}, pl.Lights...) {
 		env.requireLightCall(t, snapshot, "turn_off", l)
 	}
 }
@@ -223,6 +226,7 @@ func TestScenario_GuestNightWalk_HostsUpPicoLightsOnlyTheBackHall(t *testing.T) 
 	}
 	waitForServiceCallQuiescenceSince(t, env.server, snapshot, 200*time.Millisecond)
 	for _, c := range env.server.GetServiceCallsSince(snapshot) {
+		assert.NotEqual(t, guestHallUpLight, c.ServiceData["entity_id"], "leave the upward hall light alone while awake")
 		for _, l := range env.button.PathLights.Lights {
 			assert.NotEqual(t, l, c.ServiceData["entity_id"], "path lights are for a sleeping house")
 		}
