@@ -231,14 +231,6 @@ jobs:
               | head -c 50000 || echo "")
             export ISSUE_BODY ISSUE_COMMENTS
 
-      - name: Upload issue resolution conversation log
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: resolve-issue-conversation-log
-          path: ${{ runner.temp }}/resolve-issue-conversation.jsonl
-          retention-days: 7
-
   # Build the list of PRs that resolve-pr-conflicts should run against.
   # Two entry paths:
   #   - push to main:    enumerate open PRs, keep the DIRTY ones (the only
@@ -522,11 +514,3 @@ jobs:
         run: |
           gh pr edit ${{ matrix.target.pr_number }} --remove-label "ai-resolving" \
             --repo ${{ github.repository }} 2>/dev/null || true
-
-      - name: Upload PR conflict resolution conversation log
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: resolve-pr-conflicts-conversation-log-${{ matrix.target.pr_number }}
-          path: ${{ runner.temp }}/resolve-pr-conflicts-conversation.jsonl
-          retention-days: 7

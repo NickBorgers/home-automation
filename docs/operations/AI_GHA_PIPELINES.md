@@ -187,12 +187,6 @@ Automatically resolves newly opened issues and re-runs on explicit retry request
 - **`ai-started`** (sticky): added by `resolve-issue` to every issue it processes; removed by hand to retry.
 - **`ai-resolving`** (transient): added by `resolve-pr-conflicts` at job start, removed at job end. Used by `prepare-targets` to skip in-flight PRs so a second push to main mid-merge doesn't re-fire the agent on the same branch.
 
-### Artifacts
-
-- `resolve-issue-conversation-log`: full conversation log from issue resolution.
-- `resolve-pr-conflicts-conversation-log-<pr_number>`: full conversation log from each PR conflict resolution (one per matrix instance).
-- Retention: 7 days.
-
 ---
 
 ## 2. AI Code Review (`ai-code-review.yml`)
@@ -838,11 +832,6 @@ Runs the AI assistant to perform a three-phase check:
 | `FETCH_FAILED` | Could not retrieve HA release notes (workflow fails) |
 | Unrecognized | Could not parse AI output (workflow fails) |
 
-### Artifacts
-
-- `deprecation-check-output`: Full AI output in JSONL format
-- Retention: 30 days (longer than default since this runs monthly)
-
 ---
 
 ## Required Secrets
@@ -888,11 +877,7 @@ Required approvals: 0  # AI assistant provides automated review
 
 ## Debugging
 
-### View Conversation Logs
-
-1. Go to the workflow run in GitHub Actions
-2. Download the `ai-conversation-log` artifact
-3. Parse the JSONL file for the full conversation
+Use job results, status messages and workflow summaries to diagnose public workflow runs. Workflows keep conversation files on the runner for local processing.
 
 ### Common Issues
 
@@ -993,13 +978,6 @@ The review jobs run in parallel (after context gathering and devcontainer build)
 - Prevents infinite loops if the issue can't be fixed automatically
 - Leaves clear trail via labels (`ai-fix-attempt-1`, etc.)
 - Human can review after 3 attempts
-
-### Why Artifact Upload on `always()`?
-
-Conversation logs are uploaded even on failure to help debug:
-- What the AI tried
-- Where it failed
-- Full context for investigation
 
 ---
 
