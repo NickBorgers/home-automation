@@ -43,6 +43,16 @@ func (m *Manager) runWindowsControl(ctx context.Context, wake <-chan struct{}) {
 			return
 		}
 		m.reconcileWindows(ctx)
+		level, _ := m.stateManager.GetString("currentEnergyLevel")
+		m.thermalBatteryMu.Lock()
+		pendingHandoff := len(m.sheddingTargets) > 0
+		if m.sheddingJournalNeedsClear && !m.readOnly {
+			m.sheddingJournalNeedsClear = !m.saveHVACTargets(ctx, sheddingTargetsHelper, []shadowstate.SavedSetpoint{})
+		}
+		m.thermalBatteryMu.Unlock()
+		if !m.readOnly && pendingHandoff && (level == energyStateGreen || level == energyStateWhite) {
+			m.disableLoadShedding(level, "HVAC recovery")
+		}
 	}
 }
 
@@ -145,7 +155,8 @@ func (m *Manager) reconcileWindowsLocked(ctx context.Context) {
 
 		target := recovery.target
 		level, _ := m.stateManager.GetString("currentEnergyLevel")
-		shedding := level == energyStateRed || m.IsLoadSheddingOn()
+		shedding := level == energyStateRed || m.IsLoadSheddingOn() ||
+			(level == energyStateYellow && len(m.sheddingTargets) > 0)
 		if shedding {
 			target.TargetLow, target.TargetHigh = tempLowRestricted, tempHighRestricted
 			switch target.HVACMode {
@@ -328,28 +339,51 @@ func climateTargets(entity string, current *ha.State) shadowstate.SavedSetpoint 
 	return saved
 }
 
-func (m *Manager) captureSheddingTargetsLocked() {
-	if len(m.sheddingTargets) > 0 {
-		return
+// A leftover snapshot can describe an unsuccessful enable or a completed
+// disable. Keep it only where restrictions are still observable or the zone
+// is unavailable and cannot yet be checked.
+func (m *Manager) validateRestoredSheddingTargetsLocked() {
+	for entity := range m.sheddingTargets {
+		current, err := m.haClient.GetState(entity)
+		if err != nil || current.State == "unknown" || current.State == "unavailable" {
+			continue
+		}
+		target := climateTargets(entity, current)
+		restrictedBand := current.Attributes["target_temp_low"] == tempLowRestricted &&
+			current.Attributes["target_temp_high"] == tempHighRestricted
+		restrictedSingle := (target.HVACMode == "heat" && target.TargetTemp == tempLowRestricted) ||
+			(target.HVACMode == "cool" && target.TargetTemp == tempHighRestricted)
+		if !restrictedBand && !restrictedSingle && m.windowsRecovery[entity] == nil {
+			delete(m.sheddingTargets, entity)
+			m.sheddingJournalNeedsClear = true
+		}
 	}
+	m.sheddingJournalNeedsClear = m.sheddingJournalNeedsClear && len(m.sheddingTargets) == 0
+}
+
+func (m *Manager) captureSheddingTargetsLocked() {
 	if _, err := m.haClient.GetState(windowsOpenHelper); err != nil {
 		return
 	}
-	targets := make([]shadowstate.SavedSetpoint, 0, 2)
-	m.sheddingTargets = make(map[string]shadowstate.SavedSetpoint)
+	if m.sheddingTargets == nil {
+		m.sheddingTargets = make(map[string]shadowstate.SavedSetpoint)
+	}
 	for _, entity := range []string{climateHouse, climateSuite} {
-		if m.windowsRecovery[entity] != nil {
+		if _, exists := m.sheddingTargets[entity]; exists || m.windowsRecovery[entity] != nil {
 			continue
 		}
 		current, err := m.haClient.GetState(entity)
 		if err != nil || current.State == "off" || current.State == "unavailable" || current.State == "unknown" {
 			continue
 		}
-		target := climateTargets(entity, current)
-		targets = append(targets, target)
-		m.sheddingTargets[entity] = target
+		m.sheddingTargets[entity] = climateTargets(entity, current)
 	}
-	if len(targets) > 0 {
+	if len(m.sheddingTargets) > 0 {
+		targets := make([]shadowstate.SavedSetpoint, 0, len(m.sheddingTargets))
+		for _, target := range m.sheddingTargets {
+			targets = append(targets, target)
+		}
+		m.sheddingJournalNeedsClear = false
 		m.saveHVACTargets(m.ctx, sheddingTargetsHelper, targets)
 	}
 }

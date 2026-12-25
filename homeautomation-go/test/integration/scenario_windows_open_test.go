@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,15 +17,17 @@ import (
 
 func TestScenario_WindowsOpen_RecoversHeatingAndCooling(t *testing.T) {
 	for _, mode := range []string{"cool", "heat_cool"} {
-		t.Run(mode, func(t *testing.T) { testWindowsRecovery(t, mode, false) })
+		t.Run(mode, func(t *testing.T) { testWindowsRecovery(t, mode, "") })
 	}
 }
 
 func TestScenario_WindowsOpen_RecoversComfortAfterSheddingAndRestart(t *testing.T) {
-	testWindowsRecovery(t, "heat_cool", true)
+	for _, level := range []string{"red", "green"} {
+		t.Run(level, func(t *testing.T) { testWindowsRecovery(t, "heat_cool", level) })
+	}
 }
 
-func testWindowsRecovery(t *testing.T, mode string, shedFirst bool) {
+func testWindowsRecovery(t *testing.T, mode, restartLevel string) {
 	server, client, state, cleanup := setupTest(t)
 	defer cleanup()
 
@@ -67,15 +70,39 @@ func testWindowsRecovery(t *testing.T, mode string, shedFirst bool) {
 	manager := startManager()
 	defer func() { manager.Stop() }()
 
-	if shedFirst {
+	if restartLevel != "" {
 		require.NoError(t, state.SetString("currentEnergyLevel", "red"))
 		require.Eventually(t, manager.IsLoadSheddingOn, 2*time.Second, 10*time.Millisecond)
 		server.SetState(heating, "heat", map[string]interface{}{"temperature": 65.0, "current_temperature": 70.0})
 		server.SetState(cooling, mode, map[string]interface{}{
 			"target_temp_low": 65.0, "target_temp_high": 80.0, "current_temperature": 74.0,
 		})
+		require.Eventually(t, func() bool {
+			heat, heatErr := client.GetState(heating)
+			cool, coolErr := client.GetState(cooling)
+			return heatErr == nil && coolErr == nil && heat.Attributes["temperature"] == 65.0 &&
+				cool.Attributes["target_temp_high"] == 80.0
+		}, 2*time.Second, 10*time.Millisecond)
 		manager.Stop()
+		if restartLevel == "green" {
+			// Energy recovers and ventilation starts while the controller is down.
+			server.SetState(windows, "on", nil)
+			server.SetState(cooling, "unavailable", nil)
+			require.NoError(t, state.SetString("currentEnergyLevel", "green"))
+		}
 		manager = startManager()
+		if restartLevel == "green" {
+			journal, err := client.GetState("input_text.hvac_shedding_targets")
+			require.NoError(t, err)
+			require.Contains(t, journal.State, "74", "an unavailable zone still needs its comfort snapshot")
+			server.SetState(cooling, mode, map[string]interface{}{
+				"target_temp_low": 65.0, "target_temp_high": 80.0, "current_temperature": 74.0,
+			})
+			require.Eventually(t, func() bool {
+				journal, err := client.GetState("input_text.hvac_shedding_targets")
+				return err == nil && journal.State == "[]"
+			}, 2*time.Second, 10*time.Millisecond, "retire the snapshot after both zones have taken ownership")
+		}
 	}
 
 	// WHEN: Ventilation starts.
@@ -92,14 +119,29 @@ func testWindowsRecovery(t *testing.T, mode string, shedFirst bool) {
 		return true
 	}, 2*time.Second, 10*time.Millisecond, "ventilation should pause both zones")
 
+	if restartLevel != "" {
+		journal, err := client.GetState("input_text.hvac_windows_targets")
+		require.NoError(t, err)
+		require.Contains(t, journal.State, "70")
+		require.Contains(t, journal.State, "74")
+	}
+
 	// WHEN: The windows close after the rooms have drifted from their targets.
-	server.SetState(heating, "off", map[string]interface{}{"temperature": 70.0, "current_temperature": 66.0})
-	coolState("off", 74, 78)
-	// Restart with a pending journal, closed windows and red energy.
-	manager.Stop()
-	server.SetState(windows, "off", nil)
-	require.NoError(t, state.SetString("currentEnergyLevel", "red"))
-	manager = startManager()
+	heatFirst, coolFirst, coolLowFirst := 65.0, 80.0, 65.0
+	if restartLevel == "green" {
+		heatFirst, coolFirst, coolLowFirst = 66, 79, 68
+		server.SetState(heating, "off", map[string]interface{}{"current_temperature": 65.0})
+		coolState("off", 80, 80)
+		server.SetState(windows, "off", nil)
+	} else {
+		server.SetState(heating, "off", map[string]interface{}{"temperature": 70.0, "current_temperature": 66.0})
+		coolState("off", 74, 78)
+		// Restart with a pending journal, closed windows and red energy.
+		manager.Stop()
+		server.SetState(windows, "off", nil)
+		require.NoError(t, state.SetString("currentEnergyLevel", "red"))
+		manager = startManager()
+	}
 	holdBeforeRecovery := func(entity, hold string) bool {
 		held := false
 		for _, call := range server.GetServiceCalls() {
@@ -122,26 +164,28 @@ func testWindowsRecovery(t *testing.T, mode string, shedFirst bool) {
 	}
 	require.Eventually(t, func() bool {
 		heat, cool := first(heating), first(cooling)
-		return heat != nil && heat.ServiceData["temperature"] == 65.0 && heat.ServiceData["hvac_mode"] == "heat" &&
-			cool != nil && cool.ServiceData[coolTargetKey] == 80.0 && cool.ServiceData["hvac_mode"] == mode &&
-			(mode != "heat_cool" || cool.ServiceData["target_temp_low"] == 65.0)
-	}, 2*time.Second, 10*time.Millisecond, "first requests must resume at the restricted targets")
+		return heat != nil && heat.ServiceData["temperature"] == heatFirst && heat.ServiceData["hvac_mode"] == "heat" &&
+			cool != nil && cool.ServiceData[coolTargetKey] == coolFirst && cool.ServiceData["hvac_mode"] == mode &&
+			(mode != "heat_cool" || cool.ServiceData["target_temp_low"] == coolLowFirst)
+	}, 2*time.Second, 10*time.Millisecond, "first requests must resume in the saved modes with bounded targets")
 	require.True(t, holdBeforeRecovery(heating, "switch.most_of_house_thermostat_hold"))
 	require.True(t, holdBeforeRecovery(cooling, "switch.primary_suite_thermostat_hold"))
-	server.SetState(heating, "heat", map[string]interface{}{"temperature": 65.0, "current_temperature": 66.0})
-	coolState(mode, 80, 78)
-	require.Never(t, func() bool {
-		journal, err := client.GetState("input_text.hvac_windows_targets")
-		return err == nil && journal.State == "[]"
-	}, 250*time.Millisecond, 10*time.Millisecond, "restricted recovery must retain the journal")
+	if restartLevel != "green" {
+		server.SetState(heating, "heat", map[string]interface{}{"temperature": 65.0, "current_temperature": 66.0})
+		coolState(mode, 80, 78)
+		require.Never(t, func() bool {
+			journal, err := client.GetState("input_text.hvac_windows_targets")
+			return err == nil && journal.State == "[]"
+		}, 250*time.Millisecond, 10*time.Millisecond, "restricted recovery must retain the journal")
 
-	require.NoError(t, state.SetString("currentEnergyLevel", "green"))
-	require.Eventually(t, func() bool {
-		heat := climateSetpointForEntity(server.GetServiceCalls(), heating)
-		cool := climateSetpointForEntity(server.GetServiceCalls(), cooling)
-		return heat != nil && heat.ServiceData["temperature"] == 66.0 &&
-			cool != nil && cool.ServiceData[coolTargetKey] == 79.0
-	}, 2*time.Second, 10*time.Millisecond)
+		require.NoError(t, state.SetString("currentEnergyLevel", "green"))
+		require.Eventually(t, func() bool {
+			heat := climateSetpointForEntity(server.GetServiceCalls(), heating)
+			cool := climateSetpointForEntity(server.GetServiceCalls(), cooling)
+			return heat != nil && heat.ServiceData["temperature"] == 66.0 &&
+				cool != nil && cool.ServiceData[coolTargetKey] == 79.0
+		}, 2*time.Second, 10*time.Millisecond)
+	}
 	server.SetState(heating, "heat", map[string]interface{}{"temperature": 66.0, "current_temperature": 65.0})
 	coolState(mode, 79, 80)
 	require.Never(t, func() bool {
@@ -268,4 +312,156 @@ func TestScenario_WindowsOpen_ResumesAutomaticHeatingNearRoomTemperature(t *test
 		}
 		return false
 	}, 2*time.Second, 10*time.Millisecond, "red must shed the EV load even while the prior hold still reads on")
+}
+
+// A saved snapshot cannot prove that the HVAC and EV commands succeeded.
+func TestScenario_WindowsOpen_RestartAfterIncompleteShedding(t *testing.T) {
+	server, client, state, cleanup := setupTest(t)
+	defer cleanup()
+
+	const climate = "climate.most_of_house_thermostat"
+	const journal = "input_text.hvac_shedding_targets"
+	server.SetState("input_boolean.hvac_windows_open", "off", nil)
+	server.SetState("input_text.hvac_windows_targets", "[]", nil)
+	server.SetState(journal, "[]", nil)
+	server.SetState(climate, "heat", map[string]interface{}{"temperature": 70.0})
+	require.NoError(t, state.SyncFromHA())
+	require.NoError(t, state.SetString("currentEnergyLevel", "red"))
+
+	start := func() *loadshedding.Manager {
+		manager := loadshedding.NewManager(context.Background(), client, state, testlogger.New(),
+			false, shadowstate.NewSubscriptionRegistry(), nil, config.EVChargerConfig{Switch: "switch.example_ev"})
+		manager.SetRateLimitIntervalForTesting(0)
+		require.NoError(t, manager.Start())
+		return manager
+	}
+
+	server.SetServiceResponder("switch", "turn_on", func(call ServiceCall) (interface{}, error) {
+		return nil, fmt.Errorf("temporarily unavailable")
+	})
+	manager := start()
+	require.False(t, manager.IsLoadSheddingOn())
+	saved, err := client.GetState(journal)
+	require.NoError(t, err)
+	require.Contains(t, saved.State, "70")
+	manager.Stop()
+
+	server.SetServiceResponder("switch", "turn_on", func(call ServiceCall) (interface{}, error) { return nil, nil })
+	require.NoError(t, state.SetString("currentEnergyLevel", "yellow"))
+	manager = start()
+	defer manager.Stop()
+
+	require.NoError(t, state.SetString("currentEnergyLevel", "red"))
+	require.Eventually(t, func() bool {
+		return server.FindServiceCall("switch", "turn_off", "switch.example_ev") != nil
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestScenario_WindowsOpen_StaleSheddingJournalDoesNotReplaceNewComfort(t *testing.T) {
+	server, client, state, cleanup := setupTest(t)
+	defer cleanup()
+
+	const climate = "climate.most_of_house_thermostat"
+	const journal = "input_text.hvac_shedding_targets"
+	server.SetState("input_boolean.hvac_windows_open", "off", nil)
+	server.SetState("input_text.hvac_windows_targets", "[]", nil)
+	server.SetState(journal, "[]", nil)
+	server.SetState(climate, "heat", map[string]interface{}{"temperature": 70.0})
+	require.NoError(t, state.SyncFromHA())
+	require.NoError(t, state.SetString("currentEnergyLevel", "red"))
+
+	start := func() *loadshedding.Manager {
+		manager := loadshedding.NewManager(context.Background(), client, state, testlogger.New(),
+			false, shadowstate.NewSubscriptionRegistry(), nil, config.EVChargerConfig{Switch: "switch.example_ev"})
+		manager.SetThermalBatteryPollIntervalForTesting(100 * time.Millisecond)
+		manager.SetRateLimitIntervalForTesting(0)
+		require.NoError(t, manager.Start())
+		return manager
+	}
+	manager := start()
+	server.SetServiceResponder("input_text", "set_value", func(call ServiceCall) (interface{}, error) {
+		if call.ServiceData["entity_id"] == journal {
+			return nil, fmt.Errorf("temporarily unavailable")
+		}
+		return nil, nil
+	})
+	require.NoError(t, state.SetString("currentEnergyLevel", "green"))
+	require.Eventually(t, func() bool { return !manager.IsLoadSheddingOn() }, 2*time.Second, 10*time.Millisecond)
+	saved, err := client.GetState(journal)
+	require.NoError(t, err)
+	require.Contains(t, saved.State, "70")
+	manager.Stop()
+
+	// The schedule resumed and has a new target when the controller restarts.
+	server.SetServiceResponder("input_text", "set_value", nil)
+	server.SetState(climate, "heat", map[string]interface{}{"temperature": 72.0})
+	require.NoError(t, state.SetString("currentEnergyLevel", "yellow"))
+	manager = start()
+	defer manager.Stop()
+	require.NoError(t, state.SetString("currentEnergyLevel", "red"))
+	require.Eventually(t, func() bool {
+		saved, err := client.GetState(journal)
+		return err == nil && manager.IsLoadSheddingOn() && strings.Contains(saved.State, "72")
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// A second failed clear is retried by the worker when HA accepts writes again.
+	server.SetServiceResponder("input_text", "set_value", func(call ServiceCall) (interface{}, error) {
+		if call.ServiceData["entity_id"] == journal {
+			return nil, fmt.Errorf("temporarily unavailable")
+		}
+		return nil, nil
+	})
+	require.NoError(t, state.SetString("currentEnergyLevel", "green"))
+	require.Eventually(t, func() bool { return !manager.IsLoadSheddingOn() }, 2*time.Second, 10*time.Millisecond)
+	saved, err = client.GetState(journal)
+	require.NoError(t, err)
+	require.Contains(t, saved.State, "72")
+	server.SetServiceResponder("input_text", "set_value", nil)
+	require.Eventually(t, func() bool {
+		saved, err := client.GetState(journal)
+		return err == nil && saved.State == "[]"
+	}, 2*time.Second, 10*time.Millisecond)
+
+}
+
+func TestScenario_WindowsOpen_RedTransitionDuringStartupHoldCleanup(t *testing.T) {
+	server, client, state, cleanup := setupTest(t)
+	defer cleanup()
+
+	const hold = "switch.most_of_house_thermostat_hold"
+	server.SetState(hold, "on", nil)
+	server.SetState("switch.primary_suite_thermostat_hold", "on", nil)
+	require.NoError(t, state.SyncFromHA())
+	require.NoError(t, state.SetString("currentEnergyLevel", "green"))
+	registry := shadowstate.NewSubscriptionRegistry()
+	cleanupSubscriptions := make(chan []string, 1)
+	server.SetServiceResponder("switch", "turn_off", func(call ServiceCall) (interface{}, error) {
+		if !strings.Contains(fmt.Sprint(call.ServiceData["entity_id"]), hold) {
+			return nil, nil
+		}
+		cleanupSubscriptions <- registry.GetStateSubscriptions("loadshedding")
+		server.SetState(hold, "off", nil)
+		server.SetState("input_text.current_energy_level", "red", nil)
+		return nil, nil
+	})
+	server.SetServiceResponder("switch", "turn_on", func(call ServiceCall) (interface{}, error) {
+		server.SetState(hold, "on", nil)
+		return nil, nil
+	})
+
+	manager := loadshedding.NewManager(context.Background(), client, state, testlogger.New(),
+		false, registry, nil, config.EVChargerConfig{})
+	manager.SetThermalBatteryHoldRevertDelayForTesting(100 * time.Millisecond)
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+	select {
+	case subscriptions := <-cleanupSubscriptions:
+		require.NotContains(t, subscriptions, "currentEnergyLevel")
+	default:
+		t.Fatal("startup did not clear the stale hold")
+	}
+	require.Eventually(t, func() bool {
+		current, err := client.GetState(hold)
+		return err == nil && current.State == "on" && manager.IsLoadSheddingOn()
+	}, 2*time.Second, 10*time.Millisecond)
 }

@@ -81,7 +81,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     subgraph Check["Pre-Action Checks"]
-        alreadyOff{"Load shedding<br/>already disabled?"}
+        alreadyOff{"Load shedding disabled and<br/>no saved targets to hand off?"}
         rateLimit{"Rate limit<br/>(< 1 hour)?"}
     end
 
@@ -91,6 +91,9 @@ flowchart TD
     end
 
     subgraph Actions["Disable Actions"]
+        handoff["If windows are open, save recovery targets first"]
+        handedOff{"Handoff succeeded or<br/>no handoff needed?"}
+        retry["Keep snapshot and holds for the next check"]
         turnOffHold["Turn off holds for zones<br/>without saved recovery targets"]
         turnOnEV["Turn on EV charger<br/>(if configured)"]
     end
@@ -98,7 +101,9 @@ flowchart TD
     alreadyOff -->|Yes| skipOff
     alreadyOff -->|No| rateLimit
     rateLimit -->|Yes| skipRate
-    rateLimit -->|No| turnOffHold
+    rateLimit -->|No| handoff --> handedOff
+    handedOff -->|No| retry
+    handedOff -->|Yes| turnOffHold
     turnOffHold --> turnOnEV
 
     style skipOff fill:#95a5a6,color:#fff
@@ -410,12 +415,17 @@ recovery. Auxiliary heat and defrost remain under the thermostat and equipment's
 
 During load shedding, recovery uses the restricted targets and retains the saved targets and
 holds. If shedding began first, ventilation uses the pre-shedding comfort targets, which survive
-an application restart. Once shedding ends, recovery confirms those comfort targets before releasing
+an application restart. Startup checks the reported HVAC targets before reusing a restored snapshot.
+The snapshot does not mark shedding as applied, so red still runs the HVAC and EV actions.
+When energy recovers with windows open, the controller keeps the snapshot and holds until it
+can save the ventilation targets. It retries a failed snapshot clear during normal energy.
+Once shedding ends, recovery confirms those comfort targets before releasing
 holds. If the application restarts while the pre-shedding helper write is unavailable, ventilation can
 use the thermostat's currently reported targets for that session.
 
 The thermostat integration must support `off` and accept `hvac_mode` with `climate.set_temperature`
-when resuming. Check that schedules and other climate automations respect the ventilation helper
+when resuming. Each climate entity must report a numeric `current_temperature` while off
+so recovery can calculate the first target. Check that schedules and other climate automations respect the ventilation helper
 and allow the recovery targets to take effect.
 
 ```mermaid

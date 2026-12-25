@@ -1768,6 +1768,8 @@ func (m *Manager) handleSexModeOn() {
   writes. Timer handlers also confirm their cancellation channel still belongs to the current timer
   after acquiring the lock. A hold state alone cannot establish that load shedding ran, because
   recovery also uses those switches and Home Assistant may still report a hold during handoff.
+  Startup clears stale holds before registering the energy callback and then reads the current
+  energy level. A red transition during cleanup is applied after cleanup finishes.
 
 **References**: Issues #1171, #1564
 

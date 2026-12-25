@@ -127,10 +127,11 @@ type Manager struct {
 	deferredStopChan chan struct{}
 
 	// Windows mode recovery is guarded by thermalBatteryMu.
-	windowsRecovery map[string]*windowsRecovery
-	sheddingTargets map[string]shadowstate.SavedSetpoint
-	windowsCancel   context.CancelFunc
-	windowsDone     chan struct{}
+	windowsRecovery           map[string]*windowsRecovery
+	sheddingTargets           map[string]shadowstate.SavedSetpoint
+	sheddingJournalNeedsClear bool
+	windowsCancel             context.CancelFunc
+	windowsDone               chan struct{}
 
 	// Thermal battery state
 	thermalBatteryActive          bool
@@ -275,13 +276,17 @@ func (m *Manager) Start() error {
 	m.windowsRecovery = nil
 	m.loadWindowsTargetsLocked(false)
 	m.sheddingTargets, _ = m.loadHVACTargets(sheddingTargetsHelper)
+	m.sheddingJournalNeedsClear = false
+	m.validateRestoredSheddingTargetsLocked()
 	pendingShedding := len(m.sheddingTargets) > 0
 	m.thermalBatteryMu.Unlock()
-	if level, err := m.stateManager.GetString("currentEnergyLevel"); pendingShedding && err == nil &&
-		level != energyStateRed {
-		m.stateMu.Lock()
-		m.loadSheddingOn = true
-		m.stateMu.Unlock()
+	// Restart safety: if a previous process left thermostat holds enabled (mid-thermal-battery
+	// or mid-hysteresis), clear them so the climate schedule resumes. Skip when current
+	// energy is red — load shedding may legitimately have those holds enabled, and
+	// the energy-change handler below will re-evaluate and re-establish them as needed.
+	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
+		level != energyStateRed && !pendingShedding && !m.hasWindowsRecovery() && !m.windowsHelperMatches("on") {
+		m.clearStaleThermostatHolds()
 	}
 
 	// Subscribe to energy level changes (shadow inputs captured automatically)
@@ -315,14 +320,6 @@ func (m *Manager) Start() error {
 
 	// Capture inputs and restore any saved recovery before applying the initial energy policy.
 	m.subHelper.CaptureInitialInputs()
-	// Restart safety: if a previous process left thermostat holds enabled (mid-thermal-battery
-	// or mid-hysteresis), clear them so the climate schedule resumes. Skip when current
-	// energy is red — load shedding may legitimately have those holds enabled, and
-	// the energy-change handler below will re-evaluate and re-establish them as needed.
-	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
-		level != energyStateRed && !pendingShedding && !m.hasWindowsRecovery() {
-		m.clearStaleThermostatHolds()
-	}
 
 	// Process initial state
 	currentLevel, err := m.stateManager.GetString("currentEnergyLevel")
@@ -689,7 +686,11 @@ func (m *Manager) disableLoadShedding(energyLevel string, trigger string) {
 	alreadyDisabled := !m.loadSheddingOn
 	m.stateMu.Unlock()
 
-	if alreadyDisabled {
+	m.thermalBatteryMu.Lock()
+	pendingHandoff := len(m.sheddingTargets) > 0
+	m.thermalBatteryMu.Unlock()
+
+	if alreadyDisabled && !pendingHandoff {
 		m.logger.Info("⏭  Action skipped: Load shedding already disabled",
 			zap.String("reason", "Preventing unnecessary thermostat changes"))
 		return
@@ -722,7 +723,7 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 	alreadyDisabled := !m.loadSheddingOn
 	m.stateMu.Unlock()
 
-	if alreadyDisabled {
+	if alreadyDisabled && len(m.sheddingTargets) == 0 {
 		m.logger.Info("⏭  Deferred action skipped: Load shedding already disabled",
 			zap.String("reason", "State changed while waiting"))
 		return
@@ -738,10 +739,29 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 		return
 	}
 
-	// A window event can be queued behind this energy transition. Capture the
-	// comfort targets while they still belong to the shedding session.
-	if len(m.sheddingTargets) > 0 && m.windowsHelperMatches("on") {
-		m.reconcileWindowsLocked(m.ctx)
+	// A window event can be queued behind this energy transition. Save the
+	// ventilation targets before releasing holds or retiring the snapshot.
+	if len(m.sheddingTargets) > 0 {
+		level, _ := m.stateManager.GetString("currentEnergyLevel")
+		if level == energyStateRed {
+			return
+		}
+		helper, err := m.haClient.GetState(windowsOpenHelper)
+		if err != nil || (helper.State != "on" && helper.State != "off") {
+			return
+		}
+		if helper.State == "on" {
+			m.reconcileWindowsLocked(m.ctx)
+			for entity := range m.sheddingTargets {
+				if m.windowsRecovery[entity] != nil {
+					continue
+				}
+				current, err := m.haClient.GetState(entity)
+				if err != nil || current.State != "off" {
+					return
+				}
+			}
+		}
 	}
 
 	// Turn off thermostat hold mode (return to schedule)
@@ -766,7 +786,7 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 	}
 
 	if len(m.sheddingTargets) > 0 {
-		m.saveHVACTargets(m.ctx, sheddingTargetsHelper, []shadowstate.SavedSetpoint{})
+		m.sheddingJournalNeedsClear = !m.saveHVACTargets(m.ctx, sheddingTargetsHelper, []shadowstate.SavedSetpoint{})
 		m.sheddingTargets = nil
 	}
 
