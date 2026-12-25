@@ -1,0 +1,700 @@
+name: Agent Assistant (shared)
+
+# The one implementation of issue resolution and conflict resolution.
+# Repositories call it from a thin workflow that owns the triggers, the
+# permissions and the inputs. See "Shared Pipeline" in
+# docs/operations/AI_GHA_PIPELINES.md before you change it.
+#
+# `github.event` is the caller's event. Triggers this workflow understands:
+#   issues (opened, assigned, unlabeled), issue_comment (/autoresolve),
+#   repository_dispatch (resolve-issue) and push to the default branch.
+# A caller turns a path on by listing its trigger.
+#
+# SECURITY NOTE: This workflow grants the AI assistant access to secrets and write permissions.
+# Authorization checks are implemented to prevent prompt injection from untrusted users.
+# Only repository collaborators, members, and owners can trigger the AI assistant.
+
+on:
+  workflow_call:
+    inputs:
+      ci_image:
+        description: 'CI agent image of the calling repository'
+        required: true
+        type: string
+      setup_command:
+        description: 'Command that makes a checkout ready to build and activates the git hooks. Runs in the agent container.'
+        required: true
+        type: string
+      issue_branch_prefix:
+        description: 'Branch prefix of PRs that the issue agent opens, for example ai/issue-'
+        required: false
+        default: 'ai/issue-'
+        type: string
+      loki_url:
+        description: 'Optional Loki address for the agents. Empty uses the default in scripts/loki-query.sh.'
+        required: false
+        default: ''
+        type: string
+    secrets:
+      WORKFLOW_PAT:
+        description: 'PAT with repo and workflow scope. Pushes branches and opens PRs.'
+        required: true
+      AI_API_KEY:
+        description: 'API key for the model gateway'
+        required: true
+
+env:
+  LOKI_URL: ${{ inputs.loki_url }}
+
+jobs:
+  # Security gate: Check if the actor is authorized to trigger the AI assistant
+  # This prevents prompt injection attacks from untrusted external users
+  authorize:
+    runs-on: ubuntu-latest
+    # The push path doesn't need authorization (branch protection on main
+    # already restricts who can push) and doesn't use this job's outputs;
+    # prepare-targets gates itself on event_name == 'push' directly.
+    if: github.event_name != 'push'
+    permissions:
+      contents: read
+    outputs:
+      pipeline_repo: ${{ steps.pipeline.outputs.repo }}
+      pipeline_sha: ${{ steps.pipeline.outputs.sha }}
+      authorized: ${{ steps.check-auth.outputs.authorized }}
+      should_run_ai: ${{ steps.check-auth.outputs.should_run_ai }}
+      # 'pr' when the comment is on a PR, 'issue' when on a plain issue, '' otherwise.
+      # Used by downstream jobs to dispatch /autoresolve to the right handler.
+      comment_target: ${{ steps.check-auth.outputs.comment_target }}
+    steps:
+      - name: Identify the pipeline revision
+        id: pipeline
+        env:
+          PIPELINE_REPO: ${{ job.workflow_repository }}
+          PIPELINE_SHA: ${{ job.workflow_sha }}
+        run: |
+          # An empty value would make actions/checkout fall back to the calling
+          # repository, so stop here instead.
+          if [[ ! "$PIPELINE_SHA" =~ ^[0-9a-f]{40}$ || "$PIPELINE_REPO" != */* ]]; then
+            echo "::error::Could not read the revision of the shared pipeline ('$PIPELINE_REPO' at '$PIPELINE_SHA')"
+            exit 1
+          fi
+          echo "Shared pipeline: $PIPELINE_REPO at $PIPELINE_SHA"
+          echo "repo=$PIPELINE_REPO" >> "$GITHUB_OUTPUT"
+          echo "sha=$PIPELINE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout helper scripts
+        if: github.event_name == 'issue_comment'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.pipeline.outputs.repo }}
+          ref: ${{ steps.pipeline.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+
+      - name: Check authorization
+        id: check-auth
+        env:
+          COMMENT_ASSOC: ${{ github.event.comment.author_association }}
+          COMMENT_ACTOR: ${{ github.event.comment.user.login }}
+          ISSUE_ASSOC: ${{ github.event.issue.author_association }}
+          ISSUE_ACTOR: ${{ github.event.issue.user.login }}
+          COMMENT_BODY: ${{ github.event.comment.body || '' }}
+          LABEL_NAME: ${{ github.event.label.name || '' }}
+          ISSUE_STATE: ${{ github.event.issue.state || '' }}
+          ACTION_TYPE: ${{ github.event.action || '' }}
+          IS_PR_COMMENT: ${{ github.event.issue.pull_request != null }}
+          TRIGGER_TOKEN: "/autoresolve"
+        run: |
+          EVENT_NAME="${{ github.event_name }}"
+          SHOULD_RUN="true"
+          COMMENT_TARGET=""
+
+          case "$EVENT_NAME" in
+            issue_comment)
+              AUTHOR_ASSOC="$COMMENT_ASSOC"
+              ACTOR="$COMMENT_ACTOR"
+              # GitHub fires issue_comment for both issue and PR comments;
+              # the issue.pull_request field disambiguates.
+              if [ "$IS_PR_COMMENT" = "true" ]; then
+                COMMENT_TARGET="pr"
+              else
+                COMMENT_TARGET="issue"
+              fi
+              ;;
+            issues)
+              AUTHOR_ASSOC="$ISSUE_ASSOC"
+              ACTOR="$ISSUE_ACTOR"
+              ;;
+            repository_dispatch)
+              # Only a token with write access to this repository can send a
+              # dispatch. Another workflow uses it to queue an issue.
+              echo "✅ Authorized: repository_dispatch needs write access"
+              echo "authorized=true" >> $GITHUB_OUTPUT
+              echo "should_run_ai=true" >> $GITHUB_OUTPUT
+              echo "comment_target=" >> $GITHUB_OUTPUT
+              exit 0
+              ;;
+            *)
+              echo "Unknown event type: $EVENT_NAME"
+              echo "authorized=false" >> $GITHUB_OUTPUT
+              echo "should_run_ai=false" >> $GITHUB_OUTPUT
+              echo "comment_target=" >> $GITHUB_OUTPUT
+              exit 0
+              ;;
+          esac
+
+          echo "Event: $EVENT_NAME (action=${ACTION_TYPE:-n/a})"
+          echo "Actor: $ACTOR"
+          echo "Author association: $AUTHOR_ASSOC"
+          echo "Trigger token: $TRIGGER_TOKEN"
+          echo "Comment target: ${COMMENT_TARGET:-n/a}"
+
+          # Allow: OWNER, MEMBER, COLLABORATOR
+          # Deny: CONTRIBUTOR, FIRST_TIMER, FIRST_TIME_CONTRIBUTOR, MANNEQUIN, NONE
+          case "$AUTHOR_ASSOC" in
+            OWNER|MEMBER|COLLABORATOR)
+              echo "✅ Authorized: $ACTOR is a $AUTHOR_ASSOC"
+              echo "authorized=true" >> $GITHUB_OUTPUT
+              ;;
+            *)
+              echo "❌ Not authorized: $ACTOR is a $AUTHOR_ASSOC"
+              echo "External users cannot trigger AI assistant workflows."
+              echo "This is a security measure to prevent prompt injection attacks."
+              echo "authorized=false" >> $GITHUB_OUTPUT
+              SHOULD_RUN="false"
+              ;;
+          esac
+
+          # issue_comment path: require a plain-text /autoresolve mention.
+          if [ "$SHOULD_RUN" = "true" ] && [ "$EVENT_NAME" = "issue_comment" ]; then
+            BODY="$COMMENT_BODY"
+
+            if [ -z "$BODY" ]; then
+              echo "ℹ️ Empty comment body received. Skipping AI run."
+              SHOULD_RUN="false"
+            else
+              PLAIN_MENTION=$(printf %s "$BODY" | python3 .github/scripts/has_plain_token.py "$TRIGGER_TOKEN")
+              if [ "$PLAIN_MENTION" != "true" ]; then
+                echo "ℹ️ No plain-text '$TRIGGER_TOKEN' found in comment body (ignoring code blocks and links). Skipping AI run."
+                SHOULD_RUN="false"
+              fi
+            fi
+          fi
+
+          # Issues path: opened/assigned fire automatically for authorized
+          # actors — no keyword opt-in required. Unlabeled fires only when the
+          # label removed is 'ai-started' and the issue is still open (the
+          # "try again" gesture).
+          if [ "$SHOULD_RUN" = "true" ] && [ "$EVENT_NAME" = "issues" ]; then
+            case "$ACTION_TYPE" in
+              opened|assigned)
+                echo "ℹ️ Issue $ACTION_TYPE — firing AI automatically for authorized actor."
+                ;;
+              unlabeled)
+                if [ "$LABEL_NAME" != "ai-started" ]; then
+                  echo "ℹ️ Label '$LABEL_NAME' removed, not 'ai-started'. Skipping AI run."
+                  SHOULD_RUN="false"
+                elif [ "$ISSUE_STATE" != "open" ]; then
+                  echo "ℹ️ 'ai-started' removed from a non-open issue (state=$ISSUE_STATE). Skipping AI run."
+                  SHOULD_RUN="false"
+                else
+                  echo "ℹ️ 'ai-started' label removed from open issue — re-firing AI (retry gesture)."
+                fi
+                ;;
+              *)
+                echo "ℹ️ Unhandled issues action '$ACTION_TYPE'. Skipping AI run."
+                SHOULD_RUN="false"
+                ;;
+            esac
+          fi
+
+          echo "should_run_ai=$SHOULD_RUN" >> $GITHUB_OUTPUT
+          echo "comment_target=$COMMENT_TARGET" >> $GITHUB_OUTPUT
+
+  # Auto-resolve new issues by opening a PR
+  # Triggered by:
+  # - issues.opened: a new issue from an authorized author
+  # - issues.assigned: a manual trigger for an issue that no agent has taken yet
+  # - issues.unlabeled: removing ai-started from an open issue asks for a retry
+  # - issue_comment: /autoresolve on an issue
+  # - repository_dispatch: another workflow filed the issue. An issue that a
+  #   workflow creates does not reliably fire the issues event.
+  # The "still needs work" check below skips an issue that is already handled.
+  resolve-issue:
+    needs: authorize
+    if: |
+      needs.authorize.outputs.authorized == 'true' &&
+      needs.authorize.outputs.should_run_ai == 'true' &&
+      (github.event_name == 'issues' ||
+       (github.event_name == 'issue_comment' && needs.authorize.outputs.comment_target == 'issue') ||
+       (github.event_name == 'repository_dispatch' && github.event.action == 'resolve-issue'))
+    # One run per issue. This is on the job and not on the workflow, because
+    # every comment starts a workflow run and a plain comment must not cancel
+    # an agent. A second trigger waits, and the "still needs work" check then
+    # skips it. Only the retry gesture (ai-started removed) stops the agent in
+    # progress: after any other cancel, the check would skip the new run too
+    # and nobody would work on the issue.
+    concurrency:
+      group: ai-resolve-issue-${{ github.event.issue.number || github.event.client_payload.issue_number }}
+      cancel-in-progress: ${{ github.event_name == 'issues' && github.event.action == 'unlabeled' }}
+    runs-on: [self-hosted, homelab]
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      packages: read
+
+    steps:
+      # The title (and, for repository_dispatch, the whole client_payload) is
+      # untrusted text. It reaches the shell only through env vars, never
+      # through ${{ }} in this script, so it cannot inject commands.
+      - name: Determine issue number
+        id: issue-info
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
+          EVENT_ISSUE_TITLE: ${{ github.event.issue.title }}
+          DISPATCH_ISSUE_NUMBER: ${{ github.event.client_payload.issue_number }}
+          DISPATCH_ISSUE_TITLE: ${{ github.event.client_payload.issue_title }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "repository_dispatch" ]; then
+            ISSUE_NUMBER="$DISPATCH_ISSUE_NUMBER"
+            ISSUE_TITLE="$DISPATCH_ISSUE_TITLE"
+          else
+            ISSUE_NUMBER="$EVENT_ISSUE_NUMBER"
+            ISSUE_TITLE="$EVENT_ISSUE_TITLE"
+          fi
+
+          if ! [[ "$ISSUE_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::issue_number is not a number; refusing to continue"
+            exit 1
+          fi
+
+          # client_payload.issue_title can contain newlines. The title goes on to
+          # be one KEY=VALUE line of run-ci-agent's env file, where a newline
+          # would add extra variables (next to GH_TOKEN). Flatten every control
+          # character to a space; LC_ALL=C keeps UTF-8 bytes intact.
+          ISSUE_TITLE="$(printf '%s' "$ISSUE_TITLE" | LC_ALL=C tr '[:cntrl:]' ' ')"
+
+          # Random heredoc delimiter, so no title can end the value early.
+          DELIM="ghadelim_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "issue_number=$ISSUE_NUMBER"
+            echo "issue_title<<$DELIM"
+            printf '%s\n' "$ISSUE_TITLE"
+            echo "$DELIM"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout helper scripts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.authorize.outputs.pipeline_repo }}
+          ref: ${{ needs.authorize.outputs.pipeline_sha }}
+          path: .ci-pipeline-scripts
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+
+      # Skip the agent when the issue is closed, when an agent already took it
+      # (ai-started or the older claude-started label), or when a PR for it is
+      # already open or merged. This also absorbs duplicate events, such as
+      # issues.opened and repository_dispatch arriving for the same issue.
+      # If gh fails, the step fails: no agent starts on an unchecked issue.
+      - name: Check if the issue still needs work
+        id: check-processing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.issue-info.outputs.issue_number }}
+          BRANCH_PREFIX: ${{ inputs.issue_branch_prefix }}
+        run: |
+          set -euo pipefail
+          RESULT="$(python3 .ci-pipeline-scripts/.github/scripts/issue_resolve_guard.py "$ISSUE_NUMBER" "$BRANCH_PREFIX")"
+          echo "Issue #${ISSUE_NUMBER}:"
+          echo "$RESULT"
+          echo "$RESULT" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.check-processing.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.WORKFLOW_PAT }}
+
+      # The prompts, the scripts and the run-ci-agent action, from this
+      # workflow's own revision. The path is inside .git, so the PR's work
+      # tree stays clean.
+      - name: Checkout pipeline files
+        if: steps.check-processing.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.authorize.outputs.pipeline_repo }}
+          ref: ${{ needs.authorize.outputs.pipeline_sha }}
+          path: .git/ci-pipeline
+          persist-credentials: false
+          sparse-checkout: |
+            .devcontainer
+            .github/actions/run-ci-agent
+            .github/ci/prompts
+            .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Wait for issue refinement
+        # Delay new issues so the author can refine them before the agent reads them
+        if: |
+          steps.check-processing.outputs.skip != 'true' &&
+          github.event_name == 'issues' &&
+          github.event.action == 'opened'
+        run: |
+          echo "Sleeping 5 minutes to allow issue refinement before AI processing"
+          sleep 300
+
+      - name: Label issue as ai-started
+        if: steps.check-processing.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.issue-info.outputs.issue_number }}
+        run: |
+          # Create the label if it doesn't exist (ignore error if it does)
+          gh label create "ai-started" --color "7057ff" --description "AI assistant is working on this issue" --repo ${{ github.repository }} 2>/dev/null || true
+          # Add the label to the issue
+          gh issue edit "$ISSUE_NUMBER" --add-label "ai-started" --repo ${{ github.repository }}
+
+      - name: Resolve issue
+        if: steps.check-processing.outputs.skip != 'true'
+        uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
+        with:
+          image: ${{ inputs.ci_image }}
+          prompt_file: .git/ci-pipeline/.github/ci/prompts/resolve-issue.md
+          output_file: ${{ github.workspace }}/resolve-issue-conversation.jsonl
+          setup_command: ${{ inputs.setup_command }}
+          # Deadline for the agent plus the pre-push runs of its own push. See
+          # "Hook Timing" in docs/operations/AI_GHA_PIPELINES.md.
+          timeout_minutes: 90
+          env: |
+            AI_API_KEY=${{ secrets.AI_API_KEY }}
+            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
+            ISSUE_NUMBER=${{ steps.issue-info.outputs.issue_number }}
+            ISSUE_TITLE=${{ steps.issue-info.outputs.issue_title }}
+            REPO=${{ github.repository }}
+            BRANCH_PREFIX=${{ inputs.issue_branch_prefix }}
+            AI_TOOL=codex
+            CODEX_MODEL=gpt-6.2-sol
+          # Fetch the issue body and comments inside the container (gh is available there
+          # with GH_TOKEN already injected via --env-file). The prompt can use every
+          # variable that this script exports.
+          pre_script: |
+            ISSUE_BODY=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.body' 2>/dev/null || echo "")
+            ISSUE_COMMENTS=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" --jq '.[] | "---\n**\(.user.login)** commented at \(.created_at):\n\(.body)\n"' 2>/dev/null | head -c 50000 || echo "")
+            export ISSUE_BODY
+            export ISSUE_COMMENTS
+
+  # Build the list of PRs that need conflict resolution.
+  # Entry paths:
+  # - push to main: enumerate open PRs and keep the DIRTY ones
+  # - /autoresolve PR comment: emit the commented PR as a single target
+  prepare-targets:
+    needs: [authorize]
+    if: |
+      always() && (
+        github.event_name == 'push' || (
+          needs.authorize.result == 'success' &&
+          needs.authorize.outputs.authorized == 'true' &&
+          needs.authorize.outputs.should_run_ai == 'true' &&
+          needs.authorize.outputs.comment_target == 'pr'
+        )
+      )
+    concurrency:
+      group: ai-prepare-targets-${{ github.event_name == 'push' && 'push' || github.event.issue.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    outputs:
+      # The authorize job does not run on a push, so read the revision here too.
+      pipeline_repo: ${{ steps.pipeline.outputs.repo }}
+      pipeline_sha: ${{ steps.pipeline.outputs.sha }}
+      targets: ${{ steps.build.outputs.targets }}
+      has_targets: ${{ steps.build.outputs.has_targets }}
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read  # The approval check reads the review status of the PR head
+    steps:
+      - name: Identify the pipeline revision
+        id: pipeline
+        env:
+          PIPELINE_REPO: ${{ job.workflow_repository }}
+          PIPELINE_SHA: ${{ job.workflow_sha }}
+        run: |
+          # An empty value would make actions/checkout fall back to the calling
+          # repository, so stop here instead.
+          if [[ ! "$PIPELINE_SHA" =~ ^[0-9a-f]{40}$ || "$PIPELINE_REPO" != */* ]]; then
+            echo "::error::Could not read the revision of the shared pipeline ('$PIPELINE_REPO' at '$PIPELINE_SHA')"
+            exit 1
+          fi
+          echo "Shared pipeline: $PIPELINE_REPO at $PIPELINE_SHA"
+          echo "repo=$PIPELINE_REPO" >> "$GITHUB_OUTPUT"
+          echo "sha=$PIPELINE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Build resolve-pr-conflicts target matrix
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          COMMENT_PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+
+          # GitHub computes mergeability asynchronously. Right after a push
+          # to main, newly-affected PRs can report UNKNOWN for several seconds.
+          poll_pr_state() {
+            local n=$1
+            local state mergeable
+            for i in 1 2 3 4 5 6; do
+              state=$(gh pr view "$n" --repo "$REPO" --json mergeStateStatus,mergeable 2>/dev/null \
+                --jq '"\(.mergeable)|\(.mergeStateStatus)"' || echo "UNKNOWN|UNKNOWN")
+              mergeable="${state%%|*}"
+              if [ "$mergeable" != "UNKNOWN" ]; then
+                printf '%s' "$state"
+                return 0
+              fi
+              sleep 5
+            done
+            printf '%s' "$state"
+          }
+
+          # On a push, only a PR that the agents approved is a target: not a
+          # draft, and its head has a successful review status. A person can
+          # still ask for any PR with /autoresolve.
+          approved_pr() {
+            local info draft sha state
+            info=$(gh pr view "$1" --repo "$REPO" --json isDraft,headRefOid \
+              --jq '"\(.isDraft)|\(.headRefOid)"' 2>/dev/null) || return 1
+            draft="${info%%|*}"
+            sha="${info#*|}"
+            [ "$draft" = "false" ] || return 1
+            state=$(gh api "repos/${REPO}/commits/${sha}/status" \
+              --jq '[.statuses[] | select(.context == "All Required Agent Reviews")][0].state // ""' 2>/dev/null) || return 1
+            [ "$state" = "success" ]
+          }
+
+          TARGETS='[]'
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            # Pull all open PRs and dedupe out anything already being worked on.
+            # Include author_association so we can scope to trusted authors only —
+            # PR_BODY is interpolated into the agent prompt and WORKFLOW_PAT has
+            # push rights, so external-contributor PRs are excluded here
+            # for the same reason the authorize job gates the comment path.
+            #
+            # `gh pr list --json` does NOT expose author_association; the REST
+            # `/repos/{owner}/{repo}/pulls` endpoint does. Use it directly.
+            JQ_LIST_FILTER='[.[] | {
+              pr_number: .number,
+              head_ref: .head.ref,
+              author_assoc: .author_association,
+              has_resolving: ([.labels[].name] | contains(["ai-resolving"]))
+            }]'
+            # per_page=100 caps the page size; this repo will not have more
+            # than 100 open PRs at once, so a single page is fine. (Avoid
+            # --paginate: it concatenates pages as separate JSON arrays,
+            # which breaks the single-array filter below.)
+            ALL_PRS=$(gh api "repos/${REPO}/pulls?state=open&per_page=100" \
+              --jq "$JQ_LIST_FILTER")
+            JQ_ELIGIBLE='.[]
+              | select(.has_resolving | not)
+              | select(.author_assoc | IN("OWNER","MEMBER","COLLABORATOR"))
+              | .pr_number'
+            ELIGIBLE=$(echo "$ALL_PRS" | jq -r "$JQ_ELIGIBLE")
+            for pr_n in $ELIGIBLE; do
+              STATE=$(poll_pr_state "$pr_n")
+              MERGE_STATE="${STATE#*|}"
+              echo "PR #$pr_n: $STATE"
+              if [ "$MERGE_STATE" = "DIRTY" ] && ! approved_pr "$pr_n"; then
+                echo "PR #$pr_n conflicts but has no approval on its head - skipped (use /autoresolve)"
+              elif [ "$MERGE_STATE" = "DIRTY" ]; then
+                HEAD_REF=$(echo "$ALL_PRS" | jq -r \
+                  ".[] | select(.pr_number == $pr_n) | .head_ref")
+                TARGETS=$(echo "$TARGETS" | jq \
+                  --argjson n "$pr_n" --arg ref "$HEAD_REF" \
+                  '. + [{pr_number: $n, head_ref: $ref}]')
+              fi
+            done
+          else
+            HEAD_REF=$(gh pr view "$COMMENT_PR_NUMBER" --repo "$REPO" --json headRefName --jq '.headRefName')
+            TARGETS=$(jq -nc --argjson n "$COMMENT_PR_NUMBER" --arg ref "$HEAD_REF" \
+              '[{pr_number: $n, head_ref: $ref}]')
+          fi
+
+          COUNT=$(echo "$TARGETS" | jq 'length')
+          echo "Targets ($COUNT):"
+          echo "$TARGETS" | jq .
+          echo "targets=$(echo "$TARGETS" | jq -c .)" >> "$GITHUB_OUTPUT"
+          if [ "$COUNT" -gt 0 ]; then
+            echo "has_targets=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_targets=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Reconcile conflicting PRs with their base branch: merge the base, resolve, push.
+  resolve-pr-conflicts:
+    needs: [prepare-targets]
+    # always(): on a push, the authorize job is skipped. Without a status
+    # function here, GitHub would skip this job too, because a job upstream
+    # of prepare-targets was skipped.
+    if: |
+      always() &&
+      needs.prepare-targets.result == 'success' &&
+      needs.prepare-targets.outputs.has_targets == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        target: ${{ fromJSON(needs.prepare-targets.outputs.targets) }}
+    concurrency:
+      group: ai-pr-resolve-${{ matrix.target.pr_number }}
+      cancel-in-progress: true
+    runs-on: [self-hosted, homelab]
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: read
+      packages: read
+      statuses: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.WORKFLOW_PAT }}
+
+      # The prompts, the scripts and the run-ci-agent action, from this
+      # workflow's own revision. The path is inside .git, so the PR's work
+      # tree stays clean.
+      - name: Checkout pipeline files
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.prepare-targets.outputs.pipeline_repo }}
+          ref: ${{ needs.prepare-targets.outputs.pipeline_sha }}
+          path: .git/ci-pipeline
+          persist-credentials: false
+          sparse-checkout: |
+            .devcontainer
+            .github/actions/run-ci-agent
+            .github/ci/prompts
+            .github/scripts
+          sparse-checkout-cone-mode: false
+
+      # The job can wait behind other PRs. On the push path, check again that
+      # the PR is still approved and not a draft before an agent writes to it.
+      - name: Recheck that the PR is still approved
+        id: eligible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ matrix.target.pr_number }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != "push" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          INFO=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json state,isDraft,headRefOid \
+            --jq '"\(.state)|\(.isDraft)|\(.headRefOid)"' 2>/dev/null || echo "CLOSED|true|")
+          IFS='|' read -r PR_STATE DRAFT SHA <<< "$INFO"
+          STATE=""
+          if [ "$PR_STATE" = "OPEN" ] && [ "$DRAFT" = "false" ] && [ -n "$SHA" ]; then
+            STATE=$(gh api "repos/${REPO}/commits/${SHA}/status" \
+              --jq '[.statuses[] | select(.context == "All Required Agent Reviews")][0].state // ""' 2>/dev/null || echo "")
+          fi
+          if [ "$STATE" = "success" ]; then
+            echo "approved_sha=${SHA}" >> "$GITHUB_OUTPUT"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "PR #$PR_NUMBER is no longer an approved, ready PR - nothing to do"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Add ai-resolving label
+        id: resolving-label
+        if: steps.eligible.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
+        run: |
+          gh label create "ai-resolving" --color "fbca04" \
+            --description "AI assistant is merging the base branch into this PR" \
+            --repo ${{ github.repository }} 2>/dev/null || true
+          gh pr edit ${{ matrix.target.pr_number }} --add-label "ai-resolving" \
+            --repo ${{ github.repository }}
+
+      - name: Resolve PR conflicts with AI assistant
+        if: steps.eligible.outputs.ok == 'true'
+        uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
+        with:
+          image: ${{ inputs.ci_image }}
+          prompt_file: .git/ci-pipeline/.github/ci/prompts/resolve-pr-conflicts.md
+          output_file: ${{ runner.temp }}/resolve-pr-conflicts-conversation.jsonl
+          # A broken branch is the state this job exists to repair, so a failed
+          # setup must not lock the agent out.
+          setup_command: ${{ inputs.setup_command }}
+          setup_required: 'false'
+          # Deadline for the agent plus the pre-push runs of its own push. See
+          # "Hook Timing" in docs/operations/AI_GHA_PIPELINES.md.
+          timeout_minutes: 60
+          env: |
+            AI_API_KEY=${{ secrets.AI_API_KEY }}
+            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
+            PR_NUMBER=${{ matrix.target.pr_number }}
+            HEAD_REF=${{ matrix.target.head_ref }}
+            APPROVED_SHA=${{ steps.eligible.outputs.approved_sha }}
+            REPO=${{ github.repository }}
+            AI_TOOL=codex
+            CODEX_MODEL=gpt-6.1-terra
+          pre_script: |
+            PR_JSON=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
+            PR_TITLE=$(echo "$PR_JSON" | jq -r '.title')
+            PR_BODY=$(echo "$PR_JSON" | jq -r '.body // ""')
+            BASE_REF=$(echo "$PR_JSON" | jq -r '.base.ref')
+            TRIGGERING_SHA=$(echo "$PR_JSON" | jq -r '.head.sha')
+            if [ -n "$APPROVED_SHA" ]; then
+              # Nothing is wrong when the author pushed. The new head gets its
+              # own tests and review, so stop without failing the job.
+              if [ "$TRIGGERING_SHA" != "$APPROVED_SHA" ] || [ "$(jq -r '.draft' <<< "$PR_JSON")" != "false" ]; then
+                echo "PR head or draft state changed after the approval check; skipping automatic resolution"
+                exit 0
+              fi
+            fi
+
+            ISSUE_NUMBER=$(printf '%s\n' "$PR_BODY" | grep -oP '(Resolves|Fixes|Closes|Fix)\s*#\K\d+' | head -1 || true)
+            ISSUE_TITLE=""
+            ISSUE_BODY=""
+            if [ -n "$ISSUE_NUMBER" ]; then
+              ISSUE_JSON=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" 2>/dev/null || echo "{}")
+              ISSUE_TITLE=$(echo "$ISSUE_JSON" | jq -r '.title // ""')
+              ISSUE_BODY=$(echo "$ISSUE_JSON" | jq -r '.body // ""')
+            fi
+
+            ISSUE_COMMENTS=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+              --jq '.[] | "---\n**PR comment by \(.user.login) at \(.created_at):**\n\(.body // "")\n"' 2>/dev/null \
+              | head -c 20000 || true)
+            PR_REVIEWS=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}/reviews" \
+              --jq '.[] | "---\n**Review by \(.user.login) at \(.submitted_at // .created_at): \(.state)**\n\(.body // "")\n"' 2>/dev/null \
+              | head -c 20000 || true)
+            INLINE_REVIEW_COMMENTS=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}/comments" \
+              --jq '.[] | "---\n**Inline review comment by \(.user.login) on \(.path):\(.line // .original_line // 0) at \(.created_at):**\n\(.body // "")\n"' 2>/dev/null \
+              | head -c 20000 || true)
+            PR_REVIEW_CONTEXT=$(printf '%s\n%s\n%s\n' "$ISSUE_COMMENTS" "$PR_REVIEWS" "$INLINE_REVIEW_COMMENTS" | head -c 50000)
+            export PR_TITLE PR_BODY BASE_REF TRIGGERING_SHA ISSUE_NUMBER ISSUE_TITLE ISSUE_BODY PR_REVIEW_CONTEXT
+
+      - name: Remove ai-resolving label
+        if: always() && steps.resolving-label.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
+        run: |
+          gh pr edit ${{ matrix.target.pr_number }} --remove-label "ai-resolving" \
+            --repo ${{ github.repository }} 2>/dev/null || true
