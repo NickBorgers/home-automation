@@ -32,6 +32,7 @@ flowchart TD
         dayPhase["dayPhase changed"]
         isAnyoneAsleep["isAnyoneAsleep changed"]
         isAnyoneHome["isAnyoneHome changed"]
+        musicHold["Music Hold helper changed"]
         audioReset["audioReset (HomeKit button)"]
         isMasterAsleep["isMasterAsleep changed"]
     end
@@ -49,6 +50,7 @@ flowchart TD
         resetAction["Stop + re-resolve music"]
     end
 
+    musicHold --> hold
     dayPhase --> hold
     isAnyoneAsleep --> hold
     isAnyoneHome --> hold
@@ -56,7 +58,7 @@ flowchart TD
     audioReset --> resetAction
     resetAction --> hold
 
-    hold{"Preserve playback under manual hold?<br/>Primary sleep or audio reset releases the hold"}
+    hold{"Preserve playback under manual hold?<br/>Primary sleep, audio reset, or turning off the helper releases the hold"}
     hold -->|Yes| preserve["Leave playback alone"]
     hold -->|No| checkHome
 
@@ -145,7 +147,7 @@ automatic selection.
 
 When a music mode is selected, the following sequence executes. The key optimization is **async speaker grouping**: the lead speaker starts playing immediately while follower speakers join the group in the background.
 
-On service startup, while primary sleep is inactive, the plugin first checks scheduled zone leads for manual playback and [holds automation](DAY_PHASE_MODES.md#manual-music-hold) if it finds any. When no hold applies, it reconciles before orchestrating. With SoCo-CLI configured, it reads the lead speaker's transport state (`playback`), current track URI (`get_uri`), group (`groups`), and participant volumes from SoCo-CLI; otherwise it reads the lead's Home Assistant entity. If the lead speaker is playing a track that can be attributed to the selected mode's playlist pool — Tidal-shaped track URIs (`x-sonos-http:track…`) are accepted coarsely if the mode has a `tidal` PlaybackOption (because Sonos never reports the original sharelink, only an opaque resolved track URI); m3u playlists are fetched and checked for individual track membership (result cached for the Manager's lifetime); other media types fall back to exact URI match — and the Sonos group contains only desired zone speakers, the plugin adopts that playback into shadow state and skips the fade-out/regroup/play/fade-in sequence. Missing desired followers are tolerated and reflected as inactive in shadow; foreign group members or a track from another configured mode fall back to normal orchestration. A paused lead is adopted the same way and stays paused: the running app never resumes a pause, so a restart does not either. The playback health monitor is not started for a paused adoption, because it would resume the speaker.
+On service startup, while primary sleep is inactive, the plugin restores an enabled Music Hold helper. Without a stored hold, it checks scheduled zone leads for manual playback and [holds automation](DAY_PHASE_MODES.md#manual-music-hold) if it finds any. When no hold applies, it reconciles before orchestrating. With SoCo-CLI configured, it reads the lead speaker's transport state (`playback`), current track URI (`get_uri`), group (`groups`), and participant volumes from SoCo-CLI; otherwise it reads the lead's Home Assistant entity. If the lead speaker is playing a track that can be attributed to the selected mode's playlist pool — Tidal-shaped track URIs (`x-sonos-http:track…`) are accepted coarsely if the mode has a `tidal` PlaybackOption (because Sonos never reports the original sharelink, only an opaque resolved track URI); m3u playlists are fetched and checked for individual track membership (result cached for the Manager's lifetime); other media types fall back to exact URI match — and the Sonos group contains only desired zone speakers, the plugin adopts that playback into shadow state and skips the fade-out/regroup/play/fade-in sequence. Missing desired followers are tolerated and reflected as inactive in shadow; foreign group members or a track from another configured mode fall back to normal orchestration. A paused lead is adopted the same way and stays paused: the running app never resumes a pause, so a restart does not either. The playback health monitor is not started for a paused adoption, because it would resume the speaker.
 
 ```mermaid
 sequenceDiagram

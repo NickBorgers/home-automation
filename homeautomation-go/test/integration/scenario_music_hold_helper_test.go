@@ -91,7 +91,11 @@ func TestScenario_UserStory_MusicHoldSurvivesRestart(t *testing.T) {
 
 			t.Log("THEN automation leaves the listener's music alone")
 			require.Never(t, func() bool {
-				return soco.callCount("Pantry", "sharelink") != loads || soco.volume("Pantry") != 20
+				soco.mu.Lock()
+				paused := soco.speakers["Pantry"].transport == "PAUSED_PLAYBACK"
+				soco.mu.Unlock()
+				return soco.callCount("Pantry", "sharelink") != loads || soco.volume("Pantry") != 20 ||
+					(tc.paused && !paused)
 			}, 500*time.Millisecond, 10*time.Millisecond)
 
 			t.Log("WHEN T+5min the hold is released")
@@ -129,6 +133,12 @@ func TestScenario_StoredMusicHoldEndsWhenSleepBeganWhileAppWasDown(t *testing.T)
 	waitForCondition(t, func() bool {
 		return zonePlaybackStatus(manager, "sleep-prep") == music.ZonePlaybackPlaying
 	}, "the scheduled zone should be active")
+
+	t.Log("WHEN someone requests a hold while primary sleep is active")
+	server.SetState(musicHoldHelper, "on", nil)
+	t.Log("THEN the helper turns off and music automation remains active")
+	waitForHoldHelper(t, server, "off")
+	require.False(t, manager.GetShadowState().Outputs.MusicHold)
 }
 
 // User story: "I turn on Music Hold to keep what is playing. I turn it off to give control back."

@@ -148,7 +148,8 @@ off the hold helper. The plugin resolves the schedule again on release.
 The plugin stores the hold in the Home Assistant Toggle helper `input_boolean.music_hold`
 (`isMusicHoldActive`). Create it with the name **Music Hold**. Leave the initial value unset, so that Home
 Assistant restores it after its own restart. Turn the helper on to start a hold by hand, and turn it off to
-release one. A request to hold during primary sleep turns the helper back off.
+release one. Turn it on before restarting to preserve a manually selected Tidal playlist when no
+schedule change has detected it yet. A request to hold during primary sleep turns the helper back off.
 
 After an app restart, a stored hold continues whatever the speakers are playing, even if the music is paused.
 If the primary sleep state is active at startup, the plugin clears the stored hold instead.
