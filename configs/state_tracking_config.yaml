@@ -7,3 +7,19 @@
 # isMasterAsleep. The house then wakes through the usual derived states.
 # Opening the door at any other time does nothing. Leave it unset to turn this off.
 # master_bedroom_door_sensor: binary_sensor.example_bedroom_door
+#
+# guest_asleep_when_empty: marks the guest asleep (isGuestAsleep) without anyone
+# pressing anything. While guests are here (isHaveGuests) and the master bedroom
+# is asleep, the guest is marked asleep once every listed area has been empty for
+# empty_for. A person in a listed area starts the wait again. Unpublished areas
+# and areas reported as unknown never count as empty. Nothing here marks the
+# guest awake again.
+# After a restart during a camera outage, an unobserved area can report as empty
+# and the rule can infer that a guest is asleep.
+#
+# areas are room presence area names: the rooms where a guest who is still up
+# would be. The names below are made-up examples. Leave the key unset to turn
+# this off.
+# guest_asleep_when_empty:
+#   areas: [den, galley]
+#   empty_for: 20m

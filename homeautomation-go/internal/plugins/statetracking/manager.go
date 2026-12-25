@@ -14,6 +14,7 @@ import (
 	"homeautomation/internal/ntfy"
 	"homeautomation/internal/shadowstate"
 	"homeautomation/internal/state"
+	"homeautomation/pkg/occupancy"
 
 	"go.uber.org/zap"
 )
@@ -51,6 +52,7 @@ const (
 // Additional features:
 //   - Automatic master sleep detection when primary suite lights off for 1 minute
 //   - Automatic guest sleep detection when guest bedroom door closes
+//   - Optional guest sleep inference from empty areas while the master is asleep
 type Manager struct {
 	ctx          context.Context
 	haClient     ha.HAClient
@@ -78,6 +80,15 @@ type Manager struct {
 	// masterBedroomDoorSensor is an optional contact sensor entity (on = open).
 	// Opening it in the morning wakes the master bedroom. Empty disables the feature.
 	masterBedroomDoorSensor string
+
+	// The empty-rooms rule for guest sleep (see guest_inference.go). guestHub nil turns it off.
+	// guestSleepTimer and guestInferenceStopped are guarded by timerMutex.
+	guestHub              *occupancy.Hub
+	guestAreas            []string
+	guestEmptyFor         time.Duration
+	guestSleepTimer       clock.Timer
+	guestUnsub            func()
+	guestInferenceStopped bool
 
 	// SoCo-CLI base URL for querying Sonos speaker groups (optional)
 	socoCliURL string
@@ -173,6 +184,10 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("failed to subscribe to input_boolean.caroline_near_home: %w", err)
 	}
 
+	if err := m.startGuestInference(); err != nil {
+		return fmt.Errorf("failed to start guest asleep inference: %w", err)
+	}
+
 	// Initialize shadow state with current input values (after subscriptions registered)
 	m.subHelper.CaptureInitialInputs()
 
@@ -202,6 +217,8 @@ func (m *Manager) Start() error {
 // Stop stops the State Tracking Manager and cleans up subscriptions
 func (m *Manager) Stop() {
 	m.logger.Info("Stopping State Tracking Manager")
+
+	m.stopGuestInference()
 
 	// Stop any active timers
 	m.timerMutex.Lock()
