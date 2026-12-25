@@ -4,10 +4,12 @@
 Run: make test-ci-agent-hooks
 
 What this protects:
-  * Each live `run-ci-agent` call site whose prompt commits or pushes installs the
-    hooks in its `pre_script`. The agent container has Go, so the hooks work there.
-  * No workflow `run:` step commits or pushes. The runner container has no Go, so a
-    hook that needs Go must never run on the runner.
+  * Each live `run-ci-agent` call site whose prompt commits or pushes runs the
+    caller's `setup_command`, and this repository's callers install the hooks with it.
+    The agent container has Go, so the hooks work there.
+  * No workflow `run:` step commits. One step pushes: the test fixer publishes the
+    commit that the hook gate validated, with hooks off. The runner container has no
+    Go, so a hook that needs Go must never run on the runner.
   * The committing prompts tell the agent how to push with the hooks active.
   * `.githooks/install-hooks.sh` really makes `git commit` and `git push` run the hooks.
 """
@@ -61,17 +63,12 @@ def agent_steps():
         text = read(os.path.join(WORKFLOWS, name))
         # A step starts at a line "      - " (named or not) and ends at the next one.
         for step in re.split(r"(?m)^      - ", text)[1:]:
-            if "uses: ./.github/actions/run-ci-agent" not in step:
+            if not re.search(r"uses: \./(\.git/ci-pipeline/)?\.github/actions/run-ci-agent", step):
                 continue
             m = re.search(r"prompt_file:\s*\S*/prompts/(\S+\.md)\s*$", step, re.M)
             if not m:
                 raise AssertionError(f"{name}: cannot read a literal prompt_file path in a run-ci-agent step")
             yield name, m.group(1), step
-
-
-def pre_script(step):
-    m = re.search(r"(?m)^( +)pre_script: \|\n((?:\1 +.*\n|\n)*)", step)
-    return m.group(2) if m else ""
 
 
 def has_install(script):
@@ -99,15 +96,22 @@ class CallSites(unittest.TestCase):
             if prompt not in COMMITTING_PROMPTS:
                 continue
             with self.subTest(workflow=wf, prompt=prompt):
-                self.assertTrue(has_install(pre_script(step)))
+                self.assertIn("setup_command: ${{ inputs.setup_command }}", step)
+        for caller in ("ai-code-review.yml", "ai-assistant.yml"):
+            with self.subTest(caller=caller):
+                command = re.search(r"(?m)^ +setup_command: (.+)$", read(os.path.join(WORKFLOWS, caller)))
+                self.assertTrue(has_install(command.group(1)))
 
     def test_installed_before_the_prompt_runs(self):
-        # The action sources pre_script before it expands the prompt, so a
-        # pre_script that installs the hooks runs before the agent starts.
+        # The action runs setup_command before it expands the prompt, so the
+        # hooks are active before the agent starts.
         action = read(os.path.join(ROOT, ".github", "actions", "run-ci-agent", "action.yml"))
-        self.assertLess(action.index("source /tmp/ci-agent-pre-script.sh"), action.index("| envsubst"))
+        self.assertLess(action.index('bash -c "$SETUP_COMMAND"'), action.index("| envsubst"))
 
-    def test_runner_never_commits_or_pushes(self):
+    def test_runner_never_commits_and_pushes_only_the_validated_fix(self):
+        # The one allowed push turns the hooks off: they ran in the agent container on this SHA.
+        allowed = 'if git -c core.hooksPath=/dev/null -c "$AUTH_HEADER" push \\'
+        seen = 0
         for name in sorted(os.listdir(WORKFLOWS)):
             if not name.endswith((".yml", ".yaml")):
                 continue
@@ -119,8 +123,12 @@ class CallSites(unittest.TestCase):
                     code = line.split("#", 1)[0].strip()
                     if code.startswith(("echo ", "printf ")) and not re.search(r"[;&|]", code):
                         continue
+                    if code == allowed:
+                        seen += 1
+                        continue
                     with self.subTest(workflow=name, line=line):
                         self.assertIsNone(GIT_WRITE.search(code), line)
+        self.assertEqual(seen, 1)
 
 
 class Matchers(unittest.TestCase):
@@ -143,9 +151,13 @@ class Prompts(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 text = read(os.path.join(PROMPTS, prompt))
                 self.assertIn("git status --porcelain", text)
-                self.assertIn("final\n  hook run", text)
                 self.assertIn("--no-verify", text)
-                self.assertIn("bash .githooks/install-hooks.sh", text)
+                self.assertIn("${SETUP_COMMAND}", text)
+                if prompt == "fix-test-failures.md":
+                    # The hook gate runs the final hook, and the workflow pushes.
+                    self.assertIn("Never push", text)
+                else:
+                    self.assertIn("final\n  hook run", text)
 
     def test_conflict_prompt_runs_pre_commit_and_merges_without_force(self):
         # A merge keeps the reviewed commits, so an approval can carry over. A rebase cannot.
@@ -156,11 +168,11 @@ class Prompts(unittest.TestCase):
         self.assertNotIn("--force", text)
         self.assertNotRegex(text, r"(?m)^\s+git rebase")
 
-    def test_fix_prompt_matches_hook_coverage_threshold(self):
+    def test_repo_rules_match_hook_coverage_threshold(self):
         makefile = read(os.path.join(ROOT, "Makefile"))
-        text = read(os.path.join(PROMPTS, "fix-test-failures.md"))
+        rules = read(os.path.join(ROOT, ".github", "ci", "repo-rules.md"))
         self.assertIn(">=65%", makefile)
-        self.assertIn("coverage < 65%", text)
+        self.assertIn("minimum test coverage is 65%", rules)
 
 
 class InstallScript(unittest.TestCase):
