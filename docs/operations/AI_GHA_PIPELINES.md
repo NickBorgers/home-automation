@@ -431,6 +431,11 @@ when one of these holds:
 | The count of unfixed blockers did not fall | `**Unfixed blockers:** N`, compared with the last round |
 | Round 3 ended in NO-GO | the round counter |
 
+An owner decision is rare by design. The Merge Decision answers `yes` only when what the issue or the PR
+asks for cannot be built as asked, or when two things the owner asked for conflict. A blocker with a known
+fix is implementation work for the agent. A rare edge case that corrects itself, outside safety, security and
+leak-alert paths, becomes a documented known limit and not a blocker.
+
 To stop the loop, the job adds the `needs-owner-decision` label and posts a "Review Loop Stopped" comment.
 While the label is on the PR, a push starts no reviewer, no merge decision, no test repair and no conflict
 resolution. The `All Required Agent Reviews` job fails with a message that points to the comment. The fixes
