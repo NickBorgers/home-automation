@@ -512,18 +512,33 @@ func (m *Manager) darkTurnOffDone(room *RoomConfig) {
 	delete(m.darkPending, room.HueGroup)
 }
 
-// luxCommandContext returns the context for a lux command to the room's lights. For an opted-in
-// room, Dark but awake entry cancels it.
-func (m *Manager) luxCommandContext(room *RoomConfig) context.Context {
-	if !room.DarkButAwake {
-		return m.ctx
+// errChristmasSceneOwnsRoom refuses a lux write while the room's own Christmas scene has the lights.
+var errChristmasSceneOwnsRoom = errors.New("the room's Christmas scene owns the lights")
+
+// luxCommandContext returns the context for a lux command to the room's lights. The handoff to the
+// room's Christmas scene cancels it (beginChristmasHandoff), and so does Dark but awake entry for an
+// opted-in room. While the Christmas scene owns the room, it returns errChristmasSceneOwnsRoom.
+func (m *Manager) luxCommandContext(room *RoomConfig) (context.Context, error) {
+	parent := m.ctx
+	if room.DarkButAwake {
+		m.darkMu.Lock()
+		if m.darkLuxCtx == nil {
+			m.darkLuxCtx, m.darkLuxCancel = context.WithCancel(m.ctx)
+		}
+		parent = m.darkLuxCtx
+		m.darkMu.Unlock()
 	}
-	m.darkMu.Lock()
-	defer m.darkMu.Unlock()
-	if m.darkLuxCtx == nil {
-		m.darkLuxCtx, m.darkLuxCancel = context.WithCancel(m.ctx)
+	m.luxMu.Lock()
+	defer m.luxMu.Unlock()
+	st := m.luxRoom(room.HueGroup)
+	if st.christmasOwns {
+		return nil, errChristmasSceneOwnsRoom
 	}
-	return m.darkLuxCtx
+	// A cancelled context (a handoff, or a cancelled parent) is replaced, so later writes can run.
+	if st.sendCtx == nil || st.sendCtx.Err() != nil {
+		st.sendCtx, st.sendCancel = context.WithCancel(parent)
+	}
+	return st.sendCtx, nil
 }
 
 func (m *Manager) clearDarkButAwake() {
@@ -855,10 +870,6 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			zap.String("room", room.HueGroup),
 			zap.String("day_phase", dayPhase),
 			zap.String("matched_condition", matchedVar))
-		if m.christmasSceneOwnsCans(room, dayPhase) {
-			// Forget first, or the cans' reports of the scene look like a manual change.
-			m.forgetLuxCommand(room)
-		}
 		m.activateScene(roomCtx, room, dayPhase, trigger)
 		m.turnOnRoomHolidayLights(roomCtx, room, trigger)
 		m.setLastRoomAction(room.HueGroup, "on")
@@ -1020,17 +1031,23 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 	if m.darkButAwake(room) {
 		return
 	}
-	// Construct scene entity ID: scene.{snake_case(hue_group + " " + day_phase)}
+	if scene, ok := m.roomChristmasScene(room, dayPhase); ok {
+		// The room's own Christmas scene lights the whole room, cans included. The accent group can
+		// hold lights outside the room, so it is recalled too, right after the room's scene.
+		m.beginChristmasHandoff(room, scene)
+		withAccent := *room // a copy: the config is shared
+		if accent := room.LuxControl.AccentSceneGroup; accent != "" {
+			withAccent.CompanionScenes = append([]string{accent}, room.CompanionScenes...)
+		}
+		if m.recallScene(ctx, &withAccent, room.HueGroup, dayPhase, trigger) || ctx.Err() != nil {
+			return
+		}
+		// Rejected: the lux curve and the accent scene keep the room.
+		m.endChristmasHandoff(room, scene)
+	}
 	// In active lux mode the cans follow the lux curve, so the scene covers only the accent lights.
 	sceneGroup := room.HueGroup
-	if m.christmasSceneOwnsCans(room, dayPhase) {
-		// The accent group can hold lights outside the room, so recall it too, right after the room's scene.
-		if accent := room.LuxControl.AccentSceneGroup; accent != "" {
-			withAccent := *room // a copy: the config is shared
-			withAccent.CompanionScenes = append([]string{accent}, room.CompanionScenes...)
-			room = &withAccent
-		}
-	} else if luxActive(room) {
+	if luxActive(room) {
 		sceneGroup = room.LuxControl.AccentSceneGroup
 		if sceneGroup == "" {
 			// A room with only cans (Kitchen, Pantry) has no accent scene. Only companions remain.
@@ -1038,6 +1055,13 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 			return
 		}
 	}
+	m.recallScene(ctx, room, sceneGroup, dayPhase, trigger)
+}
+
+// recallScene recalls sceneGroup's scene for dayPhase (scene.{snake_case(group + " " + day_phase)},
+// or its Bright or Christmas variant), then the room's companion scenes. It reports whether the
+// scene was recalled (in READ_ONLY mode: whether it would be).
+func (m *Manager) recallScene(ctx context.Context, room *RoomConfig, sceneGroup, dayPhase, trigger string) bool {
 	sceneEntityID, bright := m.sceneEntityFor(sceneGroup, dayPhase)
 
 	// Home Assistant accepts a service call for a missing entity without an error,
@@ -1066,7 +1090,7 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 		if sceneProblem == "" {
 			m.activateCompanionScenes(ctx, room, dayPhase, nil)
 		}
-		return
+		return sceneProblem == ""
 	}
 
 	if sceneProblem != "" {
@@ -1080,7 +1104,7 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 		m.recordAction(room.HueGroup, "activate_scene_failed",
 			fmt.Sprintf("Scene '%s' not activated: %s (%s)", dayPhase, sceneProblem, sceneEntityID),
 			"", false, trigger)
-		return
+		return false
 	}
 
 	m.logger.Info("Activating scene",
@@ -1131,7 +1155,7 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 					zap.String("room", room.HueGroup),
 					zap.String("scene", dayPhase),
 					zap.String("entity_id", sceneEntityID))
-				return
+				return false
 			}
 			m.logger.Warn("Failed to activate static phase of dynamic scene; falling back to basic scene activation",
 				zap.String("room", room.HueGroup),
@@ -1144,14 +1168,14 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 						zap.String("room", room.HueGroup),
 						zap.String("scene", dayPhase),
 						zap.String("entity_id", sceneEntityID))
-					return
+					return false
 				}
 				m.logger.Error("Failed to activate fallback scene",
 					zap.String("room", room.HueGroup),
 					zap.String("scene", dayPhase),
 					zap.String("entity_id", sceneEntityID),
 					zap.Error(fallbackErr))
-				return
+				return false
 			}
 			m.logger.Warn("Applied basic scene activation; hue.activate_scene unavailable",
 				zap.String("room", room.HueGroup),
@@ -1161,7 +1185,7 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 			m.recordSceneAction(room.HueGroup, "activate_scene",
 				fmt.Sprintf("Activated scene '%s' (dynamic fallback)%s", dayPhase, companionSuffix(activated)),
 				dayPhase, sceneEntityID, trigger)
-			return
+			return true
 		}
 		m.logger.Info("Static phase of dynamic scene activated; scheduling dynamic phase",
 			zap.String("room", room.HueGroup),
@@ -1181,7 +1205,7 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 		m.clock.AfterFunc(twoStepRecallGap, func() {
 			m.activateSceneDynamicPhase(ctx, roomName, sceneEntityID, dayPhase, trigger, dynamicData)
 		})
-		return
+		return true
 	}
 
 	// Single-step recall (no dynamics).
@@ -1192,14 +1216,14 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 				zap.String("room", room.HueGroup),
 				zap.String("scene", dayPhase),
 				zap.String("entity_id", sceneEntityID))
-			return
+			return false
 		}
 		m.logger.Error("Failed to activate scene",
 			zap.String("room", room.HueGroup),
 			zap.String("scene", dayPhase),
 			zap.String("entity_id", sceneEntityID),
 			zap.Error(err))
-		return
+		return false
 	}
 
 	m.logger.Info("Scene activated successfully",
@@ -1213,6 +1237,7 @@ func (m *Manager) activateScene(ctx context.Context, room *RoomConfig, dayPhase 
 	m.recordSceneAction(room.HueGroup, "activate_scene",
 		fmt.Sprintf("Activated scene '%s'%s", dayPhase, companionSuffix(activated)),
 		dayPhase, sceneEntityID, trigger)
+	return true
 }
 
 // christmasSceneSuffix is appended to a scene entity ID to name its Christmas variant.
@@ -1237,14 +1262,16 @@ func (m *Manager) resolveSceneEntity(entityID string) string {
 	return variant
 }
 
-// christmasSceneOwnsCans reports whether a lux-controlled room's own Christmas scene for dayPhase
-// lights the whole room, cans included, in place of the lux curve. It is read live, never stored.
-func (m *Manager) christmasSceneOwnsCans(room *RoomConfig, dayPhase string) bool {
+// roomChristmasScene returns a lux-controlled room's own Christmas scene for dayPhase, and whether
+// it applies: Christmas mode is on, Bright mode is off, and the scene exists. Such a scene lights
+// the whole room, cans included, in place of the lux curve. Its existence is read live, never stored.
+func (m *Manager) roomChristmasScene(room *RoomConfig, dayPhase string) (string, bool) {
 	if !luxActive(room) || m.brightModeOn() {
-		return false
+		return "", false
 	}
 	entityID := "scene." + toSnakeCase(room.HueGroup+" "+dayPhase)
-	return m.resolveSceneEntity(entityID) != entityID
+	variant := m.resolveSceneEntity(entityID)
+	return variant, variant != entityID
 }
 
 // brightSceneSuffix names a group's Bright scene: a Hue scene "Bright" in a group
