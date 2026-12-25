@@ -260,6 +260,13 @@ func (m *Manager) Start() error {
 	}
 	m.subscriptions = append(m.subscriptions, sub)
 
+	// Subscribe to the hold helper, so that a person can start or release the hold
+	sub, err = m.stateManager.Subscribe("isMusicHoldActive", m.handleMusicHoldChange)
+	if err != nil {
+		return fmt.Errorf("failed to subscribe to isMusicHoldActive: %w", err)
+	}
+	m.subscriptions = append(m.subscriptions, sub)
+
 	// Subscribe to all mute condition variables from participant configs
 	muteConditionVars := m.collectMuteConditionVariables()
 	for _, varName := range muteConditionVars {

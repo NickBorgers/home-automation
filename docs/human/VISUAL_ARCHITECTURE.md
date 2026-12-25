@@ -798,7 +798,7 @@ flowchart TD
 
 **Zone Resolution:**
 1. Startup or a state change triggers `ResolveZones` in the zone manager
-2. The [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) can preserve playback and end resolution before zone triggers are evaluated. Primary sleep or audio reset releases the hold.
+2. The [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) can preserve playback and end resolution before zone triggers are evaluated. A hold helper in Home Assistant stores it across restarts. Primary sleep, audio reset, or turning off the helper releases the hold.
 3. All zone trigger conditions are evaluated against current state
 4. Matching zones are sorted by priority (sleep=100 > morning=50 > day/evening=40)
 5. Speakers are assigned to highest-priority zone (no speaker shared between zones)

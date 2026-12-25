@@ -59,6 +59,8 @@ var AllVariables = []StateVariable{
 	{Key: "resetTV", EntityID: "input_boolean.reset_tv", Type: TypeBool, Default: false},
 	{Key: "lightingReset", EntityID: "input_boolean.lighting_reset", Type: TypeBool, Default: false},
 	{Key: "audioReset", EntityID: "input_boolean.audio_reset", Type: TypeBool, Default: false},
+	// isMusicHoldActive stores the music plugin's manual hold, so that it survives a restart.
+	{Key: "isMusicHoldActive", EntityID: "input_boolean.music_hold", Type: TypeBool, Default: false},
 	{Key: "isFrontOfHousePersonPresent", EntityID: "input_boolean.front_of_house_person_present", Type: TypeBool, Default: false},
 	// isChristmasMode is a durable seasonal mode set by a person (HomeKit). No plugin writes it.
 	// While it is on, lighting prefers scene.<id>_christmas over scene.<id> when it exists.

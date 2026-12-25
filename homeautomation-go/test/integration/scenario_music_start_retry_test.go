@@ -249,6 +249,13 @@ func (f *fakeSoCoServer) playTidalQueue(speaker string, entries []string, volume
 	}
 }
 
+// setPaused pauses a speaker without changing its queue.
+func (f *fakeSoCoServer) setPaused(speaker string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.speakers[speaker].transport = "PAUSED_PLAYBACK"
+}
+
 // advanceQueue moves playback to the next queued track without editing the queue.
 func (f *fakeSoCoServer) advanceQueue(speaker string) {
 	f.mu.Lock()

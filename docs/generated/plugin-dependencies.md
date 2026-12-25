@@ -30,6 +30,7 @@ graph LR
         isGridAvailable["isGridAvailable"]
         isHaveGuests["isHaveGuests"]
         isMasterAsleep["isMasterAsleep"]
+        isMusicHoldActive["isMusicHoldActive"]
         isNickHome["isNickHome"]
         isSleepPrepActive["isSleepPrepActive"]
         isTVPlaying["isTVPlaying"]
@@ -96,6 +97,7 @@ graph LR
     isAnyoneHome -.-> loadshedding
     isEveryoneAsleep -.-> loadshedding
     audioReset -.-> music
+    isMusicHoldActive -.-> music
     musicPlaybackType -.-> music
     reset -.-> reset
     didOwnerJustReturnHome -.-> security
@@ -128,6 +130,7 @@ graph LR
     lighting --> tvRoomTargetLux
     music --> audioReset
     music --> currentlyPlayingMusicUri
+    music --> isMusicHoldActive
     music --> musicPlaybackType
     music --> musicPlaylistRotation
     picos --> isEarlyWakeActive

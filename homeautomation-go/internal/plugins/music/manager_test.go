@@ -579,9 +579,9 @@ func TestMusicManager_Stop(t *testing.T) {
 		t.Fatalf("Failed to start manager: %v", err)
 	}
 
-	// Verify subscriptions include the primary sleep state that releases a music hold.
-	if len(manager.subscriptions) != 7 {
-		t.Errorf("Expected 7 subscriptions, got %d", len(manager.subscriptions))
+	// Verify subscriptions include the primary sleep state that releases a music hold, and the hold helper.
+	if len(manager.subscriptions) != 8 {
+		t.Errorf("Expected 8 subscriptions, got %d", len(manager.subscriptions))
 	}
 
 	// Stop manager

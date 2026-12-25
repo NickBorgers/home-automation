@@ -142,11 +142,19 @@ flowchart TD
 
 Before applying a zone change, the music plugin checks the playback source on active zone leads. When it
 finds a playing source that differs from the scheduled playlist, it holds automatic playback, grouping,
-and volume changes until the primary sleep state becomes active or someone runs audio reset. The plugin
-resolves the schedule again on release.
+and volume changes until the primary sleep state becomes active, someone runs audio reset, or someone turns
+off the hold helper. The plugin resolves the schedule again on release.
 
-The hold is not saved across a restart. Instead, the plugin checks again at startup, before it starts any
-zone. It holds when the lead speaker of a scheduled zone is playing a source that no configured mode could
+The plugin stores the hold in the Home Assistant Toggle helper `input_boolean.music_hold`
+(`isMusicHoldActive`). Create it with the name **Music Hold**. Leave the initial value unset, so that Home
+Assistant restores it after its own restart. Turn the helper on to start a hold by hand, and turn it off to
+release one. A request to hold during primary sleep turns the helper back off.
+
+After an app restart, a stored hold continues whatever the speakers are playing, even if the music is paused.
+If the primary sleep state is active at startup, the plugin clears the stored hold instead.
+
+Without a stored hold, the plugin checks for manual playback at startup, before it starts any zone. It holds
+when the lead speaker of a scheduled zone is playing a source that no configured mode could
 have started, such as a Spotify Connect stream. Music from another configured mode does not start the hold,
 because it may be left over from before the restart. If the plugin cannot fetch a playlist that it needs for
 this check, it treats the playback as scheduled. Paused music does not start the hold. A Tidal playlist that
@@ -155,9 +163,9 @@ the same track URI format for both sources.
 
 ```mermaid
 flowchart TD
-    Resolve["Resolve music zones"] --> Release{"Primary sleep or audio reset?"}
+    Resolve["Resolve music zones"] --> Release{"Primary sleep, audio reset, or helper turned off?"}
     Release -->|Yes| Resume["Clear hold and apply schedule"]
-    Release -->|No| Held{"Music hold active?"}
+    Release -->|No| Held{"Music hold active, or stored at startup?"}
     Held -->|Yes| Preserve["Leave playback alone"]
     Held -->|No| Override{"Manual source on an active lead, or on a scheduled lead at startup?"}
     Override -->|Yes| Enable["Enable music hold"]

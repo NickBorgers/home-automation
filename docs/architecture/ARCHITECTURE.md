@@ -32,7 +32,7 @@
 ✅ **Phase 1-5: MVP Implementation (COMPLETE)**
 - ✅ Project setup with Go modules and dependencies
 - ✅ Home Assistant WebSocket client implementation
-- ✅ State Manager with 52 state variables
+- ✅ State Manager with 54 state variables
 - ✅ Demo application with monitoring
 - ✅ Comprehensive unit test suite
 - ✅ Integration test suite with mock HA server
@@ -99,7 +99,7 @@ This document describes the architecture for a Golang-based home automation syst
 ### Goals
 
 1. **1:1 Functional Migration** - Replicate all active Node-RED flows exactly as they currently behave
-2. **Home Assistant as State Store** - Use HA input helpers (47 synchronized variables) as the persistent data store
+2. **Home Assistant as State Store** - Use HA input helpers (49 synchronized variables) as the persistent data store
 3. **Modular Architecture** - Plugin-based design allows independent development and testing
 4. **Configuration Compatibility** - Reuse existing YAML configuration files without modification
 5. **Seamless Transition** - Successfully migrated from Node-RED
@@ -166,7 +166,7 @@ This document describes the architecture for a Golang-based home automation syst
 │                                                                     │
 │  ┌──────────────────┐  ┌──────────────┐  ┌───────────────────┐   │
 │  │  Input Helpers   │  │   Devices    │  │   Services        │   │
-│  │  (47 variables)  │  │              │  │                   │   │
+│  │  (49 variables)  │  │              │  │                   │   │
 │  │                  │  │ - Sonos      │  │ - call_service    │   │
 │  │ - Booleans (36)  │  │ - Hue        │  │ - set_value       │   │
 │  │ - Numbers (3)    │  │ - Apple TV   │  │ - turn_on/off     │   │
@@ -196,7 +196,7 @@ Available diagrams:
 
 ### 1. State Manager
 
-**Responsibility:** Manages the 52 state variables (47 synchronized + 5 local-only) and provides thread-safe access.
+**Responsibility:** Manages the 54 state variables (49 synchronized + 5 local-only) and provides thread-safe access.
 
 **Key Features:**
 - In-memory cache of all HA input helpers
@@ -715,7 +715,7 @@ Backup reserve callers supply one site ID per call. Look up IDs with
    ↓
 5. Initialize State Manager
    ↓
-6. Sync State from HA (read all 47 synchronized state variables)
+6. Sync State from HA (read all 49 synchronized state variables)
    ↓
 7. Load and Initialize Plugins
    ↓
@@ -851,7 +851,7 @@ homeautomation-go/
 │   ├── state/                       # ✅ State Manager
 │   │   ├── manager.go               # ✅ State manager implementation
 │   │   ├── manager_test.go          # ✅ Unit tests
-│   │   └── variables.go             # ✅ 52 state variable definitions
+│   │   └── variables.go             # ✅ 54 state variable definitions
 │   ├── alert/                       # ✅ Unified alert dispatcher (ntfy + TTS)
 │   │   ├── alert.go                 # ✅ Alerter interface and Manager implementation
 │   │   ├── alert_test.go            # ✅ Unit tests
@@ -906,7 +906,7 @@ homeautomation-go/
 
 - ✅ Project setup with Go modules
 - ✅ Home Assistant WebSocket client
-- ✅ State Manager with 52 variables
+- ✅ State Manager with 54 variables
 - ✅ Demo application
 - ✅ Comprehensive test suite
 - ✅ Integration tests with mock HA server
@@ -933,7 +933,7 @@ homeautomation-go/
 
 ### Success Criteria for MVP ✅ ACHIEVED
 
-1. ✅ All 47 Home Assistant-backed variables sync from HA to Golang on startup
+1. ✅ All 49 Home Assistant-backed variables sync from HA to Golang on startup
 2. ✅ State changes in HA reflected in Golang cache within 1 second
 3. ✅ State changes in Golang written to HA successfully
 4. ✅ WebSocket reconnection works with exponential backoff

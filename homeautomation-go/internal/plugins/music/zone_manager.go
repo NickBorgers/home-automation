@@ -731,7 +731,14 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	}()
 
 	asleep, _ := zm.manager.stateManager.GetBool("isMasterAsleep")
-	reset := trigger == "reset"
+	reset := trigger == "reset" || trigger == musicHoldReleaseTrigger
+	if trigger == "startup" && !asleep {
+		if stored, _ := zm.manager.stateManager.GetBool("isMusicHoldActive"); stored {
+			zm.enterMusicHold(nil, "Restored after a restart", trigger)
+			return nil
+		}
+	}
+	defer zm.manager.storeMusicHold()
 	zm.manager.shadowMu.Lock()
 	held := zm.manager.shadowState.Outputs.MusicHold
 	if held && (asleep || reset) {
@@ -785,7 +792,7 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 			zm.mu.RLock()
 			assignments := zm.speakerZone
 			zm.mu.RUnlock()
-			zm.enterMusicHold(assignments, trigger)
+			zm.enterMusicHold(assignments, "Manual playback detected", trigger)
 			return nil
 		}
 	}
@@ -833,7 +840,7 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	zoneToSpeakers, speakersToTurnOff := zm.assignSpeakersToZones()
 	// Check the same startup plan that resolution will apply. No speakers have been managed yet.
 	if trigger == "startup" && !asleep && zm.manager.startupPlaybackIsManual(zoneToSpeakers) {
-		zm.enterMusicHold(nil, trigger)
+		zm.enterMusicHold(nil, "Manual playback detected", trigger)
 		return nil
 	}
 
@@ -1042,12 +1049,13 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 
 // enterMusicHold stops automatic playback so that manual playback continues. It keeps assignments, so
 // that the release can turn off speakers that the schedule no longer uses. Call with resolutionMu held.
-func (zm *ZoneManager) enterMusicHold(assignments map[string]string, trigger string) {
+func (zm *ZoneManager) enterMusicHold(assignments map[string]string, reason, trigger string) {
 	zm.manager.shadowMu.Lock()
 	zm.manager.setMusicHoldLocked(true)
 	zm.manager.shadowMu.Unlock()
-	zm.manager.updateShadowState("music_hold", "Manual playback detected", trigger)
-	zm.logger.Info("Holding music automation for manual playback", zap.String("trigger", trigger))
+	zm.manager.updateShadowState("music_hold", reason, trigger)
+	zm.logger.Info("Holding music automation for manual playback",
+		zap.String("reason", reason), zap.String("trigger", trigger))
 	zm.manager.cancelAllFadeIns()
 	zm.manager.cancelPlaybackMonitor()
 	// Discard old assignments without fading them. Release must start
