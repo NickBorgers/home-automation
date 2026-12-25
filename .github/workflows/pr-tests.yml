@@ -86,7 +86,7 @@ jobs:
             echo "tier=full" | tee -a "$GITHUB_OUTPUT"
           fi
 
-      - name: Test AI Code Review workflow steps
+      - name: Test the shared agent pipeline
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
       - name: Check for code changes
