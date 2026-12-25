@@ -265,12 +265,6 @@ Automatically resolves newly opened issues and re-runs on explicit retry request
 - **`ai-started`** (sticky): added by `resolve-issue` to every issue it processes; removed by hand to retry.
 - **`ai-resolving`** (transient): added by `resolve-pr-conflicts` at job start, removed at job end. Used by `prepare-targets` to skip in-flight PRs so a second push to main mid-merge doesn't re-fire the agent on the same branch.
 
-### Artifacts
-
-- `resolve-issue-conversation-log`: full conversation log from issue resolution.
-- `resolve-pr-conflicts-conversation-log-<pr_number>`: full conversation log from each PR conflict resolution (one per matrix instance).
-- Retention: 7 days.
-
 ---
 
 ## 2. AI Code Review (`ai-code-review.yml`)
@@ -690,8 +684,8 @@ other `$NAME` stays as written, so shell examples in a prompt reach the agent un
 
 When the container fails, the action writes a fixed `CI agent failed` annotation. The review summary shows
 job results and links to the workflow run. The job log shows setup output and fixed hook-gate outcomes. The
-agent conversation is stored in the uploaded artifact. Signed-in readers of a public repository can download
-that artifact, which can contain production evidence.
+agent conversation can contain production evidence. It goes to neither the job log nor a workflow artifact,
+because readers of a public repository can see both.
 
 #### Git hooks for agents that commit
 
@@ -736,7 +730,7 @@ same container:
 The agent ends a repair turn with `GATE: retry` or `GATE: abandon <reason>`. A repair turn that changes nothing ends
 the gate. The workflow publishes a commit only when the outcome is `validated` and the commit is still `HEAD`. The
 gate resumes with `codex exec resume`, so it needs `AI_TOOL=codex`. It is a quality control, not a security boundary.
-The gate summary is in the `fix-failures-output-attempt-N` artifact.
+The job log shows the gate's outcome. The gate summary is not uploaded.
 
 #### Hook Timing
 
@@ -965,11 +959,6 @@ Runs the AI assistant to perform a three-phase check:
 | `FETCH_FAILED` | Could not retrieve HA release notes (workflow fails) |
 | Unrecognized | Could not parse AI output (workflow fails) |
 
-### Artifacts
-
-- `deprecation-check-output`: Full AI output in JSONL format
-- Retention: 30 days (longer than default since this runs monthly)
-
 ---
 
 ## Required Secrets
@@ -1015,11 +1004,7 @@ Required approvals: 0  # AI assistant provides automated review
 
 ## Debugging
 
-### View Conversation Logs
-
-1. Go to the workflow run in GitHub Actions
-2. Download the `ai-conversation-log` artifact
-3. Parse the JSONL file for the full conversation
+Use job results, status messages and workflow summaries to diagnose public workflow runs. Workflows keep conversation files on the runner for local processing.
 
 ### Common Issues
 
@@ -1121,13 +1106,6 @@ The review jobs run in parallel (after context gathering) to reduce wall-clock t
 - Prevents infinite loops if the issue can't be fixed automatically
 - Leaves clear trail via labels (`ai-fix-attempt-1`, etc.)
 - Human can review after 3 attempts
-
-### Why Artifact Upload on `always()`?
-
-Conversation logs are uploaded even on failure to help debug:
-- What the AI tried
-- Where it failed
-- Full context for investigation
 
 ---
 

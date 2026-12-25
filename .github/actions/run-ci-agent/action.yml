@@ -294,23 +294,20 @@ runs:
         chmod 777 "$OUTPUT_STAGING_DIR"
         STAGED_OUTPUT_FILE="${OUTPUT_STAGING_DIR}/$(basename "$CI_AGENT_OUTPUT_FILE")"
         # Gate files. The result file is new for each invocation, so a stale
-        # one cannot be read. The log keeps every hook run for the artifact.
+        # one cannot be read. The log keeps every hook run.
         HOOK_RESULT_FILE="${OUTPUT_STAGING_DIR}/hook-gate-result"
         HOOK_LOG_FILE="${STAGED_OUTPUT_FILE}.hook-gate.log"
 
         # Capture the docker exit code instead of letting `set -e` abort
         # this step — on a non-zero exit (timeout's 124, SIGKILL's 137,
         # an agent crash) we still need to copy the staged log to the
-        # caller-requested path so upload-artifact has something to grab.
-        # Without this, the partial conversation log written inside
-        # the container is stranded at $STAGED_OUTPUT_FILE and the artifact
-        # upload finds nothing.
+        # caller-requested path for later workflow steps.
         DOCKER_EXIT=0
         # Run as the RUNNER'S uid/gid, not the image's `ci` user (UID
         # 1000). The workspace and .git/ belong to the runner. With a
         # mismatched uid every write fails, and the agent once "fixed" that
         # with `sudo chown` on the workspace. That broke every later host step
-        # (git, upload-artifact). The image has no sudo any more.
+        # (git). The image has no sudo any more.
         RUNNER_UID="$(id -u)"
         RUNNER_GID="$(id -g)"
 
@@ -437,9 +434,8 @@ runs:
           echo "validated_sha=$VALIDATED_SHA"
         } >> "$GITHUB_OUTPUT"
 
-        # Copy the staged output back to the caller-requested path so
-        # their upload-artifact step reads it from the same path they
-        # wrote when declaring the step.
+        # Copy the staged output back to the caller-requested path for later
+        # workflow steps.
         mkdir -p "$(dirname "$CI_AGENT_OUTPUT_FILE")"
         if [ -f "$STAGED_OUTPUT_FILE" ]; then
           cp "$STAGED_OUTPUT_FILE" "$CI_AGENT_OUTPUT_FILE"

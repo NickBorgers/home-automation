@@ -1271,16 +1271,6 @@ jobs:
             exit 1
           fi
 
-      - name: Upload fix attempt output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: fix-failures-output-attempt-${{ needs.get-context.outputs.fix_attempts }}
-          path: |
-            fix-failures-output.jsonl
-            fix-failures-output.jsonl.hook-gate.log
-          retention-days: 7
-
   # Code review - runs in parallel with other reviews
   # SKIP for config-only PRs (no code to review)
   # SKIP for draft PRs (work in progress)
@@ -1411,14 +1401,6 @@ jobs:
           else
             echo "✅ Code Review comment found"
           fi
-
-      - name: Upload code review output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ai-review-output
-          path: ai-review-output.jsonl
-          retention-days: 7
 
   # Design review specialist - validates PR implements issue intent and reviews design quality
   # Runs in parallel with other reviews
@@ -1562,14 +1544,6 @@ jobs:
             echo "✅ Design Review comment found"
           fi
 
-      - name: Upload design review output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: design-review-output
-          path: design-review-output.jsonl
-          retention-days: 7
-
   # Test-focused reviewer - runs in parallel with other reviews
   # SKIP for config-only PRs (no tests to review for config changes)
   # SKIP for draft PRs (work in progress)
@@ -1697,14 +1671,6 @@ jobs:
             echo "✅ Test Review comment found"
           fi
 
-      - name: Upload test review output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: test-review-output
-          path: test-review-output.jsonl
-          retention-days: 7
-
   # Concurrency/race condition specialist - runs in parallel with other reviews
   # SKIP for config-only PRs (no Go code to analyze)
   # SKIP for draft PRs (work in progress)
@@ -1831,14 +1797,6 @@ jobs:
           else
             echo "✅ Concurrency Review comment found"
           fi
-
-      - name: Upload concurrency review output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: concurrency-review-output
-          path: concurrency-review-output.jsonl
-          retention-days: 7
 
   # Documentation update specialist - runs in parallel with other reviews
   # SKIP for config-only PRs (config changes don't need doc updates)
@@ -1975,14 +1933,6 @@ jobs:
             echo "✅ Documentation Review comment found"
           fi
 
-      - name: Upload documentation review output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: docs-review-output
-          path: docs-review-output.jsonl
-          retention-days: 7
-
   # Merge the base into a reviewed PR when reviews passed but GitHub reports
   # merge conflicts. Runs after reviewers comment so the resolver has their
   # context, then pushes a new head that will trigger fresh tests/reviews.
@@ -2116,14 +2066,6 @@ jobs:
         run: |
           gh pr edit ${{ needs.get-context.outputs.pr_number }} --remove-label "ai-resolving" \
             --repo ${{ github.repository }} 2>/dev/null || true
-
-      - name: Upload conflict resolution output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: review-conflict-resolution-output
-          path: ${{ runner.temp }}/review-conflict-resolution-output.jsonl
-          retention-days: 7
 
   # Final decision maker - synthesizes all reviews and makes go/no-go call
   # SKIP for draft PRs (work in progress)
@@ -2259,14 +2201,6 @@ jobs:
             fi
             CROSS_PR_CONTEXT=$(echo "$CROSS_PR_CONTEXT_B64" | base64 -d 2>/dev/null || echo "")
             export PR_TYPE_DESC CONFIG_NOTE CROSS_PR_CONTEXT
-
-      - name: Upload merge decision output
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: merge-decision-output
-          path: merge-decision-output.jsonl
-          retention-days: 7
 
       - name: Parse merge decision from PR comments
         id: parse-decision
