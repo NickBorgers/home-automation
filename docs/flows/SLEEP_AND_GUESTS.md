@@ -35,7 +35,7 @@ wake, some music zones and the wake latch use it (see below).
 | Variable | Helper | Set by |
 |----------|--------|--------|
 | `isHaveGuests` | `input_boolean.have_guests` | By hand, when guests arrive and leave |
-| `isGuestAsleep` | `input_boolean.guest_asleep` | By hand (HomeKit or the dashboard), or automatically when the guest bedroom door closes |
+| `isGuestAsleep` | `input_boolean.guest_asleep` | By hand (HomeKit or the dashboard), automatically when the guest bedroom door closes, or automatically when the common areas stay empty |
 | `isMasterAsleep` | `input_boolean.master_asleep` | `statetracking` (see [STATE_TRACKING.md](./STATE_TRACKING.md)) |
 
 Rules for the guest flag:
@@ -45,13 +45,20 @@ Rules for the guest flag:
 - The automatic path marks the guest asleep when `input_boolean.guest_bedroom_door_open` goes from on to
   off. That needs someone home, guests present and the guest not already asleep. If nothing writes that
   helper in a deployment, set `guest_asleep` by hand.
+- The empty-rooms path is optional (`guest_asleep_when_empty` in `state_tracking_config.yaml`). While
+  guests are present and the primary bedroom is asleep, it marks the guest asleep once every listed room
+  presence area has been empty for the configured time. A person in a listed area starts the wait again.
+  An area that room presence does not know never counts as empty. See "Guest Asleep Inference" in
+  [STATE_TRACKING.md](./STATE_TRACKING.md).
 - Nothing clears `guest_asleep` in the morning. It stays on until someone turns it off, or until
   `have_guests` turns off.
 
 Two things to watch:
 
 - If a guest is still up when the primary bedroom goes to sleep, and nobody marks the guest asleep, the
-  house stays awake all night.
+  house stays awake all night. The empty-rooms path prevents this where it is configured.
+- A guest whom the empty-rooms path marked asleep may still be awake in their own room. The common areas
+  sleep anyway. The guest's Pico and early wake still work for them.
 - If `have_guests` stays on after the guests leave, the house never sleeps while someone is home.
 
 ## Night walk: the guest's Pico
@@ -131,5 +138,6 @@ awake. Early wake is not needed for that case.
 | A guest up first starts early wake from a kitchen wall switch | `TestScenario_EarlyWake_GuestUpFirstKitchenSwitchWakesHouse` |
 | The Soundbar stays muted for a sleeping guest (shipped `music_config.yaml`) | `TestScenario_EarlyWake_GuestAsleepKeepsSoundbarMuted` |
 | The guest flag follows `have_guests` and the guest bedroom door | `scenario_guest_asleep_test.go` |
+| Empty common areas mark the guest asleep while the primary bedroom sleeps | `scenario_guest_asleep_inferred_test.go` |
 
 All of these tests are in `homeautomation-go/test/integration/`.

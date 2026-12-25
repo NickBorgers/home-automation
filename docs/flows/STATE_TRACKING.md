@@ -131,6 +131,46 @@ Opening the master bedroom door wakes the master bedroom. Name a contact sensor 
 A reading that returns from `unavailable` or `unknown` is not an opening. At any other day phase,
 or with no sensor named, the door does nothing.
 
+### Guest Asleep Inference
+
+A guest who goes to bed after the master bedroom may not mark themselves asleep. The house then stays
+awake all night. The optional `guest_asleep_when_empty` rule in `state_tracking_config.yaml` covers that
+case. It names room presence areas (`areas`) and a wait (`empty_for`).
+
+```mermaid
+flowchart TD
+    change["A state variable or<br/>an area changes"]
+    cond{"isHaveGuests AND isMasterAsleep<br/>AND isAnyoneHome<br/>AND NOT isGuestAsleep?"}
+    areas{"Every listed area<br/>known and empty?"}
+    stop["Stop the count"]
+    count["Count runs for empty_for<br/>(a running count keeps its start)"]
+    recheck{"Conditions still hold<br/>at the end?"}
+    setAsleep["Set isGuestAsleep = true"]
+
+    change --> cond
+    cond -->|No| stop
+    cond -->|Yes| areas
+    areas -->|No| stop
+    areas -->|Yes| count
+    count -->|"Any condition fails"| stop
+    count -->|"empty_for passes"| recheck
+    recheck -->|No| stop
+    recheck -->|Yes| setAsleep
+
+    style setAsleep fill:#6c5ce7,color:#fff
+    style stop fill:#e74c3c,color:#fff
+```
+
+- The areas are the rooms where a guest who is still up would be. The rule reads them from the
+  occupancy hub that room presence publishes, in every room presence mode.
+- An area that is not known never counts as empty. That is an area room presence does not publish, or
+  one whose cameras are all offline.
+- A person in a listed area stops the count. The count starts again from zero when the areas are empty
+  again. The rule cannot tell a guest from a host, so a host who gets up also stops it.
+- The rule only sets `isGuestAsleep`. It never clears it. See
+  [SLEEP_AND_GUESTS.md](./SLEEP_AND_GUESTS.md) for what clears the flag.
+- `/api/shadow/statetracking` shows `timerStates.guestAsleepInferenceActive` while the count runs.
+
 ## Arrival Announcements
 
 When someone arrives home and others are present, a TTS announcement plays:
@@ -268,6 +308,7 @@ flowchart TD
 |--------|-------|--------|
 | `light.primary_suite` | 1 minute off | Mark master asleep |
 | `master_bedroom_door_sensor` (optional) | Immediate | Opens in the morning phase: mark master awake |
+| `guest_asleep_when_empty` areas (optional) | `empty_for` empty | Guests present and master asleep: mark guest asleep |
 | `input_boolean.nick_near_home` | Immediate | Set didOwnerJustReturnHome |
 | `input_boolean.caroline_near_home` | Immediate | Set didOwnerJustReturnHome |
 

@@ -1062,6 +1062,20 @@ func (stt *StateTrackingTracker) UpdateDerivedStates(anyOwnerHome, anyoneHome, a
 	stt.State().Metadata.LastUpdated = time.Now()
 }
 
+// UpdateGuestAsleepInferenceTimer updates the guest asleep inference timer state
+func (stt *StateTrackingTracker) UpdateGuestAsleepInferenceTimer(active bool) {
+	stt.Lock()
+	defer stt.Unlock()
+
+	stt.State().Outputs.TimerStates.GuestAsleepInferenceActive = active
+	if active {
+		stt.State().Outputs.TimerStates.GuestAsleepInferenceStarted = time.Now()
+	} else {
+		stt.State().Outputs.TimerStates.GuestAsleepInferenceStarted = time.Time{}
+	}
+	stt.State().Metadata.LastUpdated = time.Now()
+}
+
 // UpdateSleepDetectionTimer updates the sleep detection timer state
 func (stt *StateTrackingTracker) UpdateSleepDetectionTimer(active bool) {
 	stt.Lock()
