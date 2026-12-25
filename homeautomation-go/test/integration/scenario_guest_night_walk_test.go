@@ -47,7 +47,7 @@ import (
 // ============================================================================
 
 const (
-	guestHallUpLight    = "light.back_hall_top"
+	guestHallUpLight    = "light.example_guest_hall_up"
 	guestDoorButtonName = "Hallway Between Bedrooms"
 	guestBathroomLight  = "light.kids_bathroom_main_lights"
 )
@@ -60,7 +60,7 @@ type guestWalkEnv struct {
 	target  picos.Target
 }
 
-// setupGuestWalkTest runs computed state and the Picos plugin with the shipped config. The
+// setupGuestWalkTest runs computed state and the Picos plugin with the shipped config and a synthetic sleep target. The
 // house starts at night: Nick home and awake, guests staying, the guest awake, every light off.
 func setupGuestWalkTest(t *testing.T) (*guestWalkEnv, func()) {
 	t.Helper()
@@ -73,6 +73,7 @@ func setupGuestWalkTest(t *testing.T) (*guestWalkEnv, func()) {
 	var button picos.Button
 	for _, b := range cfg.Buttons {
 		if b.Name == guestDoorButtonName {
+			require.NotEmpty(t, b.SleepTarget, "the guest Pico must configure a sleep target")
 			button = b
 		}
 	}
@@ -85,6 +86,13 @@ func setupGuestWalkTest(t *testing.T) (*guestWalkEnv, func()) {
 		}
 	}
 	require.NotEmpty(t, target.Lights, "the guest's Pico must drive a target with lights")
+
+	for i := range cfg.Targets {
+		if cfg.Targets[i].Name == button.SleepTarget {
+			cfg.Targets[i].Lights = []string{guestHallUpLight}
+		}
+	}
+	require.NoError(t, cfg.Validate())
 
 	server.SetState(guestHallUpLight, "off", nil)
 	for _, l := range target.Lights {
