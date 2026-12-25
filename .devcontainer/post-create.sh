@@ -91,8 +91,13 @@ else
 fi
 
 # Set up gh CLI credentials from host token (written by initializeCommand)
+# A launcher may mount a persistent gh config that holds the project's own login.
+# Leave that alone: logging in here would overwrite it with the host's token.
 REPO_TOKEN_FILE="$REPO_ROOT/.devcontainer/.gh-token"
-if [ -s "$REPO_TOKEN_FILE" ]; then
+if grep -qF " $HOME/.config/gh " /proc/self/mountinfo; then
+    echo "gh config is mounted; keeping its login (none yet? run: gh auth login)."
+    rm -f "$REPO_TOKEN_FILE"
+elif [ -s "$REPO_TOKEN_FILE" ]; then
     echo "Setting up GitHub CLI credentials..."
     GH_TOKEN=$(cat "$REPO_TOKEN_FILE")
     echo "$GH_TOKEN" | gh auth login --with-token 2>/dev/null && echo "gh auth configured." || echo "Warning: gh auth login failed."
@@ -100,12 +105,6 @@ if [ -s "$REPO_TOKEN_FILE" ]; then
 else
     echo "Warning: No gh token found; gh CLI credentials not available."
 fi
-
-# Claude Code login: the container gets only the host's short-lived access
-# token (CLAUDE_CODE_OAUTH_TOKEN, exported from .claude-oauth-token), never
-# ~/.claude/.credentials.json. That file carries a refresh token, which rotates
-# on use and would log the host out if the container refreshed it.
-bash "$SCRIPT_DIR/wire-claude-token.sh" "$SCRIPT_DIR/.claude-oauth-token"
 
 # Merge host Claude Code config into container config (written by initializeCommand)
 # The container .claude.json has plugin settings from the Dockerfile build;
@@ -149,17 +148,16 @@ else
 fi
 
 # Link developer's host ~/.claude user-level customizations into the container.
-# The host directory is bind-mounted read-only at the same absolute path via
-# devcontainer.json; this links the pieces we want into the container user's
+# The host directory is bind-mounted read-only outside the container home.
+# This links the pieces we want into the container user's
 # $HOME/.claude. Missing pieces (or an empty mount on a CI runner) are a no-op.
 #
 # `plugins` is deliberately absent. The image installs its own plugin set at
-# build time, and linking the host directory over it would hide those. Host
-# plugin hooks named in settings.json still resolve, because the host ~/.claude
-# is mounted at its own absolute path.
+# build time, and linking the host directory over it would hide those.
 if [ -n "${CLAUDE_HOST_CONFIG_DIR:-}" ] \
    && [ -d "$CLAUDE_HOST_CONFIG_DIR" ] \
    && [ "$CLAUDE_HOST_CONFIG_DIR" != "$HOME/.claude" ]; then
+    bash "$SCRIPT_DIR/link-claude-host-config.sh"
     mkdir -p "$HOME/.claude"
     for item in CLAUDE.md settings.json hooks agents skills output-styles; do
         src="$CLAUDE_HOST_CONFIG_DIR/$item"

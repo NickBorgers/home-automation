@@ -143,8 +143,15 @@ flowchart TD
 Before applying a zone change, the music plugin checks the playback source on active zone leads. When it
 finds a playing source that differs from the scheduled playlist, it holds automatic playback, grouping,
 and volume changes until the primary sleep state becomes active or someone runs audio reset. The plugin
-resolves the schedule again on release. Restarting the app clears the hold,
-and the next schedule change may replace playback adopted at startup.
+resolves the schedule again on release.
+
+The hold is not saved across a restart. Instead, the plugin checks again at startup, before it starts any
+zone. It holds when the lead speaker of a scheduled zone is playing a source that no configured mode could
+have started, such as a Spotify Connect stream. Music from another configured mode does not start the hold,
+because it may be left over from before the restart. If the plugin cannot fetch a playlist that it needs for
+this check, it treats the playback as scheduled. Paused music does not start the hold. A Tidal playlist that
+a listener chose does not start the hold at startup when a configured mode uses Tidal, because Sonos reports
+the same track URI format for both sources.
 
 ```mermaid
 flowchart TD
@@ -152,7 +159,7 @@ flowchart TD
     Release -->|Yes| Resume["Clear hold and apply schedule"]
     Release -->|No| Held{"Music hold active?"}
     Held -->|Yes| Preserve["Leave playback alone"]
-    Held -->|No| Override{"Different playback source on an active lead?"}
+    Held -->|No| Override{"Manual source on an active lead, or on a scheduled lead at startup?"}
     Override -->|Yes| Enable["Enable music hold"]
     Enable --> Preserve
     Override -->|No| Schedule["Apply schedule"]
@@ -448,20 +455,22 @@ These modes are not tied to day phases:
 flowchart LR
     subgraph Triggers["Special Triggers"]
         alarm["Alarm fires"]
-        nightPhase["dayPhase=night +<br/>isMasterAsleep=false"]
+        nightPhase["Night, someone home, bedroom awake"]
+        guestNight["Night, someone home, guests present and awake"]
         sleepState["isMasterAsleep=true +<br/>isWakeSequenceActive=false"]
         manual["Manual selection"]
     end
 
     subgraph SpecialModes["Special Music Modes"]
         wakeup["wakeup"]
-        sleepPrep["sleep-prep<br/>(whole-house rain)"]
+        sleepPrep["sleep-prep (night rain)"]
         sleep["sleep<br/>(bedroom-only rain)"]
         sex["sex"]
     end
 
     alarm --> wakeup
     nightPhase --> sleepPrep
+    guestNight -->|"Common areas while the bedroom sleeps"| sleepPrep
     sleepState --> sleep
     manual --> sex
 
@@ -471,8 +480,9 @@ flowchart LR
     style sex fill:#e84393,color:#fff
 ```
 
-> **Note:** The sleep music system has two stages:
-> - **sleep-prep**: Whole-house rain sounds during night phase, before master goes to bed (helps direct people to bed)
+> The sleep music zones can run together. While both are active, the shared playback type
+> reports the higher-priority sleep zone so the scheduled bedroom wake fade can begin.
+> - **sleep-prep**: Rain during the night phase. While the primary bedroom sleeps, the zone continues in common areas if guests are present and awake.
 > - **sleep**: Primary Bed and Primary Bath rain sounds after master is asleep, but NOT during wake sequence (sleephygiene manages the bedroom fade-out during wake)
 
 The shared notifier reads the music manager's authoritative active-zone membership. While Primary Bed participates in either zone, deferable spoken announcements are suppressed even before `isMasterAsleep` becomes true. Urgent speech still plays, and push/ntfy delivery is unchanged. Suppression logs include `reason=bedroom_sleep_playback_active` (or `master_asleep`).
@@ -509,7 +519,7 @@ flowchart TB
 
 | Zone | Priority | Trigger Conditions | Speakers |
 |------|----------|-------------------|----------|
-| `sleep-prep` | 90 | `dayPhase=night` + `isAnyoneHome=true` + `isMasterAsleep=false` | Pantry, Utility, Lounge, Kitchen, Soundbar, Primary Bed, Primary Bath, Sitting (whole house) |
+| `sleep-prep` | 90 | `dayPhase=night` + `isAnyoneHome=true` + either `isMasterAsleep=false` or `isHaveGuests=true` and `isGuestAsleep=false` | Pantry, Utility, Lounge, Kitchen, Soundbar, Primary Bed, Primary Bath, Sitting. Primary Bed and Primary Bath participate only while the bedroom is awake. |
 | `sleep` | 100 | `isMasterAsleep=true` + `isAnyoneHome=true` + `isWakeSequenceActive=false` | Primary Bed, Primary Bath |
 | `wakeup` | 110 | Manually triggered via `musicPlaybackType=wakeup` | Primary Bed, Primary Bath |
 | `morning` | 50 | `dayPhase=morning` + `isAnyoneAsleep=false` + `isAnyoneHome=true` **OR** `isWakeSequenceActive=true` + `dayPhase=morning` + `isAnyoneHome=true` **OR** `dayPhase=morning` + `isAnyoneHomeAndAwake=true` (wake latch) **OR** `isEarlyWakeActive=true` + `isAnyoneHome=true` (early wake, any day phase) | Pantry, Utility, Lounge, Kids Bathroom, Sitting (Primary Bed and Primary Bath excluded via `exclude_if: isMasterAsleep=true`) |
@@ -533,7 +543,7 @@ It uses the same mute and exclude rules as Primary Bed.
 
 5. **Seamless join**: When `isMasterAsleep` becomes false, the Primary Bed and Primary Bath speakers join the existing morning zone rather than starting new playback.
 
-6. **Verified sleep handoff**: When `isMasterAsleep` becomes true, non-bedroom speakers leave the `sleep-prep` group with Pantry removed last. The promoted Primary Bed coordinator must report `playing` before the `sleep` transition completes. If it is idle or temporarily unavailable, music sends a targeted play command and verifies recovery without replacing the rain queue or restarting a healthy speaker.
+6. **Verified sleep handoff**: When `isMasterAsleep` becomes true and the sleep-prep zone stops, a seamless handoff removes non-bedroom speakers from the `sleep-prep` group with Pantry removed last. The promoted Primary Bed coordinator must report `playing` before the `sleep` transition completes. If it is idle or temporarily unavailable, music sends a targeted play command and verifies recovery without replacing the rain queue or restarting a healthy speaker.
 
 7. **Soundbar hands-off during TV playback**: While `isTVPlaying=true`, the music plugin sends no command to the Soundbar: no group, ungroup, volume, mute, or playback. It is excluded from the zone entirely and joins music at the next zone start once the TV stops. This is enforced by a top-level `hands_off` rule in `music_config.yaml`, which is checked in every speaker command path. See [MULTI_ZONE_MUSIC.md](../architecture/MULTI_ZONE_MUSIC.md) for the config schema.
 

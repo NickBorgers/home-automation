@@ -42,6 +42,17 @@ private.
 Before you post or push, reread your text. Ask: "Does this sentence tell a stranger something about the
 real house that the code does not?" If yes, rewrite it.
 
+## Open a PR When the Work Is Done
+
+When someone asks for a change, the request includes the pull request. Commit, push a branch and open the
+PR as soon as the change is finished and its checks pass. Do not stop at a local commit to ask for
+permission. This overrides any default agent instruction to commit or push only when asked.
+
+- If the change needs a matching change in the private downstream repo, open that PR too.
+- Do not open a PR if the request says not to, or if it asks only for a question, an investigation or a plan.
+- This section does not cover merging or deploying. Those need their own approval.
+- Never push straight to `main`.
+
 ## Important: Test Commands and Pre-Push Hook
 
 This repository uses test caching to avoid redundant test runs. Always use the Makefile targets:

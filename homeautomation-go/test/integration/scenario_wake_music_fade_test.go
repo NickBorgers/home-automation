@@ -53,7 +53,7 @@ type wakeMusicFadeEnv struct {
 	speaker       *perSpeakerVolumeClient
 }
 
-func setupWakeMusicFadeTest(t *testing.T) (*wakeMusicFadeEnv, func()) {
+func setupWakeMusicFadeTest(t *testing.T, configure ...func(*music.MusicConfig)) (*wakeMusicFadeEnv, func()) {
 	server, client, stateManager, baseCleanup := setupTest(t)
 
 	logger := testlogger.New()
@@ -61,6 +61,9 @@ func setupWakeMusicFadeTest(t *testing.T) (*wakeMusicFadeEnv, func()) {
 	// Load configs
 	musicConfig := loadTestMusicConfigFromYAML(t)
 	configLoader := config.NewLoader("../../configs", logger)
+	for _, apply := range configure {
+		apply(musicConfig)
+	}
 
 	// Create plugins
 	env := &wakeMusicFadeEnv{
@@ -279,4 +282,68 @@ func TestScenario_WakeSequence_BedroomFadeIsGradualNotAbrupt(t *testing.T) {
 	t.Logf("  Fade-out steps: %d (expected >= 10)", len(fadeOutVolumes))
 	t.Logf("  Fade-out sequence: %v", fadeOutVolumes)
 	t.Log("========================================")
+}
+
+// TestScenario_ConcurrentNightRainPreservesWake verifies that common-area rain
+// can start alongside bedroom rain without suppressing the scheduled wake fade.
+func TestScenario_ConcurrentNightRainPreservesWake(t *testing.T) {
+	for _, startTogether := range []bool{false, true} {
+		name := "guest arrives after sleep starts"
+		if startTogether {
+			name = "both zones become eligible together"
+		}
+		t.Run(name, func(t *testing.T) {
+			env, cleanup := setupWakeMusicFadeTest(t, func(cfg *music.MusicConfig) {
+				for i := range cfg.Zones {
+					zone := &cfg.Zones[i]
+					if zone.Name == "sleep-prep" {
+						zone.TriggerGroups = []music.TriggerGroup{
+							{Triggers: zone.Triggers},
+							{Triggers: []music.TriggerCondition{
+								{Variable: "dayPhase", Value: "night"},
+								{Variable: "isAnyoneHome", Value: true},
+								{Variable: "isHaveGuests", Value: true},
+								{Variable: "isGuestAsleep", Value: false},
+							}},
+						}
+						zone.Triggers = nil
+					}
+				}
+			})
+			defer cleanup()
+
+			t.Log("GIVEN the bedroom is asleep at night")
+			env.server.SetState("input_text.day_phase", "night", nil)
+			env.server.SetState("input_boolean.master_asleep", "on", nil)
+			if startTogether {
+				env.server.SetState("input_boolean.have_guests", "on", nil)
+				waitForProcessing(t, env.stateManager)
+			}
+			env.server.SetState("input_boolean.nick_home", "on", nil)
+			env.server.SetState("input_boolean.anyone_home", "on", nil)
+
+			if !startTogether {
+				waitForStringState(t, env.stateManager, "musicPlaybackType", "sleep", "sleep should start")
+				t.Log("WHEN an awake guest makes common-area rain eligible")
+				env.server.SetState("input_boolean.have_guests", "on", nil)
+			}
+
+			waitForCondition(t, func() bool {
+				var sleep, prep bool
+				for _, zone := range env.music.GetActiveZones() {
+					sleep = sleep || zone.Name == "sleep"
+					prep = prep || zone.Name == "sleep-prep"
+				}
+				return sleep && prep
+			}, "common-area rain should start alongside bedroom rain")
+			waitForProcessing(t, env.stateManager)
+
+			t.Log("THEN the scheduled alarm still begins the bedroom wake sequence")
+			env.server.SetState("sensor.nick_s_eight_sleep_side_bed_state_type", "alarm", nil)
+			waitForCondition(t, func() bool {
+				active, _ := env.stateManager.GetBool("isWakeSequenceActive")
+				return active
+			}, "the alarm should start the bedroom wake sequence")
+		})
+	}
 }
