@@ -3,6 +3,8 @@ package integration
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -582,6 +584,67 @@ func TestScenario_UserStory_ChristmasRoomSceneRejected(t *testing.T) {
 	l.tick(t, "30", 30)
 
 	t.Log("THEN: A later tick recalls the scene and gives it the room")
+	l.assertSceneOwnsRoom(t, snapshot)
+}
+
+func TestScenario_UserStory_ChristmasRoomSceneCanceledDuringReconnect(t *testing.T) {
+	t.Parallel()
+	t.Log("GIVEN: The curve drives the room and its Christmas scene recall will wait to retry")
+	var disconnected atomic.Bool
+	var failedRecalls atomic.Int32
+	accentResponse := make(chan struct{})
+	var releaseAccent sync.Once
+	release := func() { releaseAccent.Do(func() { close(accentResponse) }) }
+	defer release()
+	l := newChristmasLounge(t, "Example Lounge Accent", "off", "off", "0", func(s *MockHAServer) {
+		s.SetServiceResponder("scene", "turn_on", func(call ServiceCall) (interface{}, error) {
+			if call.ServiceData["entity_id"] == exampleLoungeRoomScene && disconnected.Load() {
+				failedRecalls.Add(1)
+				return nil, errors.New("not connected")
+			}
+			// Let the scene recover before the replacement evaluation reaches its lux fallback.
+			if call.ServiceData["entity_id"] == exampleLoungeAccentScene {
+				<-accentResponse
+			}
+			return nil, nil
+		})
+	})
+	l.assertCurveDrives(t, l.started, 50)
+	disconnected.Store(true)
+	l.server.SetState("input_boolean.christmas", "on", nil)
+	waitForCondition(t, func() bool { return failedRecalls.Load() > 0 }, "the recall enters service retry")
+
+	t.Log("WHEN: A sun event supersedes the pending recall while Hue reports the scene unavailable")
+	l.server.SetState(exampleLoungeRoomScene, "unavailable", nil)
+	waitForCondition(t, func() bool {
+		state, err := l.client.GetState(exampleLoungeRoomScene)
+		return err == nil && state != nil && state.State == "unavailable"
+	}, "the client observes the unavailable scene")
+	snapshot := l.server.ServiceCallCount()
+	l.server.SetState("input_text.sun_event", "sunset", nil)
+	waitForCondition(t, func() bool {
+		return slices.Contains(sceneCallsSince(l.server, snapshot), exampleLoungeAccentScene)
+	}, "the superseding evaluation recalls the accent fallback")
+
+	t.Log("WHEN: Hue recovers before the next tick, without another room event")
+	disconnected.Store(false)
+	l.server.SetState(exampleLoungeRoomScene, "2026-01-01T00:00:00+00:00", nil)
+	waitForCondition(t, func() bool {
+		state, err := l.client.GetState(exampleLoungeRoomScene)
+		return err == nil && state != nil && state.State != "unavailable"
+	}, "the client observes that the same scene is available again")
+
+	snapshot = l.server.ServiceCallCount()
+	release()
+	t.Log("THEN: The canceled recall releases the room, and a later tick can recall the scene")
+	l.assertCurveDrives(t, snapshot, 50)
+	snapshot = l.server.ServiceCallCount()
+	l.tick(t, "20", 20)
+	l.assertCurveDrives(t, snapshot, 30)
+	assert.Empty(t, sceneCallsSince(l.server, snapshot))
+
+	snapshot = l.server.ServiceCallCount()
+	l.tick(t, "30", 30)
 	l.assertSceneOwnsRoom(t, snapshot)
 }
 

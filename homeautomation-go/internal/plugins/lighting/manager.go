@@ -871,6 +871,10 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			zap.String("day_phase", dayPhase),
 			zap.String("matched_condition", matchedVar))
 		m.activateScene(roomCtx, room, dayPhase, trigger)
+		if roomCtx.Err() != nil {
+			// The newer evaluation now owns the room, including its lux fallback.
+			return
+		}
 		m.turnOnRoomHolidayLights(roomCtx, room, trigger)
 		m.setLastRoomAction(room.HueGroup, "on")
 		if luxManaged(room) {

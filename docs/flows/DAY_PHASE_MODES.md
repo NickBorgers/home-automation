@@ -257,7 +257,8 @@ covers companion scenes and lux accent scenes.
     outage. When the scene becomes `unavailable`, the curve takes the room back at the next tick.
   - If Home Assistant rejects the recall, the plugin recalls the accent scene and the curve keeps
     the room. Ticks retry after ten minutes if the scene still applies. A room evaluation can
-    trigger an earlier attempt.
+    trigger an earlier attempt. When a newer evaluation cancels a pending room recall, that evaluation
+    decides whether to recall the scene or use the fallback.
   - Just before the recall, the plugin cancels lux writes to the cans and followers that wait in a
     service retry, for example during a reconnect, and sends no new ones during the recall or while the scene owns the room.
   - The entity ID must match exactly. The room name is the room's `hue_group`, not its accent group.
