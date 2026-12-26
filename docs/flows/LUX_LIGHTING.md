@@ -440,7 +440,17 @@ What the code does, where it differs from the text above, and what is left.
   automation and suppresses a hold. A user ID alone cannot identify the plugin's own calls because the Home
   Assistant token belongs to a person, so values still provide the command correlation. A report with no
   parent and no user is logged with an unknown source rather than described as a hand change.
-- **TV handoff resolves manual choices before writing.** While a room's conditions say `skip`, reports with an automation parent remain ordinary external-control activity. A user-attributed report establishes a hold. An origin-less report is ambiguous, so the handoff waits for a confirmation read before recalling a scene or resuming lux control: a stable choice is held, while a different restored state lets normal control resume. Delayed or out-of-order reports therefore cannot race a handoff command. Existing holds survive the `skip` to `on` transition. Turning the room off for a new session, everyone leaving, or everyone sleeping still clears holds through the normal lifecycle.
+- **TV handoff resolves manual choices before writing.** While a room's conditions say `skip`, reports
+  with an automation parent remain ordinary external-control activity. Lighting also ignores a report
+  within 3 minutes after the last successful cans write's fade ends when the report carries that
+  write's Home Assistant context ID and shows the commanded state. Lighting keeps that write context
+  when the room enters `skip` and the fade is forgotten. Group and bridge updates can lose the
+  service context or report rounded aggregate values, so some late reports still go through the
+  handoff check. Other user-attributed reports establish a hold. A recent origin-less report gets a
+  confirmation read before lighting recalls a scene or resumes lux control. A stable choice is held,
+  while a different restored state lets normal control resume. Existing holds survive the `skip` to
+  `on` transition. Turning the room off for a new session, everyone leaving, or everyone sleeping
+  still clears holds through the normal lifecycle.
 - **Before the first dawn point of the day, and after `schedule.night`, the target holds the night values.** The curve jumps to the dawn values at dawn. Open question 3 covers whether it should wait for someone to wake.
 - **A missing outdoor reading counts as zero daylight.** The smoother also forgets its old samples, so the room is lit to the full target.
 - **Not built:** Hue zones, calibration, other rooms, a dashboard hint for held rooms.
