@@ -86,23 +86,34 @@ const (
 	thermalBatteryHysteresisDefault = 4 * time.Hour
 )
 
-// deferredAction represents a pending action that was rate-limited
-type deferredAction struct {
-	actionType  string // "enable" or "disable"
-	energyLevel string
-	trigger     string
-}
-
-// Manager manages thermostat control based on energy state
+// Manager manages thermostat control based on energy state.
+//
+// Two controllers live in this plugin: load shedding (shedding.go) and thermal battery
+// preconditioning (thermal_battery.go). Neither calls a thermostat service itself. Both go
+// through the thermostat arbiter (thermostats.go), which sends the commands and records
+// which claim owns each zone.
+//
+// Lock model: mu is the policy lock. Every entry point takes it first and holds it for the
+// whole decision, including the service calls: the energy and presence handlers, Reset,
+// Stop, and the timer goroutines (preconditioning steps, deferred activation, hysteresis
+// expiry, deferred load shedding action). Functions whose names do not say otherwise
+// expect the caller to hold mu. forecastMu guards only the forecast cache. It may be taken
+// while mu is held, never the other way round.
 type Manager struct {
-	ctx              context.Context
-	haClient         ha.HAClient
-	stateManager     *state.Manager
-	logger           *zap.Logger
-	readOnly         bool
+	ctx          context.Context
+	haClient     ha.HAClient
+	stateManager *state.Manager
+	logger       *zap.Logger
+	readOnly     bool
+	enabled      bool
+
+	// mu is the policy lock. It guards every field below, up to the forecast cache.
+	mu sync.Mutex
+
+	// thermostats is the only writer of the climate entities and their hold switches.
+	thermostats *thermostatArbiter
+
 	lastAction       time.Time
-	lastActionMu     sync.Mutex
-	enabled          bool
 	loadSheddingOn   bool
 	nonHVACLoadsShed bool // Whether the EV charger is shed
 	// evChargerSwitch is the EV charger switch entity. Empty means no EV charger is configured,
@@ -111,7 +122,6 @@ type Manager struct {
 	// dehumidifierOff is true when the dehumidifier may be off and white must turn it on.
 	// It starts true because the plug state is unknown after a restart.
 	dehumidifierOff bool
-	stateMu         sync.Mutex
 	shadowTracker   *shadowstate.LoadSheddingTracker
 
 	// Subscription helper for automatic shadow state input capture
@@ -121,15 +131,12 @@ type Manager struct {
 	rateLimitInterval time.Duration
 
 	// Deferred action mechanism for rate-limited actions
-	deferredAction   *deferredAction
-	deferredTimer    *time.Timer
-	deferredMu       sync.Mutex
-	deferredStopChan chan struct{}
+	deferredAction *deferredAction
+	deferredTimer  *time.Timer
 
 	// Thermal battery state
 	thermalBatteryActive          bool
 	savedSetpoints                map[string]shadowstate.SavedSetpoint
-	thermalBatteryMu              sync.Mutex
 	thermalBatteryStepsDone       int
 	thermalBatteryTargetSteps     int
 	thermalBatteryDirection       string        // cached "up"/"down" from activation
@@ -139,22 +146,22 @@ type Manager struct {
 	thermalBatteryStepStart       time.Time     // when the current step began (for safety timeout)
 	thermalBatteryMaxStepWaitDur  time.Duration // configurable max wait per step (defaults to thermalBatteryMaxStepWait)
 
-	// Solar-tail timing: deferred activation state (guarded by thermalBatteryMu)
+	// Solar-tail timing: deferred activation state
 	thermalBatterySolarTailThresholdKWh   float64       // activate when remaining solar drops below this (configurable for tests)
 	thermalBatteryDeferredRecheckInterval time.Duration // how often to re-evaluate while deferred
 	thermalBatteryDeferred                bool          // true when activation is deferred waiting for solar tail
 	thermalBatteryDeferCancel             chan struct{} // signal to stop deferred timer goroutine
 
-	// Hysteresis state (guarded by thermalBatteryMu). When in hysteresis, thermal battery
+	// Hysteresis state. When in hysteresis, thermal battery
 	// is still considered "active" but setpoints are widened so HVAC stays idle.
 	thermalBatteryHysteresisActive    bool
 	thermalBatteryHysteresisCancel    chan struct{}
 	thermalBatteryHysteresisExpiresAt time.Time
 	thermalBatteryHysteresisDuration  time.Duration
 
-	// Forecast cache for thermal battery.
+	// Forecast cache for thermal battery, guarded by forecastMu and not by mu.
 	// forecastMu is intentionally held across the network call in getForecastHighLow.
-	// This is acceptable because: (1) callers are serialized via state-change handlers,
+	// This is acceptable because: (1) callers are serialized by mu,
 	// (2) the 1-hour cache and 15-minute negative cache mean the lock rarely blocks on I/O.
 	forecastHigh     float64
 	forecastLow      float64
@@ -178,19 +185,20 @@ type Manager struct {
 // NewManager creates a new Load Shedding manager
 func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.Manager, logger *zap.Logger, readOnly bool, registry *shadowstate.SubscriptionRegistry, alerter alert.Alerter, evCharger config.EVChargerConfig) *Manager {
 	shadowTracker := shadowstate.NewLoadSheddingTracker()
+	namedLogger := logger.Named("loadshedding")
 
 	return &Manager{
+		thermostats:                           newThermostatArbiter(ctx, haClient, namedLogger, readOnly, shadowTracker),
 		ctx:                                   ctx,
 		haClient:                              haClient,
 		stateManager:                          stateManager,
-		logger:                                logger.Named("loadshedding"),
+		logger:                                namedLogger,
 		readOnly:                              readOnly,
 		enabled:                               false,
 		dehumidifierOff:                       true,
 		shadowTracker:                         shadowTracker,
 		subHelper:                             shadowstate.NewSubscriptionHelper(haClient, stateManager, registry, shadowTracker, "loadshedding", logger.Named("loadshedding")),
 		rateLimitInterval:                     minActionInterval,
-		deferredStopChan:                      make(chan struct{}),
 		alerter:                               alerter,
 		evChargerSwitch:                       evCharger.Switch,
 		thermalBatteryPollInt:                 thermalBatteryDefaultPollInt,
@@ -252,8 +260,8 @@ func (m *Manager) SetThermalBatteryHysteresisDurationForTesting(d time.Duration)
 
 // IsLoadSheddingOn returns whether load shedding is currently active (thread-safe)
 func (m *Manager) IsLoadSheddingOn() bool {
-	m.stateMu.Lock()
-	defer m.stateMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.loadSheddingOn
 }
 
@@ -271,7 +279,9 @@ func (m *Manager) Start() error {
 	// the energy-change handler below will re-evaluate and re-establish them as needed.
 	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
 		level != energyStateRed {
+		m.mu.Lock()
 		m.clearStaleThermostatHolds()
+		m.mu.Unlock()
 	}
 
 	// Subscribe to energy level changes (shadow inputs captured automatically)
@@ -313,15 +323,14 @@ func (m *Manager) Stop() {
 
 	m.logger.Info("Stopping Load Shedding Manager")
 
-	// Stop any thermal battery stepping, deferred, or hysteresis timer goroutines
-	m.thermalBatteryMu.Lock()
+	// Stop any thermal battery stepping, deferred, or hysteresis timer goroutines,
+	// and cancel any pending deferred action
+	m.mu.Lock()
 	m.stopThermalBatteryStepping()
 	m.stopDeferredActivationTimer()
 	m.stopHysteresisTimer()
-	m.thermalBatteryMu.Unlock()
-
-	// Cancel any pending deferred action
 	m.cancelDeferredAction()
+	m.mu.Unlock()
 
 	m.subHelper.UnsubscribeAll()
 	m.enabled = false
@@ -333,8 +342,13 @@ func (m *Manager) handleEnergyChange(key string, oldValue, newValue interface{})
 	m.handleEnergyChangeWithTrigger(key, oldValue, newValue, key)
 }
 
-// handleEnergyChangeWithTrigger processes energy level changes with a specific trigger
+// handleEnergyChangeWithTrigger processes energy level changes with a specific trigger.
+// It holds mu for the whole decision, so two energy changes, a timer and a presence change
+// can never interleave their thermostat commands.
 func (m *Manager) handleEnergyChangeWithTrigger(key string, oldValue, newValue interface{}, trigger string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	// Shadow state inputs are automatically captured by SubscriptionHelper
 
 	// Convert values to strings
@@ -391,482 +405,6 @@ func (m *Manager) handleEnergyChangeWithTrigger(key string, oldValue, newValue i
 		m.logger.Warn("Unknown energy state",
 			zap.String("state", newLevel))
 	}
-}
-
-// shedDehumidifier turns the dehumidifier off outside the white energy level.
-func (m *Manager) shedDehumidifier(energyLevel string) {
-	m.logger.Info("=== DEHUMIDIFIER: OFF ===",
-		zap.String("energy_level", energyLevel),
-		zap.String("reason", "Dehumidifier runs only at the white energy level"))
-
-	if m.readOnly {
-		m.logger.Info("READ-ONLY: Would turn off dehumidifier",
-			zap.String("dehumidifier_entity", dehumidifierSwitch))
-		m.stateMu.Lock()
-		m.dehumidifierOff = true
-		m.stateMu.Unlock()
-		return
-	}
-
-	if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-		"entity_id": dehumidifierSwitch,
-	}); err != nil {
-		m.logger.Error("Failed to turn off dehumidifier", zap.Error(err))
-		return
-	}
-
-	m.logger.Info("✓ Successfully turned off dehumidifier")
-	m.stateMu.Lock()
-	m.dehumidifierOff = true
-	m.stateMu.Unlock()
-}
-
-// restoreDehumidifier turns the dehumidifier on at white if it may be off.
-func (m *Manager) restoreDehumidifier(energyLevel string) {
-	m.stateMu.Lock()
-	needsRestore := m.dehumidifierOff
-	m.stateMu.Unlock()
-
-	if !needsRestore {
-		return
-	}
-
-	m.logger.Info("=== DEHUMIDIFIER: ON ===",
-		zap.String("energy_level", energyLevel),
-		zap.String("reason", "Dehumidifier runs at the white energy level"))
-
-	if m.readOnly {
-		m.logger.Info("READ-ONLY: Would turn on dehumidifier",
-			zap.String("dehumidifier_entity", dehumidifierSwitch))
-		m.stateMu.Lock()
-		m.dehumidifierOff = false
-		m.stateMu.Unlock()
-		return
-	}
-
-	if err := m.haClient.CallService(m.ctx, "switch", "turn_on", map[string]interface{}{
-		"entity_id": dehumidifierSwitch,
-	}); err != nil {
-		m.logger.Error("Failed to turn on dehumidifier", zap.Error(err))
-		return
-	}
-
-	m.logger.Info("✓ Successfully turned on dehumidifier")
-	m.stateMu.Lock()
-	m.dehumidifierOff = false
-	m.stateMu.Unlock()
-}
-
-// restoreNonHVACLoads turns on the EV charger.
-// Called at green/white energy levels to restore loads shed by red-level load shedding.
-func (m *Manager) restoreNonHVACLoads(energyLevel string) {
-	m.stateMu.Lock()
-	needsRestore := m.nonHVACLoadsShed && !m.loadSheddingOn && m.evChargerSwitch != ""
-	m.stateMu.Unlock()
-
-	if !needsRestore {
-		return
-	}
-
-	m.logger.Info("=== NON-HVAC LOAD SHEDDING: DISABLE ===",
-		zap.String("energy_level", energyLevel),
-		zap.String("reason", "Restoring non-essential loads at "+energyLevel+" energy level"))
-
-	if m.readOnly {
-		m.logger.Info("READ-ONLY: Would turn on EV charger",
-			zap.String("ev_charger_entity", m.evChargerSwitch))
-		m.stateMu.Lock()
-		m.nonHVACLoadsShed = false
-		m.stateMu.Unlock()
-		return
-	}
-
-	// Turn on EV charger
-	if err := m.haClient.CallService(m.ctx, "switch", "turn_on", map[string]interface{}{
-		"entity_id": m.evChargerSwitch,
-	}); err != nil {
-		m.logger.Error("Failed to turn on EV charger", zap.Error(err))
-	} else {
-		m.logger.Info("✓ Successfully turned on EV charger")
-	}
-
-	m.stateMu.Lock()
-	m.nonHVACLoadsShed = false
-	m.stateMu.Unlock()
-
-	m.logger.Info("=== NON-HVAC LOADS RESTORED ===",
-		zap.String("action", "EV charger re-enabled"))
-}
-
-// enableLoadShedding activates load shedding (energy state red)
-func (m *Manager) enableLoadShedding(energyLevel string, trigger string) {
-	m.logger.Info("=== LOAD SHEDDING DECISION: ENABLE ===",
-		zap.String("energy_level", energyLevel),
-		zap.String("trigger", trigger),
-		zap.String("reason", "Energy state is "+energyLevel+" (low battery)"))
-
-	// Cancel any pending disable action since we're now enabling
-	m.cancelDeferredAction()
-
-	// Check if load shedding is already enabled
-	m.stateMu.Lock()
-	alreadyEnabled := m.loadSheddingOn
-	m.stateMu.Unlock()
-
-	if alreadyEnabled {
-		m.logger.Info("⏭  Action skipped: Load shedding already enabled",
-			zap.String("reason", "Preventing unnecessary thermostat changes"))
-		return
-	}
-
-	// Check current thermostat hold state
-	holdOn, err := m.checkThermostatHoldState()
-	if err != nil {
-		m.logger.Warn("Failed to check thermostat hold state, proceeding with action",
-			zap.Error(err))
-	} else if holdOn {
-		m.logger.Info("⏭  Action skipped: Thermostat holds already enabled",
-			zap.String("reason", "Thermostats already in desired state"))
-		// Update our state tracking to match reality
-		m.stateMu.Lock()
-		m.loadSheddingOn = true
-		m.stateMu.Unlock()
-		return
-	}
-
-	// Check rate limiting - if rate limited, schedule deferred action
-	passed, timeRemaining := m.checkRateLimit()
-	if !passed {
-		m.scheduleDeferredAction("enable", energyLevel, trigger, timeRemaining)
-		return
-	}
-
-	m.executeEnableLoadShedding(energyLevel, trigger)
-}
-
-// executeEnableLoadShedding performs the actual enable action (called directly or deferred)
-func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) {
-	// Re-check if load shedding is already enabled (state may have changed)
-	m.stateMu.Lock()
-	alreadyEnabled := m.loadSheddingOn
-	m.stateMu.Unlock()
-
-	if alreadyEnabled {
-		m.logger.Info("⏭  Deferred action skipped: Load shedding already enabled",
-			zap.String("reason", "State changed while waiting"))
-		return
-	}
-
-	if m.readOnly {
-		m.logger.Info("READ-ONLY: Would enable thermostat hold mode and turn off EV charger",
-			zap.Strings("thermostat_entities", []string{thermostatHoldHouse, thermostatHoldSuite}),
-			zap.String("ev_charger_entity", m.evChargerSwitch))
-		// Record shadow state even in read-only mode for consistency
-		reason := fmt.Sprintf("Energy state is %s (low battery) - would restrict HVAC and disable EV charger", energyLevel)
-		m.recordAction(true, "enable", reason, true, tempLowRestricted, tempHighRestricted, trigger)
-		return
-	}
-
-	// Turn on thermostat hold mode
-	m.logger.Info("Executing: Enable thermostat hold mode",
-		zap.Strings("entities", []string{thermostatHoldHouse, thermostatHoldSuite}))
-
-	if err := m.haClient.CallService(m.ctx, "switch", "turn_on", map[string]interface{}{
-		"entity_id": []string{thermostatHoldHouse, thermostatHoldSuite},
-	}); err != nil {
-		m.logger.Error("Failed to enable thermostat hold mode",
-			zap.Error(err))
-		return
-	}
-
-	m.logger.Info("✓ Successfully enabled thermostat hold mode")
-
-	// Set wider temperature range
-	m.logger.Info("Executing: Set wider temperature range",
-		zap.Float64("temp_low", tempLowRestricted),
-		zap.Float64("temp_high", tempHighRestricted),
-		zap.Strings("entities", []string{climateHouse, climateSuite}))
-
-	if err := m.haClient.CallService(m.ctx, "climate", "set_temperature", map[string]interface{}{
-		"entity_id":        []string{climateHouse, climateSuite},
-		"target_temp_low":  tempLowRestricted,
-		"target_temp_high": tempHighRestricted,
-	}); err != nil {
-		m.logger.Error("Failed to set thermostat temperature range",
-			zap.Error(err))
-		return
-	}
-
-	m.logger.Info("✓ Successfully set wider temperature range")
-
-	// Turn off EV charger to reduce load (skipped when no EV charger is configured)
-	evConfigured := m.evChargerSwitch != ""
-	if evConfigured {
-		m.logger.Info("Executing: Turn off EV charger",
-			zap.String("entity", m.evChargerSwitch))
-
-		if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-			"entity_id": m.evChargerSwitch,
-		}); err != nil {
-			m.logger.Error("Failed to turn off EV charger", zap.Error(err))
-			// Continue - thermostat control already succeeded
-		} else {
-			m.logger.Info("✓ Successfully turned off EV charger")
-		}
-	}
-
-	m.logger.Info("=== LOAD SHEDDING ACTIVATED ===",
-		zap.String("action", "HVAC restricted and EV charger disabled to conserve battery"),
-		zap.Bool("ev_charger_configured", evConfigured))
-
-	// Update state tracking and last action time
-	m.stateMu.Lock()
-	m.loadSheddingOn = true
-	m.nonHVACLoadsShed = evConfigured
-	m.stateMu.Unlock()
-
-	m.lastActionMu.Lock()
-	m.lastAction = time.Now()
-	m.lastActionMu.Unlock()
-
-	// Record action in shadow state
-	reason := fmt.Sprintf("Energy state is %s (low battery) - restricting HVAC", energyLevel)
-	m.recordAction(true, "enable", reason, true, tempLowRestricted, tempHighRestricted, trigger)
-}
-
-// disableLoadShedding deactivates load shedding (energy state green/white)
-func (m *Manager) disableLoadShedding(energyLevel string, trigger string) {
-	m.logger.Info("=== LOAD SHEDDING DECISION: DISABLE ===",
-		zap.String("energy_level", energyLevel),
-		zap.String("trigger", trigger),
-		zap.String("reason", "Energy state is "+energyLevel+" (battery restored)"))
-
-	// Cancel any pending enable action since we're now disabling
-	m.cancelDeferredAction()
-
-	// Check if load shedding is already disabled
-	m.stateMu.Lock()
-	alreadyDisabled := !m.loadSheddingOn
-	m.stateMu.Unlock()
-
-	if alreadyDisabled {
-		m.logger.Info("⏭  Action skipped: Load shedding already disabled",
-			zap.String("reason", "Preventing unnecessary thermostat changes"))
-		return
-	}
-
-	// Note: we used to bail here if HA showed holds already off, on the assumption
-	// "holds off → load shedding fully disabled". That assumption no longer holds —
-	// thermal-battery hysteresis and the Start() stale-hold cleanup can independently
-	// turn holds off, leaving the EV charger still shed. executeDisableLoadShedding
-	// is idempotent on holds (turn_off-when-off is a no-op in HA), so we always run
-	// the full disable to guarantee the EV charger gets restored.
-
-	// Check rate limiting - if rate limited, schedule deferred action
-	passed, timeRemaining := m.checkRateLimit()
-	if !passed {
-		m.scheduleDeferredAction("disable", energyLevel, trigger, timeRemaining)
-		return
-	}
-
-	m.executeDisableLoadShedding(energyLevel, trigger)
-}
-
-// executeDisableLoadShedding performs the actual disable action (called directly or deferred)
-func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string) {
-	// Re-check if load shedding is already disabled (state may have changed)
-	m.stateMu.Lock()
-	alreadyDisabled := !m.loadSheddingOn
-	m.stateMu.Unlock()
-
-	if alreadyDisabled {
-		m.logger.Info("⏭  Deferred action skipped: Load shedding already disabled",
-			zap.String("reason", "State changed while waiting"))
-		return
-	}
-
-	if m.readOnly {
-		m.logger.Info("READ-ONLY: Would disable thermostat hold mode and turn on EV charger (restore schedule)",
-			zap.Strings("thermostat_entities", []string{thermostatHoldHouse, thermostatHoldSuite}),
-			zap.String("ev_charger_entity", m.evChargerSwitch))
-		// Record shadow state even in read-only mode for consistency
-		reason := fmt.Sprintf("Energy state is %s (battery restored) - would return to normal HVAC and re-enable EV charger", energyLevel)
-		m.recordAction(false, "disable", reason, false, 0, 0, trigger)
-		return
-	}
-
-	// Turn off thermostat hold mode (return to schedule)
-	m.logger.Info("Executing: Disable thermostat hold mode (restore schedule)",
-		zap.Strings("entities", []string{thermostatHoldHouse, thermostatHoldSuite}))
-
-	if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-		"entity_id": []string{thermostatHoldHouse, thermostatHoldSuite},
-	}); err != nil {
-		m.logger.Error("Failed to disable thermostat hold mode",
-			zap.Error(err))
-		return
-	}
-
-	m.logger.Info("✓ Successfully disabled thermostat hold mode")
-
-	// Turn on EV charger (restore normal operation; skipped when no EV charger is configured)
-	evConfigured := m.evChargerSwitch != ""
-	if evConfigured {
-		m.logger.Info("Executing: Turn on EV charger",
-			zap.String("entity", m.evChargerSwitch))
-
-		if err := m.haClient.CallService(m.ctx, "switch", "turn_on", map[string]interface{}{
-			"entity_id": m.evChargerSwitch,
-		}); err != nil {
-			m.logger.Error("Failed to turn on EV charger", zap.Error(err))
-			// Continue - thermostat control already succeeded
-		} else {
-			m.logger.Info("✓ Successfully turned on EV charger")
-		}
-	}
-
-	m.logger.Info("=== LOAD SHEDDING DEACTIVATED ===",
-		zap.String("action", "HVAC returned to normal schedule and EV charger re-enabled"),
-		zap.Bool("ev_charger_configured", evConfigured))
-
-	// Update state tracking and last action time
-	m.stateMu.Lock()
-	m.loadSheddingOn = false
-	m.nonHVACLoadsShed = false
-	m.stateMu.Unlock()
-
-	m.lastActionMu.Lock()
-	m.lastAction = time.Now()
-	m.lastActionMu.Unlock()
-
-	// Record action in shadow state
-	reason := fmt.Sprintf("Energy state is %s (battery restored) - returning to normal HVAC", energyLevel)
-	m.recordAction(false, "disable", reason, false, 0, 0, trigger)
-}
-
-// checkRateLimit ensures we don't take actions too frequently
-// Returns (passed, timeRemaining) where timeRemaining is how long until rate limit expires
-func (m *Manager) checkRateLimit() (bool, time.Duration) {
-	m.lastActionMu.Lock()
-	defer m.lastActionMu.Unlock()
-
-	now := time.Now()
-	timeSinceLastAction := now.Sub(m.lastAction)
-
-	if !m.lastAction.IsZero() && timeSinceLastAction < m.rateLimitInterval {
-		timeRemaining := m.rateLimitInterval - timeSinceLastAction
-		m.logger.Info("⏱  RATE LIMIT: Action will be deferred",
-			zap.Duration("time_since_last_action", timeSinceLastAction),
-			zap.Duration("min_interval", m.rateLimitInterval),
-			zap.Duration("time_remaining", timeRemaining),
-			zap.String("reason", "Scheduling deferred action after rate limit expires"))
-		return false, timeRemaining
-	}
-
-	m.logger.Info("✓ Rate limit check passed",
-		zap.Duration("time_since_last_action", timeSinceLastAction))
-	return true, 0
-}
-
-// scheduleDeferredAction schedules an action to execute after the rate limit expires
-func (m *Manager) scheduleDeferredAction(actionType string, energyLevel string, trigger string, delay time.Duration) {
-	m.deferredMu.Lock()
-	defer m.deferredMu.Unlock()
-
-	// Cancel any existing deferred action
-	if m.deferredTimer != nil {
-		m.deferredTimer.Stop()
-		m.deferredTimer = nil
-	}
-
-	m.deferredAction = &deferredAction{
-		actionType:  actionType,
-		energyLevel: energyLevel,
-		trigger:     trigger,
-	}
-
-	m.logger.Info("📅 Scheduling deferred action",
-		zap.String("action_type", actionType),
-		zap.String("energy_level", energyLevel),
-		zap.Duration("delay", delay))
-
-	m.deferredTimer = time.AfterFunc(delay, func() {
-		m.executeDeferredAction()
-	})
-}
-
-// cancelDeferredAction cancels any pending deferred action
-func (m *Manager) cancelDeferredAction() {
-	m.deferredMu.Lock()
-	defer m.deferredMu.Unlock()
-
-	if m.deferredTimer != nil {
-		m.deferredTimer.Stop()
-		m.deferredTimer = nil
-	}
-
-	if m.deferredAction != nil {
-		m.logger.Info("🚫 Cancelled deferred action",
-			zap.String("action_type", m.deferredAction.actionType),
-			zap.String("energy_level", m.deferredAction.energyLevel))
-		m.deferredAction = nil
-	}
-}
-
-// executeDeferredAction executes the pending deferred action
-func (m *Manager) executeDeferredAction() {
-	m.deferredMu.Lock()
-	action := m.deferredAction
-	m.deferredAction = nil
-	m.deferredTimer = nil
-	m.deferredMu.Unlock()
-
-	if action == nil {
-		return
-	}
-
-	m.logger.Info("⏰ Executing deferred action after rate limit expired",
-		zap.String("action_type", action.actionType),
-		zap.String("energy_level", action.energyLevel),
-		zap.String("trigger", action.trigger))
-
-	// Execute the deferred action
-	switch action.actionType {
-	case "enable":
-		m.executeEnableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
-	case "disable":
-		m.executeDisableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
-	}
-
-	// Notify test callback if set
-	if m.deferredActionDoneCallback != nil {
-		m.deferredActionDoneCallback()
-	}
-}
-
-// checkThermostatHoldState checks if thermostat holds are currently enabled
-// Returns true if at least one hold is on, false otherwise
-func (m *Manager) checkThermostatHoldState() (bool, error) {
-	// Get state of both thermostat hold switches
-	houseState, err := m.haClient.GetState(thermostatHoldHouse)
-	if err != nil {
-		return false, fmt.Errorf("failed to get house thermostat hold state: %w", err)
-	}
-
-	suiteState, err := m.haClient.GetState(thermostatHoldSuite)
-	if err != nil {
-		return false, fmt.Errorf("failed to get suite thermostat hold state: %w", err)
-	}
-
-	// Check if either hold is on
-	houseOn := houseState.State == "on"
-	suiteOn := suiteState.State == "on"
-
-	m.logger.Debug("Current thermostat hold states",
-		zap.Bool("house_hold", houseOn),
-		zap.Bool("suite_hold", suiteOn))
-
-	return houseOn || suiteOn, nil
 }
 
 // Reset re-evaluates current energy level and applies appropriate thermostat control

@@ -1853,7 +1853,52 @@ func (m *Manager) handleSexModeOn() {
 
 ---
 
+## Lesson 31: One Policy Lock for Controllers That Share a Device, and an Identity Check for Fired Timers
+
+**Problem.** The load shedding plugin had two controllers (load shedding and thermal battery) that wrote the
+same thermostats, and four locks that each guarded a few fields. A decision took and released several locks
+on its way, so another decision or a timer could run between two of its steps. One case: a rate-limited
+action waited on a `time.AfterFunc` timer. The timer fired while the handler for the opposite energy level
+was in progress. The handler then cancelled the action, but the timer callback had already taken it, and it
+sent its thermostat commands after the level had changed.
+
+**Pattern.**
+
+1. Give the plugin one policy lock. Every entry point (state handlers, reset, stop, each timer) takes it and
+   holds it for the whole decision, including the service calls. Inner functions assume the lock is held.
+2. Put every command to the shared device behind one type (here `thermostatArbiter`). It has no lock of its
+   own, and it records which controller owns the device.
+3. `Timer.Stop` cannot stop a callback that has already started. Pass the pending action to the callback, and
+   let the callback compare it with the current pending action under the lock. If they differ, return.
+
+```go
+action := &deferredAction{...}
+m.deferredAction = action
+m.deferredTimer = time.AfterFunc(delay, func() { m.executeDeferredAction(action) })
+
+func (m *Manager) executeDeferredAction(action *deferredAction) {
+    m.mu.Lock()
+    if m.deferredAction != action { // cancelled or replaced while this call waited for the lock
+        m.mu.Unlock()
+        return
+    }
+    // ... run the action under the lock
+}
+```
+
+**Cost.** A slow service call delays the next decision. That is acceptable here: the decisions are rare, and
+their commands must not interleave. Keep a separate leaf lock only for data that needs no ordering with the
+policy, such as a forecast cache. Take it inside the policy lock, never the other way round.
+
+**Where applied.** `internal/plugins/loadshedding/` (`Manager.mu`, `thermostats.go`, `shedding.go`).
+Regression test: `TestScenario_ThermostatArbiter_CancelledDeferredActionNeverRuns`.
+
 ## Change Log
+
+### 2026-12-26
+- **Added Lesson 31**: One Policy Lock for Controllers That Share a Device, and an Identity Check for Fired Timers
+  - The load shedding plugin went from five mutexes to two; all thermostat commands go through one arbiter
+  - A deferred action whose timer fired during the opposite decision no longer runs after its cancellation
 
 ### 2026-12-01
 - **Added Lesson 30**: Cleanup Must Verify Ownership Before Mutating Shared Resources

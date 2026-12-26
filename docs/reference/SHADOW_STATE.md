@@ -160,7 +160,7 @@ Each plugin type has a dedicated tracker in `internal/shadowstate/tracker.go`:
 |--------|---------|-------------|
 | Lighting | `LightingTracker` | Room states, active scenes |
 | Security | `SecurityTracker` | Lockdown state, doorbell events |
-| LoadShedding | `LoadSheddingTracker` | Active state, thermostat settings |
+| LoadShedding | `LoadSheddingTracker` | Active state, thermostat settings, owner of each thermostat zone |
 | SleepHygiene | `SleepHygieneTracker` | Wake sequence, fade-out progress |
 | Energy | `EnergyTracker` | Energy levels, sensor readings |
 | StateTracking | `StateTrackingTracker` | Derived states, timer states |

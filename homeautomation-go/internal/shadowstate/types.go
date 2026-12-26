@@ -585,7 +585,10 @@ type LoadSheddingOutputs struct {
 	LastActionReason   string              `json:"lastActionReason,omitempty"`
 	ThermostatSettings ThermostatSettings  `json:"thermostatSettings,omitempty"`
 	ThermalBattery     ThermalBatteryState `json:"thermalBattery,omitempty"`
-	LastActionTime     time.Time           `json:"lastActionTime"`
+	// ThermostatOwners maps each climate entity to the claim that owns it:
+	// "schedule", "preconditioning", "preconditioning_coast" or "load_shedding".
+	ThermostatOwners map[string]string `json:"thermostatOwners,omitempty"`
+	LastActionTime   time.Time         `json:"lastActionTime"`
 }
 
 // ThermostatSettings represents thermostat configuration

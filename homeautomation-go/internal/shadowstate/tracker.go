@@ -572,6 +572,16 @@ func (lst *LoadSheddingTracker) RecordThermalBatteryHysteresisResumed() {
 	lst.State().Metadata.LastUpdated = now
 }
 
+// RecordThermostatOwners records which claim owns each thermostat zone.
+// The tracker keeps the map, so the caller must not change it after the call.
+func (lst *LoadSheddingTracker) RecordThermostatOwners(owners map[string]string) {
+	lst.Lock()
+	defer lst.Unlock()
+
+	lst.State().Outputs.ThermostatOwners = owners
+	lst.State().Metadata.LastUpdated = time.Now()
+}
+
 // GetState returns the current shadow state (thread-safe copy)
 func (lst *LoadSheddingTracker) GetState() *LoadSheddingShadowState {
 	lst.RLock()
