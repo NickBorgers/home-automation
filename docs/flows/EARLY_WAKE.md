@@ -38,13 +38,24 @@ flowchart TD
     K -- no --> N4[Ignore: retry the lookup next time]
     K -- yes --> U{user_id = app user?}
     U -- yes --> N5[Ignore: the app's own command]
-    U -- no --> W[Set isEarlyWakeActive = true]
+    U -- no --> G{A group with no user_id?}
+    G -- no --> W[Set isEarlyWakeActive = true]
+    G -- yes --> M{Did a person turn on<br/>any lit member?}
+    M -- yes --> W
+    M -- no --> N6[Ignore: no person lit the group]
 ```
 
 An empty `user_id` (the Hue app, a wall switch, HomeKit, voice) or another user's ID (the HA
 dashboard) counts as a person. The app's own commands (lux control, scenes, Picos, path lights)
 carry the app's user ID and never count. A brightness change on a light that is already on is not a
 turn-on.
+
+A light group reports on when any of its members turns on. Home Assistant gives that report no user,
+even when the app turned on the member. On its own it looks like the Hue app. So the plugin reads the
+group's members (the `entity_id` attribute) and applies the same context rules to each one that is on.
+The group counts only if a person turned on at least one of them. Home Assistant can report the
+group after the first contributing member, while other member reports are still pending. If no
+member is on yet, the source is unknown and the house stays asleep.
 
 ## What it does
 
@@ -115,7 +126,7 @@ sequenceDiagram
 The guest's Pico ("Hallway Between Bedrooms") has `path_lights`: an up-press while the house is asleep
 also turns on the two north living cans and the guest bathroom light at 5% (2200 K where the light supports color temperature), if they are off. See
 [PICO_BUTTONS.md](./PICO_BUTTONS.md). Path lights are app commands and never set
-`isEarlyWakeActive`.
+`isEarlyWakeActive`, even when a path light belongs to a group in `wake_lights`.
 
 ## Debugging
 

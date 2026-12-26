@@ -693,7 +693,7 @@ Backup reserve callers supply one site ID per call. Look up IDs with
 - Clear `isEarlyWakeActive` on a normal wake (`isAnyoneAsleep` true → false)
 
 **Key Automations:**
-- **Manual detection**: the change's context has no `parent_id` and a `user_id` that is not the app's. No context, or an unknown app user, never counts
+- **Manual detection**: the change's context has no `parent_id` and a `user_id` that is not the app's. No context, or an unknown app user, never counts. An otherwise eligible group report with no user ID counts only if at least one currently lit member passes the same context checks. If no lit member qualifies, the plugin ignores the group report.
 - **Latch**: `isEarlyWakeActive` activates the wake sequence latch, so `isAnyoneHomeAndAwake` is true while `isMasterAsleep` stays true
 
 **Config File:** `configs/early_wake_config.yaml`. Behavior: [EARLY_WAKE.md](../flows/EARLY_WAKE.md)
