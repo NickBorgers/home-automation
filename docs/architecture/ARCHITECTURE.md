@@ -333,9 +333,10 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - **Playback Control**: Mode change → Build participant groups → Set volumes → Start playback (all speaker commands via SoCo-CLI when configured, fallback to HA)
 - **Shutdown on Exit**: When everyone leaves, zone resolution stops scheduled playback if it proceeds.
   An active [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) preserves playback until
-  primary sleep or audio reset. The plugin stores the hold in the Music Hold helper and restores it at
-  startup unless primary sleep is active or its helper's last-change time is more than one minute
-  newer than the hold helper's.
+  primary sleep or audio reset. The plugin stores the hold and its managed speaker scope in Home
+  Assistant so release can quiet excluded speakers after a restart. Startup requires a valid stored
+  scope and skips restoration if primary sleep is active or its helper's last-change time is more
+  than one minute newer than the hold toggle's.
 
 **Events Consumed:** `state.dayPhase.changed`, `state.isAnyoneHome.changed`, `state.isMasterAsleep.changed`, `state.isGuestAsleep.changed`, `state.isAssistantHere.changed`, `state.isTVPlaying.changed`
 

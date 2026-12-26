@@ -10,14 +10,15 @@ This document explains critical concurrency patterns used in the Go implementati
 
 ## Lesson 1: WebSocket Writes Must Be Serialized
 
-**Pattern**: All WebSocket writes must be protected by a mutex.
+**Pattern**: Serialize all WebSocket writes with one lock. The Home Assistant client uses a
+one-slot channel as its write lock so a request can stop waiting when its context expires.
 
 **Why**: The `gorilla/websocket` library is **NOT thread-safe for writes**. Multiple goroutines writing to the same connection will cause:
 ```
 panic: concurrent write to websocket connection
 ```
 
-**Implementation**:
+**Example with an ordinary mutex**:
 ```go
 type Client struct {
     conn    *websocket.Conn
@@ -297,6 +298,9 @@ func (c *Client) sendMessage(msg interface{}) (*Message, error) {
 2. WebSocket write
 
 This guarantees that if goroutine A allocates ID 10, no other goroutine can allocate ID 11 until A has written its message.
+
+For bounded calls, use one deadline for acquiring the write lock, sending the message, waiting for
+its reply, and retrying. Otherwise a service deadline can expire while the caller remains blocked.
 
 **Where to Apply**:
 - Any WebSocket or TCP protocol with ordered message IDs

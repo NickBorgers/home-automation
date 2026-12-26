@@ -165,6 +165,9 @@ func (d *DevServer) populateSampleData() {
 	d.server.SetState("input_boolean.music_hold", "off", map[string]interface{}{
 		"friendly_name": "Music Hold",
 	})
+	d.server.SetState("input_text.music_hold_speakers", "[]", map[string]interface{}{
+		"friendly_name": "Music Hold Speakers",
+	})
 
 	// Number states with realistic values
 	now := time.Now()
