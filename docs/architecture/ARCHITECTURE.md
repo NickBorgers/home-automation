@@ -334,7 +334,8 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - **Shutdown on Exit**: When everyone leaves, zone resolution stops scheduled playback if it proceeds.
   An active [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) preserves playback until
   primary sleep or audio reset. The plugin stores the hold in the Music Hold helper and restores it at
-  startup. It clears the stored hold instead when primary sleep is active or happened while the app was down.
+  startup unless primary sleep is active or its helper's last-change time is more than one minute
+  newer than the hold helper's.
 
 **Events Consumed:** `state.dayPhase.changed`, `state.isAnyoneHome.changed`, `state.isMasterAsleep.changed`, `state.isGuestAsleep.changed`, `state.isAssistantHere.changed`, `state.isTVPlaying.changed`
 

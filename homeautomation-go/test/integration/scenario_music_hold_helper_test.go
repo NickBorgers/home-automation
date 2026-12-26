@@ -201,6 +201,16 @@ func TestScenario_StoredMusicHoldEndsWhenSleepAndWakeHappenedWhileAppWasDown(t *
 // INVARIANT: Once audio reset turns itself off, a restart must not bring the hold back. The helper is
 // already off, even while the reset waits for a slow speaker.
 func TestScenario_AudioResetClearsStoredHoldBeforeSpeakerCommands(t *testing.T) {
+	t.Run("audio reset", func(t *testing.T) {
+		checkResetClearsStoredHoldBeforeSpeakerCommands(t, false)
+	})
+	t.Run("system-wide reset", func(t *testing.T) {
+		checkResetClearsStoredHoldBeforeSpeakerCommands(t, true)
+	})
+}
+
+func checkResetClearsStoredHoldBeforeSpeakerCommands(t *testing.T, systemReset bool) {
+	t.Helper()
 	server, client, stateManager, cleanup := setupTest(t)
 	defer cleanup()
 	soco := newFakeSoCoServer()
@@ -231,9 +241,23 @@ func TestScenario_AudioResetClearsStoredHoldBeforeSpeakerCommands(t *testing.T) 
 	waitForCondition(t, func() bool { return manager.GetShadowState().Outputs.MusicHold }, "the hold should start")
 	waitForHoldHelper(t, server, "on")
 
-	t.Log("WHEN someone runs audio reset and the speaker is slow to answer")
+	t.Log("WHEN someone runs reset and the speaker is slow to answer")
 	armed.Store(true)
-	server.SetState("input_boolean.audio_reset", "on", nil)
+	if systemReset {
+		resetDone := make(chan error, 1)
+		go func() { resetDone <- manager.Reset() }()
+		defer func() {
+			unblock()
+			select {
+			case err := <-resetDone:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Error("the system-wide reset should finish")
+			}
+		}()
+	} else {
+		server.SetState("input_boolean.audio_reset", "on", nil)
+	}
 	select {
 	case <-blocked:
 	case <-time.After(5 * time.Second):
@@ -242,7 +266,9 @@ func TestScenario_AudioResetClearsStoredHoldBeforeSpeakerCommands(t *testing.T) 
 
 	t.Log("THEN the stored hold is already cleared")
 	require.Equal(t, "off", server.GetState(musicHoldHelper).State)
-	require.Equal(t, "off", server.GetState("input_boolean.audio_reset").State)
+	if !systemReset {
+		require.Equal(t, "off", server.GetState("input_boolean.audio_reset").State)
+	}
 	unblock()
 	waitForCondition(t, func() bool {
 		return zonePlaybackStatus(manager, "morning") == music.ZonePlaybackPlaying

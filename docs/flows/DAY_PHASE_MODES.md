@@ -148,7 +148,7 @@ resolves the schedule again on release.
 The plugin stores the hold in the Home Assistant Toggle helper `input_boolean.music_hold`
 (`isMusicHoldActive`), so that the hold survives an app restart. Create it with the name **Music Hold**.
 Leave the initial value unset, so that Home Assistant restores it after its own restart. Without the helper,
-the hold still works, but a restart ends it.
+the hold still works, but startup cannot restore it from storage.
 
 The plugin owns the helper. It writes the helper when a hold starts, and it writes the release before it
 sends any speaker command. Audio reset clears the helper before it turns itself off. The plugin reads the
@@ -156,11 +156,11 @@ helper only at startup, so turning it on or off by hand does not start or releas
 to release one.
 
 After an app restart, a stored hold continues whatever the speakers are playing, even if the music is paused.
-The plugin clears the stored hold instead if the primary sleep state is active at startup, or if it changed
-more than a minute after the hold began. That change means that someone slept while the app was down.
+The plugin clears the stored hold instead if primary sleep is active or its helper's last-change time is more
+than one minute newer than the hold helper's. This timestamp check is a proxy for sleep during downtime.
 
-Without a stored hold, the plugin checks for manual playback at startup, before it starts any zone. It holds
-when the lead speaker of a scheduled zone is playing a source that no configured mode could
+When startup does not restore a hold and primary sleep is inactive, the plugin checks for manual playback
+before it starts any zone. It holds when the lead speaker of a scheduled zone is playing a source that no configured mode could
 have started, such as a Spotify Connect stream. Music from another configured mode does not start the hold,
 because it may be left over from before the restart. If the plugin cannot fetch a playlist that it needs for
 this check, it treats the playback as scheduled. Paused music does not start the hold. A Tidal playlist that
@@ -171,9 +171,11 @@ the same track URI format for both sources.
 flowchart TD
     Resolve["Resolve music zones"] --> Release{"Primary sleep or audio reset?"}
     Release -->|Yes| Resume["Clear hold and stored hold, then apply schedule"]
-    Release -->|No| Held{"Music hold active, or stored at startup?"}
+    Release -->|No| Held{"Music hold active in memory?"}
     Held -->|Yes| Preserve["Leave playback alone"]
-    Held -->|No| Override{"Manual source on an active lead, or on a scheduled lead at startup?"}
+    Held -->|No| Stored{"Startup with a stored hold not rejected by the sleep timestamp check?"}
+    Stored -->|Yes| Preserve
+    Stored -->|No| Override{"Manual source on an active lead, or on a scheduled lead at startup?"}
     Override -->|Yes| Enable["Enable music hold"]
     Enable --> Preserve
     Override -->|No| Schedule["Apply schedule"]
@@ -201,7 +203,8 @@ so even a reset during the refresh cannot renew a pending command.
 Each of these needs a failed write, a restart in a short window, or a hand edit. A hold that startup
 restores by mistake ends at the next primary sleep or audio reset.
 
-- If the write that stores a new hold fails, a restart ends the hold, as it did before the helper existed.
+- If the write that stores a new hold fails, startup cannot restore it from storage, but it can still
+  detect manual playback and start a new hold.
 - If the write that stores a release fails, and the app restarts before the next zone resolution writes it
   again, startup restores the released hold.
 - A restart in the middle of a system-wide reset, before the music plugin's part of it runs, can restore

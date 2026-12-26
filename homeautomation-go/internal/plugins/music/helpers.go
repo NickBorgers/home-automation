@@ -210,6 +210,7 @@ func (m *Manager) callServiceWithRetryContext(
 // This provides a clean restart without requiring the legacy selectAppropriateMusicMode path.
 func (m *Manager) Reset() error {
 	m.logger.Info("Resetting Music - stopping all zones and re-resolving")
+	m.storeMusicHold(false)
 
 	// Stop all active zones and current playback
 	if m.zoneManager != nil {
