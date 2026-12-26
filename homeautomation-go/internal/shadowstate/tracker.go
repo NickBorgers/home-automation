@@ -1473,6 +1473,19 @@ func (et *EnvironmentalTracker) RecordNotification(level, message string, sensor
 	et.State().Metadata.LastUpdated = time.Now()
 }
 
+// RecordWindowsOpenReminder records a reminder that windows-open mode is still on
+func (et *EnvironmentalTracker) RecordWindowsOpenReminder(message string) {
+	et.Lock()
+	defer et.Unlock()
+
+	et.State().Outputs.LastWindowsReminder = &NotificationRecord{
+		Level:     "reminder",
+		Message:   message,
+		Timestamp: time.Now(),
+	}
+	et.State().Metadata.LastUpdated = time.Now()
+}
+
 // RecordResolutionNotice records a resolution notification
 func (et *EnvironmentalTracker) RecordResolutionNotice(message string) {
 	et.Lock()
@@ -1597,6 +1610,10 @@ func (et *EnvironmentalTracker) GetState() *EnvironmentalShadowState {
 		freezeNotice := *s.Outputs.LastFreezeNotice
 		freezeNotice.SensorLocations = append([]string(nil), s.Outputs.LastFreezeNotice.SensorLocations...)
 		stateCopy.Outputs.LastFreezeNotice = &freezeNotice
+	}
+	if s.Outputs.LastWindowsReminder != nil {
+		windowsReminder := *s.Outputs.LastWindowsReminder
+		stateCopy.Outputs.LastWindowsReminder = &windowsReminder
 	}
 
 	return stateCopy

@@ -109,8 +109,14 @@ type Manager struct {
 	// Temperature sensors on freeze_watch devices - keyed by entity_id
 	freezeSensors map[string]*FreezeWatchSensor
 
-	// alertRepeatStopped is true after Stop(), so no leak or freeze repeat timer is armed again. Protected by mu.
+	// alertRepeatStopped is true after Stop(), so no repeat or check timer is armed again. Protected by mu.
 	alertRepeatStopped bool
+
+	// Windows-open reminder: the check timer, the last_changed of the "on" toggle being counted, and the
+	// reminder intervals already done for it. Protected by mu.
+	windowsOpenTimer     clock.Timer
+	windowsOpenSince     time.Time
+	windowsOpenIntervals int
 
 	// Current alert level for humidity ("none", "warning", "critical")
 	currentAlertLevel string
@@ -227,6 +233,9 @@ func (m *Manager) Start() error {
 	if err := m.discoverFreezeWatchSensors(); err != nil {
 		m.logger.Warn("Failed to discover some freeze watch sensors", zap.Error(err))
 	}
+
+	// Remind the household while windows-open mode stays on
+	m.startWindowsOpenReminder()
 
 	// Initialize shadow state with current input values (after subscriptions registered)
 	m.subHelper.CaptureInitialInputs()
@@ -514,6 +523,9 @@ func (m *Manager) Stop() {
 	// Cancel every repeat timer and keep them from being armed again
 	m.mu.Lock()
 	m.alertRepeatStopped = true
+	if m.windowsOpenTimer != nil {
+		m.windowsOpenTimer.Stop()
+	}
 	for _, sensor := range m.waterLeakSensors {
 		cancelLeakRepeatLocked(sensor)
 	}
