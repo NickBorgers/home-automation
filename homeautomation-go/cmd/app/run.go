@@ -269,7 +269,7 @@ func Run() {
 	// Set up reconnect callback to resync state after connection recovery.
 	// This prevents missed state updates during connection gaps.
 	// Uses retry with exponential backoff to handle transient failures.
-	client.SetReconnectCallback(func() {
+	reconcileState := func() bool {
 		logger.Info("Reconnect detected, syncing state from HA to recover any missed events...")
 
 		maxRetries := 3
@@ -293,10 +293,12 @@ func Run() {
 			} else {
 				logger.Info("State sync after reconnect completed successfully",
 					zap.Int("attempt", attempt))
-				return
+				return true
 			}
 		}
-	})
+		return false
+	}
+	client.SetReconnectCallback(func() { reconcileState() })
 
 	// Load energy configuration for computed state registry
 	energyConfigPath := filepath.Join(configDir, "energy_config.yaml")
@@ -501,6 +503,18 @@ func Run() {
 			})
 		}
 	}
+
+	// Entity subscriptions do not replay changes missed during the connection gap.
+	client.SetReconnectCallback(func() {
+		if !reconcileState() || shutdownCtx.Err() != nil {
+			return
+		}
+		for _, p := range plugins {
+			if reconciler, ok := p.(interface{ ReconcileBrightnessAfterReconnect() }); ok {
+				reconciler.ReconcileBrightnessAfterReconnect()
+			}
+		}
+	})
 
 	// Defer stopping all plugins in reverse order
 	defer func() {

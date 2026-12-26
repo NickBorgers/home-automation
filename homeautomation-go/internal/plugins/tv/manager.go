@@ -299,6 +299,10 @@ func (m *Manager) handleAppleTVStateChange(entityID string, oldState, newState *
 	m.shadowTracker.UpdateAppleTVState(isPlaying, newState.State)
 }
 
+func tvPowerStateIsOn(powerState string) bool {
+	return powerState != "off" && powerState != "standby" && powerState != "unavailable" && powerState != "unknown"
+}
+
 // handleTVRemoteChange processes media_player.sony_xr_65a80k state changes (TV panel power).
 // The TV media_player acts as a kill switch: when the TV panel turns off, light sync is forced off.
 // TV turning on does NOT trigger light sync — that's driven by sync box state changes.
@@ -310,7 +314,7 @@ func (m *Manager) handleTVRemoteChange(entityID string, oldState, newState *ha.S
 	// media_player entities use states like "on", "playing", "paused", "idle", "standby", "off", "unavailable"
 	// The TV is considered on when state is anything other than "off", "standby", "unavailable", or "unknown"
 	// For Sony Bravia, "standby" means the TV screen is off (low power mode)
-	isOn := newState.State != "off" && newState.State != "standby" && newState.State != "unavailable" && newState.State != "unknown"
+	isOn := tvPowerStateIsOn(newState.State)
 	m.tvRemoteMu.Lock()
 	wasOn := m.tvRemoteOn
 	wasSeen := m.tvRemoteStateSeen

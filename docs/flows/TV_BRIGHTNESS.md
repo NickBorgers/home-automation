@@ -29,7 +29,7 @@ flowchart LR
 4. The lighting plugin converts needed lux (target minus estimated daylight) through the Living cans' calibration curve. It publishes that 0–100 output as `tvRoomBrightnessPct` even while Hue Sync causes the room to be skipped.
 5. While `switch.sync_box_light_sync` is on, the sync box gets the same percentage, rounded to the nearest integer and clamped to its 1–100 range. Lighting owns this calculated value; the TV plugin only translates and sends it.
 
-When the Hue Sync Box reports the Nintendo Switch input, the Bravia target increases by 30% of its supported range, capped at the maximum. Switching away reapplies the current room target. Hue Sync brightness continues to follow the room curve.
+When the Hue Sync Box reports the Nintendo Switch input, the Bravia target increases by 30% of its supported range, capped at the maximum. Switching away reapplies the current room target. After Home Assistant reconnects and state sync succeeds, brightness is recalculated from the current input if the TV is on. Hue Sync brightness continues to follow the room curve.
 
 The TV and sync box mappings intentionally differ. Hue Sync follows the active room curve percentage directly. Bravia uses paired visual endpoints and logarithmic interpolation; for example, Hue Sync 50% maps to about 26 on a Bravia range of 0–50, while 24% maps to 0. The 24% endpoint is the visual dark-end criterion: the Hue backlight remains visible and Bravia 0 is the intended match. It is not a claim that Hue Sync percentage is a lux measurement: Home Assistant exposes the Sync Box control value, not a separate behind-TV lamp or measured lamp output.
 
@@ -83,7 +83,7 @@ Hue Sync uses the Living calibration curve directly. Bravia clamps below the dar
 
 | Field | Meaning |
 |-------|---------|
-| `trigger` | `target_lux`, `sync_active`, `hdmi_input`, `tv_power_on`, or `tv_power_off` |
+| `trigger` | `target_lux`, `sync_active`, `hdmi_input`, `ha_reconnect`, `tv_power_on`, or `tv_power_off` |
 | `sessionGeneration`, `powerState`, `powerSessionVerified`, `startupReady` | Brightness-session identity, raw TV power state, verification, and readiness-gate state |
 | `targetLux`, `fraction` | The target and its share on the log scale |
 | `decision` | `applied`, `TV off` or `no target lux yet` |
