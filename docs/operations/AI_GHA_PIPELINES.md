@@ -453,8 +453,19 @@ is still the PR head, the loop stops. The GO then covers the commit before that 
 owner merges after reading the change or restarts with `/review`. An author push starts a new count or follows the approval carry-over rules above.
 
 The Merge Decision answers `yes` only when an unfixed blocker exists because the issue or PR request
-cannot be built as asked or because two owner requirements conflict. Follow any answer the owner
-already gave on the PR. A blocker with a known fix is implementation work for the agents.
+cannot be built as asked, because two owner requirements conflict, or because the fix is out of
+proportion. Follow any answer the owner already gave on the PR. A blocker with a known fix that is in
+proportion is implementation work for the agents.
+
+**A fix stays in proportion.** A fix is out of proportion when it changes code that other features share,
+adds stored state, or is larger than the PR's own change to production code. The Merge Decision then asks
+the owner to accept the limit or to approve the larger fix. The implementation agent does not build such a
+fix: it reports the blocker as "too large", with what the fix would touch and the choice for the owner.
+If that leaves no commit, the loop stops, and the report in the PR carries the choice. If other fixes were
+pushed, the next round runs, and its Merge Decision asks the owner. The Merge Decision checks proportion
+before its own budget, so it does not push a short fix to shared code either. An owner comment that
+approves a named fix lifts the limit for that fix only. `repo-rules.md` names the shared code of this
+repository.
 
 **4. Large fixes go to an implementation agent.** The Merge Decision has a small budget. When one blocker
 has a fix that is too large for it, the verdict is NO-GO with `Needs owner decision: no`. It names every

@@ -249,6 +249,20 @@ func (f *fakeSoCoServer) playTidalQueue(speaker string, entries []string, volume
 	}
 }
 
+// setPaused pauses a speaker without changing its queue.
+func (f *fakeSoCoServer) setPaused(speaker string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.speakers[speaker].transport = "PAUSED_PLAYBACK"
+}
+
+// transport reports the speaker's Sonos transport state.
+func (f *fakeSoCoServer) transport(speaker string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.speakers[speaker].transport
+}
+
 // advanceQueue moves playback to the next queued track without editing the queue.
 func (f *fakeSoCoServer) advanceQueue(speaker string) {
 	f.mu.Lock()
@@ -525,7 +539,10 @@ func TestScenario_ExplicitSexMusicSurvivesRetryAndAutomaticModeRestore(t *testin
 	t.Log("THEN: sex music remains active and Primary Bed stays assigned to the sex zone")
 	waitForStringState(t, stateManager, "musicPlaybackType", "sex",
 		"active sex mode should reject an automatic music type replacement")
-	require.Equal(t, music.ZonePlaybackPlaying, zonePlaybackStatus(musicMgr, "sex"))
+	// The rejected change can start the zone again, so wait for playback instead of reading it once.
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(musicMgr, "sex") == music.ZonePlaybackPlaying
+	}, "sex music should be playing after the replacement is rejected")
 	var primaryBedZone string
 	for _, activeZone := range musicMgr.GetActiveZones() {
 		for _, participant := range activeZone.Participants {

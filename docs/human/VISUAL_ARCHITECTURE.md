@@ -798,7 +798,7 @@ flowchart TD
 
 **Zone Resolution:**
 1. Startup or a state change triggers `ResolveZones` in the zone manager
-2. The [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) can preserve playback and end resolution before zone triggers are evaluated. Primary sleep or audio reset releases the hold.
+2. The [manual music hold](../flows/DAY_PHASE_MODES.md#manual-music-hold) can preserve playback and end resolution before zone triggers are evaluated. A hold helper in Home Assistant stores it across restarts. Primary sleep or audio reset releases the hold.
 3. All zone trigger conditions are evaluated against current state
 4. Matching zones are sorted by priority (sleep=100 > morning=50 > day/evening=40)
 5. Speakers are assigned to highest-priority zone (no speaker shared between zones)
@@ -952,8 +952,8 @@ flowchart TD
 
 ## State Variable Dependency Graph
 
-The graph shows plugin dependencies for a subset of the 52 registered state variables. The registry
-contains 36 synchronized booleans, 3 synchronized numbers, 8 synchronized strings, and 5 local-only variables.
+The graph shows plugin dependencies for a subset of the 54 registered state variables. The registry
+contains 38 synchronized booleans, 3 synchronized numbers, 8 synchronized strings, and 5 local-only variables.
 
 ```mermaid
 graph LR
@@ -1000,6 +1000,7 @@ graph LR
     end
 
     subgraph "Output State Variables"
+        MusicHold[isMusicHoldActive]
         MusicType[musicPlaybackType]
         MusicURI[currentlyPlayingMusicUri]
         FadeOut[isFadeOutInProgress]
@@ -1104,6 +1105,8 @@ graph LR
     DayPhase --> Music
     WakeActive --> Music
     AnyoneHomeAndAwake --> Music
+    MusicHold -.->|read at startup| Music
+    Music --> MusicHold
     Music --> MusicType
     Music --> MusicURI
 
@@ -1264,7 +1267,7 @@ graph LR
 
 | Category | Count | Examples |
 |----------|-------|----------|
-| **Boolean** | 36 | isAnyoneHome, isEveryoneAsleep, isTVPlaying, isDarkOutside |
+| **Boolean** | 38 | isAnyoneHome, isEveryoneAsleep, isTVPlaying, isDarkOutside |
 | **Number** | 3 | alarmTime, remainingSolarGeneration, thisHourSolarGeneration |
 | **String (computed)** | 5 | dayPhase, sunevent, batteryEnergyLevel, currentEnergyLevel, solarProductionEnergyLevel |
 | **String (output)** | 3 | musicPlaybackType, currentlyPlayingMusicUri, musicPlaylistRotation |

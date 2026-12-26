@@ -31,6 +31,7 @@ graph LR
         isGuestAsleep["isGuestAsleep"]
         isHaveGuests["isHaveGuests"]
         isMasterAsleep["isMasterAsleep"]
+        isMusicHoldActive["isMusicHoldActive"]
         isNickHome["isNickHome"]
         isSleepPrepActive["isSleepPrepActive"]
         isTVPlaying["isTVPlaying"]
@@ -129,6 +130,7 @@ graph LR
     lighting --> tvRoomTargetLux
     music --> audioReset
     music --> currentlyPlayingMusicUri
+    music --> isMusicHoldActive
     music --> musicPlaybackType
     music --> musicPlaylistRotation
     picos --> isEarlyWakeActive

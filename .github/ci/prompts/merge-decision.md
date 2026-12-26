@@ -114,6 +114,10 @@ reviewed, and its push starts the next round. No round is spent on a head that s
 5. CROSS-PR CHECK: Read the recent context above. Does this PR conflict with or
    undermine recently merged changes? (e.g., tests still exercising a removed feature)
 6. FIX OR HAND OFF. You are the only agent that pushes with a GO. Decide before you change anything:
+   - First check proportion, whatever the size of the fix. A blocker whose smallest fix is out of
+     proportion (see NEEDS OWNER DECISION) gets no fix and no hand-off: the verdict is NO-GO with
+     `Needs owner decision: yes`. If an owner comment on this PR approves that fix, proportion no longer
+     limits it: say "Owner approved: <fix>" in that blocker, and fix it or hand it off by budget.
    - Every blocker you kept has a fix that fits your small budget, such as a guard, a doc correction
      or one test: fix them all, with every case of the same mistake. The verdict is then GO.
    - One blocker does not fit, such as new state per room or per device or several new scenario
@@ -153,11 +157,15 @@ else as a task, so name each fix concretely enough to build:
 Put no other heading inside the section. The count of items is the `Unfixed blockers` number.
 
 **NEEDS OWNER DECISION.** The owner expects agents to handle implementation. Answer `yes` only when an
-unfixed blocker is one of these two:
+unfixed blocker is one of these three:
 - What the issue or the PR description asks for cannot be built as asked. Say what makes it impossible.
 - Two things the owner asked for conflict. Quote or name both.
+- The fix is out of proportion. The smallest fix you can name changes code that other features share,
+  adds stored state, or is larger than the PR's own change to production code; or the implementation
+  agent reported the blocker as "too large". Ask the owner to choose: accept the limit, or approve the
+  larger fix. Say what the fix would touch.
 Answer `no` in every other case. These are never owner decisions:
-- A blocker with a known fix, whatever its size. Fix it with a GO, or list it with the fix named. The
+- A blocker with a known fix that is in proportion. Fix it with a GO, or list it with the fix named. The
   pipeline hands a listed blocker to the implementation agent.
 - "Keep the feature or remove it", when the issue or the PR description asks for the feature.
 - How to implement something: which mechanism, which state to track, which test to add.
