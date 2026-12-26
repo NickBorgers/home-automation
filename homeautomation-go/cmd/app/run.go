@@ -504,17 +504,7 @@ func Run() {
 		}
 	}
 
-	// Entity subscriptions do not replay changes missed during the connection gap.
-	client.SetReconnectCallback(func() {
-		if !reconcileState() || shutdownCtx.Err() != nil {
-			return
-		}
-		for _, p := range plugins {
-			if reconciler, ok := p.(interface{ ReconcileBrightnessAfterReconnect() }); ok {
-				reconciler.ReconcileBrightnessAfterReconnect()
-			}
-		}
-	})
+	RegisterPluginReconnect(client, shutdownCtx, reconcileState, plugins)
 
 	// Defer stopping all plugins in reverse order
 	defer func() {
@@ -652,4 +642,21 @@ func buildStdoutCore(config zap.Config, logFilePath string) (zapcore.Core, error
 	// Combine both sinks
 	multiSink := zapcore.NewMultiWriteSyncer(stdoutSink, fileSink)
 	return zapcore.NewCore(encoder, multiSink, config.Level), nil
+}
+
+// RegisterPluginReconnect runs plugin reconciliation after Home Assistant state sync succeeds.
+func RegisterPluginReconnect(
+	client *ha.Client, shutdownCtx context.Context, reconcileState func() bool, plugins []plugin.Plugin,
+) {
+	// Entity subscriptions do not replay changes missed during the connection gap.
+	client.SetReconnectCallback(func() {
+		if !reconcileState() || shutdownCtx.Err() != nil {
+			return
+		}
+		for _, p := range plugins {
+			if reconciler, ok := p.(interface{ ReconcileBrightnessAfterReconnect() }); ok {
+				reconciler.ReconcileBrightnessAfterReconnect()
+			}
+		}
+	})
 }

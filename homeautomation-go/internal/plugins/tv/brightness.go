@@ -178,10 +178,23 @@ func (m *Manager) brightnessOnPowerOff(powerState string) {
 		zap.Uint64("session_generation", m.bright.powerOnGen), zap.String("power_state", powerState))
 }
 
-// ReconcileBrightnessAfterReconnect reapplies brightness using the current HDMI input after HA resync.
+// ReconcileBrightnessAfterReconnect restores a missed power transition or reapplies the current input.
 func (m *Manager) ReconcileBrightnessAfterReconnect() {
+	m.tvPowerUpdateMu.Lock()
 	power, err := m.haClient.GetState(TVRemoteEntity)
-	if err == nil && power != nil && tvPowerStateIsOn(power.State) {
+	if err != nil || power == nil {
+		m.tvPowerUpdateMu.Unlock()
+		return
+	}
+	on := tvPowerStateIsOn(power.State)
+	m.tvRemoteMu.RLock()
+	unchanged := m.tvRemoteStateSeen && m.tvRemoteOn == on
+	m.tvRemoteMu.RUnlock()
+	if !unchanged {
+		m.updateTVPower(TVRemoteEntity, power)
+	}
+	m.tvPowerUpdateMu.Unlock()
+	if unchanged && on {
 		m.applyBrightness("ha_reconnect")
 	}
 }

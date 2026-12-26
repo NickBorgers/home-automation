@@ -90,6 +90,7 @@ type Manager struct {
 	recoveryInProgress bool
 
 	// TV remote (panel power) state — tracked locally to avoid HA GetState races
+	tvPowerUpdateMu   sync.Mutex // serializes power events and reconnect snapshots
 	tvRemoteMu        sync.RWMutex
 	tvRemoteOn        bool   // last-known boolean state of media_player.sony_xr_65a80k
 	tvRemoteRawState  string // last-known raw state ("on"/"off"/"standby"/"unavailable"/...)
@@ -306,7 +307,14 @@ func tvPowerStateIsOn(powerState string) bool {
 // handleTVRemoteChange processes media_player.sony_xr_65a80k state changes (TV panel power).
 // The TV media_player acts as a kill switch: when the TV panel turns off, light sync is forced off.
 // TV turning on does NOT trigger light sync — that's driven by sync box state changes.
-func (m *Manager) handleTVRemoteChange(entityID string, oldState, newState *ha.State) {
+func (m *Manager) handleTVRemoteChange(entityID string, _, newState *ha.State) {
+	m.tvPowerUpdateMu.Lock()
+	defer m.tvPowerUpdateMu.Unlock()
+	m.updateTVPower(entityID, newState)
+}
+
+// updateTVPower processes a power observation while tvPowerUpdateMu is held.
+func (m *Manager) updateTVPower(entityID string, newState *ha.State) {
 	if newState == nil {
 		return
 	}

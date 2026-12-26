@@ -7,11 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"homeautomation/cmd/app"
 	"homeautomation/internal/bravia"
 	"homeautomation/internal/clock"
 	"homeautomation/internal/plugins/lighting"
 	"homeautomation/internal/plugins/tv"
 	"homeautomation/internal/testlogger"
+	pkgha "homeautomation/pkg/ha"
+	"homeautomation/pkg/plugin"
+	pkgstate "homeautomation/pkg/state"
 
 	"github.com/stretchr/testify/require"
 )
@@ -535,44 +539,81 @@ func TestScenario_UserStory_SwitchBoostsOnlyTVPicture(t *testing.T) {
 	require.Equal(t, 2, syncBoxBrightnessWrites(server))
 }
 
-// TestScenario_UserStory_SwitchBrightnessRecoversAfterReconnect covers a missed input event.
+// TestScenario_UserStory_SwitchBrightnessRecoversAfterReconnect covers missed input and power events.
 func TestScenario_UserStory_SwitchBrightnessRecoversAfterReconnect(t *testing.T) {
-	server, client, stateManager, cleanup := setupTest(t)
-	defer cleanup()
+	for _, tc := range []struct {
+		name                    string
+		initiallyOn             bool
+		beforeInput, afterInput string
+		afterPower              string
+		want                    int
+	}{
+		{"switch away while TV stays on", true, "Nintendoswitch", "AppleTV", "on", 0},
+		{"turn TV on and select Switch", false, "AppleTV", "Nintendoswitch", "on", 15},
+		{"turn TV off and switch away", true, "Nintendoswitch", "AppleTV", "off", 15},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, client, stateManager, cleanup := setupTest(t)
+			defer cleanup()
 
-	t.Log("GIVEN: the TV is on with a steady room target and the Switch input selected")
-	server.SetState(tv.TVRemoteEntity, "off", nil)
-	server.SetState(tv.SyncBoxHDMIInputEntity, "Nintendoswitch", nil)
-	require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 10))
-	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 24))
+			t.Log("GIVEN: the room brightness target is steady before the outage")
+			server.SetState(tv.TVRemoteEntity, "off", nil)
+			server.SetState(tv.SyncBoxHDMIInputEntity, tc.beforeInput, nil)
+			require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 10))
+			require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 24))
 
-	fake := &fakeBraviaTV{current: 25}
-	tvMgr := tv.NewManager(context.Background(), client, stateManager, testlogger.New(), false, nil)
-	tvMgr.SetPictureClient(fake)
-	tvMgr.SetBrightnessPowerOnDelay(0)
-	require.NoError(t, tvMgr.Start())
-	defer tvMgr.Stop()
-	client.SetReconnectCallback(func() {
-		if stateManager.SyncFromHA() == nil {
-			tvMgr.ReconcileBrightnessAfterReconnect()
-		}
-	})
+			t.Setenv("BRAVIA_IP", "")
+			t.Setenv("BRAVIA_PSK", "")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tvPlugin, err := plugin.Get("tv").Factory(&plugin.Context{
+				ShutdownCtx: ctx, HAClient: pkgha.WrapClient(client),
+				StateManager: pkgstate.WrapManager(stateManager), Logger: testlogger.New(),
+			})
+			require.NoError(t, err)
+			tvMgr := tvPlugin.(interface{ GetManager() *tv.Manager }).GetManager()
+			fake := &fakeBraviaTV{current: 25}
+			tvMgr.SetPictureClient(fake)
+			tvMgr.SetBrightnessPowerOnDelay(0)
+			require.NoError(t, tvPlugin.Start())
+			defer tvPlugin.Stop()
+			app.RegisterPluginReconnect(client, ctx, func() bool {
+				return stateManager.SyncFromHA() == nil
+			}, []plugin.Plugin{tvPlugin})
 
-	server.SetState(tv.TVRemoteEntity, "on", nil)
-	require.Eventually(t, func() bool { return fake.brightness() == 15 }, 2*time.Second, 10*time.Millisecond)
+			if tc.initiallyOn {
+				server.SetState(tv.TVRemoteEntity, "on", nil)
+				require.Eventually(t, func() bool { return fake.brightness() == 15 }, 2*time.Second, 10*time.Millisecond)
+			}
 
-	t.Log("WHEN: the HDMI selector changes while Home Assistant is disconnected")
-	addr := server.Addr()
-	server.Stop()
-	require.Eventually(t, func() bool { return !client.IsConnected() }, 2*time.Second, 10*time.Millisecond)
+			t.Log("WHEN: the HDMI selector or TV power changes during the outage")
+			addr := server.Addr()
+			server.Stop()
+			require.Eventually(t, func() bool { return !client.IsConnected() }, 2*time.Second, 10*time.Millisecond)
 
-	restarted := NewMockHAServer(addr, testToken)
-	restarted.InitializeStates()
-	restarted.SetState(tv.TVRemoteEntity, "on", nil)
-	restarted.SetState(tv.SyncBoxHDMIInputEntity, "AppleTV", nil)
-	require.NoError(t, restarted.Start())
-	defer restarted.Stop()
+			restarted := NewMockHAServer(addr, testToken)
+			restarted.InitializeStates()
+			restarted.SetState(tv.TVRemoteEntity, tc.afterPower, nil)
+			restarted.SetState(tv.SyncBoxHDMIInputEntity, tc.afterInput, nil)
+			require.NoError(t, restarted.Start())
+			defer restarted.Stop()
 
-	t.Log("THEN: reconnect restores the room-based picture target")
-	require.Eventually(t, func() bool { return fake.brightness() == 0 }, 5*time.Second, 10*time.Millisecond)
+			if tc.afterPower == "off" {
+				t.Log("THEN: reconnect clears the old brightness session and room changes leave the TV alone")
+				require.Eventually(t, func() bool {
+					brightness := tvMgr.GetShadowState().Outputs.Brightness
+					return brightness != nil && brightness.Trigger == "tv_power_off"
+				}, 5*time.Second, 10*time.Millisecond)
+				require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50))
+				require.Eventually(t, func() bool {
+					brightness := tvMgr.GetShadowState().Outputs.Brightness
+					return brightness != nil && brightness.Trigger == "target_lux" && brightness.Decision == "TV off"
+				}, 2*time.Second, 10*time.Millisecond)
+				require.Equal(t, tc.want, fake.brightness())
+				return
+			}
+			t.Log("THEN: reconnect applies the picture target for the current input")
+			require.Eventually(t, func() bool { return fake.brightness() == tc.want }, 5*time.Second, 10*time.Millisecond)
+		})
+	}
 }
