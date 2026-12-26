@@ -27,6 +27,10 @@ const (
 	// with Bravia brightness 0. Bravia still emits visible panel light at 0, while Hue at 0% does not.
 	BraviaDarkHueSyncPct = 24.0
 
+	// switchBrightnessBoost adds 30% of the Bravia brightness range for Switch gameplay.
+	switchBrightnessBoost = 0.30
+	nintendoSwitchInput   = "Nintendoswitch"
+
 	// syncBoxMinStep is the smallest sync box change worth a command, in percentage points.
 	syncBoxMinStep = 2
 
@@ -221,6 +225,10 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 		return
 	}
 	frac := braviaBrightnessFraction(pct)
+	if input, err := m.haClient.GetState(SyncBoxHDMIInputEntity); err == nil && input != nil &&
+		input.State == nintendoSwitchInput {
+		frac = math.Min(1, frac+switchBrightnessBoost)
+	}
 	rec.TargetLux, rec.Fraction = lux, frac
 	rec.Decision = "applied"
 	rec.SyncBox = m.applySyncBoxBrightness()

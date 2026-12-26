@@ -484,3 +484,46 @@ func TestScenario_UserStory_TVAndHueBacklightFollowRoomCurve(t *testing.T) {
 	require.Eventually(t, func() bool { return fake.brightness() == 0 && syncBoxBrightness(server) == 3 },
 		2*time.Second, 10*time.Millisecond, "night: TV=%d sync=%d", fake.brightness(), syncBoxBrightness(server))
 }
+
+// TestScenario_UserStory_SwitchBoostsOnlyTVPicture verifies that the picture gets brighter for
+// gameplay while the backlight follows the room curve throughout the input transitions.
+func TestScenario_UserStory_SwitchBoostsOnlyTVPicture(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: the TV and Hue Sync follow a dim room curve on another input")
+	server.SetState(tv.TVRemoteEntity, "off", nil)
+	server.SetState(tv.SyncBoxSoftwarePowerEntity, "on", nil)
+	server.SetState(tv.SyncBoxLightSyncEntity, "on", nil)
+	server.SetState(tv.SyncBoxBrightnessEntity, "24", nil)
+	server.SetState(tv.SyncBoxHDMIInputEntity, "AppleTV", nil)
+	require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 10))
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 24))
+
+	fake := &fakeBraviaTV{current: 25}
+	tvMgr := tv.NewManager(context.Background(), client, stateManager, testlogger.New(), false, nil)
+	tvMgr.SetPictureClient(fake)
+	tvMgr.SetBrightnessPowerOnDelay(0)
+	require.NoError(t, tvMgr.Start())
+	defer tvMgr.Stop()
+
+	server.SetState(tv.TVRemoteEntity, "on", nil)
+	require.Eventually(t, func() bool { return fake.brightness() == 0 }, 2*time.Second, 10*time.Millisecond)
+
+	t.Log("WHEN: the input switches to Nintendo Switch, THEN the picture brightens without a backlight write")
+	server.SetState(tv.SyncBoxHDMIInputEntity, "Nintendoswitch", nil)
+	require.Eventually(t, func() bool { return fake.brightness() >= 10 }, 2*time.Second, 10*time.Millisecond)
+	require.Zero(t, syncBoxBrightnessWrites(server))
+
+	t.Log("WHEN: the room target changes during gameplay, THEN only the picture retains its boost")
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50))
+	require.Eventually(t, func() bool {
+		return fake.brightness() >= 36 && syncBoxBrightness(server) == 50
+	}, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, 1, syncBoxBrightnessWrites(server))
+
+	t.Log("WHEN: the input switches away, THEN the picture resumes the latest room target")
+	server.SetState(tv.SyncBoxHDMIInputEntity, "AppleTV", nil)
+	require.Eventually(t, func() bool { return fake.brightness() == 26 }, 2*time.Second, 10*time.Millisecond)
+	require.Equal(t, 1, syncBoxBrightnessWrites(server))
+}
