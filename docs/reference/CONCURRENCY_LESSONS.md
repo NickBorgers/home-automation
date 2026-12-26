@@ -1415,6 +1415,11 @@ server.SetState("switch.sync_box_power", "on", map[string]interface{}{})
 3. **Drain before WHEN**: After all GIVEN-phase `SetState` calls, call `waitForProcessing` or `waitForBoolState` to ensure all spawned goroutines finish before the next state change.
 4. **One SetState per entity per phase**: Multiple calls to the same entity in quick succession compound the race window.
 
+Before manually ticking a scheduler or advancing a fake clock, wait for the callback to finish, not just for
+the cache or shadow state to show the input. With `MockHAServer`, a `GetAllStates` round trip after `SetState`
+ensures the client has received and queued the event; `WaitForHandlers` then waits for the callback to finish
+queuing scheduler work or arming the timer.
+
 **Where Applied**:
 - `test/integration/scenario_tv_test.go` - `TestScenario_TVOffSyncBoxOn` and `TestScenario_SyncBoxPowerOnRecalculates` (PR #1045): added `waitForBoolState` fence between GIVEN and WHEN phases to prevent GIVEN-phase handler goroutines from racing with WHEN-phase events.
 

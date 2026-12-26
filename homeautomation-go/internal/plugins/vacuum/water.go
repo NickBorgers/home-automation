@@ -12,8 +12,9 @@ import (
 
 // Out of water: when the mop dock's clean water tank runs dry, the robot reports an error and cannot mop. The
 // scheduler then turns waterEntity on and plans vacuum-only runs until the tank is refilled. An optional dock
-// component sensor can support recovery after it stays OK and the robot is stationary. Someone can also
-// turn off the helper by hand after a refill.
+// component sensor ends this at once when it changes to OK, because someone just put the tank back. When that
+// change was not seen, such as after a restart, the sensor must stay OK while the robot is stationary.
+// Someone can also turn off the helper by hand after a refill.
 
 // waterEntity is on while the clean water tank is empty. It survives restarts, and the owner may turn it off
 // by hand.
@@ -71,6 +72,13 @@ func (s *Scheduler) handleWaterEvent(ev boolEvent) bool {
 	case s.cfg.FreshwaterComponentEntity != "" && ev.entity == s.cfg.FreshwaterComponentEntity:
 		if strings.EqualFold(strings.TrimSpace(ev.to), strings.TrimSpace(s.cfg.FreshwaterComponentOK)) {
 			s.freshwaterOKSince = ev.at
+			switch strings.TrimSpace(ev.from) {
+			case "", "unknown", "unavailable", s.cfg.FreshwaterComponentOK:
+				// The sensor came back or repeated itself. Nobody was seen to touch the tank.
+			default:
+				// No debounce: the person who refilled the tank is there now and wants to know that it worked.
+				s.setWater(false, "the clean water tank was put back")
+			}
 		} else {
 			s.freshwaterOKSince = time.Time{}
 		}
@@ -124,8 +132,8 @@ func (s *Scheduler) setWater(on bool, why string) {
 	}
 }
 
-// checkFreshwaterRecovery clears the latch only after the dock component has stayed OK for the configured
-// interval while the robot is stationary. Generic robot errors neither confirm nor cancel this signal.
+// checkFreshwaterRecovery covers a refill that handleWaterEvent did not see. It clears the latch only after the
+// dock component has stayed OK for the configured interval while the robot is stationary. Generic robot errors neither confirm nor cancel this signal.
 func (s *Scheduler) checkFreshwaterRecovery(now time.Time, st *valetudo.State) {
 	if s.cfg.FreshwaterComponentEntity == "" {
 		return

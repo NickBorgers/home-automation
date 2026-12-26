@@ -25,7 +25,8 @@ vacuum:
 
   clear_announcement:
     # A nominal sensor value must remain stable for this long, and every
-    # resolution condition must match, before the recovery is confirmed.
+    # resolution condition must match, before the recovery is confirmed. A
+    # condition that resolves after this time is confirmed at once.
     confirmation_delay: "30s"
     resolution_conditions:
       - entity_id: "input_boolean.vacuum_water_empty"
@@ -135,8 +136,10 @@ vacuum:
     # the helper input_boolean.vacuum_water_empty (toggle); without it the
     # state is kept in memory only. See docs/flows/VACUUM.md.
     water_empty_error: "Clean Water Tank empty"
-    # A dock component state is supporting evidence, not a water-level reading. Clear the
-    # water-empty latch only after it stays OK for this long while the robot is docked.
+    # A dock component state is supporting evidence, not a water-level reading. When it
+    # changes to OK, someone put the tank back, and the water-empty latch clears at once.
+    # If that change was not seen (a restart, for example), the latch clears after the
+    # component stays OK for freshwater_stable_for while the robot is stationary.
     freshwater_component_entity: "sensor.valetudo_mellowslimyloris_freshwater_dock_component"
     freshwater_component_ok: "ok"
     freshwater_stable_for: "10m"

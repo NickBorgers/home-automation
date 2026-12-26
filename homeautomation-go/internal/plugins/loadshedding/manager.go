@@ -305,7 +305,9 @@ func (m *Manager) Start() error {
 	}
 	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
 		level != energyStateRed {
+		m.mu.Lock()
 		m.clearStaleThermostatHolds()
+		m.mu.Unlock()
 	}
 	m.mu.Unlock()
 

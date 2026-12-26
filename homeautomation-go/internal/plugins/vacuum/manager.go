@@ -67,6 +67,7 @@ type Manager struct {
 	clearTimer      clock.Timer
 	clearGen        uint64
 	recoveryPending bool
+	nominalSince    time.Time // when the error sensor last became nominal; zero while an error is active
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -228,6 +229,9 @@ func (m *Manager) handleErrorChange(entityID string, oldState, newState *ha.Stat
 
 	if value == m.cfg.Vacuum.NoErrorValue {
 		m.mu.Lock()
+		if m.nominalSince.IsZero() {
+			m.nominalSince = m.clearClock.Now()
+		}
 		hadError := m.currentError != ""
 		m.mu.Unlock()
 
@@ -239,6 +243,7 @@ func (m *Manager) handleErrorChange(entityID string, oldState, newState *ha.Stat
 	}
 
 	m.mu.Lock()
+	m.nominalSince = time.Time{}
 	m.cancelRecoveryLocked()
 	if value == m.currentError {
 		m.mu.Unlock()
@@ -264,6 +269,9 @@ func (m *Manager) cancelRecoveryLocked() {
 	m.shadowTracker.SetRecoveryPending(false)
 }
 
+// scheduleClearVerification confirms the recovery once the error sensor has been nominal for the confirmation
+// delay. Time the sensor was already nominal counts, so a person who resolves the last condition hears the
+// confirmation at once.
 func (m *Manager) scheduleClearVerification() {
 	m.mu.Lock()
 	if m.currentError == "" {
@@ -278,6 +286,9 @@ func (m *Manager) scheduleClearVerification() {
 	m.clearGen++
 	gen := m.clearGen
 	delay := m.cfg.Vacuum.ClearAnnouncement.ConfirmationDelay
+	if !m.nominalSince.IsZero() {
+		delay -= m.clearClock.Since(m.nominalSince)
+	}
 	if delay > 0 {
 		m.clearTimer = m.clearClock.AfterFunc(delay, func() { m.verifyClear(gen) })
 	}
