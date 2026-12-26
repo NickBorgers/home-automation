@@ -1,12 +1,14 @@
 ---
 name: Run CI agent
 description: >
-  Runs an AI agent (via `.devcontainer/run-ai.sh`) inside the dedicated CI
-  container image (`.github/ci/Dockerfile` → `ghcr.io/nickborgers/home-automation-ci:latest`),
-  bypassing `@devcontainers/cli` / `devcontainers/ci@v0.3` entirely. The CI
-  image is built and pushed by `.github/workflows/ci-image.yml`.
-  This is the replacement for the legacy devcontainers/ci-based invocation
-  pattern.
+  Runs an AI agent inside a repository's CI container image, bypassing
+  `@devcontainers/cli` / `devcontainers/ci@v0.3` entirely.
+
+  This action is the single source for every repository that uses the agent
+  pipeline. The files it needs (the CLI wrapper in `.devcontainer/`, the prompt
+  preamble, the hook gate) come from the action's own revision, never from the
+  workspace. The workspace can hold a pull request branch, or another
+  repository that has none of these files.
 
 inputs:
   image:
@@ -15,16 +17,16 @@ inputs:
     default: ghcr.io/nickborgers/home-automation-ci:latest
   prompt_file:
     description: >
-      Path (relative to workspace) to the envsubst-templated prompt file. The
-      file's ${VAR} references are expanded from the environment variables
-      passed via `env` before being handed to `.devcontainer/run-ai.sh`.
+      Path (relative to workspace) to the envsubst-templated prompt file. Only
+      variables from `env` and variables that `pre_script` exports are
+      expanded. Any other $NAME in the prompt stays as it is.
     required: true
   output_file:
     description: >
-      Optional runner-local destination for parsing the agent result.
-      Output written here may contain private tool results.
-    required: false
-    default: ''
+      Runner-side destination path for the agent's stdout stream. The action
+      stages output under $RUNNER_TEMP and copies it here after the container
+      exits. Parent directory is created automatically.
+    required: true
   env:
     description: >
       Newline-separated KEY=VALUE pairs forwarded into the container as
@@ -39,15 +41,85 @@ inputs:
       earlier step in the same job built it).
     required: false
     default: 'true'
-  pre_script:
+  setup_command:
     description: >
-      Optional bash snippet executed inside the container AFTER
-      `source .devcontainer/configure-ai.sh` and BEFORE envsubst expands
-      the prompt file. Use this to decode base64 env vars, fetch data via
-      `gh api`, or set derived variables that the prompt template
-      references. Any variables exported here are visible to envsubst.
+      Optional command that makes the checkout ready to build and activates the
+      git hooks. It runs inside the container before `pre_script`. The prompts
+      can name it as ${SETUP_COMMAND}.
     required: false
     default: ''
+  setup_required:
+    description: >
+      When 'true' (default), a failed `setup_command` fails the step. When
+      'false' it sets core.hooksPath=.githooks and starts the agent
+      anyway. Use 'false' for a job that exists to repair a broken branch.
+    required: false
+    default: 'true'
+  repo_rules_file:
+    description: >
+      Path of the calling repository's own rules for agents. The text goes
+      between the shared preamble and the prompt. It is read from the default
+      branch, so an older branch gets the current rules. If the default branch
+      has no such file, the repository rules section is empty.
+    required: false
+    default: .github/ci/repo-rules.md
+  pre_script:
+    description: >
+      Optional bash snippet sourced inside the container AFTER the CLI is
+      configured and BEFORE envsubst expands the prompt file. Use this to
+      decode base64 env vars, fetch data via `gh api`, or set derived variables
+      that the prompt template references. Export a variable to make it visible
+      to the prompt.
+    required: false
+    default: ''
+  timeout_minutes:
+    description: >
+      Deadline in minutes for the agent. Keep it below the job's own
+      `timeout-minutes`, so the agent stops first and the log is saved.
+    required: false
+    default: '90'
+  hook_gate:
+    description: >
+      When 'true', run the pre-push hook on the agent's commit inside the
+      agent container after the first turn and give the agent the output to
+      fix (see hook-gate.sh). Needs hook_expected_old_sha and hook_dest_ref.
+      The caller's `setup_command` must activate the git hooks so the agent's
+      own commits run pre-commit. A repair turn resumes the session with
+      `codex exec resume`, so the gate needs AI_TOOL=codex. `timeout_minutes`
+      is then the one deadline for the first turn, every hook run and every
+      repair turn.
+    required: false
+    default: 'false'
+  hook_expected_old_sha:
+    description: 'Gate: the SHA the branch had when the agent started (40 hex).'
+    required: false
+    default: ''
+  hook_dest_ref:
+    description: 'Gate: the fully qualified ref the caller will push to, e.g. refs/heads/<branch>.'
+    required: false
+    default: ''
+  hook_repair_turns:
+    description: 'Gate: how many times the agent may be resumed to fix a hook failure.'
+    required: false
+    default: '2'
+  hook_run_cap_minutes:
+    description: 'Gate: cap for one pre-push hook run.'
+    required: false
+    default: '15'
+  hook_resume_cap_minutes:
+    description: 'Gate: cap for one repair turn.'
+    required: false
+    default: '10'
+
+outputs:
+  gate_outcome:
+    description: >
+      Gate result: validated, no-candidate, or empty when the gate is off or the
+      container failed. Any other gate outcome fails the step.
+    value: ${{ steps.run-agent.outputs.gate_outcome }}
+  validated_sha:
+    description: 'The SHA the gate ran the pre-push hook on and passed. Set only when gate_outcome is validated.'
+    value: ${{ steps.run-agent.outputs.validated_sha }}
 
 runs:
   using: composite
@@ -59,19 +131,24 @@ runs:
         GHCR_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
-        # ghcr.io sometimes times out (TLS handshake). Retry before failing.
+        # ghcr.io sometimes times out during the TLS handshake. Retry before
+        # failing the workflow for a transient registry error.
         for attempt in 1 2 3; do
           if printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin; then
             exit 0
           fi
           echo "docker login failed (attempt $attempt/3)"
-          [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
+          if [ "$attempt" -lt 3 ]; then
+            sleep $((attempt * 10))
+          fi
         done
         exit 1
 
     - name: Pull CI image
       if: inputs.pull == 'true'
       shell: bash
+      env:
+        CI_AGENT_IMAGE: ${{ inputs.image }}
       run: |
         # ghcr.io sometimes times out (TLS handshake). Retry before failing.
         #
@@ -79,9 +156,9 @@ runs:
         # with no error: it stops after a layer's "Download complete" and
         # waits until the job timeout. The time limit turns a hang into a
         # failed attempt. Three attempts take at most about 17 minutes,
-        # which fits inside the 30-minute review jobs.
+        # which fits inside the shortest review job.
         for attempt in 1 2 3; do
-          if timeout --kill-after=30s 5m docker pull "${{ inputs.image }}"; then
+          if timeout --kill-after=30s 5m docker pull "$CI_AGENT_IMAGE"; then
             exit 0
           else
             status=$?
@@ -101,6 +178,9 @@ runs:
       env:
         ENV_INPUT: ${{ inputs.env }}
         PRE_SCRIPT_INPUT: ${{ inputs.pre_script }}
+        PROMPT_FILE: ${{ inputs.prompt_file }}
+        RULES_FILE: ${{ inputs.repo_rules_file }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         set -euo pipefail
         # The pre-script file needs to be visible to the docker daemon that
@@ -133,8 +213,31 @@ runs:
         # come in via `--env-file`, not the pre-script body).
         printf '%s\n' "$PRE_SCRIPT_INPUT" > "$PRE_SCRIPT_FILE"
         chmod 644 "$PRE_SCRIPT_FILE"
+        # Names of the variables that the prompt may use. envsubst gets this
+        # explicit list. Without a list it expands every $NAME, also the ones
+        # a prompt uses as literal shell code (`"$CURRENT_HEAD"`), which then
+        # silently become the empty string.
+        VAR_NAMES="$(awk -F= '/^[A-Za-z_][A-Za-z0-9_]*=/ {print $1}' "$ENV_FILE" | tr '\n' ' ')"
+
+        # Everything the container runs or reads besides the workspace. It is
+        # copied out of the workspace and mounted read-only, so the agent
+        # cannot edit the code that judges its commit. The files come from the
+        # action's own revision.
+        PIPELINE_ROOT="$GITHUB_ACTION_PATH/../../.."
+        TOOLS_DIR="$(mktemp -d "${STAGING_DIR}/tools.XXXXXX")"
+        cp "$GITHUB_ACTION_PATH/hook-gate.sh" "$GITHUB_ACTION_PATH/run-pre-push-hook.sh" \
+          "$PIPELINE_ROOT/.devcontainer/ai-tool.env" "$PIPELINE_ROOT/.devcontainer/configure-ai.sh" \
+          "$PIPELINE_ROOT/.devcontainer/run-ai.sh" "$PIPELINE_ROOT/.github/ci/prompts/_preamble.md" \
+          "$TOOLS_DIR/"
+        cp "$PROMPT_FILE" "$TOOLS_DIR/prompt.md"
+        git show "refs/remotes/origin/${DEFAULT_BRANCH:-main}:${RULES_FILE}" > "$TOOLS_DIR/repo-rules.md" 2>/dev/null \
+          || : > "$TOOLS_DIR/repo-rules.md"
+        chmod -R a+rX "$TOOLS_DIR"
+
+        echo "tools_dir=$TOOLS_DIR" >> "$GITHUB_OUTPUT"
         echo "env_file=$ENV_FILE" >> "$GITHUB_OUTPUT"
         echo "pre_script_file=$PRE_SCRIPT_FILE" >> "$GITHUB_OUTPUT"
+        echo "var_names=$VAR_NAMES" >> "$GITHUB_OUTPUT"
         # A unique container name lets the cleanup step stop this agent's
         # container. The name is set here, in a step that always finishes,
         # because a step that is cancelled may lose its outputs.
@@ -143,89 +246,211 @@ runs:
         echo "container_name=$CONTAINER_NAME" >> "$GITHUB_OUTPUT"
 
     - name: Run agent
+      id: run-agent
       shell: bash
       env:
         CI_AGENT_IMAGE: ${{ inputs.image }}
-        CI_AGENT_PROMPT_FILE: ${{ inputs.prompt_file }}
+        CI_AGENT_TOOLS_DIR: ${{ steps.stage-files.outputs.tools_dir }}
+        SETUP_COMMAND: ${{ inputs.setup_command }}
+        CI_AGENT_SETUP_REQUIRED: ${{ inputs.setup_required }}
         CI_AGENT_OUTPUT_FILE: ${{ inputs.output_file }}
         CI_AGENT_ENV_FILE: ${{ steps.stage-files.outputs.env_file }}
         CI_AGENT_PRE_SCRIPT_FILE: ${{ steps.stage-files.outputs.pre_script_file }}
+        CI_AGENT_VAR_NAMES: ${{ steps.stage-files.outputs.var_names }}
+        CI_AGENT_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
         CI_AGENT_CONTAINER_NAME: ${{ steps.stage-files.outputs.container_name }}
+        CI_AGENT_HOOK_GATE: ${{ inputs.hook_gate }}
+        CI_AGENT_HOOK_OLD_SHA: ${{ inputs.hook_expected_old_sha }}
+        CI_AGENT_HOOK_DEST_REF: ${{ inputs.hook_dest_ref }}
+        CI_AGENT_HOOK_REPAIR_TURNS: ${{ inputs.hook_repair_turns }}
+        CI_AGENT_HOOK_RUN_CAP_MINUTES: ${{ inputs.hook_run_cap_minutes }}
+        CI_AGENT_HOOK_RESUME_CAP_MINUTES: ${{ inputs.hook_resume_cap_minutes }}
       run: |
         set -euo pipefail
 
-        # Stage output only when a caller needs to parse the agent result.
-        # The staging directory must be visible to the Docker daemon and
-        # writable by the container, which runs with the runner's uid and gid.
-        OUTPUT_MOUNT=()
-        STAGED_OUTPUT_FILE=/dev/null
-        if [ -n "$CI_AGENT_OUTPUT_FILE" ]; then
-          OUTPUT_STAGING_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ci-agent-output.XXXXXX")"
-          trap 'rm -rf "$OUTPUT_STAGING_DIR"' EXIT
-          OUTPUT_MOUNT=(-v "$OUTPUT_STAGING_DIR:$OUTPUT_STAGING_DIR")
-          STAGED_OUTPUT_FILE="$OUTPUT_STAGING_DIR/result.jsonl"
+        if [ "$CI_AGENT_HOOK_GATE" = "true" ]; then
+          [[ "$CI_AGENT_HOOK_OLD_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::hook_gate needs hook_expected_old_sha to be a 40-hex SHA"; exit 1; }
+          [[ "$CI_AGENT_HOOK_DEST_REF" == refs/* ]] \
+            || { echo "::error::hook_gate needs hook_dest_ref to be a fully qualified ref"; exit 1; }
+          [[ "$CI_AGENT_HOOK_REPAIR_TURNS" =~ ^[0-9]+$ && "$CI_AGENT_HOOK_RUN_CAP_MINUTES" =~ ^[0-9]+$ \
+            && "$CI_AGENT_HOOK_RESUME_CAP_MINUTES" =~ ^[0-9]+$ ]] \
+            || { echo "::error::hook_gate caps and repair turns must be whole numbers"; exit 1; }
         fi
+
+        # The output directory needs two properties:
+        #   1. Host-visible to the docker daemon (same constraint as the
+        #      pre-script — see the stage-files step for the full rationale).
+        #   2. Writable as the container's non-root `ci` user (UID 1000).
+        #
+        # Path (1) means the mount source must live under $RUNNER_TEMP so
+        # the daemon on dockergeneric can resolve it. Property (2) means
+        # the directory must be world-writable, because it's created by
+        # the runner user (UID 1001) and then written by a different uid
+        # inside the container.
+        OUTPUT_STAGING_ROOT="${RUNNER_TEMP:-/tmp}/ci-agent-output"
+        mkdir -p "$OUTPUT_STAGING_ROOT"
+        OUTPUT_STAGING_DIR="$(mktemp -d "${OUTPUT_STAGING_ROOT}/XXXXXX")"
+        chmod 777 "$OUTPUT_STAGING_DIR"
+        STAGED_OUTPUT_FILE="${OUTPUT_STAGING_DIR}/$(basename "$CI_AGENT_OUTPUT_FILE")"
+        # Gate files. The result file is new for each invocation, so a stale
+        # one cannot be read. The log keeps every hook run.
+        HOOK_RESULT_FILE="${OUTPUT_STAGING_DIR}/hook-gate-result"
+        HOOK_LOG_FILE="${STAGED_OUTPUT_FILE}.hook-gate.log"
+
+        # Capture the docker exit code instead of letting `set -e` abort
+        # this step — on a non-zero exit (timeout's 124, SIGKILL's 137,
+        # an agent crash) we still need to copy the staged log to the
+        # caller-requested path for later workflow steps.
+        DOCKER_EXIT=0
+        # Run as the RUNNER'S uid/gid, not the image's `ci` user (UID
+        # 1000). The workspace and .git/ belong to the runner. With a
+        # mismatched uid every write fails, and the agent once "fixed" that
+        # with `sudo chown` on the workspace. That broke every later host step
+        # (git). The image has no sudo any more.
+        RUNNER_UID="$(id -u)"
+        RUNNER_GID="$(id -g)"
 
         # `--name` lets the cleanup step find the container. `--init` makes
         # a real init process PID 1, so a forwarded SIGTERM stops the agent.
         # A bare `bash` as PID 1 ignores SIGTERM.
-        # Run as the RUNNER'S uid/gid, not the image's `ci` user (UID
-        # 1000). The workspace and .git/ belong to the runner (UID 1001 on
-        # the self-hosted tenants). With a mismatched uid every write fails,
-        # and the agent once "fixed" that with `sudo chown` on the
-        # workspace. That broke every later host step (git, post-checkout)
-        # with "detected dubious ownership". The image no longer has sudo.
-        DOCKER_EXIT=0
-        # LOKI_URL is an optional override from the calling workflow (vars.LOKI_URL).
-        # GITHUB_ACTIONS: configure-ai.sh sets the bot git identity only when it is "true".
         docker run --rm \
           --name "$CI_AGENT_CONTAINER_NAME" \
           --init \
           --network host \
-          --user "$(id -u):$(id -g)" \
+          --user "${RUNNER_UID}:${RUNNER_GID}" \
+          --workdir /workspace \
+          -v "${{ github.workspace }}:/workspace" \
+          -v "$OUTPUT_STAGING_DIR:$OUTPUT_STAGING_DIR" \
+          -v "$CI_AGENT_PRE_SCRIPT_FILE:/tmp/ci-agent-pre-script.sh:ro" \
+          -v "$CI_AGENT_TOOLS_DIR:/tmp/ci-agent-tools:ro" \
+          --env-file "$CI_AGENT_ENV_FILE" \
           -e HOME=/home/ci \
           -e LOKI_URL \
           -e GITHUB_ACTIONS \
-          --workdir /workspace \
-          -v "${{ github.workspace }}:/workspace" \
-          "${OUTPUT_MOUNT[@]}" \
-          -v "$CI_AGENT_PRE_SCRIPT_FILE:/tmp/ci-agent-pre-script.sh:ro" \
-          --env-file "$CI_AGENT_ENV_FILE" \
-          -e CI_AGENT_PROMPT_FILE \
+          -e SETUP_COMMAND \
+          -e CI_AGENT_SETUP_REQUIRED \
           -e "CI_AGENT_OUTPUT_FILE=$STAGED_OUTPUT_FILE" \
+          -e "CI_AGENT_TIMEOUT_MINUTES=$CI_AGENT_TIMEOUT_MINUTES" \
+          -e "CI_AGENT_VAR_NAMES=$CI_AGENT_VAR_NAMES" \
+          -e CI_AGENT_HOOK_GATE \
+          -e CI_AGENT_HOOK_OLD_SHA \
+          -e CI_AGENT_HOOK_DEST_REF \
+          -e CI_AGENT_HOOK_REPAIR_TURNS \
+          -e CI_AGENT_HOOK_RUN_CAP_MINUTES \
+          -e CI_AGENT_HOOK_RESUME_CAP_MINUTES \
+          -e "HOOK_RESULT_FILE=$HOOK_RESULT_FILE" \
+          -e "HOOK_LOG_FILE=$HOOK_LOG_FILE" \
           "$CI_AGENT_IMAGE" \
           -lc '
             set -euo pipefail
-            source .devcontainer/configure-ai.sh
+
+            TOOLS=/tmp/ci-agent-tools
+            source "$TOOLS/configure-ai.sh"
+
+            if [ -n "$SETUP_COMMAND" ] && ! bash -c "$SETUP_COMMAND"; then
+              if [ "$CI_AGENT_SETUP_REQUIRED" = true ]; then
+                echo "ERROR: the setup command failed: $SETUP_COMMAND"
+                exit 1
+              fi
+              echo "::warning::the setup command failed; the agent starts anyway"
+              git config core.hooksPath .githooks
+            fi
+
+            compgen -e | sort > /tmp/ci-agent-vars-before
             if [ -s /tmp/ci-agent-pre-script.sh ]; then
               # shellcheck disable=SC1091
               source /tmp/ci-agent-pre-script.sh
             fi
-            # Every agent prompt starts with the shared preamble (production
-            # log tools and how to use them). A branch made before the
-            # preamble existed has no copy, so it is optional.
-            PREAMBLE=.github/ci/prompts/_preamble.md
-            PROMPT=$( { [ -f "$PREAMBLE" ] && cat "$PREAMBLE"; cat "$CI_AGENT_PROMPT_FILE"; } | envsubst)
-            # The inner timeout gives the agent up to 90 minutes and returns
-            # status 124 on timeout, distinct from SIGKILL status 137.
-            timeout 90m bash .devcontainer/run-ai.sh "$PROMPT" >"$CI_AGENT_OUTPUT_FILE" 2>&1
-          ' || DOCKER_EXIT=$?
+            # The prompt may use the variables from `env`, plus every variable
+            # that the pre-script exported. Other $NAME text stays literal.
+            NEW_VARS="$(compgen -e | sort | comm -13 /tmp/ci-agent-vars-before -)"
+            SHELL_FORMAT=""
+            for v in $CI_AGENT_VAR_NAMES $NEW_VARS SETUP_COMMAND; do
+              SHELL_FORMAT="$SHELL_FORMAT \${$v}"
+            done
+            PROMPT="$(cat "$TOOLS/_preamble.md" "$TOOLS/repo-rules.md" "$TOOLS/prompt.md" | envsubst "$SHELL_FORMAT")"
 
-        if [ -n "$CI_AGENT_OUTPUT_FILE" ] && [ -f "$STAGED_OUTPUT_FILE" ]; then
-          mkdir -p "$(dirname "$CI_AGENT_OUTPUT_FILE")"
-          install -m 600 "$STAGED_OUTPUT_FILE" "$CI_AGENT_OUTPUT_FILE"
-        fi
+            DEADLINE_SECONDS=$((CI_AGENT_TIMEOUT_MINUTES * 60))
+            INITIAL_SECONDS="$DEADLINE_SECONDS"
+            if [ "${CI_AGENT_HOOK_GATE:-false}" = true ]; then
+              # Leave the first turn room for the reserve and one hook run.
+              INITIAL_SECONDS=$((DEADLINE_SECONDS - 180 - CI_AGENT_HOOK_RUN_CAP_MINUTES * 60))
+              [ "$INITIAL_SECONDS" -ge 60 ] || INITIAL_SECONDS=60
+            fi
+            DEADLINE_EPOCH=$(( $(date +%s) + DEADLINE_SECONDS ))
+            # The conversation can quote production logs, and anyone can read
+            # the job log of a public repository. So it goes only to the output
+            # file. Setup errors above still reach the job log.
+            timeout -k 30s "${INITIAL_SECONDS}s" bash "$TOOLS/run-ai.sh" "$PROMPT" \
+              < /dev/null > "$CI_AGENT_OUTPUT_FILE" 2>&1
+            if [ "${CI_AGENT_HOOK_GATE:-false}" = true ]; then
+              # A repair turn calls codex directly and needs the key that
+              # run-ai.sh maps for the first turn.
+              OPENAI_API_KEY="$AI_API_KEY" \
+              HOOK_EXPECTED_OLD_SHA="$CI_AGENT_HOOK_OLD_SHA" \
+              HOOK_DEST_REF="$CI_AGENT_HOOK_DEST_REF" \
+              HOOK_REPAIR_TURNS="$CI_AGENT_HOOK_REPAIR_TURNS" \
+              HOOK_DEADLINE_EPOCH="$DEADLINE_EPOCH" \
+              HOOK_RUN_CAP_SECONDS=$((CI_AGENT_HOOK_RUN_CAP_MINUTES * 60)) \
+              HOOK_RESUME_CAP_SECONDS=$((CI_AGENT_HOOK_RESUME_CAP_MINUTES * 60)) \
+              HOOK_HELPER="$TOOLS/run-pre-push-hook.sh" \
+                bash "$TOOLS/hook-gate.sh"
+            fi
+          ' 2>&1 || DOCKER_EXIT=$?
 
-        if [ "$DOCKER_EXIT" -ne 0 ]; then
-          echo "::error::CI agent container exited with status $DOCKER_EXIT"
+        case "$DOCKER_EXIT" in
+          0) ;;
+          124) echo "::error title=CI agent failed::Agent container timed out" ;;
+          137) echo "::error title=CI agent failed::Agent container was killed" ;;
+          *) echo "::error title=CI agent failed::Agent container exited unsuccessfully" ;;
+        esac
+
+        # Read the gate result only from a container that exited 0. A failed
+        # container may have left a result file; it is ignored.
+        GATE_OUTCOME=""
+        VALIDATED_SHA=""
+        if [ "$CI_AGENT_HOOK_GATE" = "true" ] && [ "$DOCKER_EXIT" -eq 0 ]; then
+          if [ ! -f "$HOOK_RESULT_FILE" ]; then
+            echo "::error title=CI agent failed::the hook gate left no result file"
+            DOCKER_EXIT=1
+          else
+            GATE_OUTCOME="$(sed -n 's/^outcome=//p' "$HOOK_RESULT_FILE" | head -n 1)"
+            VALIDATED_SHA="$(sed -n 's/^validated_sha=//p' "$HOOK_RESULT_FILE" | head -n 1)"
+            case "$GATE_OUTCOME" in
+              validated) [[ "$VALIDATED_SHA" =~ ^[0-9a-f]{40}$ ]] || GATE_OUTCOME="" ;;
+              no-candidate) VALIDATED_SHA="" ;;
+              *) GATE_OUTCOME="" ;;
+            esac
+            if [ -z "$GATE_OUTCOME" ]; then
+              echo "::error title=CI agent failed::the hook gate result file was not valid"
+              VALIDATED_SHA=""
+              DOCKER_EXIT=1
+            fi
+          fi
         fi
+        {
+          echo "gate_outcome=$GATE_OUTCOME"
+          echo "validated_sha=$VALIDATED_SHA"
+        } >> "$GITHUB_OUTPUT"
+
+        # Copy the staged output back to the caller-requested path for later
+        # workflow steps.
+        mkdir -p "$(dirname "$CI_AGENT_OUTPUT_FILE")"
+        if [ -f "$STAGED_OUTPUT_FILE" ]; then
+          cp "$STAGED_OUTPUT_FILE" "$CI_AGENT_OUTPUT_FILE"
+        fi
+        if [ -f "$HOOK_LOG_FILE" ]; then
+          cp "$HOOK_LOG_FILE" "$CI_AGENT_OUTPUT_FILE.hook-gate.log"
+        fi
+        rm -rf "$OUTPUT_STAGING_DIR"
+
         exit "$DOCKER_EXIT"
 
     - name: Stop agent container
       # The container runs on the host's Docker daemon, not as a child of
       # this job. When the job times out or is cancelled, the runner kills
-      # only the `docker` client. Without this step the agent keeps running
-      # and posts its review after the job has ended (PR #1366).
+      # only the `docker` client. Without this step the agent keeps running.
       if: always()
       shell: bash
       env:
@@ -243,4 +468,7 @@ runs:
       env:
         CI_AGENT_ENV_FILE: ${{ steps.stage-files.outputs.env_file }}
         CI_AGENT_PRE_SCRIPT_FILE: ${{ steps.stage-files.outputs.pre_script_file }}
-      run: rm -f "$CI_AGENT_ENV_FILE" "$CI_AGENT_PRE_SCRIPT_FILE"
+        CI_AGENT_TOOLS_DIR: ${{ steps.stage-files.outputs.tools_dir }}
+      run: |
+        rm -f "$CI_AGENT_ENV_FILE" "$CI_AGENT_PRE_SCRIPT_FILE"
+        [ -z "$CI_AGENT_TOOLS_DIR" ] || rm -rf "$CI_AGENT_TOOLS_DIR"

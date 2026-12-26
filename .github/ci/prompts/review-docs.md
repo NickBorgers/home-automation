@@ -7,13 +7,13 @@ Context (if available):
 Issue #${ISSUE_NUMBER}: ${ISSUE_TITLE}
 PR: ${PR_TITLE}
 
-Run `git diff origin/main...HEAD` to see changes.
+Run `git diff origin/${PR_BASE_REF}...HEAD` to see changes.
 
 Only check docs relevant to the actual code changes:
 - Plugin changes → VISUAL_ARCHITECTURE.md, ARCHITECTURE.md, docs/flows/
 - New Subscribe() → State Variable Dependency Graph
 - Concurrency fix → CONCURRENCY_LESSONS.md
-- Workflow changes (.github/workflows/*.yml) → docs/operations/AI_GHA_PIPELINES.md
+- Workflow changes (.github/workflows/*.yml) → the pipeline document named in REPOSITORY RULES
 
 If Mermaid edits needed: run `make validate-mermaid` after editing.
 
@@ -21,7 +21,7 @@ A doc finding is BLOCKING when a doc in the list above says something false abou
 changes, or lacks an update that the list above maps to this change. An edge case or exception that a correct doc
 does not mention, and wording that could be more exact, are Worth Considering.
 
-=== BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
+=== BLOCKING BAR (the same text is in every review prompt, merge-decision.md and implement-blockers.md) ===
 A finding is BLOCKING only when all three of these hold:
 1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
    problem that main already has goes under Worth Considering.
@@ -33,6 +33,12 @@ A finding is BLOCKING only when all three of these hold:
 3. The result matters. The household would notice wrong behavior, someone would act on a wrong
    decision or record, the process crashes or leaks in normal use, private data is exposed, or a
    test cannot fail for the regression it exists to catch.
+   A known limit does not matter. It is a brief wrong state in behavior that this PR adds, which
+   occurs only when a restart, an outage or a state change falls inside a short window, and which
+   corrects itself or which a person corrects in one step. This system is not safety critical, and
+   the owner accepts such gaps. List one under Worth Considering and ask for one sentence of
+   documentation. Three things are never a known limit: a path that guards safety, security or a
+   leak alert, a case that main handles correctly today, and a wrong state that lasts.
 A rule in this prompt or in AGENTS.md that says BLOCKING still applies, with its stated exceptions.
 
 Everything else is Worth Considering, however true it is. Examples: more exact wording in docs or
@@ -63,7 +69,12 @@ IMPORTANT: Do NOT push commits. You are a parallel reviewer — only comment.
 If docs need updating, describe precisely what needs to change so the merge-decision
 agent can apply the updates.
 
-Post exactly ONE comment using:
+For line-specific findings, also post inline review comments via
+`gh api repos/${REPO}/pulls/${PR_NUMBER}/reviews` with event=COMMENT.
+Batch all inline comments into one review. Only comment on lines visible in the diff.
+
+**SUMMARY COMMENT (always required):**
+Post exactly ONE top-level summary comment using:
 gh pr comment ${PR_NUMBER} --body '## Documentation Review
 
 [If no updates needed: "✅ Approved — {one-sentence summary}" and stop here]

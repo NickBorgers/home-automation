@@ -1,6 +1,7 @@
 package lighting
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"reflect"
@@ -155,6 +156,17 @@ type luxRoomState struct {
 	// controller owned the room. It is checked before control is handed back.
 	skippedReport *ha.State
 	handoffTimer  clock.Timer
+	// christmasScene is the room's own Christmas scene that the plugin last tried to recall.
+	// christmasOwns is set from just before that recall until the recall fails or the scene stops
+	// applying. While it is set, the lux curve sends the cans and followers nothing.
+	christmasScene   string
+	christmasOwns    bool
+	christmasAttempt uint64
+	christmasRetryAt time.Time
+	// sendCtx is the context of the room's lux writes (luxCommandContext). The handoff to the
+	// Christmas scene cancels it, so a write that waits in a service retry cannot land after the recall.
+	sendCtx    context.Context
+	sendCancel context.CancelFunc
 }
 
 // pushLuxCommand makes cmd the latest command. The command it replaces becomes previous and the
@@ -657,6 +669,18 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		finish(fmt.Sprintf("room not on (conditions say %q)%s", action, note))
 		return
 	}
+	if dayPhase, err := m.stateManager.GetString("dayPhase"); err == nil {
+		switch owns, due := m.christmasSceneState(room, dayPhase); {
+		case owns:
+			finish("room's Christmas scene owns the cans, lights left alone" + note)
+			return
+		case due:
+			// For example after a restart, or when the scene comes back after an outage.
+			finish("recalling the room's Christmas scene, lights left alone" + note)
+			m.evaluateAndActivateRoom(room, dayPhase, "christmas_scene")
+			return
+		}
+	}
 	// Bright mode: the cans go to full brightness at the Bright scenes' color temperature.
 	bright := m.brightModeOn()
 	if bright {
@@ -700,7 +724,7 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 			if rec.TargetSource != "presence_override" || cmd.pct < prev.pct {
 				cmd.pct = clampStep(prev.pct, cmd.pct, maxBrightnessStep)
 			}
-			if kelvin != 0 {
+			if kelvin != 0 && prev.kelvin != 0 { // 0: adopted from cans showing a color
 				cmd.kelvin = int(clampStep(float64(prev.kelvin), float64(kelvin), maxKelvinStep))
 			}
 		}
@@ -766,6 +790,11 @@ func (m *Manager) luxEvaluate(room *RoomConfig, trigger string) {
 		finish("checking a possible manual change, lights left alone" + note)
 		return
 	}
+	if st.christmasOwns { // the handoff began after the check above
+		m.luxMu.Unlock()
+		finish("room's Christmas scene owns the cans, lights left alone" + note)
+		return
+	}
 	oldCmd, oldPrevious, oldEarlier := st.cmd, st.previous, st.earlier
 	st.pushLuxCommand(cmd, now)
 	m.luxMu.Unlock()
@@ -797,8 +826,10 @@ func clampStep(from, goal, step float64) float64 {
 // adoptLuxState turns the cans' reported state into a starting command when the plugin has none
 // (after a restart or reset). It returns nil when the cans are off or the report has no usable
 // brightness, and the room is then treated as dark. A missing color temperature takes the
-// target's, so it is not slewed. The command is stamped now with no transition, so manual-change
-// detection compares later reports with what the lights were already showing.
+// target's, so it is not slewed. Cans that show a color get kelvin 0 (unknown), so a white command
+// is always due, also when the brightness already matches. The command is stamped now with no
+// transition, so manual-change detection compares later reports with what the lights were already
+// showing.
 func (m *Manager) adoptLuxState(room *RoomConfig, now time.Time, targetKelvin int) *luxCommand {
 	s, err := m.haClient.GetState(room.LuxControl.Cans)
 	if err != nil || s == nil || s.State != "on" {
@@ -810,7 +841,9 @@ func (m *Manager) adoptLuxState(room *RoomConfig, now time.Time, targetKelvin in
 	}
 	cmd := &luxCommand{at: now, on: true, pct: math.Max(1, math.Min(100, b/255*100)), kelvin: targetKelvin}
 	if room.LuxControl.HasColorTemp() {
-		if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok && k > 0 {
+		if _, colored := activeColorMode(s); colored {
+			cmd.kelvin = 0
+		} else if k, ok := numberAttr(s.Attributes, "color_temp_kelvin"); ok && k > 0 {
 			cmd.kelvin = int(k)
 		}
 	} else {
@@ -870,7 +903,11 @@ func (m *Manager) sendLuxCommand(room *RoomConfig, cmd *luxCommand) error {
 		zap.Time("command_at", cmd.at),
 		zap.Time("transition_end", luxFadeEnd(cmd)),
 		zap.Any("data", data))
-	return m.haClient.CallService(m.luxCommandContext(room), "light", service, data)
+	ctx, err := m.luxCommandContext(room)
+	if err != nil {
+		return err
+	}
+	return m.haClient.CallService(ctx, "light", service, data)
 }
 
 // handleCansChange checks every report from the cans the moment it arrives. While a
@@ -1608,6 +1645,10 @@ func (m *Manager) luxDriveFollowers(room *RoomConfig, st *luxRoomState, cans *lu
 		// Record before sending: some lights report the new level while the service call is still
 		// in flight. Compared with the old command, that report looks like a manual change.
 		m.luxMu.Lock()
+		if st.christmasOwns { // the room's Christmas scene took the lights meanwhile
+			m.luxMu.Unlock()
+			return
+		}
 		oldPrevious := st.previousFollowers[f.Entity]
 		st.previousFollowers[f.Entity] = prev
 		st.followers[f.Entity] = next
@@ -1670,7 +1711,11 @@ func (m *Manager) sendFollowerCommand(room *RoomConfig, entity string, cmd *luxC
 		zap.Float64("cct_floor_pct", cmd.cctFloorPct),
 		zap.Float64("cct_ceiling_pct", cmd.cctCeilingPct),
 		zap.Int("estimated_kelvin", cmd.estimatedKelvin))
-	return m.haClient.CallService(m.luxCommandContext(room), "light", service, data)
+	ctx, err := m.luxCommandContext(room)
+	if err != nil {
+		return err
+	}
+	return m.haClient.CallService(ctx, "light", service, data)
 }
 
 // followerStates returns each follower's last commanded percent (0 when off) and hold for shadow state.
@@ -1820,6 +1865,8 @@ func (m *Manager) clearLuxHold(room *RoomConfig, reason string) {
 		st.nudge = nil
 	}
 	st.held, st.heldReason, st.heldSince = false, "", time.Time{}
+	// The person had the lights, so the room's Christmas scene is recalled again.
+	st.christmasScene, st.christmasOwns = "", false
 	st.cancelHoldCheck()
 	if st.handoffTimer != nil {
 		st.handoffTimer.Stop()
@@ -1853,8 +1900,58 @@ func (m *Manager) clearAllLuxHolds(reason string) {
 	}
 }
 
+// beginChristmasHandoff hands the room's cans and followers to its Christmas scene, just before the
+// scene is recalled. It cancels lux writes that wait in a service retry and refuses new ones
+// (luxCommandContext), so none can land after the recall. It forgets the last command, or the
+// scene's own light reports would look like a manual change.
+func (m *Manager) beginChristmasHandoff(room *RoomConfig, scene string) uint64 {
+	m.luxMu.Lock()
+	st := m.luxRoom(room.HueGroup)
+	st.christmasScene, st.christmasOwns = scene, true
+	st.christmasAttempt++
+	attempt := st.christmasAttempt
+	if st.sendCancel != nil {
+		st.sendCancel()
+		st.sendCtx, st.sendCancel = nil, nil
+	}
+	m.luxMu.Unlock()
+	m.forgetLuxCommand(room)
+	return attempt
+}
+
+// endChristmasHandoff gives the room back to the lux curve after the recall of its Christmas scene
+// failed or was canceled. A newer attempt can already own the same scene.
+func (m *Manager) endChristmasHandoff(room *RoomConfig, attempt uint64) {
+	m.luxMu.Lock()
+	defer m.luxMu.Unlock()
+	if st := m.luxRoom(room.HueGroup); st.christmasAttempt == attempt && st.christmasOwns {
+		st.christmasOwns = false
+		st.christmasRetryAt = m.clock.Now().Add(10 * time.Minute)
+	}
+}
+
+// christmasSceneState reads whether the room's own Christmas scene applies (roomChristmasScene) and
+// compares it with the last recall. owns: the plugin recalled that scene, or is recalling it now, so
+// the lux curve leaves the room to it. due: the scene applies, but the plugin has not tried to
+// recall it or the retry delay has elapsed. A scene that
+// no longer applies gives the room back to the curve.
+func (m *Manager) christmasSceneState(room *RoomConfig, dayPhase string) (owns, due bool) {
+	scene, applies := m.roomChristmasScene(room, dayPhase)
+	m.luxMu.Lock()
+	defer m.luxMu.Unlock()
+	st := m.luxRoom(room.HueGroup)
+	switch {
+	case !applies:
+		st.christmasScene, st.christmasOwns = "", false
+		return false, false
+	case st.christmasScene != scene:
+		return false, true
+	}
+	return st.christmasOwns, !st.christmasOwns && !m.clock.Now().Before(st.christmasRetryAt)
+}
+
 // forgetLuxCommand drops the remembered command, so the next tick sends fresh values.
-// Used when another controller (Hue Sync) has had the lights.
+// Used when another controller (Hue Sync) or the room's Christmas scene has the lights.
 func (m *Manager) forgetLuxCommand(room *RoomConfig) {
 	if !luxManaged(room) {
 		return

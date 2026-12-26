@@ -11,8 +11,8 @@ The Picos control nothing inside Lutron. Home Assistant reports each press as a
 | Pantry Primary Suite Door | By the primary suite door | pantry | `light.pantry_area`, `light.pantry_under_cabinet` |
 | Pantry Pantry Lights Pico | In the pantry | pantry | same as above |
 | Pantry Kitchen Lights Pico | In the pantry | kitchen | `light.kitchen_cans`, `light.kitchen_main_lights` |
-| Hallway Between Bedrooms (2-button Pico) | Back Hall, between the bedrooms | back hall | `light.back_hall_bottom` |
-| Hallway Hall Light Switch by Living | Back Hall, by Living | back hall | same as above |
+| Hallway Between Bedrooms (2-button Pico) | Back Hall, between the bedrooms | back hall (awake), back hall night (asleep) | `light.back_hall_bottom` (awake), `light.back_hall_top` (asleep) |
+| Hallway Hall Light Switch by Living | Back Hall, by Living | back hall | `light.back_hall_bottom` |
 | Hallway Living Switch | Back Hall | living | `light.living_cans` |
 
 The pantry Picos light the way for someone who walks into the pantry. The kitchen Pico lights the
@@ -23,8 +23,8 @@ The `kitchen` and `living` targets have `wakes_house: true`. An up-press that tu
 from off while someone is asleep sets `isEarlyWakeActive` (see [EARLY_WAKE.md](./EARLY_WAKE.md)). The
 pantry and back hall targets are night paths and never wake the house.
 
-The two Back Hall Picos step only the down light. `light.back_hall_top` (the up light) is not
-controlled yet. It is meant to join an accent group later.
+The guest Pico uses its `sleep_target` when nobody is home and awake. The upward-facing light
+becomes the reference for both brightness steps and turning the hall light off.
 
 ## What a press does
 
@@ -34,7 +34,11 @@ flowchart TD
     M -- no --> R[Record as unmatched in shadow state]
     M -- yes --> P{action = press?}
     P -- no --> X[Ignore release]
-    P -- yes --> D{button_type}
+    P -- yes --> N{Sleep target set and nobody home and awake?}
+    N -- yes --> NT[Select sleep target]
+    N -- no --> AT[Select normal target]
+    NT --> D{button_type}
+    AT --> D
     D -- on --> U{Reference light off?}
     D -- off --> L{Level at or below 30%?}
     U -- yes --> U1[Set all lights to 30%]

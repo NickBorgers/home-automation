@@ -35,7 +35,7 @@ wake, some music zones and the wake latch use it (see below).
 | Variable | Helper | Set by |
 |----------|--------|--------|
 | `isHaveGuests` | `input_boolean.have_guests` | By hand, when guests arrive and leave |
-| `isGuestAsleep` | `input_boolean.guest_asleep` | By hand (HomeKit or the dashboard), or automatically when the guest bedroom door closes |
+| `isGuestAsleep` | `input_boolean.guest_asleep` | By hand (HomeKit or the dashboard), automatically when the guest bedroom door closes, or automatically when the common areas stay empty |
 | `isMasterAsleep` | `input_boolean.master_asleep` | `statetracking` (see [STATE_TRACKING.md](./STATE_TRACKING.md)) |
 
 Rules for the guest flag:
@@ -45,32 +45,40 @@ Rules for the guest flag:
 - The automatic path marks the guest asleep when `input_boolean.guest_bedroom_door_open` goes from on to
   off. That needs someone home, guests present and the guest not already asleep. If nothing writes that
   helper in a deployment, set `guest_asleep` by hand.
+- The empty-rooms path is optional (`guest_asleep_when_empty` in `state_tracking_config.yaml`). While
+  guests are present and the primary bedroom is asleep, it marks the guest asleep once every listed room
+  presence area has been empty for the configured time. A person in a listed area starts the wait again.
+  An area that room presence does not know never counts as empty. See "Guest Asleep Inference" in
+  [STATE_TRACKING.md](./STATE_TRACKING.md).
 - Nothing clears `guest_asleep` in the morning. It stays on until someone turns it off, or until
   `have_guests` turns off.
 
 Two things to watch:
 
 - If a guest is still up when the primary bedroom goes to sleep, and nobody marks the guest asleep, the
-  house stays awake all night.
+  house stays awake all night. The optional empty-rooms path can put the house to sleep once every
+  watched area reports known vacancy for the full configured wait.
+- A guest whom the empty-rooms path marked asleep may still be awake in their own room. The common areas
+  sleep anyway. The guest's Pico and early wake still work for them.
 - If `have_guests` stays on after the guests leave, the house never sleeps while someone is home.
 
 ## Night walk: the guest's Pico
 
-The Pico by the guest door ("Hallway Between Bedrooms") drives the `back hall` target. It also has
-`path_lights`.
+The Pico by the guest door ("Hallway Between Bedrooms") selects its target on each press from
+the current awake state. It also has `path_lights`.
 
 | House | Up press | Down press to off |
 |-------|----------|-------------------|
-| Awake | Back hall light on at 30% | Back hall light off |
-| Asleep | Back hall light on at 30%, plus each path light that is off | Back hall light off, plus the path lights this plugin turned on |
+| Awake | Downward light (`back hall`) on at 30% | Downward light off |
+| Asleep | Upward light (`back hall night`) on at 30%, plus each path light that is off | Upward light off, plus the path lights this plugin turned on |
 
 - The path lights are the two north living cans and the guest's bathroom light. They come on at 5%.
   The cans get 2200 K. The bathroom light is a brightness-only dimmer, so it gets no color temperature.
 - The path lights turn off by themselves after 15 minutes if nobody presses down. The back hall light
   has no timer.
 - The guest's Pico never starts early wake.
-- The other back hall Pico for the hall light ("Hallway Hall Light Switch by Living") drives the same
-  `back hall` target, without path lights.
+- The other back hall Pico for the hall light ("Hallway Hall Light Switch by Living") always drives
+  the `back hall` target, without path lights.
 - The lighting plugin turns the Back Hall and Kids Bathroom groups off when the house goes to sleep.
   While the house stays asleep, it turns them off again only when the day phase, the sun event or
   presence changes. A Pico press does not make it act.
@@ -114,8 +122,9 @@ awake. Early wake is not needed for that case.
   it unmutes when `guest_asleep` turns off.
 - While the TV plays, the music plugin sends the Soundbar no command at all (`hands_off`).
 - The day, evening and winddown zones need `isAnyoneAsleep = false`. So while a guest is marked asleep,
-  those zones do not start, even though the house is awake. The sleep-prep zone (night, primary bedroom
-  awake) does not check the guest, so it can play with the Soundbar muted. Morning music still plays through its wake-latch
+  those zones do not start, even though the house is awake. At night, sleep-prep can play while the
+  primary bedroom is awake, with the Soundbar muted if a guest is asleep. When the primary bedroom sleeps,
+  sleep-prep continues in common areas while guests are present and awake. Morning music still plays through its wake-latch
   and early-wake triggers.
 - The sleep zone follows `isMasterAsleep` only. A guest asleep alone does not start rain sounds in the
   primary bedroom.
@@ -126,10 +135,11 @@ awake. Early wake is not needed for that case.
 |----------|------|
 | The sleep rule table | `TestScenario_GuestStay_HouseSleepsOnlyWhenEveryoneIsAsleep` |
 | The primary bedroom waking wakes the house while the guest sleeps in | `TestScenario_GuestStay_HostsWakingWakesTheHouse` |
-| Night walk with everyone asleep (shipped `pico_config.yaml`) | `TestScenario_GuestNightWalk_PicoLightsTheWay` |
+| Night walk with everyone asleep (synthetic sleep target) | `TestScenario_GuestNightWalk_PicoLightsTheWay` |
 | The guest's Pico while the house is awake | `TestScenario_GuestNightWalk_HostsUpPicoLightsOnlyTheBackHall` |
 | A guest up first starts early wake from a kitchen wall switch | `TestScenario_EarlyWake_GuestUpFirstKitchenSwitchWakesHouse` |
 | The Soundbar stays muted for a sleeping guest (shipped `music_config.yaml`) | `TestScenario_EarlyWake_GuestAsleepKeepsSoundbarMuted` |
 | The guest flag follows `have_guests` and the guest bedroom door | `scenario_guest_asleep_test.go` |
+| Empty common areas mark the guest asleep while the primary bedroom sleeps | `scenario_guest_asleep_inferred_test.go` |
 
 All of these tests are in `homeautomation-go/test/integration/`.

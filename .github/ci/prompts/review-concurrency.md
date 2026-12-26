@@ -4,7 +4,7 @@ Review like an experienced staff engineer. Be direct and selective.
 Don't explain concurrency concepts or list files reviewed. If there are no issues, approve in one line and move on.
 
 Reference docs/reference/CONCURRENCY_LESSONS.md for context.
-Run `git diff origin/main...HEAD` to see changes.
+Run `git diff origin/${PR_BASE_REF}...HEAD` to see changes.
 
 Check for:
 - Missing mutex locks on shared state
@@ -17,9 +17,10 @@ ALSO CHECK TEST CODE (test helpers have real race conditions caught by -race):
 - Test helpers with counters/accumulators accessed from goroutines without sync.
 - Run: `grep -rn 'append(' ` in test files near httptest.NewServer and check for mutex.
 
-Run `make unit-tests` (uses -race flag).
+PR Tests already ran the unit tests with `-race` on this head, and they passed. Do not run them
+again. You do not change code, so a new run tells you nothing new. Find races by reading the code.
 
-=== BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
+=== BLOCKING BAR (the same text is in every review prompt, merge-decision.md and implement-blockers.md) ===
 A finding is BLOCKING only when all three of these hold:
 1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
    problem that main already has goes under Worth Considering.
@@ -31,6 +32,12 @@ A finding is BLOCKING only when all three of these hold:
 3. The result matters. The household would notice wrong behavior, someone would act on a wrong
    decision or record, the process crashes or leaks in normal use, private data is exposed, or a
    test cannot fail for the regression it exists to catch.
+   A known limit does not matter. It is a brief wrong state in behavior that this PR adds, which
+   occurs only when a restart, an outage or a state change falls inside a short window, and which
+   corrects itself or which a person corrects in one step. This system is not safety critical, and
+   the owner accepts such gaps. List one under Worth Considering and ask for one sentence of
+   documentation. Three things are never a known limit: a path that guards safety, security or a
+   leak alert, a case that main handles correctly today, and a wrong state that lasts.
 A rule in this prompt or in AGENTS.md that says BLOCKING still applies, with its stated exceptions.
 
 Everything else is Worth Considering, however true it is. Examples: more exact wording in docs or

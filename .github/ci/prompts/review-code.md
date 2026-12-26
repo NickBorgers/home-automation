@@ -12,18 +12,20 @@ ${CROSS_PR_CONTEXT}
 Consider whether this PR contradicts, duplicates, or undermines recent changes. Flag test/config
 divergence from production code paths.
 
-Use: `make unit-tests`, `make integration-tests`, `make pre-commit` to verify code.
+PR Tests already passed on this head, and the checkout is set up. Do not run `make unit-tests`,
+`make integration-tests`, `make pre-commit` or `go test`. You do not change code, so a new run tells
+you nothing that PR Tests did not.
 
 Check for:
 - Shadow state pattern compliance (docs/reference/SHADOW_STATE.md)
 - Missing mutex locks on WebSocket writes
 - Race conditions
 - Missing error handling
-- For a PR that fixes a production bug: query Loki and InfluxDB for the incident window and find the first
-  event that went wrong. Flag as BLOCKING a fix that changes a code path the logs show did not run, or that
-  leaves the logged path unguarded. Do not trust the PR description's account of the cause.
+- For a production bug fix, query Loki and InfluxDB for the incident window and find the first wrong event.
+  Flag as BLOCKING a fix that changes a path the evidence shows did not run or leaves the logged path unguarded.
+  Treat the PR's account of the cause as a lead, not a fact.
 
-=== BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
+=== BLOCKING BAR (the same text is in every review prompt, merge-decision.md and implement-blockers.md) ===
 A finding is BLOCKING only when all three of these hold:
 1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
    problem that main already has goes under Worth Considering.
@@ -35,6 +37,12 @@ A finding is BLOCKING only when all three of these hold:
 3. The result matters. The household would notice wrong behavior, someone would act on a wrong
    decision or record, the process crashes or leaks in normal use, private data is exposed, or a
    test cannot fail for the regression it exists to catch.
+   A known limit does not matter. It is a brief wrong state in behavior that this PR adds, which
+   occurs only when a restart, an outage or a state change falls inside a short window, and which
+   corrects itself or which a person corrects in one step. This system is not safety critical, and
+   the owner accepts such gaps. List one under Worth Considering and ask for one sentence of
+   documentation. Three things are never a known limit: a path that guards safety, security or a
+   leak alert, a case that main handles correctly today, and a wrong state that lasts.
 A rule in this prompt or in AGENTS.md that says BLOCKING still applies, with its stated exceptions.
 
 Everything else is Worth Considering, however true it is. Examples: more exact wording in docs or

@@ -15,6 +15,8 @@
 # keeps sleeping (see early_wake_config.yaml). Only main-living-space targets get
 # it. The pantry and the back hall are night paths and must never wake the house.
 #
+# sleep_target (on a button): step this target while isAnyoneHomeAndAwake is false.
+#
 # path_lights (on a button): an up press while the house is asleep
 # (isAnyoneHomeAndAwake false) also turns on these lights at brightness_pct and
 # kelvin, but only the ones that are off. A light that reports supported_color_modes
@@ -46,10 +48,14 @@ targets:
       - light.kitchen_cans
       - light.kitchen_main_lights  # Kitchen Under Cabinet (Lutron)
 
-  # The Back Hall down light. The up light is left out until the accent group exists.
+  # The Back Hall down light.
   - name: back hall
     lights:
       - light.back_hall_bottom
+
+  - name: back hall night
+    lights:
+      - light.back_hall_top
 
   - name: living
     wakes_house: true
@@ -78,6 +84,7 @@ buttons:
   - name: Hallway Between Bedrooms
     device_id: 80f92d7f29fdbef7643ed1b002532267
     target: back hall
+    sleep_target: back hall night
     path_lights:
       # The two north living cans. Hue names both "Living Can NE"; one is really NW.
       lights:
@@ -89,7 +96,7 @@ buttons:
       kelvin: 2200
       off_after: 15m
 
-  # Back Hall, by Living. Same effect as the Pico between the bedrooms.
+  # Back Hall, by Living. Steps the down light.
   - name: Hallway Hall Light Switch by Living
     device_id: 94ac4ddc87211f92e2ea35444a567bc5
     target: back hall

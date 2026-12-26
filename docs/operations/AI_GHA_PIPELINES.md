@@ -2,7 +2,7 @@
 
 This document describes the AI-assistant-backed GitHub Actions pipelines in this repository. These pipelines enable AI-powered issue resolution, PR creation, code review, and automated test failure fixes.
 
-The pipeline plumbing (file names, job names, labels, mention tag, secret name, branch prefix) is tool-agnostic: the underlying AI tool can be swapped without renaming anything. Commits from the interactive assistant (`ai-assistant.yml`) are attributed to the tool currently configured (e.g. `claude[bot]`). Commits from the review pipeline (`ai-code-review.yml`) are attributed to `github-actions[bot]` — this avoids mapping to the claude[bot] GitHub App, which would otherwise trip GitHub's "require approval for first-time contributors" gate and block PR Tests from running until a maintainer manually approves.
+The pipeline plumbing (file names, job names, labels, slash commands, branch prefix) is tool-agnostic: the underlying AI tool can be swapped without renaming anything. Agent commits carry the bot identity that `configure-ai.sh` sets for the tool in use (for example `codex[bot]` with an `.invalid` email). That address maps to no GitHub account, so it does not trip GitHub's "require approval for first-time contributors" gate.
 
 ## Overview
 
@@ -50,10 +50,98 @@ Key security measures:
 - **Devcontainer isolation**: Always built from `main` branch, never from PR branches
 - **Fork PR blocking**: Fork PRs are blocked from running on the self-hosted runner (security). Maintainers must test fork contributions manually
 
+## Shared Pipeline
+
+The review pipeline and the assistant are reusable workflows. This repository holds the only copy. Another
+repository calls them and passes a few inputs. A pipeline change then happens once and is reviewed once.
+
+| Part | File | Who owns it |
+|------|------|-------------|
+| Review jobs | `.github/workflows/agent-code-review.yml` (`workflow_call`) | shared |
+| Assistant jobs | `.github/workflows/agent-assistant.yml` (`workflow_call`) | shared |
+| Agent runner, hook gate | `.github/actions/run-ci-agent/` | shared |
+| Agent CLI setup | `.devcontainer/ai-tool.env`, `configure-ai.sh`, `run-ai.sh` | shared |
+| Prompts | `.github/ci/prompts/` | shared |
+| Helper scripts | `.github/scripts/` | shared |
+| Triggers, concurrency, permissions, inputs | `ai-code-review.yml`, `ai-assistant.yml` | each repository |
+| Rules for agents | `.github/ci/repo-rules.md` | each repository |
+
+**Inputs.** Each caller passes these:
+
+| Input | Meaning |
+|-------|---------|
+| `ci_image` | The CI agent image of the calling repository |
+| `setup_command` | Makes a checkout ready to build and activates the git hooks. Every agent job runs it in its container |
+| `issue_branch_prefix` | Branch prefix of the PRs that the issue agent opens. Default `ai/issue-` |
+| `merge_issue_prs_on_go` | Review only. `true` squash-merges those PRs on a GO. Default `false` |
+| `loki_url` | Optional Loki address |
+
+The secrets `WORKFLOW_PAT` and `AI_API_KEY` are passed by name.
+
+**Rules for agents.** The action puts `.github/ci/repo-rules.md` between the preamble and the prompt. Put a rule
+there when it holds for one repository only: the coverage minimum, a naming rule, where a document lives. The
+file is read from the caller’s default branch, so an old branch gets the current rules. If the file is
+absent there, the repository rules section is empty. Keep repository facts out of the shared prompts.
+
+**What a calling repository must have:**
+
+- The caller files `.github/workflows/ai-code-review.yml` (name `AI Code Review`) and
+  `.github/workflows/pr-tests.yml` (name `PR Tests`). The shared workflow starts both by name.
+- A job named `All Required Tests` in PR Tests.
+- The make targets `unit-tests`, `integration-tests` and `pre-commit`, and the hook `.githooks/pre-push`.
+- `scripts/loki-query.sh` and `scripts/influx-query.sh`.
+- Self-hosted runners with the labels `self-hosted` and `homelab`.
+
+**Which revision runs.** `get-context` (review) and `authorize` or `prepare-targets` (assistant) read
+`job.workflow_repository` and `job.workflow_sha`: the repository and commit of the shared workflow file. Every
+job checks the prompts, scripts and action out from there into `.git/ci-pipeline`. So the workflow and its
+files always match, and a PR branch cannot change the prompt that reviews it. `github.workflow_sha` would be
+wrong here, because it names the caller's commit.
+
+**Names of the checks.** A job in a called workflow shows up as `<caller job> / <job>`, for example
+`review / All Required Agent Reviews`. The required check is the commit status `All Required Agent Reviews`,
+which the pipeline posts itself.
+
+**Permissions.** The caller's `permissions` are the upper limit. A called job that asks for more fails the whole
+run at startup. `make test-ai-pipeline` checks this repository's callers.
+
+### Changing the Pipeline Safely
+
+`workflow_run` and `issue_comment` events run the workflow file from `main`. A broken merge to `main` therefore
+breaks the review of the PR that would fix it. Two rules limit the damage.
+
+1. **Other repositories pin a tag.** They call `...@agent-pipeline-v1`, not `@main`. A merge here changes
+   nothing for them. After the new version has reviewed a PR here, move the tag:
+
+   ```bash
+   git fetch origin main
+   git tag -f agent-pipeline-v1 origin/main
+   git push -f origin agent-pipeline-v1
+   ```
+
+   To roll back, move the tag to the older commit. For a change that a caller must adapt to, such as a new
+   required input, start `agent-pipeline-v2`.
+
+2. **Try a risky change before the merge.** A `workflow_dispatch` run takes the workflow file from the branch
+   you name. It reviews the given PR with the pipeline of that branch:
+
+   ```bash
+   gh workflow run ai-code-review.yml --ref <pipeline-branch> \
+     -f pr_number=<N> -f head_ref=<branch of PR N> -f head_repo=<owner/repo> \
+     -f tests_passed=true -f run_id=<PR Tests run of PR N>
+   ```
+
+   On a draft PR this runs no agent. It checks only that the workflow starts, reads its own revision and posts
+   the pending status. The same command with `--ref <older branch>` reviews a repair PR when `main` is broken.
+
+---
+
 ## Workflow Files
 
 | Workflow | File | Trigger | Purpose |
 |----------|------|---------|---------|
+| Agent Assistant (shared) | `agent-assistant.yml` | `workflow_call` | The jobs of AI Assistant |
+| Agent Code Review (shared) | `agent-code-review.yml` | `workflow_call` | The jobs of AI Code Review |
 | AI Assistant | `ai-assistant.yml` | New issues, ai-started label removal, `/autoresolve` comments, pushes to main | Auto-resolve issues, merge the base into conflicting PRs |
 | AI Code Review | `ai-code-review.yml` | PR Tests completion, PR reopened, `/review` comment | Multi-agent code review, fix failures, merge decision |
 | PR Tests | `pr-tests.yml` | PRs, pushes to all branches | Run tests, trigger review pipeline |
@@ -71,13 +159,17 @@ The main workflow that enables the AI assistant to respond to requests and autom
 The workflow has four primary trigger paths:
 
 - **Issue opened / assigned** (`issues: opened` / `issues: assigned`): Any issue opened by an authorized actor (OWNER / MEMBER / COLLABORATOR) fires the AI automatically. **No opt-in keyword required** in the title or body. This is the primary path for "please fix this." Routed to `resolve-issue`.
-- **`ai-started` label removed** (`issues: unlabeled`): The `resolve-issue` job stamps every issue it processes with an `ai-started` label. Removing that label from an open issue is the "try again" gesture — it re-fires the `resolve-issue` job so the AI takes another pass (useful when the previous attempt got stuck or produced the wrong PR). The unlabeled trigger is ignored unless the removed label is literally `ai-started` **and** the issue is still open.
+- **`ai-started` label removed** (`issues: unlabeled`): The `resolve-issue` job stamps every issue it processes with an `ai-started` label. Removing that label from an open issue is the "try again" gesture — it re-fires the `resolve-issue` job so the AI takes another pass. If the earlier attempt opened a PR, close that PR first: an open or merged PR for the issue also stops a new attempt. The unlabeled trigger is ignored unless the removed label is literally `ai-started` **and** the issue is still open.
 - **`/autoresolve` in a comment** (fallback): When a comment contains a plain-text `/autoresolve` token, the AI fires against that comment's context. On an **issue**, it routes to `resolve-issue` (open a PR for the issue). On a **PR**, it routes to `resolve-pr-conflicts` (merge the base into the PR branch, resolve conflicts, run tests, push without force). The `authorize` job strips fenced code blocks, inline code, HTML `<code>` blocks, markdown links, and HTML `<a>` links before searching for the token, so pasted examples and docs never retrigger the workflow.
 - **Push to `main`** (auto-fire conflicts): Every merge to `main` runs `prepare-targets`, which scans open PRs for `mergeStateStatus == DIRTY` and dispatches `resolve-pr-conflicts` for eligible PRs. See [resolver eligibility](#13-resolve-pr-conflicts). This catches the common case where parallel PRs touch overlapping files — as one merges, the rest flip to DIRTY without any explicit user action. GitHub does not emit a dedicated "PR became DIRTY" event, so push-to-main is the closest reliable signal. There is no authorization gate on this path; branch protection on `main` already restricts who can push.
 
 Why `/autoresolve` and not `@something`? `@ai`, `@autoresolve`, and similar tags are all real GitHub usernames — using them in comments would ping live users. The slash-command style is unambiguously a bot directive and pings nobody.
 
 The authorize job also short-circuits any comment whose body matches a known auto-generated review heading (e.g. `## Code Review`, `## Merge Decision`). This prevents the code-review pipeline from recursively triggering the AI with its own output.
+
+- **`repository_dispatch: resolve-issue`** (optional): Another workflow queues an issue with `client_payload.issue_number` and `issue_title`. An issue that a workflow creates does not reliably fire the `issues` event. A repository turns this path on by listing the trigger in its caller.
+
+**Start guard.** Before the agent starts, `issue_resolve_guard.py` checks the issue. The job skips the agent when the issue is closed, when it has the `ai-started` label, or when a PR on the issue's branch is open or merged. If the check itself fails, the job fails and no agent starts.
 
 ### Concurrency Control
 
@@ -87,7 +179,7 @@ Concurrency is scoped per job, not at the workflow level, so the issue and PR-co
 # resolve-issue (issue events)
 concurrency:
   group: ai-resolve-issue-${{ issue_number }}
-  cancel-in-progress: true
+  cancel-in-progress: <only for the retry gesture>
 
 # resolve-pr-conflicts (one matrix instance per PR)
 concurrency:
@@ -95,30 +187,16 @@ concurrency:
   cancel-in-progress: true
 ```
 
-- Two rapid triggers on the **same** issue or PR cancel the prior run and start the newer one with the freshest state.
+- A second trigger on the **same issue** waits for the first run. The start guard then skips it. Only the retry gesture (removing `ai-started`) stops the agent in progress. After any other cancel, the guard would skip the new run too, and nobody would work on the issue.
+- Two rapid triggers on the **same PR** cancel the prior resolver run and start the newer one with the freshest state.
 - Triggers on **different** PRs/issues run in parallel.
 - `resolve-pr-conflicts` runs with `max-parallel: 1` so a flood of DIRTY PRs after a big merge doesn't spawn N parallel agents on the self-hosted runner. Each PR's merge is fast; sequencing is fine.
 
-`cancel-in-progress: true` prevents queued work from racing stale context.
-
-**When the guard trips (GitHub Actions summary messaging):**
-- In-flight runs flip to the yellow `Cancelled` badge within seconds; the GitHub Actions run summary surfaces the callout "Superseded by another run in `ai-resolve-issue-<number>` or `ai-pr-resolve-<number>`," so you immediately know a newer request preempted it.
-- Runs blocked before they start show up in the Actions summary as `Skipped by concurrency guard` with the same superseded message, making it obvious the skip was intentional and not a workflow failure.
-- Only the newest comment gets a response; stale runs never emit results because GitHub immediately launches a fresh execution with the latest payload.
-- Treat the coloured cancellation/skip messaging as confirmation that the guard worked — no manual cleanup required.
-
 ### Jobs
 
-#### 1.1 `build-devcontainer`
+#### 1.1 `authorize`
 
-Builds and caches a devcontainer image to speed up subsequent runs.
-
-- **Guard (critical)**: Runs **only** when the `authorize` job sets `should_run_ai=true`. For issue events this just means the actor is authorized and the event action is one of `opened`, `assigned`, or `unlabeled` on the `ai-started` label. For comment/review events it additionally requires a plain-text `/autoresolve` token in the body (ignoring fenced/inline code and markdown/HTML links) AND the body must not match any known auto-generated review heading.
-- **Actions callout**: When the guard skips this job, the workflow summary surfaces the skip reason so maintainers understand why no rebuild occurred and that the container cache remains untouched.
-- Pushes to `ghcr.io/nickborgers/home-automation-devcontainer`
-- **Skip optimization**: Skips the build entirely when `.devcontainer/` files haven't changed in the PR and the image already exists in GHCR. Falls back to always building for new issues and non-PR contexts.
-- **Output**: `should_build_devcontainer` — consumed by downstream steps via conditional `if` guards
-- **Why it matters**: The guard keeps routine comments (status updates, reactions, etc.) from burning self-hosted minutes — the container build triggers only when the AI assistant is actually going to run.
+Decides whether an agent may start. It allows an `OWNER`, `MEMBER` or `COLLABORATOR` author. A comment also needs a plain-text `/autoresolve`. A `repository_dispatch` needs a token with write access, so it is always allowed. The job does not run on a push.
 
 #### 1.2 `prepare-targets`
 
@@ -162,18 +240,18 @@ The same resolver is also used by `ai-code-review.yml` after review agents have 
 
 Automatically resolves newly opened issues and re-runs on explicit retry requests.
 
-**Condition**: Runs on `issues` events when:
+**Condition**: Runs on `/autoresolve` in an issue comment, on a `resolve-issue` dispatch, and on `issues` events when:
 - `action == 'opened'` — every new issue by an authorized actor
-- `action == 'assigned'` — assignment is treated as an explicit re-invocation
+- `action == 'assigned'` — a manual trigger for an issue that no agent has taken yet
 - `action == 'unlabeled' && label.name == 'ai-started' && issue.state == 'open'` — the retry gesture: removing the `ai-started` label from a still-open issue tells the AI to take another pass
 
 **Workflow**:
-1. Labels issue with `ai-started` (idempotent — will no-op if already present)
-2. Waits 5 minutes (on `opened` events only) to allow the issue author to refine the description before ingestion
+1. Checks the start guard (see "Triggers")
+2. Waits 5 minutes (on `opened` events only) so the issue author can refine the description, then labels the issue with `ai-started`
 3. Analyzes the issue title, body, and **all comments** on the issue (including any PR review feedback from a previous attempt)
 4. Explores the codebase to understand context
 5. Implements fixes or features
-6. Creates a branch (`ai/issue-{number}`)
+6. Creates a branch (`issue_branch_prefix` plus the number, here `ai/issue-{number}`)
 7. Opens a PR with the solution
 
 > **Note:** The 5-minute delay (step 2) only fires when `action == opened`. Retries triggered via `assigned` or by removing the `ai-started` label skip the wait entirely.
@@ -206,21 +284,22 @@ Posting `/review` as plain text in any PR comment re-triggers the full review cy
 
 Security checks applied before the command takes effect:
 - The comment must be on a **PR**, not a plain issue (checked via `pull_request.url` field)
+- The comment must **start with** `/review`. Any other comment gets its own concurrency group and ends as skipped, so a reviewer comment cannot replace a pending review
 - The `/review` token must appear as **plain text** — not inside a fenced code block, inline code, or HTML `<code>` tag (enforced by `has_plain_token.py`)
 - The comment author must be a repository **OWNER**, **MEMBER**, or **COLLABORATOR**
 
-When all checks pass, the `agent-reviews-passed` label is removed so the full review cycle runs again.
-`/review` also restarts a stopped review loop at round 1; see "Review Rounds and the Stop Rule".
+`/review` always forces a full review. It also restarts a stopped review loop at round 1; see "Review Rounds and the Stop Rule".
 
 The run ID passed on to `fix-test-failures` is the newest completed PR Tests run for the PR head: its SHA, branch
 and head repository. It is not the newest run on the branch, which can be for another commit. If no such run
-exists, the run ID is empty.
+exists, the run ID is empty. While PR Tests still run, `/review` starts no agent. It saves the restart, and the
+test completion starts the review.
 
 ### Concurrency Control
 
 ```yaml
 concurrency:
-  group: ai-review-${{ branch_name }}
+  group: ai-review-pr-${{ pr_number }}  # the branch name when no PR is known
   cancel-in-progress: false  # Complete first review, don't restart
 ```
 
@@ -229,12 +308,12 @@ concurrency:
 ```
 get-context
      │
-     ├─── (reviews_already_passed = true) ──► SKIP (just create commit status)
+     ├─── (go_carried_over = true) ──► SKIP (post the carried-over GO and the status)
+     │
+     ├─── (tests_passed = none) ──► STOP (no result for this head: no agent, no status)
      │
      ├─── (config_only = true) ──► STREAMLINED (skip to merge-decision)
      │
-     ▼
-build-devcontainer
      │
      ├──────────────────────────────────────────┐
      │                                          │
@@ -249,26 +328,28 @@ fix-test-failures                    ┌──────────┼──�
      │                                          ▼
      │                                    merge-decision
      │                                          │
+     │                                          ├── (NO-GO, hand-off) ──► implement-blockers
+     │                                          │                        (pushes: next round)
+     │                                          │◄──────────────────────────────┘
      └──────────────────────────────────────────┤
                                                 ▼
                                        all-reviews-passed
-                                     (adds agent-reviews-passed label)
+                                     (posts the commit status)
 ```
 
-**Devcontainer caching:** To keep AI runs fast while still picking up infrastructure changes, the `build-devcontainer` job hashes the `.devcontainer/` directory on the `main` branch and publishes the build as both `latest` and `treehash-<hash>` in GHCR. If the tree hash tag already exists, the build is skipped and the existing image is reused.
+**PR Tests result:** A `success` starts the reviews. A `failure` or `timed_out` starts `fix-test-failures`. A cancelled, skipped or stale run does nothing, and neither does a run for a commit that is no longer the PR head. The run for the current head starts its own review.
 
 ### Draft PR Handling
 
 Draft PRs are completely skipped by the review pipeline to support TDD workflows where tests may intentionally fail during development.
 
 **When a PR is marked as draft:**
-- `build-devcontainer` is skipped (no container needed)
 - `fix-test-failures` is skipped (allows intentional test failures)
 - All review jobs are skipped (design, code, test, concurrency, docs)
 - `merge-decision` is skipped
 - Summary comment indicates draft status with instructions to mark ready for review
 - The `All Required Agent Reviews` commit status is set to `pending` ("Draft PR: agent reviews run when it is marked ready for review"), never `success`. The ruleset requires only that status, so a draft that skipped every review must not look reviewed. `pending` was chosen over posting nothing so the missing check explains itself on the PR page.
-- The draft check runs before the `agent-reviews-passed` label check, so a PR that carried the label and was converted back to a draft still gets `pending`, not `success`. The draft run checks that the PR is still a draft before it removes the label and posts pending. If the label survives when the PR is ready for review again, see [Approval Carry-Over](#approval-carry-over) for when a tested head can inherit approval.
+- The draft check runs before the check for a carried-over GO, so an approved PR that became a draft again gets `pending`, not `success`. The job reads the draft state again before it posts either status.
 
 **To enable reviews:** Mark the PR as "Ready for review" in GitHub. `pr-tests.yml` listens for `ready_for_review` (in addition to `opened`, `synchronize` and `reopened`), so this starts PR Tests, which then triggers the review pipeline. If the ready run cancels an in-flight draft test run on the same commit, the cancelled completion skips review and repair. `get-context` reads the draft flag from the pull request API at run time, so the new run is not treated as a draft. Converting a PR back to a draft starts nothing; the next push posts a fresh `pending` status.
 
@@ -295,33 +376,31 @@ PRs that only modify files in `configs/` receive streamlined review:
 
 The summary comment indicates the PR type and shows reviews as "⏭️ Skipped (config-only)".
 
-### Review Skip Mechanism
-
-The workflow uses the `agent-reviews-passed` label to avoid reviewing the same commit twice.
-
-1. After all reviews complete successfully, the label is added to the PR
-2. A later run skips the full review cycle if the label is present and the current head has a successful `All Required Agent Reviews` commit status or qualifies under [Approval Carry-Over](#approval-carry-over)
-3. When a PR is **reopened** or the **/review command** is used, the label is removed to allow re-review
-
 ### Approval Carry-Over
 
 An approved PR often starts to conflict with the base branch when another PR merges. The conflict resolver
 (`resolve-pr-conflicts` in `ai-assistant.yml`) then merges the base into the PR. An eligible clean merge carries approval over. A conflict resolution gets a scoped review.
 
-`get-context` checks this with git, not with an agent. The approval carries over to the new head when all of
-these hold:
+`get-context` checks this with git, not with an agent. It reads the newest Merge Decision comment. The GO carries
+over to the new head when all of these hold:
 
-- The PR has the `agent-reviews-passed` label. The successful PR Tests run is for the current head SHA, and that SHA’s latest completed `All Required Tests` check is successful.
-- Every commit since the approved commit is a merge with two parents, and the second parent is on the base
-  branch. At most five merges are followed.
-- Each merge is exactly git's own merge of its parents: `git show --remerge-diff` prints nothing.
-- The commit below the merges has a successful `All Required Agent Reviews` status.
+- The newest Merge Decision is a GO that names its `**Reviewed head:**`.
+- That head has a successful `All Required Agent Reviews` status. GitHub Actions created the status, and it
+  points to a successful run of `ai-code-review.yml`. A comment alone proves nothing, because people can write
+  comments.
+- The PR was not reopened after that GO, and nobody asked for `/review`.
+- The reviewed head is an ancestor of the current head.
+- Every other commit since then is already on the base branch, or is a merge with two parents whose second
+  parent is on the base branch.
+- Each of those merges is exactly git's own merge of its parents: `git show --remerge-diff` prints nothing.
 
-Then no agent runs. The workflow posts "Approval carried over" to the verified SHA if it is still the PR head and the PR is ready for review.
-The same check covers a merge that a person makes, such as the "Update branch" button.
+Then no agent runs. The workflow posts a short Merge Decision comment that names the new head, and the status
+"GO carried over", if that head is still the PR head and the PR is ready for review.
+The same check covers a merge that a person makes, such as the "Update branch" button. The
+`agent-reviews-passed` label is no longer set or read.
 
 **A conflict resolution gets a review of the resolution only.** The summary marker of the approving round
-records its verdict and the reviewed commit. For older markers without a verdict, a successful review status on the recorded SHA identifies an approval. A push after an approval starts a new count at round 1, and its
+records its verdict and the reviewed commit. For older markers without a verdict, a successful review status on the recorded SHA identifies an approval. A push after an approval starts a new count at round 1, unless the Merge Decision of that approval pushed it (rule 1 below). Its
 REVIEW SCOPE is the changes since that commit. For a merge of the base branch, the scope names
 `git show --remerge-diff`: the lines where the merge commit differs from git's own merge. The reviewers read
 the resolution even when taking the base side removed the change from the PR diff.
@@ -333,10 +412,13 @@ ancestor. `make test-ai-pipeline` covers each case with a real git repository.
 ### Review Rounds and the Stop Rule
 
 A round is one pass of the reviewers and the merge decision. When the merge decision pushes a fix, PR Tests
-run on the new head and start the next round. Three rules keep that loop short.
+run on the new head and start the next round. Four rules keep that loop short.
 
 **1. Follow-up reviews use the last reviewed commit.** The first review and an explicit restart cover the
 whole PR. A push after a GO starts at round 1 with the previously reviewed SHA as its scope anchor.
+A fix that the Merge Decision pushed with its GO is the exception: it is the next round of the same count.
+The summary marker of a GO records the SHA from the Merge Decision’s `Pushed head` field. Only a
+follow-up run for that exact SHA counts on from that round. So a loop of GO rounds that each push a fix reaches round 3 like any other loop.
 The scope includes changes since that commit, plus any blockers the last Merge Decision left unfixed.
 Base merges use the remerge diff as described under [Approval Carry-Over](#approval-carry-over).
 If the anchor is no longer an ancestor, review the whole PR. For defects in previously reviewed code
@@ -347,18 +429,59 @@ case in one finding, and the merge decision fixes every case in one push. A late
 sibling of an earlier finding. Without this rule, a reviewer can report one call site per round.
 
 **3. The loop stops when agents cannot finish the PR.** After a NO-GO, `all-reviews-passed` stops the loop
-when one of these holds:
+when one of these holds. The step "Apply the stop rule" in `merge-decision` decides the first three, so the
+hand-off in rule 4 and the stop use one rule:
 
 | Condition | Source |
 |-----------|--------|
 | The blocker needs the owner's decision | `**Needs owner decision:** yes` in the Merge Decision comment |
 | The count of unfixed blockers did not fall | `**Unfixed blockers:** N`, compared with the last round |
 | Round 3 ended in NO-GO | the round counter |
+| Round 3 ended in GO and the Merge Decision pushed the current head | the round counter, reported push SHA and live PR head |
+| A hand-off (rule 4) ended without a new head | the result of `implement-blockers` and the live PR head |
+| The NO-GO reports zero blockers and the reviewed commit is still the PR head | the count and the live PR head |
+
+**In round 3, a GO pushes nothing.** No round is left to review a new head. The Merge Decision lists each
+remaining finding under "Accepted" or defers it to an issue, or it rules NO-GO. If the Merge Decision pushes anyway and that commit
+is still the PR head, the loop stops. The GO then covers the commit before that change, and the
+owner merges after reading the change or restarts with `/review`. An author push starts a new count or follows the approval carry-over rules above.
+
+The Merge Decision answers `yes` only when an unfixed blocker exists because the issue or PR request
+cannot be built as asked or because two owner requirements conflict. Follow any answer the owner
+already gave on the PR. A blocker with a known fix is implementation work for the agents.
+
+**4. Large fixes go to an implementation agent.** The Merge Decision has a small budget. It may leave a
+blocker with a known fix unfixed, with `Needs owner decision: no`, when the fix is too large for it. It
+names each such fix as a task under `### Unfixed blockers`. When a NO-GO leaves at least one unfixed blocker
+and none of the first three conditions stops the loop, `implement-blockers` gets those blockers as its task
+(see [2.9](#29-implement-blockers)). It also runs when the Merge Decision pushed some fixes; it builds on them.
+Its push starts PR Tests and the next round in the normal way.
+
+How this stays bounded:
+
+- **The implementation run is part of the round that handed off.** It writes no round marker and no count.
+  Round 1 or round 2 can hand off. Round 3 never does, because a NO-GO in round 3 stops the loop. So a loop
+  has at most two implementation runs.
+- **The stop rule runs first.** "Apply the stop rule" in `merge-decision` decides on this round's count
+  before any hand-off. A hand-off is never compared with itself. The next round compares its count with the
+  count of the round that handed off, so the implementation must lower the count. New blockers in its own
+  code count too. If the count does not fall, the loop stops: the PR does not converge.
+- **No new head, no next round, so the loop stops.** If the implementation agent makes no commit, the hook
+  gate or the push fails, the job fails or the job cannot start (for example on a fork), the stop step adds the
+  label and names the reason. A push by someone else during the run (outcome `head-moved`) starts its own
+  round, so the loop goes on.
+
+The shared blocking bar defines a known limit: a brief wrong state in behavior the PR adds, which occurs
+only when a restart, an outage or a state change falls inside a short window, and which corrects itself or
+which a person corrects in one step. A known limit is not a blocker. Reviewers list it under Worth
+Considering, and the Merge Decision documents it in one sentence. Three things are never a known limit: a
+path that guards safety, security or a leak alert, a case that `main` handles correctly today, and a wrong
+state that lasts. Explicit blocking rules still apply.
 
 To stop the loop, the job adds the `needs-owner-decision` label and posts a "Review Loop Stopped" comment.
 While the label is on the PR, a push starts no reviewer, no merge decision, no test repair and no conflict
 resolution. The `All Required Agent Reviews` job fails with a message that points to the comment. The fixes
-that the Merge Decision pushed stay on the branch.
+that the Merge Decision and the implementation agent pushed stay on the branch.
 
 **To start again**, the owner comments `/review` or reopens the PR. Both remove the label and post a short
 "Review loop restarted" comment. The next round is round 1 and reviews the whole PR. The comment saves the
@@ -366,7 +489,8 @@ restart, because the reviews can run in a later workflow run, after PR Tests fin
 
 **Where the state lives.** The Agent Review Summary comment of a complete round carries a hidden marker with
 the round number, the reviewed commit, the count of unfixed blockers and the verdict. A round is complete when every
-reviewer finished and the merge decision posted its comment in that run. After an incomplete round, the next
+reviewer finished and the merge decision posted its comment in that run. The decision comment carries a hidden marker
+with the run ID and attempt, and it must come from the `WORKFLOW_PAT` account. After an incomplete round, the next
 run repeats the same round with the same scope, and the stop rule does not apply. The parser ignores a Merge
 Decision comment from an earlier run. The stop comment and the restart comment carry markers that reset the
 count. The reviewed commit is the PR head when the run started. A reviewer checks out the branch later, so it
@@ -384,15 +508,16 @@ Extracts PR and issue context for downstream jobs.
 **Outputs**:
 - `pr_number`, `pr_title`, `pr_body_b64`: PR details (base64 encoded for special chars)
 - `issue_number`, `issue_title`, `issue_body_b64`: Linked issue details
-- `tests_passed`: Whether the triggering test run passed
+- `pipeline_repo`, `pipeline_sha`: The repository and commit of the shared workflow (see "Shared Pipeline")
+- `tests_passed`: `true` starts the reviews, `false` starts the test fixer, `none` does nothing
 - `fix_attempts`: Number of previous fix attempts (from labels)
 - `out_of_scope_triaged`: Whether this commit already had an unrelated failure triaged and re-run
 - `triggering_sha`: SHA that triggered the workflow (for conflict detection)
-- `reviews_already_passed`: Whether the labeled PR head has a passing review status or qualifies under [Approval Carry-Over](#approval-carry-over)
+- `go_carried_over`, `go_reviewed_head`: Whether the last GO covers the current head, and the commit it names (see [Approval Carry-Over](#approval-carry-over))
+- `same_head_no_go`: Whether this commit already got a NO-GO. A test re-run on it starts no new round
 - `loop_stopped`: Whether the `needs-owner-decision` label stops the review loop for this run
 - `review_round`, `prev_blockers`, `head_sha`: Round number, the last round's count of unfixed blockers, and the PR head
 - `review_scope_b64`: The REVIEW SCOPE block that every review prompt and `merge-decision.md` includes
-- `approval_carried_over`: Whether an earlier approval covers the current head (see "Approval Carry-Over")
 - `is_draft`: Whether the PR is a draft (skips auto-fix and all reviews for TDD support)
 - `config_only`: Whether the PR only modifies files in `configs/` (skips heavy reviews)
 - `has_go_code`: Whether the PR modifies any `.go` files (required for concurrency review)
@@ -405,20 +530,19 @@ Automatically fixes failing tests (up to 3 attempts).
 **Condition**: Tests failed AND fix_attempts < 3
 
 **Workflow**:
-1. Checks if author pushed newer commits (avoids conflicts)
-2. Analyzes failed test logs: `gh run view ${RUN_ID} --log-failed`
-3. Identifies root cause (failing tests, coverage < 65%, linting)
-4. Fixes issues in code
-5. Commits and pushes fix (the pre-commit and pre-push hooks run in the agent container; see "Git hooks for agents that commit")
-6. Triggers new PR Tests run
-7. If tests pass, triggers AI Code Review
-8. If tests still fail, triggers another fix attempt (self-retry)
-9. After 3 failed attempts, posts a comment to the PR requesting human intervention
+1. Stops without using an attempt if the PR head is no longer the commit whose tests failed
+2. The agent reads the failed test logs, fixes what the PR broke and commits. It does not push
+3. The hook gate runs the pre-push hook on that commit in the agent's container and returns failures to the agent (see "Hook Gate")
+4. The workflow pushes the commit that the gate validated. `--force-with-lease` on the tested commit makes the push fail if the author pushed in the meantime
+5. Only then it adds the `ai-fix-attempt-N` label, posts the "Fix Attempt" comment and dispatches PR Tests
+6. If tests pass, triggers AI Code Review. If they still fail, triggers another fix attempt (self-retry)
+7. After 3 failed attempts, posts a comment to the PR requesting human intervention
 
 **Scope**: The agent fixes only failures that the PR caused. A failure is out of scope when the failing test
 and its package are outside the PR's diff, and nothing in the diff plausibly affects that test. For an
 out-of-scope failure (usually a flaky test elsewhere), the agent pushes nothing. It finds or opens an issue for
-the test, re-runs the failed jobs once with `gh run rerun --failed`, and comments on the PR. A passing re-run
+the test, re-runs the failed jobs once with `gh run rerun --failed`, and comments on the PR. A runner, network or
+registry error gets the re-run but no issue. A passing re-run
 starts the reviews through the normal `workflow_run` trigger. If the re-run fails again on the same commit,
 the comment's commit marker prevents another fix attempt or re-run. If the re-run passes but a genuinely
 in-scope failure then appears on the same commit, the guard still blocks further fix attempts — pushing a
@@ -485,11 +609,13 @@ General code quality review. Runs in parallel with other reviews. Includes cross
 - Shadow state pattern compliance
 - Proper mutex usage for WebSocket writes
 - Race conditions
-- Code coverage (65% minimum)
+- Code coverage (minimum in `repo-rules.md`)
 - Error wrapping with context
 - Table-driven test patterns
 
 **Actions**: Comments on issues found. Does not push fixes (comment-only; merge-decision applies fixes).
+
+**All reviewers**: They do not run tests, because PR Tests already passed on the head. After each reviewer, a "Verify comment was posted" step posts a fallback comment if the PR has none from that reviewer.
 
 #### 2.5 `test-review`
 
@@ -576,7 +702,7 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 6. Resolves merge conflicts if the PR should be merged
 7. Makes a GO/NO-GO decision based on all review results and its own verification
 
-**Blocking bar.** The five review prompts and `merge-decision.md` carry the same `BLOCKING BAR` block. A finding blocks when it is in the PR, normal operation reaches it, and the result matters. Explicit blocking rules also apply, subject to their stated exceptions. From round 2 the finding must also be inside the REVIEW SCOPE. The block also holds the rule to report a whole class of defect in one finding. Edit the block in all six prompts together.
+**Blocking bar.** The five review prompts, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. A finding blocks when it is in the PR, normal operation reaches it, and the result matters. Explicit blocking rules also apply, subject to their stated exceptions. From round 2 the finding must also be inside the REVIEW SCOPE. The block also holds the rule to report a whole class of defect in one finding. Edit the block in all seven prompts together. The implementation agent does not judge findings; it uses the block to recognize a known limit.
 
 **Override rule.** The merge-decision agent applies the same conditions and explicit rules to its own findings. An unfixed blocker requires NO-GO regardless of individual approvals.
 
@@ -587,9 +713,9 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 
 **Replay rule scope**: Reviewers ask a code bug fix to replay the first wrong production event and the path the fix changes, not the whole incident. They do not ask a config-only change for a replay.
 
-**Actions**: Applies fixes identified by reviewers, resolves merge conflicts, and posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes every fix it makes, on GO and on NO-GO: the container is deleted at the end of the job, so an unpushed fix is lost and the next round repeats the same findings. This is the **only agent that pushes commits** in the review pipeline.
+**Actions**: Applies fixes identified by reviewers, resolves merge conflicts, and posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes every fix it makes, on GO and on NO-GO: the container is deleted at the end of the job, so an unpushed fix is lost and the next round repeats the same findings. It is the only reviewer that pushes. Its budget is small: a fix that is too large for it, it names under `### Unfixed blockers` with `Needs owner decision: no`, and `implement-blockers` builds it.
 
-**Output.** The parser reads every page of PR comments and uses the last comment that matches the Merge Decision heading. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
+**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from the `WORKFLOW_PAT` account. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason` and `hand_off`. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
 
 #### Agent containers and timeouts
 
@@ -599,20 +725,32 @@ action names each container and stops it in an `if: always()` step. It also pass
 SIGTERM reaches the agent. Without these, a timed-out reviewer keeps running and posts its review after the
 merge decision (this happened on PR #1366).
 
+The action copies the prompt, the preamble, the CLI scripts and the hook gate out of its own revision and mounts
+them read-only. A prompt can use the variables from `env` and every variable that `pre_script` exports. Any
+other `$NAME` stays as written, so shell examples in a prompt reach the agent unchanged.
+
+When the container fails, the action writes a fixed `CI agent failed` annotation. The review summary shows
+job results and links to the workflow run. The job log shows setup output and fixed hook-gate outcomes. The
+agent conversation can contain production evidence. It goes to neither the job log nor a workflow artifact,
+because readers of a public repository can see both.
+
 #### Git hooks for agents that commit
 
-Four prompts commit or push: `resolve-issue.md`, `resolve-pr-conflicts.md` (two call sites),
-`merge-decision.md` and `fix-test-failures.md`. In every one, the agent runs `git commit` and `git push`
-itself, inside the agent container. That container has Go, so the repo's hooks can run there.
+Five prompts commit or push: `resolve-issue.md`, `resolve-pr-conflicts.md` (two call sites),
+`merge-decision.md`, `fix-test-failures.md` and `implement-blockers.md`. The first three push themselves. The test
+fixer and the implementation agent only commit (see "Hook Gate"). All of this happens inside the agent container. That container has Go, so the repo's hooks can
+run there.
 
-- **Activation.** The `pre_script` of each of those call sites runs `bash .githooks/install-hooks.sh`.
-  If the installer fails (for example, a PR branch deleted it), the job warns and the agent still starts, so a broken branch cannot lock out the agent that would repair it. The installer links `.githooks/pre-commit` and `.githooks/pre-push` into `.git/hooks`. The agent's own commit and
-  push then run the hooks, and the agent sees the output and can fix the cause. The repo sets no
-  `core.hooksPath`; the symlinks do the job. The links live in the checkout that the runner shares, so the
-  runner can see them too.
-- **The runner never runs the hooks.** The runner container has no Go. No workflow `run:` step commits or
-  pushes, so nothing on the runner starts a hook. Publishing is the agent's push, not a runner step.
-- **What the push tests.** `pre-push` tests the working tree, not one commit. The four prompts therefore
+- **Activation.** Every agent job runs the caller's `setup_command` before the prompt. Here that is
+  `bash .githooks/install-hooks.sh`, which links `.githooks/pre-commit` and `.githooks/pre-push` into
+  `.git/hooks`. The agent's own commit and push then run the hooks, and the agent sees the output and can fix
+  the cause.
+- **When setup fails.** The jobs that repair a broken branch (test fixer, both conflict resolvers) warn and start
+  the agent anyway. In every other job, tests already passed on the head, so a failed setup is a real fault and
+  fails the job.
+- **The runner never runs the hooks.** The runner container has no Go. One workflow step pushes: the test fixer
+  publishes the commit that the gate validated, with `core.hooksPath=/dev/null`.
+- **What the push tests.** `pre-push` tests the working tree, not one commit. The prompts therefore
   require a clean tree (`git status --porcelain` prints nothing), no edit between the last rebase or merge and
   the push, and `--no-verify` never. The push is the final hook run.
 - **Conflict jobs.** `resolve-pr-conflicts.md` requires `make pre-commit` on the merged tree before the merge
@@ -621,10 +759,80 @@ itself, inside the agent container. That container has Go, so the repo's hooks c
 - **Time.** The hooks run inside the job's existing timeout. They share the test cache with
   `make unit-tests` and `make integration-tests`, so a run that already passed those is cheap.
 - **Guard test.** `make test-ci-agent-hooks` (`.github/ci/test_agent_hooks.py`) fails if a committing agent
-  call site skips the install, if a runner step commits or pushes, or if a prompt drops the rules above.
+  call site skips the setup, if another runner step commits or pushes, or if a prompt drops the rules above.
   The `Detect Changes` job in `pr-tests.yml` runs it.
 
-#### 2.9 `all-reviews-passed`
+#### Hook Gate
+
+The test fixer and the implementation agent commit but do not push. `run-ci-agent` runs `hook-gate.sh` after the
+agent's first turn, in the same container:
+
+1. `HEAD` equals the tested commit and no tracked change remains: outcome `no-candidate`. Nothing is pushed.
+2. `HEAD` does not descend from the tested commit: the gate fails.
+3. The tree is not clean: the agent gets a repair turn.
+4. The gate runs `.githooks/pre-push` with the arguments and stdin that a real push gives it.
+5. The hook passed: outcome `validated`. It failed: the gate resumes the agent's session with the hook output, up
+   to `hook_repair_turns` times (default 2).
+
+The agent ends a repair turn with `GATE: retry` or `GATE: abandon <reason>`. A repair turn that changes nothing ends
+the gate. The workflow publishes a commit only when the outcome is `validated` and the commit is still `HEAD`. The
+gate resumes with `codex exec resume`, so it needs `AI_TOOL=codex`. It is a quality control, not a security boundary.
+The job log shows the gate's outcome. The gate summary is not uploaded.
+
+#### Hook Timing
+
+One deadline, `timeout_minutes`, covers the agent, every hook run and every repair turn. In a gated job the first
+turn stops early enough to leave 3 minutes of reserve and one hook run. A repair turn starts only if enough time
+is left to run the hook once more.
+
+| Job | Agent deadline | One hook run | Repair turns | Job timeout |
+|-----|----------------|--------------|--------------|-------------|
+| `fix-test-failures` | 90 min | at most 15 min | 2, at most 10 min each | 135 min |
+| `implement-blockers` | 90 min | at most 15 min | 2, at most 10 min each | 120 min |
+| `resolve-issue` | 90 min | in the agent's own push | none | 120 min |
+| `merge-decision` | 60 min | in the agent's own push | none | 90 min |
+| Both conflict resolvers | 60 min | in the agent's own push | none | 120 min |
+| `ai-review` | 50 min | none | none | 80 min |
+| Other reviewers | 30 min | none | none | 60 min |
+
+The job timeout leaves room for the wait for the test status (7 minutes), three image pulls (17 minutes) and, in the
+fix job, the PR Tests run (15 minutes).
+
+#### 2.9 `implement-blockers`
+
+Builds the fixes that the Merge Decision named but left unfixed. See rule 4 under "Review Rounds and the Stop
+Rule" for when it runs and how it counts.
+
+**Condition**: The PR is authorized, ready and from this repository. Tests passed. The `merge-decision` job
+succeeded with a NO-GO of this run, and "Apply the stop rule" answered `hand_off=true`: no owner decision, the
+loop does not stop, and at least one blocker is unfixed. A stopped loop, a carried-over GO and a NO-GO head
+that is tested again skip it, as they skip every other agent job.
+
+**Task and context.** The task is the `### Unfixed blockers` section of the Merge Decision comment that this
+run's parser accepted: it carries the run marker and comes from the `WORKFLOW_PAT` account. The prompt
+`implement-blockers.md` also gets the PR description, the linked issue and the PR comments of owners, members
+and collaborators. Those are context, not tasks, so an owner's answer to an earlier question reaches the agent.
+Comments of other users do not reach the prompt.
+
+**Workflow**:
+1. Checks out the PR branch without stored credentials. The checkout and live PR head must both match
+   the reviewed SHA, or the full `Pushed head` SHA recorded by Merge Decision after a successful push.
+   A different head gets its own round. Before stopping a hand-off that produced no push, the workflow
+   checks the live head again against the same expected SHA. If the lookup still fails after retries,
+   the workflow skips the stop. The owner can use `/review` if the PR needs another round.
+2. The agent fixes exactly the listed blockers and keeps the feature. It writes the failing scenario test
+   first, uses the smallest mechanism, updates docs and diagrams, and documents a known limit instead of
+   coding it. It commits and does not push. It writes a per-blocker report to `.git/implement-blockers-report.md`
+3. The hook gate runs the pre-push hook on that commit and gives the agent its failures (see "Hook Gate")
+4. The workflow pushes the validated commit with `WORKFLOW_PAT` and `--force-with-lease` on the start commit.
+   The push starts PR Tests and the next round. A push by the author in the meantime wins (outcome `head-moved`)
+5. Posts the report as the "Implementation of Unfixed Blockers" comment, with a line that says whether the
+   push happened
+
+**Outputs**: `outcome` (`pushed`, `head-moved`, `nothing`, or empty after a failure) and `pushed_sha`. The stop
+step reads `outcome`.
+
+#### 2.10 `all-reviews-passed`
 
 Aggregator job for branch protection.
 
@@ -638,11 +846,12 @@ Aggregator job for branch protection.
 A GO verdict alone is not enough. If any review job failed or was cancelled, the status line shows ❌.
 
 **Post-Review Actions**:
-1. Creates the `All Required Agent Reviews` commit status
-2. Adds the `agent-reviews-passed` label to the PR (only when merge decision is GO)
-3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO), the round number and the hidden round marker
+1. Creates the `All Required Agent Reviews` commit status on the commit that this run reviewed, only after a GO. A fix that the merge decision pushed is a new commit and gets its own round
+2. Records a carried-over GO as a short Merge Decision comment for the new head
+3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO), the round number and the hidden round marker. After a hand-off it says that an implementation run started and shows its result. The job waits for `implement-blockers`, so the summary comes after that run
 4. Removes the `needs-owner-decision` label on `/review` or reopen
-5. Applies the stop rule after a NO-GO (see "Review Rounds and the Stop Rule")
+5. Posts the stop after a NO-GO under the conditions in [Review Rounds and the Stop Rule](#review-rounds-and-the-stop-rule)
+6. With `merge_issue_prs_on_go`, squash-merges a PR of the issue agent. The newest GO must name the current head, both required checks must pass on it and the merge state must be `CLEAN`
 
 ---
 
@@ -889,10 +1098,10 @@ Use job results, fixed status messages and workflow summaries to diagnose public
 | Max fix attempts reached | Tests keep failing after 3 tries | Human intervention needed (PR will have a comment) |
 | "Automated Fix Failed" comment | All 3 fix attempts exhausted | Review the linked test run, fix manually |
 | Review job skipped | Tests haven't passed on current commit | Wait for tests to pass or fix them first |
-| Reviews skipped with "already passed" | Approval label and passing review status on the current head | Close and reopen PR to re-run reviews |
+| Reviews skipped with "GO carried over" | The last GO covers the current head | Comment `/review` or reopen the PR to force a full review |
+| Run fails at startup with no job | The caller grants fewer permissions than a called job asks for, or the pinned tag does not exist | Compare the caller with "Shared Pipeline" |
 | Reviews skipped (draft PR) | PR is marked as draft | Mark PR as "Ready for review" to enable reviews |
 | Reviews skipped (config-only) | PR only modifies `configs/` files | Expected - config PRs use streamlined review |
-| Devcontainer build slow | First run or cache miss | Subsequent runs use cached image; builds are skipped entirely when `.devcontainer/` files are unchanged |
 | AI doesn't respond on a comment | Body missing a plain-text `/autoresolve` token, or token is inside a code block / link | Post a comment with `/autoresolve` as plain text (not inside backticks or a markdown link) |
 | AI didn't run on a newly opened issue | Issue author is not an OWNER / MEMBER / COLLABORATOR | Check the `authorize` job logs — external contributors' issues are intentionally skipped |
 | Want to re-run AI on an issue after it finished | `resolve-issue` only fires once per issue open | Remove the `ai-started` label from the (still-open) issue — that re-fires `resolve-issue` |
@@ -921,14 +1130,15 @@ gh workflow run "AI Code Review" \
 
 ### Model Selection
 
-Most pipelines invoke Claude Code CLI with `claude-sonnet-4-6` via the self-hosted LiteLLM Anthropic-compatible passthrough. The `resolve-issue` job in `ai-assistant.yml` is the exception — it runs the Codex CLI against `gpt-5.5` via the LiteLLM OpenAI-compatible passthrough.
+The shared pipeline runs the Codex CLI through the self-hosted LiteLLM OpenAI-compatible passthrough. The workflow files set the model for each job. The other two agent workflows set no tool, so they use the default in `ai-tool.env`: Claude Code.
 
 The model for each path is overridable per-workflow via env vars passed into the run-ci-agent composite action: `CODEX_MODEL` (codex path) and `CLAUDE_MODEL` (claude path). Defaults live in `.devcontainer/configure-ai.sh` (codex) and `.devcontainer/run-ai.sh` (claude).
 
 | Pipeline/Job | Tool | Model | Rationale |
 |-------------|------|-------|-----------|
-| `ai-assistant.yml` resolve-issue | codex | `gpt-5.5` | Issue resolution; uses Codex per cross-repo alignment |
-| `ai-code-review.yml` review and merge jobs | claude | `claude-sonnet-4-6` | Consistent review quality across the pipeline |
+| `agent-assistant.yml` resolve-issue | codex | `gpt-6.2-sol` | Issue resolution is open-ended |
+| `agent-code-review.yml` review, fix and merge jobs | codex | `gpt-6.2-sol` | Consistent review quality across the pipeline |
+| Both conflict resolvers | codex | `gpt-6.1-terra` | A conflict is a bounded, focused task |
 | `ai-diagnose-workflow-failure.yml` | claude | `claude-sonnet-4-6` | Failure triage and classification |
 | `ha-deprecation-check.yml` | claude | `claude-sonnet-4-6` | Release-note scanning and issue creation |
 
@@ -936,13 +1146,13 @@ The workflow display names are `AI Assistant`, `AI Code Review`, and `AI Diagnos
 
 ### Swapping the Backing AI Tool
 
-The pipelines route every CLI invocation through `.devcontainer/run-ai.sh`, which reads `.devcontainer/ai-tool.env` to decide which tool to actually run. There are two ways to swap the tool:
+The shared workflows set `AI_TOOL=codex` in their agent jobs. Change the jobs’ `env-file`
+overrides to select another tool. The test fixer’s hook gate requires Codex. For jobs that use
+the default, edit `.devcontainer/ai-tool.env` in the shared pipeline revision.
 
-**Global swap (all jobs):** A one-file change to `ai-tool.env`:
-
-1. Edit `.devcontainer/ai-tool.env` and change `AI_TOOL` to the desired value (currently `claude` or `codex`). The `AI_BASE_URL` for that tool is selected automatically by the `case` block in the same file.
-2. If the new tool needs a different API key, update the `ANTHROPIC_API_KEY` secret value in GitHub Actions settings — the secret name is kept for historical reasons, but the value can hold whatever key the new tool needs. (Workflow env blocks map it to a generic `AI_API_KEY` that `run-ai.sh` re-exports under the tool-specific env var name.)
-3. Rebuild the devcontainer image once so the next CI run picks up the new `ai-tool.env`.
+The calling workflow supplies `AI_API_KEY` as a named input in its `secrets` mapping. Both callers
+in this repository map it from `vars.AI_API_KEY`. Update that mapping or its value when changing
+backends. The shared CLI wrapper exports the key under the selected tool’s environment variable.
 
 **Per-job override (individual jobs only):** Individual jobs can override the tool and model by injecting variables into the workflow's `env-file` block. For example, to run a specific job with Codex at a particular model version:
 
@@ -960,7 +1170,7 @@ What each script does on a swap:
 - **`configure-ai.sh`** — Verifies the selected tool's binary is in the devcontainer image, picks a matching bot git identity (`claude[bot]` / `codex[bot]`) with an email using the RFC 6761 `.invalid` TLD (e.g. `claude-bot@ci.invalid`) so it cannot map to any GitHub account and avoids tripping the first-time contributor gate, and writes any on-disk config the CLI requires (e.g. `~/.codex/config.toml`).
 - **`run-ai.sh`** — Takes `$PROMPT` as `$1`, exports the right tool-specific env vars (`ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` for Claude, `OPENAI_API_KEY` for Codex), and `exec`s the CLI with the right flags.
 
-Adding a new tool (e.g. a different backend) requires adding a `case` arm to both `configure-ai.sh` and `run-ai.sh`, plus baking the tool's binary into the devcontainer Dockerfile. Workflow YAML files do **not** need to change.
+Adding a new tool (e.g. a different backend) requires adding a `case` arm to both `configure-ai.sh` and `run-ai.sh`, plus baking the tool's binary into the devcontainer Dockerfile. Update the workflow overrides for the jobs that should select the new tool.
 
 ### Why Devcontainers?
 
@@ -970,7 +1180,7 @@ Adding a new tool (e.g. a different backend) requires adding a `case` arm to bot
 
 ### Why Parallel Reviews?
 
-The review jobs run in parallel (after context gathering and devcontainer build) to reduce wall-clock time from ~45 min to ~15-20 min. To prevent git conflicts from concurrent pushes:
+The review jobs run in parallel (after context gathering) to reduce wall-clock time from ~45 min to ~15-20 min. To prevent git conflicts from concurrent pushes:
 1. All 5 parallel reviewers are **comment-only** — they have `contents: read` permissions and are explicitly instructed not to push
 2. The merge-decision agent is the **sole agent that pushes fixes**, running sequentially after all reviews complete
 3. This eliminates the conflict risk entirely while preserving the ability to auto-fix issues
@@ -987,14 +1197,16 @@ The review jobs run in parallel (after context gathering and devcontainer build)
 
 ### Adding a New Review Specialist
 
-1. Add a new job that depends on `get-context` and `build-devcontainer` (runs in parallel with other reviews)
+1. Add a new job to `agent-code-review.yml` that depends on `get-context` (runs in parallel with other reviews)
 2. Follow the pattern:
    ```yaml
    new-review:
-     needs: [get-context, build-devcontainer]
+     needs: [get-context]
      if: |
        needs.get-context.outputs.pr_number != '' &&
-       needs.get-context.outputs.reviews_already_passed != 'true' &&
+       needs.get-context.outputs.go_carried_over != 'true' &&
+       needs.get-context.outputs.loop_stopped != 'true' &&
+       needs.get-context.outputs.same_head_no_go != 'true' &&
        needs.get-context.outputs.tests_passed == 'true'
      # ... steps ...
    ```
@@ -1005,17 +1217,18 @@ The review jobs run in parallel (after context gathering and devcontainer build)
 
 ### Modifying AI Prompts
 
-Prompts live in `.github/ci/prompts/`. Every agent gets the shared preamble
-(`_preamble.md`) prepended automatically before its own prompt file.
+Prompts live in `.github/ci/prompts/`, and every calling repository uses them. Every agent gets the shared preamble
+(`_preamble.md`) and the repository's own `.github/ci/repo-rules.md` prepended automatically before its prompt file.
 The preamble sets up production-log tools (Loki, InfluxDB) and the
 "Check the Story Against Production Evidence" instruction for all agents.
 
 Agent-specific prompts follow the preamble and have three key sections:
 - `YOUR TASK`: What the agent should do
-- `IMPORTANT RULES`: Repository-specific constraints
+- `RULES`: Constraints for this agent in every repository
 - Post-task actions: How to report results
 
 To add an instruction that applies to ALL agents, edit `_preamble.md`.
+To add one that holds for this repository only, edit `repo-rules.md`.
 To change one agent's behaviour, edit its own `.md` file.
 
 ---
