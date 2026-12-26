@@ -87,6 +87,10 @@ jobs:
 - Reviewers check the PR out with the read-only `GITHUB_TOKEN`
 - PR content (title, body, issue content) only processed for authorized PRs
 - Unauthorized PRs receive a comment explaining why review was skipped
+- The implementation agent (`implement-blockers`) runs only on authorized same-repo PRs. Its task is the
+  unfixed-blocker list of the current run's Merge Decision comment, which must carry the run's marker and come
+  from the `WORKFLOW_PAT` account. PR comments reach it as context only, and only from owners, members and
+  collaborators. It commits, and the workflow pushes the commit that the hook gate validated
 
 #### `pr-tests.yml` (Test Runner)
 

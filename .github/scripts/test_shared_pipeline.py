@@ -95,7 +95,7 @@ class PipelineRevisionTest(unittest.TestCase):
                     self.assertEqual(last["path"], ".git/ci-pipeline")
                     self.assertRegex(last["repository"], r"needs\.[\w-]+\.outputs\.pipeline_repo")
                     self.assertRegex(last["ref"], r"needs\.[\w-]+\.outputs\.pipeline_sha")
-        self.assertEqual(agents, 10)
+        self.assertEqual(agents, 11)
 
     def test_revision_is_the_called_workflow_not_the_caller(self):
         for shared in CALLS.values():
