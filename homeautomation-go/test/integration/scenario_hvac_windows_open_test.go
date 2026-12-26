@@ -73,6 +73,8 @@ type hvacSim struct {
 	// delayOff makes the simulator accept "off" commands without applying them.
 	// deliverPendingOff applies them later.
 	delayOff bool
+	// dropWhileOff makes the simulator ignore a target that arrives while the zone is off.
+	dropWhileOff bool
 	// maxHeatGap and maxCoolGap record the largest distance between a written target
 	// and the room temperature, in the direction that makes the equipment run.
 	maxHeatGap float64
@@ -114,6 +116,9 @@ func newHVACSim(server *MockHAServer, mode string) *hvacSim {
 	})
 	server.SetServiceResponder("climate", "set_temperature", func(call ServiceCall) (interface{}, error) {
 		sim.forZones(call, func(zone *hvacSimZone) {
+			if sim.dropWhileOff && zone.mode == "off" {
+				return
+			}
 			sim.writes++
 			if v, ok := call.ServiceData["temperature"].(float64); ok {
 				zone.temp = v
@@ -602,7 +607,13 @@ func TestScenario_WindowsOpen_PreconditioningWaitsAndResumes(t *testing.T) {
 	// THEN: Preconditioning ends, and the saved comfort target is the one from before the shift
 	assert.False(t, f.ls.IsThermalBatteryActive(), "the windows pause ends preconditioning")
 	assert.Contains(t, f.comfortRecord(), `"l":70`, "the comfort target is the unshifted one")
-	f.never(f.ls.IsThermalBatteryActive, "preconditioning must not start while the windows are open")
+
+	// WHEN: Energy dips to green and returns to white while the windows are open
+	writes := f.sim.writeCount()
+	require.NoError(t, f.state.SetString("currentEnergyLevel", "green"))
+	require.NoError(t, f.state.SetString("currentEnergyLevel", "white"))
+	f.never(f.ls.IsThermalBatteryActive, "a new white level must not start preconditioning while the windows are open")
+	assert.Equal(t, writes, f.sim.writeCount(), "no target is written while the windows are open")
 
 	// WHEN: The windows close with a cold room, and energy stays white
 	t.Log("WHEN: The windows close, THEN: only the paced recovery writes targets")
@@ -610,7 +621,11 @@ func TestScenario_WindowsOpen_PreconditioningWaitsAndResumes(t *testing.T) {
 	f.closeWindows()
 	f.eventually(func() bool { return f.sim.all(func(z hvacSimZone) bool { return z.running() && z.low == 67 }) },
 		"first heating target must be one step above the room")
-	assert.False(t, f.ls.IsThermalBatteryActive(), "preconditioning must not run during recovery")
+	require.NoError(t, f.state.SetString("currentEnergyLevel", "green"))
+	require.NoError(t, f.state.SetString("currentEnergyLevel", "white"))
+	f.never(func() bool {
+		return f.ls.IsThermalBatteryActive() || !f.sim.all(func(z hvacSimZone) bool { return z.low == 67 })
+	}, "a new white level must not start preconditioning during recovery")
 	f.warmTo(67, 70)
 
 	// THEN: After recovery, preconditioning is evaluated again without a new energy change
@@ -707,6 +722,26 @@ func TestScenario_WindowsOpen_LatePauseReport(t *testing.T) {
 	f.eventually(f.released, "the zones must run again after the late pause report")
 	f.never(func() bool { return !f.sim.all(func(z hvacSimZone) bool { return z.running() }) },
 		"the zones must stay on")
+}
+
+func TestScenario_WindowsClose_ThermostatDropsTargetWhileOff(t *testing.T) {
+	// GIVEN: A thermostat that ignores a target while it is off, and a cold room
+	f := newWindowsFixture(t, "heat_cool")
+	f.start()
+	f.sim.mu.Lock()
+	f.sim.dropWhileOff = true
+	f.sim.mu.Unlock()
+	f.openWindows()
+	f.sim.setRoom(64)
+
+	// WHEN: The windows close. The first target is dropped, so the zone resumes at its old target.
+	f.closeWindows()
+
+	// THEN: The pass sees that the thermostat does not show the commanded target and sends it again
+	f.eventually(func() bool { return f.sim.all(func(z hvacSimZone) bool { return z.running() && z.low == 65 }) },
+		"the first recovery target must be sent again when the thermostat dropped it")
+	f.warmTo(65, 70)
+	f.eventually(f.released, "recovery must end released at the comfort target")
 }
 
 func TestScenario_WindowsOpen_ReopenDuringRecovery(t *testing.T) {

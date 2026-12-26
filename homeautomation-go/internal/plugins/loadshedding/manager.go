@@ -134,6 +134,7 @@ type Manager struct {
 	// climate entity. It is nil until the saved comfort targets have been read.
 	windows              map[string]*windowsZone
 	windowsStorageWarned bool
+	windowsHelperWarned  bool
 	windowsStop          chan struct{}
 	// windowsWake asks the reconciler goroutine for a pass. It is not guarded by mu.
 	windowsWake chan struct{}

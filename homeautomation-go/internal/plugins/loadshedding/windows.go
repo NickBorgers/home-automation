@@ -198,8 +198,14 @@ func (m *Manager) reconcileWindows() {
 	}
 	open, known := m.windowsHelperState()
 	if !known {
+		if len(m.windows) > 0 && !m.windowsHelperWarned {
+			m.windowsHelperWarned = true
+			m.logger.Warn("Windows-open helper has no usable state; paused and recovering zones wait for it",
+				zap.String("helper", windowsOpenHelper))
+		}
 		return
 	}
+	m.windowsHelperWarned = false
 	if !m.loadWindowsRecord() {
 		if open && !m.windowsStorageWarned {
 			m.windowsStorageWarned = true
@@ -360,24 +366,26 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 			wz.steppedAt = now
 			return
 		}
-		if next != goal {
-			return // wait for the room
-		}
-		// Compare only when the thermostat still reports the kind of mode that was saved.
-		// If someone changed the mode during recovery, the saved targets no longer apply.
+		// Check that the thermostat shows the commanded targets. A thermostat can drop a
+		// target, for example one that it received while it was off. Compare only when it
+		// still reports the kind of mode that was saved: if someone changed the mode during
+		// recovery, the saved targets no longer apply. A thermostat that never reports the
+		// targets must not keep the zone held for ever, so the check ends after the longest
+		// wait of one step.
 		sameKind := resumeMode(reported.HVACMode) == resumeMode(goal.HVACMode)
-		// A thermostat that never reports the goal must not keep the zone held for ever.
-		// After the longest wait of one step, the zone is released anyway.
 		gaveUp := now.Sub(wz.steppedAt) >= m.thermalBatteryMaxStepWaitDur
-		if sameKind && !gaveUp && (reported.TargetTemp != goal.TargetTemp ||
-			reported.TargetLow != goal.TargetLow || reported.TargetHigh != goal.TargetHigh) {
-			// The thermostat does not show the goal. Send it again after the settle time.
+		if sameKind && !gaveUp && (reported.TargetTemp != next.TargetTemp ||
+			reported.TargetLow != next.TargetLow || reported.TargetHigh != next.TargetHigh) {
+			// Send the targets again after the settle time.
 			if now.Sub(wz.steppedAt) >= m.thermalBatteryPollInt && now.Sub(wz.repeatedAt) >= m.thermalBatteryPollInt {
-				if err := m.thermostats.setSetpoint(goal); err == nil {
+				if err := m.thermostats.setSetpoint(next); err == nil {
 					wz.repeatedAt = now
 				}
 			}
 			return
+		}
+		if next != goal {
+			return // wait for the room
 		}
 	}
 
@@ -389,6 +397,13 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 	if err := m.thermostats.setZoneHold(zone, false); err != nil {
 		m.logger.Warn("Failed to release a recovered zone", zap.String("entity", zone.climate), zap.Error(err))
 		return
+	}
+	if wz.comfort.HVACMode == "auto" {
+		// Recovery ran in "heat_cool". Put back the mode that the zone had before the pause.
+		if err := m.thermostats.setMode(zone.climate, "auto"); err != nil {
+			m.logger.Warn("Failed to restore the mode of a recovered zone", zap.String("entity", zone.climate), zap.Error(err))
+			return
+		}
 	}
 	delete(m.windows, zone.climate)
 	if !m.saveWindowsRecord() {

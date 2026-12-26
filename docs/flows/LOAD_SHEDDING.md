@@ -449,7 +449,9 @@ failed command is corrected by a later pass.
 - Thermostats can report a command late. The pass builds its steps on the last target it commanded, not on the
   reported one. When the windows close, the pass always sends the mode, even if the thermostat still reports the
   mode from before the pause. A recovery does not end until the commands have had one timer interval to be
-  reported. If the zone reports off after that time, the mode is sent again.
+  reported. If the zone reports off after that time, the mode is sent again. If the thermostat does not show a
+  commanded target after that time (it may have dropped a target that arrived while it was off), the target is
+  sent again.
 - A zone that this mode owns is invisible to the other controllers. Their hold, band and release commands skip
   it, and the pass applies their policy to it instead.
 
