@@ -14,9 +14,13 @@ RISK PROFILE (what this repository tolerates; the BLOCKING BAR of the review age
   required scenario test or first-event regression replay for the behavior a PR adds or fixes.
 - Critical paths: safety, security and leak alerts. Here an edge case can be a blocker.
 - Severe: heating or cooling left off or on, or EV charging left off, until someone finds it. An alert
-  that does not fire. A bright light or music that comes on, or stays on, beside people who sleep.
-- Not severe: any other light or music in a wrong state. Someone sees or hears it and corrects it in
-  one step.
+  that does not fire.
+- Not severe: a light or music in a wrong state. Someone sees or hears it and corrects it in one step.
+  One case costs something in ordinary use, and only there: a bright light or music that comes on, or
+  stays on, beside people who sleep. In an edge case it is not severe.
+- Proportion: a fix is smaller than the feature it protects. A fix for one feature does not change code
+  that other features share, such as the Home Assistant client, the state manager or `pkg/`, and it adds
+  no new helper or other stored state. A blocker that needs more than that goes to the owner.
 - Accepted: a restart, a reconnect or an outage may drop or misapply feature state such as a hold, a timer
   or a mode, until the next ordinary event corrects it. A failed write may leave a helper stale until the
   next write.

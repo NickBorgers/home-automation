@@ -1403,7 +1403,8 @@ class ReviewGateWiringTest(unittest.TestCase):
 
     def test_repository_rules_carry_the_risk_profile_the_bar_reads(self):
         rules = (ROOT / ".github/ci/repo-rules.md").read_text()
-        for line in ("RISK PROFILE", "- Critical paths:", "- Severe:", "- Not severe:", "- Accepted:"):
+        for line in ("RISK PROFILE", "- Critical paths:", "- Severe:", "- Not severe:", "- Proportion:",
+                     "- Accepted:"):
             with self.subTest(line):
                 self.assertIn(line, rules)
 
@@ -1781,6 +1782,16 @@ class ImplementBlockersTest(unittest.TestCase):
         known = set(re.findall(r"(?m)^\s+([A-Z0-9_]+)=", job.split("env: |", 1)[1].split("pre_script:", 1)[0]))
         known |= set(re.search(r"(?m)^ +export (.+)$", job).group(1).split()) | {"SETUP_COMMAND"}
         self.assertEqual(set(re.findall(r"\$\{([A-Z0-9_]+)\}", self.PROMPT)) - known, set())
+
+    def test_fix_out_of_proportion_goes_to_the_owner(self):
+        # The implementation agent does not build it, and the Merge Decision asks the owner.
+        implement = (PROMPTS / "implement-blockers.md").read_text()
+        self.assertIn('report\n   "Not fixed: too large"', implement)
+        self.assertIn("changes code that other features share, adds stored state", implement)
+        decision = (PROMPTS / "merge-decision.md").read_text()
+        self.assertIn("- The fix is out of proportion.", decision)
+        self.assertIn('reported the blocker as "too large"', decision)
+        self.assertNotIn("whatever its size", decision)
 
     def test_prompt_keeps_the_agent_to_the_listed_blockers(self):
         for rule in ("Fix exactly the listed blockers", "Keep the feature that the PR exists for",

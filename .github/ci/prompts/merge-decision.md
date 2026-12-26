@@ -153,11 +153,15 @@ else as a task, so name each fix concretely enough to build:
 Put no other heading inside the section. The count of items is the `Unfixed blockers` number.
 
 **NEEDS OWNER DECISION.** The owner expects agents to handle implementation. Answer `yes` only when an
-unfixed blocker is one of these two:
+unfixed blocker is one of these three:
 - What the issue or the PR description asks for cannot be built as asked. Say what makes it impossible.
 - Two things the owner asked for conflict. Quote or name both.
+- The fix is out of proportion. The smallest fix you can name changes code that other features share,
+  adds stored state, or is larger than the PR's own change to production code; or the implementation
+  agent reported the blocker as "too large". Ask the owner to choose: accept the limit, or approve the
+  larger fix. Say what the fix would touch.
 Answer `no` in every other case. These are never owner decisions:
-- A blocker with a known fix, whatever its size. Fix it with a GO, or list it with the fix named. The
+- A blocker with a known fix that is in proportion. Fix it with a GO, or list it with the fix named. The
   pipeline hands a listed blocker to the implementation agent.
 - "Keep the feature or remove it", when the issue or the PR description asks for the feature.
 - How to implement something: which mechanism, which state to track, which test to add.

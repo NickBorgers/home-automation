@@ -88,12 +88,18 @@ HOW TO WORK:
    description or the issue asks for.
 4. Use the smallest mechanism that works. When a blocker names a simpler choice, take it. Add no helper or
    abstraction that the fix does not need. Three similar lines are better than a new abstraction.
+   Keep the fix in proportion. Change the files that the PR already changes, plus its tests and docs. If
+   the smallest fix for a blocker changes code that other features share, adds stored state, or is larger
+   than the PR's own change to production code, do not build it. Leave that blocker unfixed and report
+   "Not fixed: too large", with what the fix would touch and its rough size. REPOSITORY RULES may name
+   the shared code.
 5. Write the failing scenario test first ("Scenario Tests First" in AGENTS.md). For each blocker that changes
    runtime behavior, write a scenario test that replays the sequence the blocker names, run it, and confirm
    that it fails for that reason. Then change the code until it passes. AGENTS.md lists the exceptions, such
    as a config-only change or CI tooling. Do not delete or weaken an existing assertion unless the blocker
    says that assertion is wrong.
-6. Fix every blocker the Merge Decision kept, including severe edge cases and explicit blocking rules.
+6. Fix every blocker the Merge Decision kept, including severe edge cases and explicit blocking rules,
+   unless step 4 says it is too large.
    Do not substitute a statement of the limit for a required fix or regression replay.
 7. Update the docs and Mermaid diagrams that your change makes wrong ("Documentation and Diagram
    Maintenance" in AGENTS.md).
