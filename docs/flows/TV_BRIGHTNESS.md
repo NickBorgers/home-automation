@@ -16,8 +16,11 @@ flowchart LR
     Curve -->|calibration after ambient light| Pct[tvRoomBrightnessPct]
     Lux --> TVPlugin[TV plugin]
     Pct --> TVPlugin
+    Reconnect[Successful HA reconnect state sync] -->|reconcile power and input| TVPlugin
     TVPlugin -->|TV on?| Map[Separate device mappings]
-    Map -->|calibrated log mapping; REST| TV[Bravia picture<br/>brightness 0-50]
+    Map -->|calibrated log mapping| Boost[Add boost for Switch input]
+    Input[Hue Sync HDMI input] --> Boost
+    Boost -->|REST| TV[Bravia picture<br/>brightness 0-50]
     Map -->|room percentage; number.set_value| Sync[Hue Sync output<br/>brightness 1-100]
 ```
 
@@ -26,6 +29,8 @@ flowchart LR
 3. The TV gets `min + share × (max − min)`, using the range the TV reports. On the A80K that is 0 at the dark endpoint and 50 at the bright endpoint. The A80K picture is still easy to see at 0.
 4. The lighting plugin converts needed lux (target minus estimated daylight) through the Living cans' calibration curve. It publishes that 0–100 output as `tvRoomBrightnessPct` even while Hue Sync causes the room to be skipped.
 5. While `switch.sync_box_light_sync` is on, the sync box gets the same percentage, rounded to the nearest integer and clamped to its 1–100 range. Lighting owns this calculated value; the TV plugin only translates and sends it.
+
+When the Hue Sync Box reports the Nintendo Switch input, the Bravia target increases by 30% of its supported range, capped at the maximum. Switching away reapplies the current room target. After Home Assistant reconnects and state sync succeeds, the plugin reconciles any change in observed TV power. A recovered power-on waits for the normal startup delay, and an already-on TV recalculates brightness from the current input. Hue Sync brightness continues to follow the room curve.
 
 The TV and sync box mappings intentionally differ. Hue Sync follows the active room curve percentage directly. Bravia uses paired visual endpoints and logarithmic interpolation; for example, Hue Sync 50% maps to about 26 on a Bravia range of 0–50, while 24% maps to 0. The 24% endpoint is the visual dark-end criterion: the Hue backlight remains visible and Bravia 0 is the intended match. It is not a claim that Hue Sync percentage is a lux measurement: Home Assistant exposes the Sync Box control value, not a separate behind-TV lamp or measured lamp output.
 
@@ -79,7 +84,7 @@ Hue Sync uses the Living calibration curve directly. Bravia clamps below the dar
 
 | Field | Meaning |
 |-------|---------|
-| `trigger` | `target_lux`, `sync_active`, `tv_power_on`, or `tv_power_off` |
+| `trigger` | `target_lux`, `sync_active`, `hdmi_input`, `ha_reconnect`, `tv_power_on`, or `tv_power_off` |
 | `sessionGeneration`, `powerState`, `powerSessionVerified`, `startupReady` | Brightness-session identity, raw TV power state, verification, and readiness-gate state |
 | `targetLux`, `fraction` | The target and its share on the log scale |
 | `decision` | `applied`, `TV off` or `no target lux yet` |

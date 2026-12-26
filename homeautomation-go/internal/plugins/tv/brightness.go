@@ -27,6 +27,10 @@ const (
 	// with Bravia brightness 0. Bravia still emits visible panel light at 0, while Hue at 0% does not.
 	BraviaDarkHueSyncPct = 24.0
 
+	// switchBrightnessBoost adds 30% of the Bravia brightness range for Switch gameplay.
+	switchBrightnessBoost = 0.30
+	nintendoSwitchInput   = "Nintendoswitch"
+
 	// syncBoxMinStep is the smallest sync box change worth a command, in percentage points.
 	syncBoxMinStep = 2
 
@@ -174,6 +178,27 @@ func (m *Manager) brightnessOnPowerOff(powerState string) {
 		zap.Uint64("session_generation", m.bright.powerOnGen), zap.String("power_state", powerState))
 }
 
+// ReconcileBrightnessAfterReconnect restores a missed power transition or reapplies the current input.
+func (m *Manager) ReconcileBrightnessAfterReconnect() {
+	m.tvPowerUpdateMu.Lock()
+	power, err := m.haClient.GetState(TVRemoteEntity)
+	if err != nil || power == nil {
+		m.tvPowerUpdateMu.Unlock()
+		return
+	}
+	on := tvPowerStateIsOn(power.State)
+	m.tvRemoteMu.RLock()
+	unchanged := m.tvRemoteStateSeen && m.tvRemoteOn == on
+	m.tvRemoteMu.RUnlock()
+	if !unchanged {
+		m.updateTVPower(TVRemoteEntity, power)
+	}
+	m.tvPowerUpdateMu.Unlock()
+	if unchanged && on {
+		m.applyBrightness("ha_reconnect")
+	}
+}
+
 // applyBrightness sets the TV and sync box brightness for the current target.
 func (m *Manager) applyBrightness(trigger string) {
 	m.bright.mu.Lock()
@@ -221,6 +246,10 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 		return
 	}
 	frac := braviaBrightnessFraction(pct)
+	if input, err := m.haClient.GetState(SyncBoxHDMIInputEntity); err == nil && input != nil &&
+		input.State == nintendoSwitchInput {
+		frac = math.Min(1, frac+switchBrightnessBoost)
+	}
 	rec.TargetLux, rec.Fraction = lux, frac
 	rec.Decision = "applied"
 	rec.SyncBox = m.applySyncBoxBrightness()

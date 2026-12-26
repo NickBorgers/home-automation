@@ -80,3 +80,7 @@ func (p *pluginAdapter) GetShadowState() shadowstate.PluginShadowState {
 func (p *pluginAdapter) GetManager() *Manager {
 	return p.manager
 }
+
+func (p *pluginAdapter) ReconcileBrightnessAfterReconnect() {
+	p.manager.ReconcileBrightnessAfterReconnect()
+}
