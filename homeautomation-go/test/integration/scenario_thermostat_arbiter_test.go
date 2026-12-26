@@ -22,7 +22,7 @@ import (
 // an earlier energy level never runs after the level has changed."
 //
 // Invariants:
-//   - Shadow state names the claim that owns each thermostat zone.
+//   - Shadow state names the last recorded policy claim for each thermostat zone.
 //   - A deferred load shedding action that was cancelled never sends a command,
 //     even when its timer fired while another decision was still in progress.
 // ============================================================================
@@ -106,8 +106,6 @@ func TestScenario_ThermostatArbiter_CancelledDeferredActionNeverRuns(t *testing.
 	server, client, manager, cleanup := setupTest(t)
 	defer cleanup()
 
-	const rateLimit = 300 * time.Millisecond
-
 	// GIVEN: Load shedding is engaged, and a rate-limited "disable" waits on its timer
 	t.Log("GIVEN: Shedding is engaged and a deferred disable is pending")
 	server.SetState("switch.most_of_house_thermostat_hold", "off", nil)
@@ -117,7 +115,18 @@ func TestScenario_ThermostatArbiter_CancelledDeferredActionNeverRuns(t *testing.
 
 	ls := loadshedding.NewManager(context.Background(), client, manager, testlogger.New(), false,
 		shadowstate.NewSubscriptionRegistry(), nil, config.EVChargerConfig{})
-	ls.SetRateLimitIntervalForTesting(rateLimit)
+	callbackStarted := make(chan struct{})
+	redDecisionStarted := make(chan struct{}, 1)
+	callbackDone := make(chan struct{})
+	ls.SetDeferredActionTimerForTesting(func(run func()) {
+		defer close(callbackDone)
+		close(callbackStarted)
+		select {
+		case <-redDecisionStarted:
+			run()
+		case <-t.Context().Done():
+		}
+	})
 	require.NoError(t, ls.Start())
 	defer ls.Stop()
 
@@ -126,13 +135,16 @@ func TestScenario_ThermostatArbiter_CancelledDeferredActionNeverRuns(t *testing.
 	require.NoError(t, manager.SetString("currentEnergyLevel", "green"))
 	require.True(t, ls.IsLoadSheddingOn(), "the disable is rate-limited, so it is deferred")
 
-	// WHEN: Energy drops to red again. The red decision is slow: its first command takes
-	// longer than the rest of the rate limit, so the timer of the deferred disable fires
-	// while the red decision is still in progress.
-	t.Log("WHEN: Red returns, and the deferred disable's timer fires during the red decision")
+	// WHEN: Red returns while the deferred disable's fired callback is outstanding.
+	t.Log("WHEN: Red returns and cancels a deferred disable whose timer has already fired")
 	server.SetServiceResponder("switch", "turn_off", func(call ServiceCall) (interface{}, error) {
 		if id, _ := call.ServiceData["entity_id"].(string); id == loadSheddingDehumidifier {
-			time.Sleep(rateLimit + 200*time.Millisecond)
+			select {
+			case <-callbackStarted:
+				redDecisionStarted <- struct{}{}
+			case <-time.After(2 * time.Second):
+				t.Error("the deferred callback did not start before cancellation")
+			}
 		}
 		return nil, nil
 	})
@@ -142,8 +154,12 @@ func TestScenario_ThermostatArbiter_CancelledDeferredActionNeverRuns(t *testing.
 
 	// THEN: The cancelled disable sends nothing, and shedding stays engaged at red
 	t.Log("THEN: The holds are never released at red")
-	assert.Never(t, func() bool {
-		return len(thermostatHoldCalls(server.GetServiceCallsSince(snapshot), "turn_off")) > 0 ||
-			!ls.IsLoadSheddingOn()
-	}, 3*rateLimit, 20*time.Millisecond, "a cancelled deferred disable must not release the holds at red")
+	select {
+	case <-callbackDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fired deferred callback did not finish")
+	}
+	assert.Empty(t, thermostatHoldCalls(server.GetServiceCallsSince(snapshot), "turn_off"),
+		"a cancelled deferred disable must not release the holds at red")
+	assert.True(t, ls.IsLoadSheddingOn())
 }

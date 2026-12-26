@@ -393,7 +393,7 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
   pass computes everything from the current inputs; only the comfort targets are saved, in
   `input_text.hvac_windows_comfort`. See [LOAD_SHEDDING.md](../flows/LOAD_SHEDDING.md#windows-open-mode).
 - **Thermostat arbiter**: The controllers above decide; one arbiter sends every thermostat command and records
-  which claim owns each zone. One policy lock serializes all decisions. See
+  the last policy claim for each zone, not confirmed device state. One policy lock serializes decisions. See
   [LOAD_SHEDDING.md](../flows/LOAD_SHEDDING.md#thermostat-ownership).
 
 **Events Consumed:** `state.currentEnergyLevel.changed`, `state.isAnyoneHome.changed`, `state.isEveryoneAsleep.changed`,

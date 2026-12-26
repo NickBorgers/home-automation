@@ -91,7 +91,7 @@ const (
 // Three controllers live in this plugin: load shedding (shedding.go), thermal battery
 // preconditioning (thermal_battery.go) and windows-open mode (windows.go). None calls a
 // thermostat service itself. All go through the thermostat arbiter (thermostats.go), which
-// sends the commands and records which claim owns each zone.
+// sends the commands and records the last policy claim for each zone.
 //
 // Lock model: mu is the policy lock. Every entry point takes it first and holds it for the
 // whole decision, including the service calls: the energy, presence and windows handlers,
@@ -190,6 +190,7 @@ type Manager struct {
 	alerter alert.Alerter
 
 	// Test hooks
+	deferredActionTimerForTesting  func(run func())
 	deferredActionDoneCallback     func()
 	thermalBatteryStepDoneCallback func(stepNumber int)
 }
@@ -233,6 +234,12 @@ func (m *Manager) SetRateLimitIntervalForTesting(interval time.Duration) {
 // of using time.Sleep to wait for deferred actions.
 func (m *Manager) SetDeferredActionDoneCallback(cb func()) {
 	m.deferredActionDoneCallback = cb
+}
+
+// SetDeferredActionTimerForTesting lets a test gate an immediately fired timer callback.
+// Set it before Start.
+func (m *Manager) SetDeferredActionTimerForTesting(callback func(run func())) {
+	m.deferredActionTimerForTesting = callback
 }
 
 // SetThermalBatteryPollIntervalForTesting allows tests to use a shorter poll interval

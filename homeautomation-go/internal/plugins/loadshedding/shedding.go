@@ -287,9 +287,14 @@ func (m *Manager) scheduleDeferredAction(actionType string, energyLevel string, 
 		zap.String("energy_level", energyLevel),
 		zap.Duration("delay", delay))
 
-	m.deferredTimer = time.AfterFunc(delay, func() {
+	run := func() {
 		m.executeDeferredAction(action)
-	})
+	}
+	if callback := m.deferredActionTimerForTesting; callback != nil {
+		m.deferredTimer = time.AfterFunc(0, func() { callback(run) })
+		return
+	}
+	m.deferredTimer = time.AfterFunc(delay, run)
 }
 
 // cancelDeferredAction cancels any pending deferred action
