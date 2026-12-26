@@ -1867,7 +1867,7 @@ sent its thermostat commands after the level had changed.
 1. Give the plugin one policy lock. Every entry point (state handlers, reset, stop, each timer) takes it and
    holds it for the whole decision, including the service calls. Inner functions assume the lock is held.
 2. Put every command to the shared device behind one type (here `thermostatArbiter`). It has no lock of its
-   own, and it records which controller owns the device.
+   own, and it records the plugin's policy claim for each device, not confirmed device state.
 3. `Timer.Stop` cannot stop a callback that has already started. Pass the pending action to the callback, and
    let the callback compare it with the current pending action under the lock. If they differ, return.
 

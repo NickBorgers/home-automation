@@ -389,7 +389,7 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
   configures no EV charger)
 - **Thermal battery**: Pre-condition house by shifting HVAC setpoints when energy is abundant (white level)
 - **Thermostat arbiter**: The controllers above decide; one arbiter sends every thermostat command and records
-  which claim owns each zone. One policy lock serializes all decisions. See
+  the last policy claim for each zone, not confirmed device state. One policy lock serializes decisions. See
   [LOAD_SHEDDING.md](../flows/LOAD_SHEDDING.md#thermostat-ownership).
 
 **Events Consumed:** `state.currentEnergyLevel.changed`, `state.isAnyoneHome.changed`, `state.isEveryoneAsleep.changed`

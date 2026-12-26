@@ -313,7 +313,7 @@ The wide yellow band (15-59%) absorbs normal arbitrage cycling without engaging 
 Two controllers in this plugin want to change the same thermostats: load shedding and the thermal battery.
 Neither calls a thermostat service itself. Each asks the **thermostat arbiter** (`thermostats.go`). The arbiter
 is the only code in the plugin that calls a `climate` service or a thermostat hold switch, and it records
-which claim owns each zone.
+the plugin's policy claim for each zone.
 
 ```mermaid
 flowchart LR
@@ -323,7 +323,7 @@ flowchart LR
     end
 
     subgraph Arbiter["Thermostat arbiter (writes)"]
-        owner["Owner of each zone"]
+        owner["Policy claim for each zone"]
         calls["Hold switches<br/>Setpoints"]
     end
 
@@ -336,16 +336,21 @@ flowchart LR
     style owner fill:#3498db,color:#fff
 ```
 
-| Claim | Owner while | What the zone gets |
-|-------|-------------|--------------------|
+| Claim | Policy condition | Intended device action |
+|-------|------------------|------------------------|
 | `load_shedding` | Load shedding is engaged (from red until green or white) | Hold on, restricted band |
 | `preconditioning` | The thermal battery shifts the setpoints | Hold on, setpoints shifted in steps |
-| `preconditioning_coast` | The thermal battery is in hysteresis after a green dip | Hold on, widened band |
-| `schedule` | No controller holds the zone | Hold off, the thermostat follows its own schedule |
+| `preconditioning_coast` | The thermal battery is in hysteresis after a green dip | Hold on; widen the band in `heat_cool`/`auto` or restore the saved target in `heat`/`cool` |
+| `schedule` | Neither controller has a recorded claim | Hold off, the thermostat follows its own schedule |
 
 The claims are listed from highest priority to lowest. Load shedding ends the thermal battery before it takes
 the zones, and the thermal battery does not start while load shedding is engaged.
-`GET /api/shadow/loadshedding` shows the current owner of each zone in `outputs.thermostatOwners`.
+`GET /api/shadow/loadshedding` exposes the last recorded policy claim keyed by climate entity ID in
+`outputs.thermostatOwners`. Every claim is unconfirmed: the field is not device readback or a service
+success indicator. For example, `schedule` is the initial claim and can be recorded when thermal-battery
+cleanup fails to release a hold. Failed or partial writes can leave different device states under the same
+claim, and read-only mode can record preconditioning without sending any commands. Check Home Assistant
+for the actual holds and setpoints.
 
 ### Lock model
 
@@ -434,7 +439,7 @@ flowchart LR
 | `thermalBatteryHysteresisActive` | bool | Whether thermal battery is in wide-band hysteresis after a green dip |
 | `thermalBatteryHysteresisExpiresAt` | time | When the current hysteresis window expires |
 | `savedSetpoints` | map | Original thermostat setpoints saved for restoration |
-| `thermostats.owner` | map | The claim that owns each thermostat zone (see [Thermostat Ownership](#thermostat-ownership)) |
+| `thermostats.owner` | map | Last recorded policy claim per zone (see [Thermostat Ownership](#thermostat-ownership)) |
 
 ## Related Documentation
 

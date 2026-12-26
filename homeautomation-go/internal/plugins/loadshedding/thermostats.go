@@ -14,7 +14,7 @@ import (
 type thermostatClaim string
 
 // The claims, from highest priority to lowest. A controller never calls a thermostat
-// service itself. It asks the arbiter, and the arbiter records which claim owns each zone.
+// service itself. It asks the arbiter, and the arbiter records the policy claim for each zone.
 const (
 	// claimLoadShedding holds the zone at the restricted band while load shedding is engaged.
 	claimLoadShedding thermostatClaim = "load_shedding"
@@ -22,7 +22,7 @@ const (
 	claimPreconditioning thermostatClaim = "preconditioning"
 	// claimCoasting keeps a widened band after a preconditioning run, so the equipment stays idle.
 	claimCoasting thermostatClaim = "preconditioning_coast"
-	// claimSchedule means no controller holds the zone. The thermostat follows its own schedule.
+	// claimSchedule means the arbiter records no policy claim by either controller.
 	claimSchedule thermostatClaim = "schedule"
 )
 
@@ -40,8 +40,8 @@ var thermostatZones = []thermostatZone{
 
 // thermostatArbiter is the only code in this plugin that calls a climate service or a
 // thermostat hold switch. The controllers (load shedding and preconditioning) decide what
-// they want and call the arbiter. The arbiter sends the commands and records the owner of
-// each zone for shadow state.
+// they want and call the arbiter. The arbiter sends the commands and records policy claims
+// for shadow state without verifying that those claims match device state.
 //
 // The arbiter has no lock of its own. Every method must be called with Manager.mu held.
 type thermostatArbiter struct {
@@ -51,7 +51,7 @@ type thermostatArbiter struct {
 	readOnly      bool
 	shadowTracker *shadowstate.LoadSheddingTracker
 
-	// owner maps a climate entity to the claim that owns it.
+	// owner maps a climate entity to its last recorded policy claim.
 	owner map[string]thermostatClaim
 }
 
@@ -69,7 +69,7 @@ func newThermostatArbiter(ctx context.Context, haClient ha.HAClient, logger *zap
 	return a
 }
 
-// assign records claim as the owner of every zone.
+// assign records the policy claim for every zone.
 func (a *thermostatArbiter) assign(claim thermostatClaim) {
 	owners := make(map[string]string, len(thermostatZones))
 	for _, zone := range thermostatZones {

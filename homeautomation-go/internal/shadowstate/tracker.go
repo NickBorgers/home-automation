@@ -1,6 +1,7 @@
 package shadowstate
 
 import (
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -572,13 +573,12 @@ func (lst *LoadSheddingTracker) RecordThermalBatteryHysteresisResumed() {
 	lst.State().Metadata.LastUpdated = now
 }
 
-// RecordThermostatOwners records which claim owns each thermostat zone.
-// The tracker keeps the map, so the caller must not change it after the call.
+// RecordThermostatOwners records policy claims, not confirmed device states.
 func (lst *LoadSheddingTracker) RecordThermostatOwners(owners map[string]string) {
 	lst.Lock()
 	defer lst.Unlock()
 
-	lst.State().Outputs.ThermostatOwners = owners
+	lst.State().Outputs.ThermostatOwners = maps.Clone(owners)
 	lst.State().Metadata.LastUpdated = time.Now()
 }
 
@@ -599,6 +599,7 @@ func (lst *LoadSheddingTracker) GetState() *LoadSheddingShadowState {
 	}
 
 	outputsCopy := s.Outputs
+	outputsCopy.ThermostatOwners = maps.Clone(s.Outputs.ThermostatOwners)
 	outputsCopy.ThermalBattery.SavedSetpoints = savedSetpoints
 
 	return &LoadSheddingShadowState{
