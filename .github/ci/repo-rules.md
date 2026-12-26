@@ -9,8 +9,9 @@ REPOSITORY RULES (from .github/ci/repo-rules.md of the repository you work in):
   issue, PR, commit and comment.
 
 RISK PROFILE (what this repository tolerates; the BLOCKING BAR of the review agents reads it):
-- This is home automation. It is not safety critical. A feature must work in daily use. It may be wrong in
-  an edge case, and nobody builds a mechanism, stored state or a scenario test for one.
+- This is home automation. It is not safety critical. A feature must work in daily use. An accepted,
+  non-blocking edge case needs no extra mechanism, stored state or scenario test. This does not waive a
+  required scenario test or first-event regression replay for the behavior a PR adds or fixes.
 - Critical paths: safety, security and leak alerts. Here an edge case can be a blocker.
 - Severe: heating or cooling left off or on, or EV charging left off, until someone finds it. An alert
   that does not fire. A bright light or music that comes on, or stays on, beside people who sleep.

@@ -45,12 +45,14 @@ severe: REPOSITORY RULES name the path as critical or the result as severe, it e
 data, or it leaves a device or a stored value wrong where nobody would notice and ordinary use
 does not put it right. Otherwise, a wrong state that someone sees and ends in one step is not severe.
 
-A limit is decided when the PR description states it, the owner accepted it in a comment
-(`gh pr view ${PR_NUMBER} --comments`; read both first), or REPOSITORY RULES accept it. Do not
-raise a decided limit, or another case of it, as BLOCKING unless the result is severe.
+A limit is decided when the owner explicitly accepted it in a comment or REPOSITORY RULES accept it.
+The PR description alone can document a non-blocking edge case, not waive an ordinary-use regression.
+Read both the description and `gh pr view ${PR_NUMBER} --comments` first. A severe result or an
+applicable explicit blocking rule still blocks despite a recorded limit.
 
 A rule in this prompt that says BLOCKING still applies, with its stated exceptions, to what it names
-and no more: a required scenario test covers the behavior the PR adds, not each edge case.
+and no more. Test the behavior the PR adds or fixes, including any required first-event replay.
+Do not require extra scenario coverage for an accepted, non-blocking edge case.
 
 Everything else is Worth Considering, however true it is: one sentence each, worst first. For a
 shadow or log_only feature, a wrong value that a later decision or the soak conclusion reads is a cost.
@@ -60,9 +62,9 @@ Considering, or a Merge Decision accepted, downgraded or deferred it, unless the
 finding is about changed. A finding that passes this bar inside the REVIEW SCOPE is BLOCKING even
 if earlier rounds missed it. Outside the REVIEW SCOPE, follow the scope block: open an issue.
 
-One mistake is one finding: list every call site that has it. Ask for the smallest fix. For an
-edge case that is one sentence that states the limit: not a new mechanism, not new stored state
-and not a new scenario test.
+One mistake is one finding: list every call site that has it. Ask for the smallest fix for a blocker.
+For a non-blocking edge case, at most document the limit in one sentence: not a new mechanism,
+not new stored state and not an extra scenario test.
 === END BLOCKING BAR ===
 
 ${REVIEW_SCOPE}
@@ -159,7 +161,7 @@ Answer `no` in every other case. These are never owner decisions:
   pipeline hands a listed blocker to the implementation agent.
 - "Keep the feature or remove it", when the issue or the PR description asks for the feature.
 - How to implement something: which mechanism, which state to track, which test to add.
-- An edge case or a decided limit. Accept it.
+- A non-blocking edge case or a decided limit that does not meet the BLOCKING BAR. Accept it.
 If an owner comment on this PR already answers a question, follow it and do not ask again.
 When the answer is `yes`, add a `### Decision for the owner` section. State the conflict in one sentence
 and give each option one line. `yes` stops the review loop until the owner answers.

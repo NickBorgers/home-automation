@@ -1368,8 +1368,11 @@ class ReviewGateWiringTest(unittest.TestCase):
                 "This holds when the base branch handles the case",
                 "BLOCKING only when the result is severe",
                 "REPOSITORY RULES name the path as critical or the result as severe",
-                "A limit is decided when the PR description states it",
-                "not a new mechanism, not new stored state and not a new scenario test"):
+                "A limit is decided when the owner explicitly accepted it",
+                "not waive an ordinary-use regression",
+                "including any required first-event replay",
+                "For a non-blocking edge case, at most document the limit in one sentence",
+                "not a new mechanism, not new stored state and not an extra scenario test"):
             with self.subTest(rule):
                 self.assertIn(rule, bar)
         # The sentences that made every restart and every lasting flag a blocker.
@@ -1379,7 +1382,10 @@ class ReviewGateWiringTest(unittest.TestCase):
                 self.assertNotIn(old, bar)
 
     def test_specialty_rules_do_not_override_the_bar_for_edge_cases(self):
-        self.assertIn("Do\nnot ask for a scenario test of an edge case.", (PROMPTS / "review-test.md").read_text())
+        test_review = " ".join((PROMPTS / "review-test.md").read_text().split())
+        self.assertIn("Do not ask for extra scenario coverage for an accepted, non-blocking edge case.", test_review)
+        self.assertIn("Flag as BLOCKING a test that replays a sequence production did not record or fails to cover "
+                      "the first wrong event.", test_review)
         self.assertIn("so it is an edge case under the BLOCKING BAR", (PROMPTS / "review-concurrency.md").read_text())
         design = (PROMPTS / "review-design.md").read_text()
         self.assertIn("How a call behaves while its service is down is an edge case", design)
@@ -1779,7 +1785,8 @@ class ImplementBlockersTest(unittest.TestCase):
     def test_prompt_keeps_the_agent_to_the_listed_blockers(self):
         for rule in ("Fix exactly the listed blockers", "Keep the feature that the PR exists for",
                      "Use the smallest mechanism that works", "Write the failing scenario test first",
-                     "no refactor\n   of adjacent code", "gets one\n   sentence of documentation, not code",
+                     "no refactor\n   of adjacent code", "Fix every blocker the Merge Decision kept",
+                     "Do not substitute a statement of the limit for a required fix or regression replay.",
                      "Update the docs and Mermaid diagrams", "Do not open issues or PRs"):
             with self.subTest(rule):
                 self.assertIn(rule, self.PROMPT)

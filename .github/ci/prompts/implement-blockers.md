@@ -28,8 +28,7 @@ ${OWNER_COMMENTS}
 
 If an owner comment answers a question about one of the blockers, follow the answer.
 
-The reviewers and the Merge Decision used the bar below to find the blockers. You do not judge the findings
-again. Use the bar for one thing: to recognize an edge case that is not severe.
+The reviewers and the Merge Decision used the bar below to find the blockers. Do not reclassify them.
 
 === BLOCKING BAR (the same text is in every review prompt, merge-decision.md and implement-blockers.md) ===
 The question is whether this PR is right to merge. Find the few things that make it wrong. Do not
@@ -57,12 +56,14 @@ severe: REPOSITORY RULES name the path as critical or the result as severe, it e
 data, or it leaves a device or a stored value wrong where nobody would notice and ordinary use
 does not put it right. Otherwise, a wrong state that someone sees and ends in one step is not severe.
 
-A limit is decided when the PR description states it, the owner accepted it in a comment
-(`gh pr view ${PR_NUMBER} --comments`; read both first), or REPOSITORY RULES accept it. Do not
-raise a decided limit, or another case of it, as BLOCKING unless the result is severe.
+A limit is decided when the owner explicitly accepted it in a comment or REPOSITORY RULES accept it.
+The PR description alone can document a non-blocking edge case, not waive an ordinary-use regression.
+Read both the description and `gh pr view ${PR_NUMBER} --comments` first. A severe result or an
+applicable explicit blocking rule still blocks despite a recorded limit.
 
 A rule in this prompt that says BLOCKING still applies, with its stated exceptions, to what it names
-and no more: a required scenario test covers the behavior the PR adds, not each edge case.
+and no more. Test the behavior the PR adds or fixes, including any required first-event replay.
+Do not require extra scenario coverage for an accepted, non-blocking edge case.
 
 Everything else is Worth Considering, however true it is: one sentence each, worst first. For a
 shadow or log_only feature, a wrong value that a later decision or the soak conclusion reads is a cost.
@@ -72,9 +73,9 @@ Considering, or a Merge Decision accepted, downgraded or deferred it, unless the
 finding is about changed. A finding that passes this bar inside the REVIEW SCOPE is BLOCKING even
 if earlier rounds missed it. Outside the REVIEW SCOPE, follow the scope block: open an issue.
 
-One mistake is one finding: list every call site that has it. Ask for the smallest fix. For an
-edge case that is one sentence that states the limit: not a new mechanism, not new stored state
-and not a new scenario test.
+One mistake is one finding: list every call site that has it. Ask for the smallest fix for a blocker.
+For a non-blocking edge case, at most document the limit in one sentence: not a new mechanism,
+not new stored state and not an extra scenario test.
 === END BLOCKING BAR ===
 
 HOW TO WORK:
@@ -92,9 +93,8 @@ HOW TO WORK:
    that it fails for that reason. Then change the code until it passes. AGENTS.md lists the exceptions, such
    as a config-only change or CI tooling. Do not delete or weaken an existing assertion unless the blocker
    says that assertion is wrong.
-6. A blocker that is an edge case without a severe result, as the BLOCKING BAR defines both, gets one
-   sentence of documentation, not code: in the doc that describes the behavior. Do not build a mechanism,
-   stored state or a scenario test for it.
+6. Fix every blocker the Merge Decision kept, including severe edge cases and explicit blocking rules.
+   Do not substitute a statement of the limit for a required fix or regression replay.
 7. Update the docs and Mermaid diagrams that your change makes wrong ("Documentation and Diagram
    Maintenance" in AGENTS.md).
 8. If a blocker cannot be built as named, because the named fix does not work or it needs a decision that
@@ -119,8 +119,7 @@ clean. The workflow posts it as a PR comment after the push, under a line that s
 happened. Write one entry per blocker, in the order of the task, one to three lines each:
 
 **Blocker 1: <short name>.** Fixed: <what changed, and the test that proves it>.
-**Blocker 2: <short name>.** Documented as an edge case: <where, and why its result is not severe>.
-**Blocker 3: <short name>.** Not fixed: <why>.
+**Blocker 2: <short name>.** Not fixed: <why>.
 
 Write the report also when you make no commit. Describe software mechanisms only: no production log lines,
 timestamps, entity names or values, and no household patterns.
