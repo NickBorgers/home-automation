@@ -314,10 +314,6 @@ func (m *Manager) pauseZone(zone thermostatZone, known map[string]shadowstate.Sa
 	}
 
 	m.thermostats.assignZone(zone.climate, claimWindowsOpen)
-	if !wz.resumedAt.IsZero() {
-		// The windows opened again. The resume replaced the earlier pause, so send a new one.
-		wz.pausePendingAfter = nil
-	}
 	wz.written = nil
 	wz.resumedAt = time.Time{}
 	wz.combinedResumeOff = false
@@ -408,6 +404,9 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 		return
 	}
 	wz.combinedResumeOff = false
+	// If someone picked another kind of mode, the saved targets no longer apply. Send none,
+	// and release the zone below as it is.
+	hasGoal = hasGoal && sameSetpointMode(reported.HVACMode, goal.HVACMode)
 	if settled {
 		// Without the hold, the thermostat's schedule can replace the recovery targets.
 		if on, err := m.thermostats.holdOn(zone); err == nil && !on {
@@ -428,14 +427,11 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 			wz.steppedAt = now
 			return
 		}
-		// Check that the thermostat shows the commanded targets. Compare only when it
-		// still reports the kind of mode that was saved: if someone changed the mode during
-		// recovery, the saved targets no longer apply. A thermostat that never reports the
-		// final target must not keep the zone held forever, so stop waiting for that report
-		// after the longest wait of one step.
-		sameKind := sameSetpointMode(reported.HVACMode, goal.HVACMode)
+		// Check that the thermostat shows the commanded targets. A thermostat that never
+		// reports the final target must not keep the zone held forever, so stop waiting for
+		// that report after the longest wait of one step.
 		gaveUp := now.Sub(wz.steppedAt) >= m.thermalBatteryMaxStepWaitDur
-		if sameKind && (!gaveUp || next != goal) && (reported.TargetTemp != next.TargetTemp ||
+		if (!gaveUp || next != goal) && (reported.TargetTemp != next.TargetTemp ||
 			reported.TargetLow != next.TargetLow || reported.TargetHigh != next.TargetHigh) {
 			// Send the targets again after the settle time.
 			if now.Sub(wz.steppedAt) >= m.thermalBatteryPollInt && now.Sub(wz.repeatedAt) >= m.thermalBatteryPollInt {
