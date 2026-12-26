@@ -64,8 +64,10 @@ type hvacSimZone struct {
 	room    float64
 	holdOn  bool
 	// pendingOff is true when an "off" command was accepted but is not applied yet.
-	pendingOff    bool
-	enableHeatGap float64
+	pendingOff bool
+	// dropNextTarget makes a running zone accept its next target without applying it.
+	dropNextTarget bool
+	enableHeatGap  float64
 }
 
 // hvacSim is a small thermostat simulator. It applies climate and hold-switch service
@@ -141,6 +143,10 @@ func newHVACSim(server *MockHAServer, mode string) *hvacSim {
 				return
 			}
 			if mode == "" && sim.dropWhileOff && zone.mode == "off" {
+				return
+			}
+			if zone.dropNextTarget && zone.mode != "off" {
+				zone.dropNextTarget = false
 				return
 			}
 			sim.writes++
@@ -376,6 +382,17 @@ func (f *windowsFixture) openWindows() {
 
 func (f *windowsFixture) closeWindows() { f.server.SetState(windowsHelper, "off", nil) }
 
+// modeCommands counts the commands that asked for the given mode, alone or with a target.
+func (f *windowsFixture) modeCommands(mode string) int {
+	count := 0
+	for _, call := range f.server.GetServiceCalls() {
+		if sent, _ := call.ServiceData["hvac_mode"].(string); call.Domain == "climate" && sent == mode {
+			count++
+		}
+	}
+	return count
+}
+
 func (f *windowsFixture) comfortRecord() string {
 	entity := f.server.GetState(windowsComfortHelper)
 	if entity == nil {
@@ -492,7 +509,7 @@ func TestScenario_WindowsClose_PacedRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// GIVEN: The windows were open and the room drifted far from the comfort target
 			f := newWindowsFixture(t, tc.mode)
-			f.stepWait = 14 * f.poll
+			f.stepWait = 4 * f.poll // shorter than the waits below, so they cover the timeout
 			if tc.autoBand {
 				for _, zone := range f.sim.zones {
 					zone.modes = append(zone.modes, "heat_cool")
@@ -597,6 +614,75 @@ func TestScenario_WindowsClose_RoomSettlesShortOfEachTarget(t *testing.T) {
 			heat, cool := f.sim.gaps()
 			assert.LessOrEqual(t, heat, 2.0)
 			assert.LessOrEqual(t, cool, 2.0)
+		})
+	}
+}
+
+func TestScenario_WindowsClose_LostTargetIsSentAgain(t *testing.T) {
+	// GIVEN: Recovery is running, and the room waits for the first target
+	f := newWindowsFixture(t, "heat_cool")
+	f.start()
+	f.openWindows()
+	f.sim.setRoom(64)
+	f.closeWindows()
+	f.eventually(func() bool { return f.sim.all(func(z hvacSimZone) bool { return z.running() && z.low == 66 }) },
+		"recovery starts two degrees above the room")
+
+	// WHEN: The thermostats accept the next target but do not apply it, and the room stays still
+	f.sim.mu.Lock()
+	for _, zone := range f.sim.zones {
+		zone.dropNextTarget = true
+	}
+	f.sim.mu.Unlock()
+	f.sim.setRoom(65)
+
+	// THEN: The same target is sent again
+	f.eventually(func() bool { return f.sim.all(func(z hvacSimZone) bool { return !z.dropNextTarget && z.low == 67 }) },
+		"a target that was not applied must be sent again")
+	f.warmTo(66, 70)
+	f.eventually(f.released, "recovery must end released at the comfort target")
+	f.assertPaced()
+}
+
+// When someone picks another mode during the recovery, the saved targets no longer apply.
+// A heating target sent in cool mode would cool the house to it.
+func TestScenario_WindowsClose_ModeChangedDuringRecovery(t *testing.T) {
+	for _, shedding := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shedding=%t", shedding), func(t *testing.T) {
+			// GIVEN: Recovery is heating a cold room
+			f := newWindowsFixture(t, "heat")
+			f.start()
+			f.openWindows()
+			f.sim.setRoom(60)
+			if shedding {
+				require.NoError(t, f.state.SetString("currentEnergyLevel", "red"))
+			}
+			f.closeWindows()
+			f.eventually(func() bool { return f.sim.all(func(z hvacSimZone) bool { return z.running() && z.temp == 62 }) },
+				"recovery starts two degrees above the room")
+
+			// WHEN: Someone switches to cool, and the room temperature changes
+			t.Log("WHEN: Someone switches to cool during the recovery")
+			f.sim.mu.Lock()
+			for _, zone := range f.sim.zones {
+				zone.modes = append(zone.modes, "cool")
+				zone.mode, zone.onMode, zone.temp = "cool", "cool", 74
+				f.sim.publish(zone)
+			}
+			f.sim.mu.Unlock()
+			f.sim.setRoom(61)
+
+			// THEN: Nobody overwrites that choice. Load shedding keeps its hold until it ends.
+			t.Log("THEN: The chosen mode and target stay, and the zone is handed back")
+			if shedding {
+				f.never(func() bool {
+					return !f.sim.all(func(z hvacSimZone) bool { return z.holdOn && z.mode == "cool" && z.temp == 74 })
+				}, "shedding keeps the hold, and no heating target is sent")
+				require.NoError(t, f.state.SetString("currentEnergyLevel", "green"))
+			}
+			f.eventually(f.released, "the zone must be handed back")
+			assert.True(t, f.sim.all(func(z hvacSimZone) bool { return z.mode == "cool" && z.temp == 74 }),
+				"the chosen mode and target stay")
 		})
 	}
 }
@@ -856,7 +942,7 @@ func TestScenario_WindowsOpen_RestartDuringRecovery(t *testing.T) {
 func TestScenario_WindowsOpen_LatePauseReport(t *testing.T) {
 	// GIVEN: A thermostat that accepts the pause command but applies and reports it late
 	f := newWindowsFixture(t, "heat_cool")
-	f.poll = 400 * time.Millisecond
+	f.poll = 100 * time.Millisecond
 	f.start()
 	f.sim.mu.Lock()
 	f.sim.delayOff = true
@@ -874,15 +960,17 @@ func TestScenario_WindowsOpen_LatePauseReport(t *testing.T) {
 	f.never(func() bool { return f.server.CountServiceCalls("climate", "set_hvac_mode") > 2 },
 		"only one accepted pause per zone may be outstanding")
 	f.closeWindows()
-	f.eventually(func() bool {
-		for _, call := range f.server.GetServiceCalls() {
-			mode, _ := call.ServiceData["hvac_mode"].(string)
-			if call.Domain == "climate" && mode != "" && mode != "off" {
-				return true
-			}
-		}
-		return false
-	}, "closing must send a resume command even though the thermostat still reports the old mode")
+	f.eventually(func() bool { return f.modeCommands("heat_cool") >= 2 },
+		"closing must send a resume command even though the thermostat still reports the old mode")
+
+	// The windows open and close once more, still without a report. The first pause is still
+	// outstanding, so a second one must not be sent here either.
+	t.Log("WHEN: The windows open and close once more before the report")
+	f.server.SetState(windowsHelper, "on", nil)
+	f.eventually(func() bool { return f.allOwnedBy("windows_open") }, "the pause owns the zones again")
+	f.never(func() bool { return f.modeCommands("off") > 2 }, "reopening must not send a second pause")
+	f.closeWindows()
+	f.eventually(func() bool { return f.modeCommands("heat_cool") >= 4 }, "closing resumes both zones again")
 	f.never(f.released, "pre-pause mode and targets cannot confirm that the outstanding pause has applied")
 	f.sim.deliverPendingOff()
 
