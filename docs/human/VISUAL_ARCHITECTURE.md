@@ -1180,6 +1180,9 @@ graph LR
     AnyoneHome --> LoadShedding
     EveryoneAsleep --> LoadShedding
     RemainingSolar --> LoadShedding
+    WindowsOpenHelper["input_boolean.hvac_windows_open<br/>(optional HA helper)"] -.->|Windows-open mode| LoadShedding
+    LoadShedding -.->|Mode, targets, holds| HVACThermostats[Thermostats]
+    HVACThermostats -->|Climate state changes wake recovery| LoadShedding
 
     CurrentEnergy --> TeslaPlugin
     TeslaPlugin -.->|Charge start/stop/amps| TeslaCar[Tesla vehicle]

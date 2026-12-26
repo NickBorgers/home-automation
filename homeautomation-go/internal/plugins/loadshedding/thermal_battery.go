@@ -100,6 +100,14 @@ func (m *Manager) activateThermalBattery() {
 		return
 	}
 
+	// Guard: windows-open mode outranks preconditioning. The reconcile pass evaluates
+	// preconditioning again when the last zone has recovered.
+	if reason := m.windowsBlockReason(); reason != "" {
+		m.logger.Info("Skipping thermal battery: " + reason)
+		m.shadowTracker.RecordThermalBatterySkipped(reason)
+		return
+	}
+
 	// Restart safety: if holds are on from a previous session (thermal battery or load shedding),
 	// turn them off so the thermostat reverts to its scheduled setpoints. This ensures we
 	// capture schedule-based values as our baseline, not stale shifted values.

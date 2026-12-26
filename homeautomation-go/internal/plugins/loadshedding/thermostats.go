@@ -16,6 +16,11 @@ type thermostatClaim string
 // The claims, from highest priority to lowest. A controller never calls a thermostat
 // service itself. It asks the arbiter, and the arbiter records the policy claim for each zone.
 const (
+	// claimWindowsOpen keeps the zone off while the windows-open helper is on.
+	claimWindowsOpen thermostatClaim = "windows_open"
+	// claimWindowsRecovery returns the zone to its target in steps after the windows close.
+	// The target is the restricted band while load shedding is engaged, else the comfort target.
+	claimWindowsRecovery thermostatClaim = "windows_recovery"
 	// claimLoadShedding holds the zone at the restricted band while load shedding is engaged.
 	claimLoadShedding thermostatClaim = "load_shedding"
 	// claimPreconditioning shifts the setpoints in steps while energy is abundant.
@@ -39,9 +44,13 @@ var thermostatZones = []thermostatZone{
 }
 
 // thermostatArbiter is the only code in this plugin that calls a climate service or a
-// thermostat hold switch. The controllers (load shedding and preconditioning) decide what
-// they want and call the arbiter. The arbiter sends the commands and records policy claims
-// for shadow state without verifying that those claims match device state.
+// thermostat hold switch. The controllers (load shedding, preconditioning and windows-open
+// mode) decide what they want and call the arbiter. The arbiter sends the commands and
+// records policy claims for shadow state without verifying that those claims match device state.
+//
+// A zone that a windows claim owns is invisible to the other controllers: assign,
+// setHolds, setBand and anyHoldOn skip it. Windows-open mode decides for that zone, on
+// each pass, from the current inputs (see windows.go).
 //
 // The arbiter has no lock of its own. Every method must be called with Manager.mu held.
 type thermostatArbiter struct {
@@ -69,30 +78,57 @@ func newThermostatArbiter(ctx context.Context, haClient ha.HAClient, logger *zap
 	return a
 }
 
-// assign records the policy claim for every zone.
+// windowsOwned reports whether a windows claim owns the zone.
+func (a *thermostatArbiter) windowsOwned(climate string) bool {
+	owner := a.owner[climate]
+	return owner == claimWindowsOpen || owner == claimWindowsRecovery
+}
+
+// assign records claim as the owner of every zone that no windows claim owns.
 func (a *thermostatArbiter) assign(claim thermostatClaim) {
+	for _, zone := range thermostatZones {
+		if !a.windowsOwned(zone.climate) {
+			a.owner[zone.climate] = claim
+		}
+	}
+	a.recordOwners()
+}
+
+// assignZone records claim as the owner of one zone.
+func (a *thermostatArbiter) assignZone(climate string, claim thermostatClaim) {
+	if a.owner[climate] == claim {
+		return
+	}
+	a.owner[climate] = claim
+	a.recordOwners()
+}
+
+func (a *thermostatArbiter) recordOwners() {
 	owners := make(map[string]string, len(thermostatZones))
 	for _, zone := range thermostatZones {
-		a.owner[zone.climate] = claim
-		owners[zone.climate] = string(claim)
+		owners[zone.climate] = string(a.owner[zone.climate])
 	}
 	a.shadowTracker.RecordThermostatOwners(owners)
 }
 
-// holdEntities returns the hold switches of the zones.
+// holdEntities returns the hold switches of the zones that no windows claim owns.
 func (a *thermostatArbiter) holdEntities() []string {
 	entities := make([]string, 0, len(thermostatZones))
 	for _, zone := range thermostatZones {
-		entities = append(entities, zone.hold)
+		if !a.windowsOwned(zone.climate) {
+			entities = append(entities, zone.hold)
+		}
 	}
 	return entities
 }
 
-// climateEntities returns the climate entities of the zones.
+// climateEntities returns the climate entities of the zones that no windows claim owns.
 func (a *thermostatArbiter) climateEntities() []string {
 	entities := make([]string, 0, len(thermostatZones))
 	for _, zone := range thermostatZones {
-		entities = append(entities, zone.climate)
+		if !a.windowsOwned(zone.climate) {
+			entities = append(entities, zone.climate)
+		}
 	}
 	return entities
 }
@@ -100,22 +136,60 @@ func (a *thermostatArbiter) climateEntities() []string {
 // setHolds turns the hold switches on or off. With a hold on, the thermostat's own
 // schedule cannot replace the setpoints. With the hold off, the schedule resumes.
 func (a *thermostatArbiter) setHolds(on bool) error {
-	if a.readOnly {
+	entities := a.holdEntities()
+	if a.readOnly || len(entities) == 0 {
 		return nil
 	}
-	service := "turn_off"
-	if on {
-		service = "turn_on"
-	}
-	return a.haClient.CallService(a.ctx, "switch", service, map[string]interface{}{
-		"entity_id": a.holdEntities(),
+	return a.haClient.CallService(a.ctx, "switch", switchService(on), map[string]interface{}{
+		"entity_id": entities,
 	})
 }
 
-// anyHoldOn reports whether at least one hold switch is on.
+// setZoneHold turns the hold switch of one zone on or off.
+func (a *thermostatArbiter) setZoneHold(zone thermostatZone, on bool) error {
+	if a.readOnly {
+		return nil
+	}
+	return a.haClient.CallService(a.ctx, "switch", switchService(on), map[string]interface{}{
+		"entity_id": zone.hold,
+	})
+}
+
+// holdOn reports whether the hold switch of one zone is on.
+func (a *thermostatArbiter) holdOn(zone thermostatZone) (bool, error) {
+	state, err := a.haClient.GetState(zone.hold)
+	if err != nil {
+		return false, err
+	}
+	return state.State == "on", nil
+}
+
+func switchService(on bool) string {
+	if on {
+		return "turn_on"
+	}
+	return "turn_off"
+}
+
+// setMode sets the HVAC mode of one zone. "off" stops heating and cooling.
+func (a *thermostatArbiter) setMode(climate, mode string) error {
+	if a.readOnly {
+		return nil
+	}
+	return a.haClient.CallService(a.ctx, "climate", "set_hvac_mode", map[string]interface{}{
+		"entity_id": climate,
+		"hvac_mode": mode,
+	})
+}
+
+// anyHoldOn reports whether at least one hold switch is on, among the zones that no
+// windows claim owns. A hold of a windows-owned zone says nothing about the other controllers.
 func (a *thermostatArbiter) anyHoldOn() (bool, error) {
 	anyOn := false
 	for _, zone := range thermostatZones {
+		if a.windowsOwned(zone.climate) {
+			continue
+		}
 		state, err := a.haClient.GetState(zone.hold)
 		if err != nil {
 			return false, fmt.Errorf("failed to get thermostat hold state for %s: %w", zone.hold, err)
@@ -129,11 +203,12 @@ func (a *thermostatArbiter) anyHoldOn() (bool, error) {
 
 // setBand sets the same low and high targets on every zone in one call.
 func (a *thermostatArbiter) setBand(low, high float64) error {
-	if a.readOnly {
+	entities := a.climateEntities()
+	if a.readOnly || len(entities) == 0 {
 		return nil
 	}
 	return a.haClient.CallService(a.ctx, "climate", "set_temperature", map[string]interface{}{
-		"entity_id":        a.climateEntities(),
+		"entity_id":        entities,
 		"target_temp_low":  low,
 		"target_temp_high": high,
 	})
@@ -143,11 +218,18 @@ func (a *thermostatArbiter) setBand(low, high float64) error {
 // one target for "heat" and "cool", a low and a high target for "heat_cool" and "auto".
 // It does not change the mode of the thermostat.
 func (a *thermostatArbiter) setSetpoint(sp shadowstate.SavedSetpoint) error {
+	return a.setSetpointWithMode(sp, "")
+}
+
+func (a *thermostatArbiter) setSetpointWithMode(sp shadowstate.SavedSetpoint, mode string) error {
 	if a.readOnly {
 		return nil
 	}
 	data := map[string]interface{}{
 		"entity_id": sp.EntityID,
+	}
+	if mode != "" {
+		data["hvac_mode"] = mode
 	}
 	switch sp.HVACMode {
 	case "heat", "cool":

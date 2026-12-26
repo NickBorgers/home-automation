@@ -204,6 +204,13 @@ When energy is abundant (white level), the load shedding plugin activates **ther
 
 See [LOAD_SHEDDING.md](./LOAD_SHEDDING.md) for thermostat control and thermal battery details.
 
+The sequence above shows zones that follow their schedule. The same plugin has an optional
+[windows-open mode](./LOAD_SHEDDING.md#windows-open-mode). While its helper is on, each zone that the mode
+claimed is off at every energy level, and red does not change it. A zone that the mode skipped still follows the
+sequence above. After the windows close, each claimed zone returns in small steps: to the
+restricted band while load shedding is engaged, else to its comfort target. Thermal battery mode does not run
+while the windows are open or while a zone recovers.
+
 The Tesla plugin also reads `currentEnergyLevel`. Below 50%, it charges at full speed. At 50%, green and white
 also charge at full speed, while red and yellow hold.
 Above 50%, red and yellow hold. Green permits 8 A and white permits full speed. With Powerwall polling enabled,

@@ -1895,6 +1895,13 @@ func (m *Manager) executeDeferredAction(action *deferredAction) {
 their commands must not interleave. Keep a separate leaf lock only for data that needs no ordering with the
 policy, such as a forecast cache. Take it inside the policy lock, never the other way round.
 
+4. A state-change handler must not take the policy lock if a decision that holds the lock can cause that state
+   change. A client may deliver the change while the decision still waits for its own service call. Let the
+   handler wake one worker goroutine through a buffered channel of size 1; the worker takes the lock
+   (`handleWindowsInput` and `runWindowsReconciler` in `windows.go`).
+   The handler separately records each off report so a coalesced wake cannot erase the feedback needed to
+   resolve a pending pause. Only the reconcile pass updates thermostat claims under the policy lock.
+
 **Where applied.** `internal/plugins/loadshedding/` (`Manager.mu`, `thermostats.go`, `shedding.go`).
 Regression test: `TestScenario_ThermostatArbiter_CancelledDeferredActionNeverRuns`.
 

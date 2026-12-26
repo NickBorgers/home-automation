@@ -9,6 +9,7 @@ The load shedding plugin controls thermostats, the EV charger, and the dehumidif
 2. Return HVAC and the EV charger to their existing policy when energy is available (green/white)
 3. **Thermal battery**: Pre-condition the house by shifting HVAC setpoints when energy is abundant (white)
 4. Run the dehumidifier only at white, independently of both EV charging policies
+5. **Windows-open mode**: Pause heating and cooling while an optional helper is on, then return to the target in small steps
 
 The EV charger is optional. Its switch comes from the `ev_charger` block in `configs/ev_charger_config.yaml`, which the `evcharger` safety plugin reads too. With no EV charger configured, load shedding skips the EV charger step and runs every other step. This plugin controls no other EV. Tesla charging is controlled separately through the Tesla Fleet API: it stops at red/yellow, charges slowly at green, and charges at full speed at white. The dehumidifier policy does not change either charger policy.
 
@@ -310,8 +311,9 @@ The wide yellow band (15-59%) absorbs normal arbitrage cycling without engaging 
 
 ## Thermostat Ownership
 
-Two controllers in this plugin want to change the same thermostats: load shedding and the thermal battery.
-Neither calls a thermostat service itself. Each asks the **thermostat arbiter** (`thermostats.go`). The arbiter
+Three controllers in this plugin want to change the same thermostats: load shedding, the thermal battery and
+[windows-open mode](#windows-open-mode). None calls a thermostat service itself. Each asks the **thermostat
+arbiter** (`thermostats.go`). The arbiter
 is the only code in the plugin that calls a `climate` service or a thermostat hold switch, and it records
 the plugin's policy claim for each zone.
 
@@ -320,6 +322,7 @@ flowchart LR
     subgraph Controllers["Controllers (decide)"]
         shed["Load shedding<br/>shedding.go"]
         tb["Thermal battery<br/>thermal_battery.go"]
+        win["Windows-open mode<br/>windows.go"]
     end
 
     subgraph Arbiter["Thermostat arbiter (writes)"]
@@ -329,6 +332,7 @@ flowchart LR
 
     shed -->|restricted band, release| owner
     tb -->|shift, coast, revert| owner
+    win -->|pause, paced recovery| owner
     owner --> calls
     calls --> zones["Thermostat zones"]
     owner --> shadow["Shadow state<br/>thermostatOwners"]
@@ -338,13 +342,17 @@ flowchart LR
 
 | Claim | Policy condition | Intended device action |
 |-------|------------------|------------------------|
+| `windows_open` | The windows-open helper is on | Mode off |
+| `windows_recovery` | The windows closed and the zone is on its way back | Hold on, targets paced to the restricted band (shedding engaged) or to the comfort target |
 | `load_shedding` | Load shedding is engaged (from red until green or white) | Hold on, restricted band |
 | `preconditioning` | The thermal battery shifts the setpoints | Hold on, setpoints shifted in steps |
 | `preconditioning_coast` | The thermal battery is in hysteresis after a green dip | Hold on; widen the band in `heat_cool`/`auto` or restore the saved target in `heat`/`cool` |
-| `schedule` | Neither controller has a recorded claim | Hold off, the thermostat follows its own schedule |
+| `schedule` | No controller has a recorded claim | Hold off, the thermostat follows its own schedule |
 
 The claims are listed from highest priority to lowest. Load shedding ends the thermal battery before it takes
-the zones, and the thermal battery does not start while load shedding is engaged.
+the zones, and the thermal battery does not start while load shedding is engaged. A zone with a windows claim is
+invisible to the other two controllers: their commands skip it, and windows-open mode applies their policy to it
+(see [Priority](#priority-default-can-be-changed)).
 `GET /api/shadow/loadshedding` exposes the last recorded policy claim keyed by climate entity ID in
 `outputs.thermostatOwners`. Every claim is unconfirmed: the field is not device readback or a service
 success indicator. For example, `schedule` is the initial claim and can be recorded when thermal-battery
@@ -356,13 +364,128 @@ for the actual holds and setpoints.
 
 The plugin has one policy lock, `Manager.mu`. Every entry point takes it and holds it for the whole decision,
 including the service calls: the energy and presence handlers, reset, stop, and each timer (thermal battery
-steps, deferred activation, hysteresis expiry, the deferred load shedding action). So two decisions never
+steps, deferred activation, hysteresis expiry, the deferred load shedding action, the windows reconcile pass).
+The handlers for the windows helper and the thermostat reports take no lock. They only wake the reconcile pass. So two decisions never
 interleave their thermostat commands. A second lock, `forecastMu`, guards only the forecast cache. It can be
 taken while `mu` is held, never the other way round.
 
 A timer that has already fired cannot be stopped. The deferred load shedding action therefore checks, under
 the lock, that it is still the pending action. If a newer energy level cancelled or replaced it while it
 waited for the lock, it does nothing.
+
+## Windows-Open Mode
+
+Windows-open mode turns off each eligible running zone while the windows are open. After they close, it returns
+each zone that it paused to its target in small steps. "Behavior" below says which zones are eligible. A heat pump that sees a large gap between the room and the target can
+start its auxiliary heat strips. Small steps keep the gap small. The plugin does not control the auxiliary heat
+or the defrost cycle directly. It only changes the mode and the targets.
+
+### Setup
+
+Create two helpers in Home Assistant. Without them the mode does nothing, and the plugin behaves as before.
+
+| Helper | Type | Purpose |
+|--------|------|---------|
+| `input_boolean.hvac_windows_open` | Toggle | Turn on while the windows are open. Turn off when they are closed. A person, a dashboard button or an HA automation can do this. |
+| `input_text.hvac_windows_comfort` | Text (set the maximum length to **255**, or `max: 255` in YAML) | Storage for the plugin. It holds the target of each paused zone, so a restart can finish the recovery. Do not edit it. |
+
+The mode does nothing in read-only mode.
+
+### Behavior
+
+```mermaid
+flowchart TD
+    trigger["Helper changed, thermostat reported,<br/>energy level changed, or 2-minute timer"]
+    trigger --> helper{"Windows helper"}
+
+    helper -->|on| claimed{"Zone already<br/>claimed?"}
+    claimed -->|yes| off["Mode off<br/>(one command, then wait for its report)"]
+    claimed -->|no| eligible{"Running, in a mode that<br/>recovery supports?"}
+    eligible -->|no| skipped["Leave the zone unclaimed<br/>under ordinary control"]
+    eligible -->|yes| saved{"Comfort target saved<br/>in the helper?"}
+    saved -->|no| skipped
+    saved -->|yes| capture["Claim the zone, hold on"]
+    capture --> off
+
+    helper -->|off| owned{"Zone saved<br/>as paused?"}
+    owned -->|no| nothing["Nothing to do"]
+    owned -->|yes| goal{"Load shedding<br/>engaged?"}
+    goal -->|yes| restricted["Goal = restricted band"]
+    goal -->|no| comfort["Goal = saved comfort target"]
+    restricted --> step
+    comfort --> step["Resume with a target at most<br/>2°F beyond the room"]
+    step --> reached{"At goal and no<br/>pause report pending?"}
+    reached -->|no| wait["Wait for the room,<br/>then the next step"]
+    reached -->|yes, shedding engaged| stay["Stay held at the restricted band"]
+    reached -->|yes, not engaged| release["Hold off, clear the saved target,<br/>evaluate preconditioning again"]
+
+    style off fill:#e74c3c,color:#fff
+    style step fill:#f39c12,color:#fff
+    style release fill:#27ae60,color:#fff
+```
+
+- **Pause.** A running zone is paused only if it advertises a supported resume mode and its saved record fits
+  within the helper's configured capacity. The record uses the live HVAC mode; cached targets are reused only
+  if they fit that mode. A zone already off is left alone.
+  A zone that the mode skips stays unclaimed, under ordinary control.
+- **Recovery.** With a room reading, a target is at most 2°F beyond that reading in the direction that makes the
+  equipment run. Targets are whole degrees, rounded toward the room, and they follow the room until they reach
+  the goal. Heating and cooling are paced independently, so a room already between the two targets gets its
+  comfort targets at once. To change the limit, change `windowsRecoveryMaxGap` in `windows.go`.
+- **End.** At the goal the hold is released, and the thermostat follows its own schedule again.
+
+### Priority (default, can be changed)
+
+The issue that asked for this mode did not say how it ranks against the other controllers. The default is:
+
+1. **Windows open: a claimed zone is off, at every energy level.** A skipped zone follows the rules below. Off uses less energy than the restricted band, so
+   this also satisfies load shedding.
+2. **Load shedding** decides the goal of the recovery. While it is engaged, recovery paces to the restricted band
+   and the zone stays held there. When shedding ends, recovery continues in steps to the comfort target. Load
+   shedding still sheds and restores the EV charger as before, also while the windows are open.
+3. **Preconditioning** does not run while the windows are open or while a zone recovers. A running
+   preconditioning ends when the windows open. When the last zone has recovered and the energy level is white,
+   preconditioning is evaluated again.
+4. **The thermostat's schedule** takes over when the recovery ends.
+
+To change the order, change `recoveryGoal` and `windowsBlockReason` in `windows.go`.
+
+### One pass, no sequence
+
+The mode is not a sequence of steps that must each succeed. It is one reconcile pass that runs on every trigger in
+the diagram. A pass reads the current inputs: the helper, whether load shedding is engaged, what the thermostat
+reports, and the room temperature. Then it sends what is missing. So a late thermostat report, a missed event or a
+failed command is corrected by a later pass.
+
+- The only saved data is the comfort target of each paused zone. After a restart, everything else is computed
+  again from the current inputs.
+- Thermostats can report a command late. The pass remembers the last target it commanded, and
+  sends it again if the thermostat does not report it. When the windows close, the pass always sends the mode, even if the thermostat still reports the
+  mode from before the pause. It sends the mode and paced target together when supported; if separate commands
+  are needed, it sends the paced target immediately after enabling the zone. If the zone still reports off
+  after a timer interval, the pass retries the resume using the current room reading. A recovery cannot release
+  the zone while the accepted pause still lacks an off report, even if the old mode and targets match the goal.
+- The pass sends no second pause while an accepted one lacks its report. A pause that fails is sent again on the
+  next pass. If no report arrives in 30 minutes, the pass treats the pause as lost: it sends a new one while the
+  windows are open, and it can release the zone after they close.
+- A zone that this mode owns is invisible to the other controllers. Their hold, band and release commands skip
+  it, and the pass applies their policy to it instead.
+
+### Known limits
+
+- After a restart, load shedding is engaged only at red, as before this mode existed. If the app restarts at
+  yellow while shedding was engaged, a recovery goes to the comfort target and not to the restricted band.
+- If the app restarted while load shedding was engaged, and the windows open during the same shedding period, the
+  comfort target is not known. When shedding ends, the zone is turned on and released without paced steps.
+- If the windows open, or load shedding engages, within a few seconds after another controller changed the
+  targets of a zone, the thermostat can still report the old targets. They are then saved as the comfort target,
+  and the recovery paces to them. The schedule sets the right targets in one move when the hold is released.
+- The saved comfort target is the one from the start of the pause. If the thermostat's schedule has moved to a
+  different target since then, the last move to it, at the release of the hold, is not paced.
+- During a recovery the plugin turns a zone on again if someone turns it off. To keep heating and cooling off,
+  turn the helper on.
+- If Home Assistant or a thermostat cannot be reached, nothing changes until it can. The next pass then sends
+  what is missing.
 
 ## Controlled Entities
 
@@ -372,6 +495,7 @@ waited for the lock, it does nothing.
 | `switch.primary_suite_thermostat_hold` | Thermostat | Primary suite hold mode |
 | `climate.most_of_house_thermostat` | Thermostat | Main zone climate control |
 | `climate.primary_suite_thermostat` | Thermostat | Primary suite climate control |
+| `input_text.hvac_windows_comfort` (optional) | Helper | Storage for windows-open mode |
 | `ev_charger.switch` (optional, from `configs/ev_charger_config.yaml`) | EV Charger | EV charger plug; step skipped when not configured |
 | `switch.barn_dehumidifier_power_control` | Dehumidifier | Barn dehumidifier (Shelly Plug US Gen4, WiFi) |
 
@@ -426,6 +550,8 @@ flowchart LR
 | `isEveryoneAsleep` | bool | State Tracking Plugin | Whether everyone is asleep (thermal battery guard) |
 | `isFreeEnergyAvailable` | bool | Energy Plugin | Legacy metered-grid flag, retired (always false); gate logic effectively disabled |
 | `remainingSolarGeneration` | number | Energy Plugin | Remaining solar kWh forecast; gate defers while above threshold |
+| `input_boolean.hvac_windows_open` (HA entity, optional) | on/off | A person or an HA automation | Windows-open mode pauses the zones while on |
+| `climate.*` thermostats (HA entities) | state | Thermostat integration | Reported mode, targets and room temperature; each report triggers a windows reconcile pass |
 
 ### Internal State
 
@@ -440,6 +566,8 @@ flowchart LR
 | `thermalBatteryHysteresisExpiresAt` | time | When the current hysteresis window expires |
 | `savedSetpoints` | map | Original thermostat setpoints saved for restoration |
 | `thermostats.owner` | map | Last recorded policy claim per zone (see [Thermostat Ownership](#thermostat-ownership)) |
+| `windows` | map | The zones that windows-open mode owns, with the saved comfort target and the progress of the recovery |
+| `preShedComfort` | map | The targets each zone had when load shedding engaged (memory only) |
 
 ## Related Documentation
 

@@ -813,7 +813,9 @@ func (s *MockHAServer) handleCallService(wrapper *connWrapper, msg json.RawMessa
 			s.statesMu.RUnlock()
 
 			if oldState != nil {
-				s.SetState(entityID, value, oldState.Attributes)
+				if maxLen, ok := oldState.Attributes["max"].(float64); !ok || float64(len([]rune(value))) <= maxLen {
+					s.SetState(entityID, value, oldState.Attributes)
+				}
 			}
 		}
 
