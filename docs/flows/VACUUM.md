@@ -22,11 +22,11 @@ value. Configure the water-empty helper to resolve at `off` so a vacuum-only ret
 cannot trigger a recovery announcement.
 
 A renewed or different error cancels the candidate. Unknown, unavailable, missing, or mismatched condition
-states never count as recovery. The stability window starts when the sensor becomes nominal. When a condition
-resolves after the window has passed, the announcement plays at once, so the person who fixed the problem
-hears it right away. Repeated nominal updates produce at most one recovery announcement. On restart, an
-active error is announced as active; a nominal initial state does not invent a recovery for an error the
-process did not observe.
+states never count as recovery. The stability window starts when the sensor becomes nominal. When the last
+condition resolves after the window has passed, recovery is verified at once. Presence and sleep protection
+still govern whether the announcement plays. Repeated nominal updates produce at most one recovery
+announcement. On restart, an active error is announced as active; a nominal initial state does not invent
+a recovery for an error the process did not observe.
 
 Resolution conditions express durable scheduler or integration state without claiming that an override
 caused the sensor transition. A deployment can, for example, require its vacuum-only safeguard to be off
@@ -534,6 +534,8 @@ water-level measurement.
 - When it changes from another known state, such as `empty` or `missing`, to `freshwater_component_ok`
   (default `ok`), someone just put the tank back. The helper turns off at once, with no debounce, so that
   person gets fast feedback. This holds whatever the robot is doing. A vacuum-only run in progress goes on.
+  If a full run then fails for lack of water, it re-latches vacuum-only mode even if the error text never
+  changed. That failure invalidates the earlier component evidence.
 - When that change was not seen, such as after a restart or an `unavailable` period, the component must stay
   OK for `freshwater_stable_for` (default 10 minutes). The helper then turns off once the robot is docked,
   idle or paused. A restart starts this interval again. Other robot errors do not affect it.

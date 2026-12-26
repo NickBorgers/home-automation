@@ -8,6 +8,7 @@ import (
 
 	"homeautomation/internal/alert"
 	"homeautomation/internal/clock"
+	"homeautomation/internal/ha"
 	"homeautomation/internal/notify"
 	"homeautomation/internal/ntfy"
 	"homeautomation/internal/plugins/vacuum"
@@ -43,6 +44,7 @@ const vacuumErrorEntity = "sensor.valetudo_test_error"
 
 type vacuumEnv struct {
 	server   *MockHAServer
+	client   *ha.Client
 	manager  *state.Manager
 	logger   *zap.Logger
 	vacuum   *vacuum.Manager
@@ -108,7 +110,7 @@ func setupVacuumTestWithDebounce(t *testing.T, fixedTime time.Time, unavailableD
 	require.NoError(t, mgr.Start(), "vacuum plugin should start")
 
 	env := &vacuumEnv{
-		server: server, manager: manager, logger: logger, vacuum: mgr, synth: synth,
+		server: server, client: client, manager: manager, logger: logger, vacuum: mgr, synth: synth,
 		notifier: notifier, ntfy: ntfyMock,
 	}
 
@@ -143,10 +145,12 @@ func TestScenario_VacuumError_TransientClearWhileConditionUnresolved(t *testing.
 	waitForCondition(t, func() bool {
 		return env.vacuum.GetShadowState().Outputs.RecoveryPending
 	}, "the nominal edge should begin recovery verification")
+	env.client.WaitForHandlers()
 	clk.Advance(10 * time.Second)
 	env.server.SetState(vacuumErrorEntity, "Mop Dock Clean Water Tank empty", nil)
 	waitForCondition(t, func() bool { return !env.vacuum.GetShadowState().Outputs.RecoveryPending },
 		"a renewed error should cancel pending recovery")
+	env.client.WaitForHandlers()
 	clk.Advance(30 * time.Second)
 
 	t.Log("THEN: no all-clear is emitted and the active error remains visible")
@@ -160,6 +164,7 @@ func TestScenario_VacuumError_TransientClearWhileConditionUnresolved(t *testing.
 	env.server.SetState(vacuumErrorEntity, "No error", nil)
 	waitForCondition(t, func() bool { return env.vacuum.GetShadowState().Outputs.RecoveryPending },
 		"the second clear should also require verification")
+	env.client.WaitForHandlers()
 	clk.Advance(30 * time.Second)
 	// verifyClear fires: condition is unresolved, so it clears recoveryPending.
 	// Wait for that to propagate before asserting and before resolving the condition.
