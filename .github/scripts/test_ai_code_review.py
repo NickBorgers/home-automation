@@ -1397,7 +1397,7 @@ class ReviewGateWiringTest(unittest.TestCase):
 
     def test_repository_rules_carry_the_risk_profile_the_bar_reads(self):
         rules = (ROOT / ".github/ci/repo-rules.md").read_text()
-        for line in ("RISK PROFILE", "- Critical paths:", "- Severe:", "- Never severe:", "- Accepted:"):
+        for line in ("RISK PROFILE", "- Critical paths:", "- Severe:", "- Not severe:", "- Accepted:"):
             with self.subTest(line):
                 self.assertIn(line, rules)
 
