@@ -1,7 +1,11 @@
 package loadshedding
 
+// Thermal battery (preconditioning) controller. It decides when to shift the setpoints and
+// by how much. The thermostat commands go through the arbiter. Every function here expects
+// the caller to hold Manager.mu, except the timer goroutines and the exported getters,
+// which take the lock themselves.
+
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -15,258 +19,8 @@ import (
 	"go.uber.org/zap"
 )
 
-type forecastEntry struct {
-	Temperature float64 `json:"temperature"`
-	TempLow     float64 `json:"templow"`
-}
-
-// hourlyForecastEntry represents a single hourly forecast entry from HA.
-// Only Temperature and DateTime are used; other fields are ignored.
-type hourlyForecastEntry struct {
-	DateTime    string  `json:"datetime"`
-	Temperature float64 `json:"temperature"`
-}
-
-// getForecastHighLow fetches the forecast daily high and low for today.
-// Returns (high, low, true) if forecast is available, or (0, 0, false) if unavailable.
-// Results are cached for forecastCacheDuration. Failures are negative-cached for
-// forecastNegativeCacheDuration to avoid spamming HA when the service is durably down.
-// Tries forecastWeatherEntityPrimary first, then forecastWeatherEntitySecondary.
-func (m *Manager) getForecastHighLow() (float64, float64, bool) {
-	m.forecastMu.Lock()
-	defer m.forecastMu.Unlock()
-
-	// Return cached forecast if still fresh
-	if !m.forecastCachedAt.IsZero() && time.Since(m.forecastCachedAt) < forecastCacheDuration {
-		return m.forecastHigh, m.forecastLow, true
-	}
-
-	// Negative cache: don't retry if we failed recently
-	if !m.forecastFailedAt.IsZero() && time.Since(m.forecastFailedAt) < forecastNegativeCacheDuration {
-		m.logger.Debug("Skipping forecast fetch: within negative cache window",
-			zap.Duration("since_failure", time.Since(m.forecastFailedAt)))
-		return 0, 0, false
-	}
-
-	// Try each forecast entity in priority order
-	entities := []string{forecastWeatherEntityPrimary, forecastWeatherEntitySecondary}
-	for _, entity := range entities {
-		high, low, ok := m.tryFetchForecast(entity)
-		if ok {
-			m.forecastHigh = high
-			m.forecastLow = low
-			m.forecastCachedAt = time.Now()
-			m.forecastFailedAt = time.Time{} // clear negative cache on success
-
-			m.logger.Info("Fetched weather forecast for thermal battery",
-				zap.String("source", entity),
-				zap.Float64("forecast_high", high),
-				zap.Float64("forecast_low", low))
-
-			return high, low, true
-		}
-	}
-
-	// All sources failed — set negative cache
-	m.forecastFailedAt = time.Now()
-	m.logger.Warn("All forecast sources failed, will fall back to current outdoor temp")
-	return 0, 0, false
-}
-
-// tryFetchForecast attempts to fetch a daily forecast from a single weather entity.
-// Returns (high, low, true) on success, or (0, 0, false) on any failure.
-func (m *Manager) tryFetchForecast(entity string) (float64, float64, bool) {
-	result, err := m.haClient.CallServiceWithResponse(m.ctx, "weather", "get_forecasts", map[string]interface{}{
-		"entity_id": entity,
-		"type":      "daily",
-	})
-	if err != nil {
-		m.logger.Warn("Failed to fetch weather forecast",
-			zap.String("entity", entity), zap.Error(err))
-		return 0, 0, false
-	}
-
-	if result == nil {
-		m.logger.Warn("Weather forecast returned nil response",
-			zap.String("entity", entity))
-		return 0, 0, false
-	}
-
-	// The HA WebSocket API wraps entity data under a "response" key when using
-	// call_service with return_response:true. Unwrap it before parsing entity data.
-	var wrapper struct {
-		Response json.RawMessage `json:"response"`
-	}
-	if err := json.Unmarshal(result, &wrapper); err != nil {
-		m.logger.Warn("Weather forecast response JSON malformed",
-			zap.String("entity", entity), zap.Error(err))
-		return 0, 0, false
-	}
-	if wrapper.Response == nil {
-		m.logger.Warn("Weather forecast response missing 'response' key",
-			zap.String("entity", entity))
-		return 0, 0, false
-	}
-
-	var parsed map[string]struct {
-		Forecast []forecastEntry `json:"forecast"`
-	}
-	if err := json.Unmarshal(wrapper.Response, &parsed); err != nil {
-		m.logger.Warn("Failed to parse weather forecast response",
-			zap.String("entity", entity), zap.Error(err))
-		return 0, 0, false
-	}
-
-	entityData, ok := parsed[entity]
-	if !ok || len(entityData.Forecast) == 0 {
-		m.logger.Warn("No forecast entries found in response",
-			zap.String("entity", entity))
-		return 0, 0, false
-	}
-
-	today := entityData.Forecast[0]
-	return today.Temperature, today.TempLow, true
-}
-
-// getHourlyForecast fetches hourly forecast entries for thermal battery timing.
-// Only entries with non-empty datetimes are returned; entries without datetimes
-// (e.g., daily forecast data mistakenly fetched as hourly) are filtered out.
-// Cached for forecastCacheDuration; failures negatively cached separately from daily.
-// Shares forecastMu with getForecastHighLow.
-func (m *Manager) getHourlyForecast() ([]hourlyForecastEntry, bool) {
-	m.forecastMu.Lock()
-	defer m.forecastMu.Unlock()
-
-	// Return cached entries if still fresh
-	if !m.hourlyForecastAt.IsZero() && time.Since(m.hourlyForecastAt) < forecastCacheDuration {
-		return m.hourlyForecastEntries, true
-	}
-
-	// Negative cache: don't retry if we failed recently
-	if !m.hourlyForecastFailedAt.IsZero() && time.Since(m.hourlyForecastFailedAt) < forecastNegativeCacheDuration {
-		m.logger.Debug("Skipping hourly forecast fetch: within negative cache window",
-			zap.Duration("since_failure", time.Since(m.hourlyForecastFailedAt)))
-		return nil, false
-	}
-
-	entities := []string{forecastWeatherEntityPrimary, forecastWeatherEntitySecondary}
-	for _, entity := range entities {
-		entries, ok := m.tryFetchHourlyForecast(entity)
-		if ok {
-			m.hourlyForecastEntries = entries
-			m.hourlyForecastAt = time.Now()
-			m.hourlyForecastFailedAt = time.Time{} // clear negative cache on success
-			m.logger.Info("Fetched hourly forecast for thermal battery timing",
-				zap.String("source", entity),
-				zap.Int("entries", len(entries)))
-			return entries, true
-		}
-	}
-
-	m.hourlyForecastFailedAt = time.Now()
-	m.logger.Warn("All hourly forecast sources failed, cannot check timing")
-	return nil, false
-}
-
-// tryFetchHourlyForecast fetches hourly forecast entries from a single weather entity.
-// Filters out entries with empty datetimes (e.g., malformed or daily data served as hourly).
-func (m *Manager) tryFetchHourlyForecast(entity string) ([]hourlyForecastEntry, bool) {
-	result, err := m.haClient.CallServiceWithResponse(m.ctx, "weather", "get_forecasts", map[string]interface{}{
-		"entity_id": entity,
-		"type":      "hourly",
-	})
-	if err != nil {
-		m.logger.Warn("Failed to fetch hourly weather forecast",
-			zap.String("entity", entity), zap.Error(err))
-		return nil, false
-	}
-	if result == nil {
-		m.logger.Warn("Hourly weather forecast returned nil response",
-			zap.String("entity", entity))
-		return nil, false
-	}
-
-	var wrapper struct {
-		Response json.RawMessage `json:"response"`
-	}
-	if err := json.Unmarshal(result, &wrapper); err != nil || wrapper.Response == nil {
-		m.logger.Warn("Hourly weather forecast response malformed",
-			zap.String("entity", entity))
-		return nil, false
-	}
-
-	var parsed map[string]struct {
-		Forecast []hourlyForecastEntry `json:"forecast"`
-	}
-	if err := json.Unmarshal(wrapper.Response, &parsed); err != nil {
-		m.logger.Warn("Failed to parse hourly forecast response",
-			zap.String("entity", entity), zap.Error(err))
-		return nil, false
-	}
-
-	entityData, ok := parsed[entity]
-	if !ok || len(entityData.Forecast) == 0 {
-		m.logger.Warn("No hourly forecast entries found",
-			zap.String("entity", entity))
-		return nil, false
-	}
-
-	// Filter out entries without parseable datetimes
-	var valid []hourlyForecastEntry
-	for _, e := range entityData.Forecast {
-		if e.DateTime == "" {
-			continue
-		}
-		valid = append(valid, e)
-	}
-	if len(valid) == 0 {
-		m.logger.Warn("Hourly forecast has no entries with valid datetimes",
-			zap.String("entity", entity))
-		return nil, false
-	}
-	return valid, true
-}
-
-// findHourlyStressEvent scans hourly forecast entries (forward from now) to find the first
-// hour where outdoor temp crosses outside the comfort band: below targetLow-margin or above
-// targetHigh+margin. Returns (stressTime, stressTemp, direction, true) if found, or
-// (zero, 0, "", false) if not. direction is "up" (pre-heat) or "down" (pre-cool).
-func findHourlyStressEvent(entries []hourlyForecastEntry, targetLow, targetHigh, margin float64) (time.Time, float64, string, bool) {
-	stressLow := targetLow - margin
-	stressHigh := targetHigh + margin
-	now := time.Now()
-
-	for _, entry := range entries {
-		// Parse datetime (RFC3339 with timezone, or without)
-		t, err := time.Parse(time.RFC3339, entry.DateTime)
-		if err != nil {
-			t, err = time.Parse("2006-01-02T15:04:05", entry.DateTime)
-			if err != nil {
-				continue
-			}
-		}
-		// Skip past entries
-		if !t.After(now) {
-			continue
-		}
-		if entry.Temperature < stressLow {
-			return t, entry.Temperature, "up", true // cold stress — pre-heat
-		}
-		if entry.Temperature > stressHigh {
-			return t, entry.Temperature, "down", true // hot stress — pre-cool
-		}
-	}
-	return time.Time{}, 0, "", false
-}
-
-// formatForecastStress produces a human-readable description of the upcoming
-// stress event for logging and shadow state, e.g. "up: 37.0°F at 05:00".
-func formatForecastStress(direction string, stressTemp float64, stressTime time.Time) string {
-	return fmt.Sprintf("%s: %.1f°F at %s", direction, stressTemp, stressTime.Local().Format("15:04"))
-}
-
 // stopDeferredActivationTimer cancels the deferred activation goroutine if running.
-// Must be called with thermalBatteryMu held.
+// Must be called with mu held.
 func (m *Manager) stopDeferredActivationTimer() {
 	if m.thermalBatteryDeferCancel != nil {
 		close(m.thermalBatteryDeferCancel)
@@ -289,17 +43,13 @@ func (m *Manager) runDeferredActivationTimer(cancelCh <-chan struct{}) {
 		case <-m.ctx.Done():
 			return
 		case <-ticker.C:
-			// Check if still deferred before re-evaluating.
-			// deactivateThermalBattery() may have cleared the deferred state and closed
-			// cancelCh between our last select and now. Note: this guard alone does not
-			// prevent activateThermalBattery() from running if deactivateThermalBattery()
-			// races in after we release the lock below. activateThermalBattery() itself
-			// re-checks the energy level under thermalBatteryMu, which closes that window.
-			m.thermalBatteryMu.Lock()
-			isDeferred := m.thermalBatteryDeferred
-			m.thermalBatteryMu.Unlock()
-
-			if !isDeferred {
+			// Check if still deferred before re-evaluating. deactivateThermalBattery()
+			// may have cleared the deferred state and closed cancelCh between our last
+			// select and now. The check and the activation run under one hold of mu,
+			// so a deactivation cannot come between them.
+			m.mu.Lock()
+			if !m.thermalBatteryDeferred {
+				m.mu.Unlock()
 				return
 			}
 
@@ -309,6 +59,7 @@ func (m *Manager) runDeferredActivationTimer(cancelCh <-chan struct{}) {
 			m.forecastMu.Unlock()
 
 			m.activateThermalBattery()
+			m.mu.Unlock()
 		}
 	}
 }
@@ -319,9 +70,6 @@ func (m *Manager) runDeferredActivationTimer(cancelCh <-chan struct{}) {
 // polls thermostat current_temperature and applies subsequent steps once the previous target is nearly reached.
 // This gradual approach prevents the thermostat from engaging auxiliary heat strips.
 func (m *Manager) activateThermalBattery() {
-	m.thermalBatteryMu.Lock()
-	defer m.thermalBatteryMu.Unlock()
-
 	if m.thermalBatteryActive {
 		// If we're in hysteresis, energy returning to white means resume preheat:
 		// cancel the hysteresis timer and re-apply the most recent step to the same
@@ -334,11 +82,9 @@ func (m *Manager) activateThermalBattery() {
 		return
 	}
 
-	// Guard: energy must still be white. This is the primary trigger condition; if energy
-	// dropped between the caller's check and acquiring the lock (TOCTOU), abort safely.
-	// This also defends against the deferred-timer race: deactivateThermalBattery() may
-	// run after the timer goroutine releases thermalBatteryMu but before we re-acquire it,
-	// so energy may no longer be white by the time we get here.
+	// Guard: energy must still be white. This is the primary trigger condition. The
+	// deferred-activation timer calls this function later, and the state variable can
+	// change before its handler runs, so check the current value.
 	energyLevel, err := m.stateManager.GetString("currentEnergyLevel")
 	if err != nil || energyLevel != "white" {
 		m.logger.Info("Skipping thermal battery: energy no longer white",
@@ -348,10 +94,7 @@ func (m *Manager) activateThermalBattery() {
 	}
 
 	// Guard: don't pre-condition if load shedding is active (would conflict)
-	m.stateMu.Lock()
-	loadSheddingOn := m.loadSheddingOn
-	m.stateMu.Unlock()
-	if loadSheddingOn {
+	if m.loadSheddingOn {
 		m.logger.Info("Skipping thermal battery: load shedding is active")
 		m.shadowTracker.RecordThermalBatterySkipped("load shedding active")
 		return
@@ -387,18 +130,17 @@ func (m *Manager) activateThermalBattery() {
 	}
 
 	// Read current setpoints from both thermostats
-	climateEntities := []string{climateHouse, climateSuite}
 	savedSetpoints := make(map[string]shadowstate.SavedSetpoint)
 
-	for _, entityID := range climateEntities {
-		state, err := m.haClient.GetState(entityID)
+	for _, entityID := range m.thermostats.climateEntities() {
+		sp, _, err := m.thermostats.readSetpoint(entityID)
 		if err != nil {
 			m.logger.Error("Failed to read thermostat state for thermal battery",
 				zap.String("entity", entityID), zap.Error(err))
 			return
 		}
 
-		hvacMode := state.State // "heat", "cool", "heat_cool", "off", "auto"
+		hvacMode := sp.HVACMode // "heat", "cool", "heat_cool", "off", "auto"
 		if hvacMode == "off" {
 			m.logger.Info("Skipping thermal battery: thermostat is off",
 				zap.String("entity", entityID))
@@ -406,27 +148,8 @@ func (m *Manager) activateThermalBattery() {
 			return
 		}
 
-		sp := shadowstate.SavedSetpoint{
-			EntityID: entityID,
-			HVACMode: hvacMode,
-		}
-
 		switch hvacMode {
-		case "heat":
-			if temp, ok := state.Attributes["temperature"].(float64); ok {
-				sp.TargetTemp = temp
-			}
-		case "cool":
-			if temp, ok := state.Attributes["temperature"].(float64); ok {
-				sp.TargetTemp = temp
-			}
-		case "heat_cool", "auto":
-			if low, ok := state.Attributes["target_temp_low"].(float64); ok {
-				sp.TargetLow = low
-			}
-			if high, ok := state.Attributes["target_temp_high"].(float64); ok {
-				sp.TargetHigh = high
-			}
+		case "heat", "cool", "heat_cool", "auto":
 		default:
 			m.logger.Warn("Unknown HVAC mode, skipping thermal battery",
 				zap.String("entity", entityID), zap.String("mode", hvacMode))
@@ -631,9 +354,7 @@ func (m *Manager) activateThermalBattery() {
 	} else {
 		m.logger.Info("Thermal battery: enabling thermostat hold mode",
 			zap.Strings("entities", []string{thermostatHoldHouse, thermostatHoldSuite}))
-		if err := m.haClient.CallService(m.ctx, "switch", "turn_on", map[string]interface{}{
-			"entity_id": []string{thermostatHoldHouse, thermostatHoldSuite},
-		}); err != nil {
+		if err := m.thermostats.setHolds(true); err != nil {
 			m.logger.Error("Failed to enable thermostat hold mode for thermal battery", zap.Error(err))
 			return
 		}
@@ -660,6 +381,7 @@ func (m *Manager) activateThermalBattery() {
 	m.thermalBatteryStepStart = time.Now()
 
 	m.thermalBatteryActive = true
+	m.thermostats.assign(claimPreconditioning)
 
 	directionLabel := ""
 	if direction == "up" {
@@ -717,7 +439,7 @@ func (m *Manager) activateThermalBattery() {
 // applyThermalBatteryStep applies a single step offset to all thermostats.
 // stepNumber is 1-based. The cumulative offset is stepNumber * thermalBatteryStepSize,
 // capped at thermalBatteryOffset. Uses savedSetpoints as the base (original values).
-// Must be called with thermalBatteryMu held.
+// Must be called with mu held.
 func (m *Manager) applyThermalBatteryStep(stepNumber int, direction string) error {
 	offset := float64(stepNumber) * thermalBatteryStepSize
 	if offset > thermalBatteryOffset {
@@ -733,46 +455,43 @@ func (m *Manager) applyThermalBatteryStep(stepNumber int, direction string) erro
 			continue
 		}
 
-		data := map[string]interface{}{
-			"entity_id": entityID,
-		}
-
+		shifted := sp
 		switch sp.HVACMode {
 		case "cool":
-			data["temperature"] = sp.TargetTemp - offset
+			shifted.TargetTemp = sp.TargetTemp - offset
 			m.logger.Info("Thermal battery step: lowering cooling setpoint",
 				zap.String("entity", entityID),
 				zap.Int("step", stepNumber),
 				zap.Float64("original", sp.TargetTemp),
-				zap.Float64("shifted", sp.TargetTemp-offset))
+				zap.Float64("shifted", shifted.TargetTemp))
 		case "heat":
-			data["temperature"] = sp.TargetTemp + offset
+			shifted.TargetTemp = sp.TargetTemp + offset
 			m.logger.Info("Thermal battery step: raising heating setpoint",
 				zap.String("entity", entityID),
 				zap.Int("step", stepNumber),
 				zap.Float64("original", sp.TargetTemp),
-				zap.Float64("shifted", sp.TargetTemp+offset))
+				zap.Float64("shifted", shifted.TargetTemp))
 		case "heat_cool", "auto":
 			if direction == "up" {
-				data["target_temp_low"] = sp.TargetLow + offset
-				data["target_temp_high"] = sp.TargetHigh + offset
+				shifted.TargetLow = sp.TargetLow + offset
+				shifted.TargetHigh = sp.TargetHigh + offset
 				m.logger.Info("Thermal battery step: shifting heat_cool band UP",
 					zap.String("entity", entityID),
 					zap.Int("step", stepNumber),
-					zap.Float64("shifted_low", sp.TargetLow+offset),
-					zap.Float64("shifted_high", sp.TargetHigh+offset))
+					zap.Float64("shifted_low", shifted.TargetLow),
+					zap.Float64("shifted_high", shifted.TargetHigh))
 			} else {
-				data["target_temp_low"] = sp.TargetLow - offset
-				data["target_temp_high"] = sp.TargetHigh - offset
+				shifted.TargetLow = sp.TargetLow - offset
+				shifted.TargetHigh = sp.TargetHigh - offset
 				m.logger.Info("Thermal battery step: shifting heat_cool band DOWN",
 					zap.String("entity", entityID),
 					zap.Int("step", stepNumber),
-					zap.Float64("shifted_low", sp.TargetLow-offset),
-					zap.Float64("shifted_high", sp.TargetHigh-offset))
+					zap.Float64("shifted_low", shifted.TargetLow),
+					zap.Float64("shifted_high", shifted.TargetHigh))
 			}
 		}
 
-		if err := m.haClient.CallService(m.ctx, "climate", "set_temperature", data); err != nil {
+		if err := m.thermostats.setSetpoint(shifted); err != nil {
 			return fmt.Errorf("failed to set thermal battery temperature for %s: %w", entityID, err)
 		}
 	}
@@ -795,18 +514,18 @@ func (m *Manager) runThermalBatteryStepping(cancelCh <-chan struct{}) {
 			m.logger.Info("Thermal battery stepping stopped: context cancelled")
 			return
 		case <-pollTicker.C:
-			m.thermalBatteryMu.Lock()
+			m.mu.Lock()
 
 			// Safety: check if deactivated between select and lock acquire
 			if !m.thermalBatteryActive {
-				m.thermalBatteryMu.Unlock()
+				m.mu.Unlock()
 				return
 			}
 
 			nextStep := m.thermalBatteryStepsDone + 1
 			if nextStep > m.thermalBatteryTargetSteps {
 				// All steps done
-				m.thermalBatteryMu.Unlock()
+				m.mu.Unlock()
 				return
 			}
 
@@ -818,7 +537,7 @@ func (m *Manager) runThermalBatteryStepping(cancelCh <-chan struct{}) {
 			// stuck at an intermediate step indefinitely.
 			if !readyToAdvance {
 				if time.Since(m.thermalBatteryStepStart) < m.thermalBatteryMaxStepWaitDur {
-					m.thermalBatteryMu.Unlock()
+					m.mu.Unlock()
 					continue
 				}
 				m.logger.Warn("Thermal battery safety timeout: forcing step advancement",
@@ -832,7 +551,7 @@ func (m *Manager) runThermalBatteryStepping(cancelCh <-chan struct{}) {
 			if err := m.applyThermalBatteryStep(nextStep, m.thermalBatteryDirection); err != nil {
 				m.logger.Error("Failed to apply thermal battery step",
 					zap.Int("step", nextStep), zap.Error(err))
-				m.thermalBatteryMu.Unlock()
+				m.mu.Unlock()
 				continue
 			}
 			m.thermalBatteryStepsDone = nextStep
@@ -847,7 +566,7 @@ func (m *Manager) runThermalBatteryStepping(cancelCh <-chan struct{}) {
 			allDone := nextStep >= m.thermalBatteryTargetSteps
 			cb := m.thermalBatteryStepDoneCallback
 
-			m.thermalBatteryMu.Unlock()
+			m.mu.Unlock()
 
 			// Notify test callback outside lock
 			if cb != nil {
@@ -865,7 +584,7 @@ func (m *Manager) runThermalBatteryStepping(cancelCh <-chan struct{}) {
 
 // checkThermostatsReachedTarget checks if all thermostats' current_temperature
 // is within 1°F of the current stepped setpoint target.
-// Must be called with thermalBatteryMu held.
+// Must be called with mu held.
 func (m *Manager) checkThermostatsReachedTarget() bool {
 	currentStepOffset := float64(m.thermalBatteryStepsDone) * thermalBatteryStepSize
 	if currentStepOffset > thermalBatteryOffset {
@@ -873,7 +592,7 @@ func (m *Manager) checkThermostatsReachedTarget() bool {
 	}
 
 	for entityID, sp := range m.savedSetpoints {
-		state, err := m.haClient.GetState(entityID)
+		_, state, err := m.thermostats.readSetpoint(entityID)
 		if err != nil {
 			m.logger.Warn("Failed to read current_temperature for stepping check",
 				zap.String("entity", entityID), zap.Error(err))
@@ -919,7 +638,7 @@ func (m *Manager) checkThermostatsReachedTarget() bool {
 }
 
 // stopThermalBatteryStepping cancels the stepping goroutine if running.
-// Must be called with thermalBatteryMu held.
+// Must be called with mu held.
 func (m *Manager) stopThermalBatteryStepping() {
 	if m.thermalBatteryStepCancel != nil {
 		close(m.thermalBatteryStepCancel)
@@ -932,9 +651,6 @@ func (m *Manager) stopThermalBatteryStepping() {
 // Used for hard-stop reasons (yellow/red/black drop, presence change) — the hysteresis-
 // expiry path uses completeHysteresis instead, which does not revert setpoints.
 func (m *Manager) deactivateThermalBattery(reason string) {
-	m.thermalBatteryMu.Lock()
-	defer m.thermalBatteryMu.Unlock()
-
 	// Clear deferred state if present (even when not yet active)
 	if m.thermalBatteryDeferred {
 		m.logger.Info("Clearing deferred thermal battery activation", zap.String("reason", reason))
@@ -969,32 +685,26 @@ func (m *Manager) deactivateThermalBattery(reason string) {
 		m.thermalBatteryTargetSteps = 0
 		m.thermalBatteryDirection = ""
 		m.thermalBatteryStepStart = time.Time{}
+		m.thermostats.assign(claimSchedule)
 		m.shadowTracker.RecordThermalBatteryDeactivation()
 		return
 	}
 
 	// Revert each thermostat to its saved setpoint
 	for entityID, sp := range m.savedSetpoints {
-		data := map[string]interface{}{
-			"entity_id": entityID,
-		}
-
 		switch sp.HVACMode {
 		case "cool", "heat":
-			data["temperature"] = sp.TargetTemp
 			m.logger.Info("Thermal battery: reverting setpoint",
 				zap.String("entity", entityID),
 				zap.Float64("restored_temp", sp.TargetTemp))
 		case "heat_cool", "auto":
-			data["target_temp_low"] = sp.TargetLow
-			data["target_temp_high"] = sp.TargetHigh
 			m.logger.Info("Thermal battery: reverting heat_cool setpoints",
 				zap.String("entity", entityID),
 				zap.Float64("restored_low", sp.TargetLow),
 				zap.Float64("restored_high", sp.TargetHigh))
 		}
 
-		if err := m.haClient.CallService(m.ctx, "climate", "set_temperature", data); err != nil {
+		if err := m.thermostats.setSetpoint(sp); err != nil {
 			m.logger.Error("Failed to revert thermal battery temperature",
 				zap.String("entity", entityID), zap.Error(err))
 			// Continue trying other thermostats
@@ -1005,9 +715,7 @@ func (m *Manager) deactivateThermalBattery(reason string) {
 	// so the schedule resumes with the original temperatures in place.
 	m.logger.Info("Thermal battery: disabling thermostat hold mode",
 		zap.Strings("entities", []string{thermostatHoldHouse, thermostatHoldSuite}))
-	if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-		"entity_id": []string{thermostatHoldHouse, thermostatHoldSuite},
-	}); err != nil {
+	if err := m.thermostats.setHolds(false); err != nil {
 		m.logger.Error("Failed to disable thermostat hold mode for thermal battery", zap.Error(err))
 		// Continue with deactivation anyway - holds can be manually cleared
 	}
@@ -1018,6 +726,8 @@ func (m *Manager) deactivateThermalBattery(reason string) {
 	m.thermalBatteryTargetSteps = 0
 	m.thermalBatteryDirection = ""
 	m.thermalBatteryStepStart = time.Time{}
+
+	m.thermostats.assign(claimSchedule)
 
 	m.logger.Info("=== THERMAL BATTERY DEACTIVATED ===",
 		zap.String("reason", reason))
@@ -1031,9 +741,6 @@ func (m *Manager) deactivateThermalBattery(reason string) {
 // completes hysteresis after thermalBatteryHysteresisDuration. If thermal battery is
 // not active or already in hysteresis, this is a no-op.
 func (m *Manager) enterThermalBatteryHysteresis() {
-	m.thermalBatteryMu.Lock()
-	defer m.thermalBatteryMu.Unlock()
-
 	if !m.thermalBatteryActive {
 		return
 	}
@@ -1054,32 +761,23 @@ func (m *Manager) enterThermalBatteryHysteresis() {
 
 	if !m.readOnly {
 		for entityID, sp := range m.savedSetpoints {
-			data := map[string]interface{}{
-				"entity_id": entityID,
-			}
-
+			wide := sp
 			switch sp.HVACMode {
 			case "heat_cool", "auto":
 				// Wide band: keep the side we'd been preheating toward at the shifted value,
 				// and loosen the opposite side back to the saved (original) value.
-				var lowVal, highVal float64
 				if m.thermalBatteryDirection == "up" {
-					lowVal = sp.TargetLow                   // original (lower) low — stop heating
-					highVal = sp.TargetHigh + currentOffset // shifted (higher) high — keep room
+					wide.TargetHigh = sp.TargetHigh + currentOffset // shifted (higher) high — keep room
 				} else {
-					lowVal = sp.TargetLow - currentOffset // shifted (lower) low — keep room
-					highVal = sp.TargetHigh               // original (higher) high — stop cooling
+					wide.TargetLow = sp.TargetLow - currentOffset // shifted (lower) low — keep room
 				}
-				data["target_temp_low"] = lowVal
-				data["target_temp_high"] = highVal
 				m.logger.Info("Thermal battery: widening band for hysteresis",
 					zap.String("entity", entityID),
-					zap.Float64("wide_low", lowVal),
-					zap.Float64("wide_high", highVal))
+					zap.Float64("wide_low", wide.TargetLow),
+					zap.Float64("wide_high", wide.TargetHigh))
 			case "heat", "cool":
 				// Single-stage thermostats have only one setpoint; revert to the saved
 				// target so the equipment stops calling for heating/cooling.
-				data["temperature"] = sp.TargetTemp
 				m.logger.Info("Thermal battery: reverting setpoint for hysteresis",
 					zap.String("entity", entityID),
 					zap.Float64("target", sp.TargetTemp))
@@ -1087,7 +785,7 @@ func (m *Manager) enterThermalBatteryHysteresis() {
 				continue
 			}
 
-			if err := m.haClient.CallService(m.ctx, "climate", "set_temperature", data); err != nil {
+			if err := m.thermostats.setSetpoint(wide); err != nil {
 				m.logger.Error("Failed to widen thermostat for hysteresis",
 					zap.String("entity", entityID), zap.Error(err))
 			}
@@ -1096,6 +794,7 @@ func (m *Manager) enterThermalBatteryHysteresis() {
 
 	m.thermalBatteryHysteresisActive = true
 	m.thermalBatteryHysteresisExpiresAt = time.Now().Add(m.thermalBatteryHysteresisDuration)
+	m.thermostats.assign(claimCoasting)
 
 	cancelCh := make(chan struct{})
 	m.thermalBatteryHysteresisCancel = cancelCh
@@ -1125,7 +824,7 @@ func (m *Manager) runHysteresisTimer(cancelCh <-chan struct{}) {
 }
 
 // stopHysteresisTimer cancels the hysteresis goroutine if running.
-// Must be called with thermalBatteryMu held.
+// Must be called with mu held.
 func (m *Manager) stopHysteresisTimer() {
 	if m.thermalBatteryHysteresisCancel != nil {
 		close(m.thermalBatteryHysteresisCancel)
@@ -1139,8 +838,8 @@ func (m *Manager) stopHysteresisTimer() {
 // returns the thermostat to its schedule, which is more correct than restoring
 // a possibly stale "saved" value from N hours ago.
 func (m *Manager) completeHysteresis() {
-	m.thermalBatteryMu.Lock()
-	defer m.thermalBatteryMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	if !m.thermalBatteryHysteresisActive {
 		return
@@ -1149,9 +848,7 @@ func (m *Manager) completeHysteresis() {
 	m.logger.Info("Thermal battery hysteresis window expired, releasing holds")
 
 	if !m.readOnly {
-		if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-			"entity_id": []string{thermostatHoldHouse, thermostatHoldSuite},
-		}); err != nil {
+		if err := m.thermostats.setHolds(false); err != nil {
 			m.logger.Error("Failed to disable thermostat hold mode after hysteresis", zap.Error(err))
 		}
 	}
@@ -1167,6 +864,8 @@ func (m *Manager) completeHysteresis() {
 	m.thermalBatteryDirection = ""
 	m.thermalBatteryStepStart = time.Time{}
 
+	m.thermostats.assign(claimSchedule)
+
 	m.logger.Info("=== THERMAL BATTERY DEACTIVATED ===",
 		zap.String("reason", "hysteresis window expired"))
 
@@ -1176,7 +875,7 @@ func (m *Manager) completeHysteresis() {
 // resumePreheatFromHysteresisLocked re-applies the previously-active preheat band
 // after energy returns to white during hysteresis. The savedSetpoints, direction,
 // and step counter are still valid from the original activation, so we just re-issue
-// the most recent step. Must be called with thermalBatteryMu held.
+// the most recent step. Must be called with mu held.
 func (m *Manager) resumePreheatFromHysteresisLocked() {
 	m.logger.Info("Thermal battery: resuming preheat from hysteresis")
 
@@ -1204,6 +903,7 @@ func (m *Manager) resumePreheatFromHysteresisLocked() {
 		go m.runThermalBatteryStepping(cancelCh)
 	}
 
+	m.thermostats.assign(claimPreconditioning)
 	m.shadowTracker.RecordThermalBatteryHysteresisResumed()
 }
 
@@ -1217,7 +917,7 @@ func (m *Manager) resumePreheatFromHysteresisLocked() {
 // IMPORTANT: this must NOT run while load shedding is active — load shedding
 // legitimately uses the same hold switches. Callers must guard against that.
 func (m *Manager) clearStaleThermostatHolds() bool {
-	holdOn, err := m.checkThermostatHoldState()
+	holdOn, err := m.thermostats.anyHoldOn()
 	if err != nil {
 		m.logger.Warn("Failed to check thermostat hold state", zap.Error(err))
 		return true
@@ -1233,9 +933,7 @@ func (m *Manager) clearStaleThermostatHolds() bool {
 		return true
 	}
 
-	if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-		"entity_id": []string{thermostatHoldHouse, thermostatHoldSuite},
-	}); err != nil {
+	if err := m.thermostats.setHolds(false); err != nil {
 		m.logger.Error("Failed to revert stale thermostat holds", zap.Error(err))
 		return false
 	}
@@ -1247,12 +945,10 @@ func (m *Manager) clearStaleThermostatHolds() bool {
 // handlePresenceChange handles changes to presence/sleep states.
 // If thermal battery is active or deferred and conditions no longer apply, deactivate it.
 func (m *Manager) handlePresenceChange(key string, oldValue, newValue interface{}) {
-	m.thermalBatteryMu.Lock()
-	isActive := m.thermalBatteryActive
-	isDeferred := m.thermalBatteryDeferred
-	m.thermalBatteryMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-	if !isActive && !isDeferred {
+	if !m.thermalBatteryActive && !m.thermalBatteryDeferred {
 		return
 	}
 
@@ -1271,7 +967,7 @@ func (m *Manager) handlePresenceChange(key string, oldValue, newValue interface{
 
 // IsThermalBatteryActive returns whether thermal battery is currently active (thread-safe)
 func (m *Manager) IsThermalBatteryActive() bool {
-	m.thermalBatteryMu.Lock()
-	defer m.thermalBatteryMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.thermalBatteryActive
 }

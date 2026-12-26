@@ -1,6 +1,7 @@
 package shadowstate
 
 import (
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -572,6 +573,15 @@ func (lst *LoadSheddingTracker) RecordThermalBatteryHysteresisResumed() {
 	lst.State().Metadata.LastUpdated = now
 }
 
+// RecordThermostatOwners records policy claims, not confirmed device states.
+func (lst *LoadSheddingTracker) RecordThermostatOwners(owners map[string]string) {
+	lst.Lock()
+	defer lst.Unlock()
+
+	lst.State().Outputs.ThermostatOwners = maps.Clone(owners)
+	lst.State().Metadata.LastUpdated = time.Now()
+}
+
 // GetState returns the current shadow state (thread-safe copy)
 func (lst *LoadSheddingTracker) GetState() *LoadSheddingShadowState {
 	lst.RLock()
@@ -589,6 +599,7 @@ func (lst *LoadSheddingTracker) GetState() *LoadSheddingShadowState {
 	}
 
 	outputsCopy := s.Outputs
+	outputsCopy.ThermostatOwners = maps.Clone(s.Outputs.ThermostatOwners)
 	outputsCopy.ThermalBattery.SavedSetpoints = savedSetpoints
 
 	return &LoadSheddingShadowState{
