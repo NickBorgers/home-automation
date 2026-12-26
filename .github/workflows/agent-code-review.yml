@@ -570,6 +570,12 @@ jobs:
                 fi
               else
                 PREV_BLOCKERS=""
+                # The Merge Decision of that GO pushed a fix, so this head is
+                # the next round of the same loop. Without this, a GO that
+                # pushes in every round never reaches the limit.
+                if [[ "$LAST" == *" pushed=$HEAD_SHA "* ]] && [ "$LAST_SHA" != "$HEAD_SHA" ]; then
+                  REVIEW_ROUND=$((LAST_ROUND < 3 ? LAST_ROUND + 1 : 3))
+                fi
               fi
             else
               PREV_BLOCKERS=""
@@ -2236,6 +2242,7 @@ jobs:
             NEEDS_OWNER=true
           fi
           UNFIXED=$(sed -nE 's/^\*\*Unfixed blockers:\*\* ([0-9]{1,9})$/\1/p' <<< "$COMMENT_BODY" | head -n 1)
+          PUSHED_SHA=$(sed -nE 's/^\*\*Pushed head:\*\* `([0-9a-f]{40})`$/\1/p' <<< "$COMMENT_BODY" | head -n 1)
           # Check for GO or NO-GO in the decision line
           # Looking for patterns like "**Decision: 🟢 GO**" or "**Decision: 🔴 NO-GO**"
           if echo "$COMMENT_BODY" | grep -qE "Decision:.*🟢.*GO|Decision:.*GO.*🟢"; then
@@ -2245,6 +2252,7 @@ jobs:
             MARKER=$(echo "$COMMENT_BODY" | sed -nE 's/^\*\*Reviewed head:\*\* `([0-9a-f]{40})`$/\1/p' | head -n 1)
             if [ -n "$REVIEWED_SHA" ] && [ "$MARKER" = "$REVIEWED_SHA" ]; then
               echo "current=true" >> "$GITHUB_OUTPUT"
+              echo "decision_head=${PUSHED_SHA:-$REVIEWED_SHA}" >> "$GITHUB_OUTPUT"
               echo "Merge decision: GO for $REVIEWED_SHA"
               echo "decision=GO" >> $GITHUB_OUTPUT
             else
@@ -2255,7 +2263,6 @@ jobs:
             # The task of the implementation agent: the "### Unfixed blockers"
             # section of this comment, or the whole comment if it has none.
             # The comment is trusted: this run's marker, from the WORKFLOW_PAT account.
-            PUSHED_SHA=$(sed -nE 's/^\*\*Pushed head:\*\* `([0-9a-f]{40})`$/\1/p' <<< "$COMMENT_BODY" | head -n 1)
             BLOCKERS=$(awk '/^### Unfixed blockers[[:space:]]*$/ {on=1; next} on && /^##?#? / {exit} on' <<< "$COMMENT_BODY")
             [ -n "$(tr -d '[:space:]' <<< "$BLOCKERS")" ] || BLOCKERS="$COMMENT_BODY"
             {
@@ -2874,6 +2881,7 @@ jobs:
           } | gh pr comment "$PR_NUMBER" --body-file - --repo "$REPO"
 
       - name: Post review summary comment
+        id: summary
         # Only post summary when reviews actually ran (tests_passed == true)
         # When tests failed, fix-test-failures triggers a new workflow run that will post the summary
         # Skip for draft PRs (no reviews ran)
@@ -2900,6 +2908,7 @@ jobs:
           RESOLVE_CONFLICTS_RESULT: ${{ needs.resolve-merge-conflicts.result }}
           MERGE_RESULT: ${{ needs.merge-decision.result }}
           MERGE_DECISION: ${{ needs.merge-decision.outputs.decision }}
+          DECISION_HEAD: ${{ needs.merge-decision.outputs.decision_head }}
           UNFIXED_BLOCKERS: ${{ needs.merge-decision.outputs.unfixed_blockers }}
           DECISION_CURRENT: ${{ needs.merge-decision.outputs.decision_current }}
           HAND_OFF: ${{ needs.merge-decision.outputs.hand_off }}
@@ -2944,7 +2953,14 @@ jobs:
           # started.
           if [[ "$DECISION_CURRENT" == "true" && "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             if [ "$MERGE_DECISION" = "GO" ]; then
-              COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} verdict=go blockers= -->\n"
+              GO_PUSHED=no
+              PUSHED_SHA=""
+              if [[ "$DECISION_HEAD" =~ ^[0-9a-f]{40}$ ]] && [ "$DECISION_HEAD" != "$REVIEWED_SHA" ]; then
+                GO_PUSHED=yes
+                PUSHED_SHA="$DECISION_HEAD"
+              fi
+              echo "go_pushed=$GO_PUSHED" >> "$GITHUB_OUTPUT"
+              COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} verdict=go blockers= pushed=${PUSHED_SHA} -->\n"
             else
               COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} verdict=no-go blockers=${UNFIXED_BLOCKERS} -->\n"
             fi
@@ -3034,18 +3050,22 @@ jobs:
       # The stop rule itself is "Apply the stop rule" in merge-decision. After
       # a hand-off, a new head must come from the implementation run or from
       # another push. Otherwise nothing starts the next round, so stop here.
+      # A GO in round 3 that pushed the current head also stops: the limit leaves no
+      # round to review that change.
       - name: Stop the review loop
         if: |
           always() &&
           needs.get-context.outputs.pr_number != '' &&
           needs.get-context.outputs.loop_stopped != 'true' &&
           needs.get-context.outputs.same_head_no_go != 'true' &&
-          needs.merge-decision.outputs.decision == 'NO-GO' &&
-          needs.merge-decision.outputs.decision_current == 'true'
+          needs.merge-decision.outputs.decision_current == 'true' &&
+          (needs.merge-decision.outputs.decision == 'NO-GO' ||
+           (needs.merge-decision.outputs.decision == 'GO' && steps.summary.outputs.go_pushed == 'yes'))
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
           REPO: ${{ github.repository }}
+          MERGE_DECISION: ${{ needs.merge-decision.outputs.decision }}
           DECISION_HEAD: ${{ needs.merge-decision.outputs.decision_head }}
           REVIEWED_SHA: ${{ needs.get-context.outputs.head_sha }}
           STOP_REASON: ${{ needs.merge-decision.outputs.stop_reason }}
@@ -3056,7 +3076,16 @@ jobs:
           REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
         run: |
           REASON="$STOP_REASON"
-          if [ -z "$REASON" ]; then
+          if [ "$MERGE_DECISION" = "GO" ]; then
+            # This step runs for a GO only when the Merge Decision reported a push.
+            if [ "${REVIEW_ROUND:-1}" -lt 3 ]; then
+              echo "GO in round ${REVIEW_ROUND:-1} of 3 pushed a fix - the next round reviews it"
+              exit 0
+            fi
+            REASON="Round 3 ended in GO, but the Merge Decision pushed a fix. The limit is 3 rounds, so no round reviews that change. The GO covers the commit before it."
+            EXPECTED_SHA="$DECISION_HEAD"
+            HAND_OFF=false
+          elif [ -z "$REASON" ]; then
             case "$HAND_OFF:$IMPLEMENT_OUTCOME" in
               false:*)
                 if [ "$UNFIXED_BLOCKERS" = "0" ]; then

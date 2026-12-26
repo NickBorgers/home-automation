@@ -66,6 +66,11 @@ ${REVIEW_SCOPE}
 pipeline stops the loop and hands the PR to the owner when a NO-GO needs the owner's decision, when the
 count of unfixed blockers does not fall from one round to the next, or when round 3 ends in NO-GO. So
 fix a whole class in one push, and do not leave for the next round what you can decide now.
+A GO that pushes a fix also uses a round: the fix is a new head, and the next round reviews it.
+**In round 3, a GO must not push.** No round is left to review a new head, so a push after a round 3 GO
+stops the loop without an approved head. In round 3, rule GO and push nothing when no finding meets the
+BLOCKING BAR: list each remaining finding under "Accepted" or defer it to an issue. Rule NO-GO when a
+blocker remains.
 When the loop does not stop and your NO-GO leaves blockers unfixed, the pipeline hands them to an
 implementation agent with a full budget. It builds the fixes you name under "Unfixed blockers", and its
 push starts the next round.
@@ -163,7 +168,8 @@ If an owner comment on this PR already answers a question, follow it and do not 
 When the answer is `yes`, add a `### Decision for the owner` section. State the conflict in one sentence
 and give each option one line. `yes` stops the review loop until the owner answers.
 
-**PUSH EVERY FIX, ON GO AND ON NO-GO.** If you made a fix, commit and push it before you post
+**PUSH EVERY FIX, ON GO AND ON NO-GO.** The one exception is a GO in round 3, which pushes nothing (see
+above). If you made a fix, commit and push it before you post
 the decision comment. Push only changes that pass your tests and `make pre-commit`. Revert a failed
 attempt, and run `git merge --abort` on an unfinished merge, before you commit. This container is deleted when you finish, so an unpushed fix is lost and the
 next round has to find and fix the same things again. Never write that a fix is "local" or
