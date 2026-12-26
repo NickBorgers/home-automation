@@ -1372,7 +1372,14 @@ class ReviewGateWiringTest(unittest.TestCase):
                 "not waive an ordinary-use regression",
                 "including any required first-event replay",
                 "For a non-blocking edge case, at most document the limit in one sentence",
-                "not a new mechanism, not new stored state and not an extra scenario test"):
+                "not a new mechanism, not new stored state and not an extra scenario test",
+                # A reviewer cannot see the deployment, so an unclaimed device behavior is an edge case.
+                "neither the PR description nor REPOSITORY RULES says the feature supports",
+                "by hand while the feature is part way through an action",
+                # A severe race blocked once in each round, in a narrower order each time.
+                "Ask for the backstop, not for a guard on each order.",
+                "one more order of the same events is Worth Considering",
+                "A missing test for one more branch of code that only an edge case reaches is Worth Considering."):
             with self.subTest(rule):
                 self.assertIn(rule, bar)
         # The sentences that made every restart and every lasting flag a blocker.
@@ -1396,6 +1403,10 @@ class ReviewGateWiringTest(unittest.TestCase):
         for rule in ("You are the editor of the\nreviews, not one more reviewer.",
                      "Keep it only when you can write its story in one line",
                      "When in doubt, downgrade.",
+                     "Name the test that each blocker passes.",
+                     "If none of the three fits, downgrade it.",
+                     "name the backstop that the branch lacks",
+                     "Kept ([ordinary use | severe edge case | rule: its name])",
                      "Do not search for edge cases that the reviewers did not raise."):
             with self.subTest(rule):
                 self.assertIn(rule, prompt)

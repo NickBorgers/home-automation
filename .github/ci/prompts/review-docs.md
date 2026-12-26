@@ -39,13 +39,18 @@ Write the story in the finding. It must pass all three tests:
 An EDGE CASE is a story that needs one of these: a restart, a reconnect or an outage; a call that
 fails or stalls; two separate events that must coincide, one inside a short window of the other
 or between two steps of one action; a hand edit of stored state; malformed, duplicate or replayed
-input. If the PR exists to handle such an event, its main path is ordinary use: the event happens
+input; a device or a service that behaves in a way that neither the PR description nor REPOSITORY
+RULES says the feature supports; a change that someone makes by hand while the feature is part way
+through an action. If the PR exists to handle such an event, its main path is ordinary use: the event happens
 once and the feature does what the PR description says. Any further condition makes an edge case.
 An edge case is Worth Considering. This holds when the base branch handles the case, and when the
 wrong state lasts until the next ordinary event ends it. It is BLOCKING only when the result is
 severe: REPOSITORY RULES name the path as critical or the result as severe, it exposes private
 data, or it leaves a device or a stored value wrong where nobody would notice and ordinary use
 does not put it right. Otherwise, a wrong state that someone sees and ends in one step is not severe.
+A severe edge case of timing or order needs one backstop: a check that ends the wrong state within a
+known time, whatever order the events came in. Ask for the backstop, not for a guard on each order.
+When the branch has the backstop, one more order of the same events is Worth Considering.
 
 A limit is decided when the owner explicitly accepted it in a comment or REPOSITORY RULES accept it.
 The PR description alone can document a non-blocking edge case, not waive an ordinary-use regression.
@@ -54,7 +59,9 @@ applicable explicit blocking rule still blocks despite a recorded limit.
 
 A rule in this prompt that says BLOCKING still applies, with its stated exceptions, to what it names
 and no more. Test the behavior the PR adds or fixes, including any required first-event replay.
-Do not require extra scenario coverage for an accepted, non-blocking edge case.
+Do not require extra scenario coverage for an accepted, non-blocking edge case. A severe edge case
+gets one scenario, for its backstop. A missing test for one more branch of code that only an edge
+case reaches is Worth Considering.
 
 Everything else is Worth Considering, however true it is: one sentence each, worst first. For a
 shadow or log_only feature, a wrong value that a later decision or the soak conclusion reads is a cost.
