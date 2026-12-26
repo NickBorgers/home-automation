@@ -65,6 +65,8 @@ const (
 	// greenChargeAmps is the slow charging speed used at green.
 	greenChargeAmps = 8
 
+	chargingSupplyVolts = 240
+
 	// maxWakesPer24h caps how often a sleeping car is woken to resume
 	// charging. Tesla bills wakes, and a car that keeps refusing to charge
 	// would otherwise be woken on every poll.
@@ -149,22 +151,22 @@ func planCharging(level string, battery, limit, maxAmps int) chargePlan {
 }
 
 // supportsCharging checks the last measured energy independently of the forecast.
-func supportsCharging(pw shadowstate.TeslaPowerwall, now time.Time) bool {
-	if pw.LastUpdate.IsZero() || now.Sub(pw.LastUpdate) > powerwallMaxReadingAge {
+func supportsCharging(pw shadowstate.TeslaPowerwall, now time.Time, amps int, vehicleWatts float64) bool {
+	if amps <= 0 || pw.LastUpdate.IsZero() || now.Sub(pw.LastUpdate) > powerwallMaxReadingAge {
 		return false
 	}
 	if age, ok := readingAge(pw.LastReading, now); ok && age > powerwallMaxReadingAge {
 		return false
 	}
-	// Match the default green battery threshold in the energy policy.
-	return pw.Charge >= 60
+	otherLoad := max(0, pw.HomePower-vehicleWatts)
+	return pw.SolarPower-otherLoad >= float64(amps*chargingSupplyVolts)
 }
 
-func (m *Manager) chargingPlan(level string, battery, limit, maxAmps int) chargePlan {
+func (m *Manager) chargingPlan(level string, battery, limit, maxAmps int, vehicleWatts float64) chargePlan {
 	plan := planCharging(level, battery, limit, maxAmps)
-	if m.powerwallPollInterval() > 0 && battery > energyChargingFloorPercent && plan.action == chargeNow &&
-		!supportsCharging(m.GetShadowState().Outputs.Powerwall, m.clock()) {
-		return chargePlan{action: holdCharge, reason: "waiting for a fresh house battery reading of at least 60%"}
+	if battery > energyChargingFloorPercent && plan.action == chargeNow &&
+		!supportsCharging(m.GetShadowState().Outputs.Powerwall, m.clock(), plan.amps, vehicleWatts) {
+		return chargePlan{action: holdCharge, reason: "waiting for fresh measured solar surplus to cover the charging rate"}
 	}
 	return plan
 }
@@ -255,8 +257,8 @@ func (m *Manager) controlCharging(ctx context.Context, vin string, atHome, hasLo
 	mem.limit = cs.limit
 	mem.record.EnergyLevel = level
 	mem.record.BatteryPercent = cs.battery
-	mem.record.LastVerifiedVehicleState = fmt.Sprintf("battery=%d%%, chargingState=%s, amps=%dA",
-		cs.battery, cs.chargingState, cs.amps)
+	mem.record.LastVerifiedVehicleState = fmt.Sprintf("battery=%d%%, chargingState=%s, amps=%dA, chargerPower=%gkW",
+		cs.battery, cs.chargingState, cs.amps, cs.chargerKW)
 	mem.record.PlannedAction = "leave unchanged"
 	mem.record.ReconciliationStatus = reconcileNotControlled
 	mem.record.CommandResult = ""
@@ -312,7 +314,11 @@ func (m *Manager) controlCharging(ctx context.Context, vin string, atHome, hasLo
 		return
 	}
 
-	plan := m.chargingPlan(level, cs.battery, cs.limit, cs.maxAmps)
+	var vehicleWatts float64
+	if charging {
+		vehicleWatts = max(0, cs.chargerKW*1000)
+	}
+	plan := m.chargingPlan(level, cs.battery, cs.limit, cs.maxAmps, vehicleWatts)
 
 	mem.record.Decision = plan.reason
 	if discardedStaleHold {
@@ -374,6 +380,7 @@ type chargeSnapshot struct {
 	limit         int
 	amps          int
 	maxAmps       int
+	chargerKW     float64
 }
 
 // maybeWakeToCharge wakes a sleeping car (never an offline one) when one of
@@ -406,7 +413,7 @@ func (m *Manager) maybeWakeToCharge(ctx context.Context, vin, vehicleState strin
 		if mem.battery >= mem.limit {
 			return
 		}
-		plan := m.chargingPlan(level, mem.battery, mem.limit, 0)
+		plan := m.chargingPlan(level, mem.battery, mem.limit, m.GetShadowState().Outputs.ChargeAmpsMax, 0)
 		if plan.action != chargeNow {
 			return
 		}

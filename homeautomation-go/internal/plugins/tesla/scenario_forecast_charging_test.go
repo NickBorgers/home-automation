@@ -73,20 +73,21 @@ func TestScenario_TeslaCharging_ForecastGreenBeforeHouseBatteryRecovers(t *testi
 	cloud.status.SolarPower, cloud.status.GridPower = 7000, -4500
 	manager.PollPowerwall()
 	manager.Poll()
-	assert.Equal(t, "hold charging", manager.GetShadowState().Outputs.EnergyCharging.PlannedAction)
+	assert.Equal(t, "read-only: would start charging", manager.GetShadowState().Outputs.EnergyCharging.LastAction)
 
-	t.Log("WHEN: the house battery reaches 60% while the forecast stays green")
-	cloud.status.PercentageCharged = 60
+	t.Log("WHEN: the house battery recovers but there is no longer enough solar")
+	cloud.status.PercentageCharged = 70
+	cloud.status.SolarPower, cloud.status.GridPower = 3000, -500
 	manager.PollPowerwall()
 	manager.Poll()
-	assert.Equal(t, "read-only: would start charging", manager.GetShadowState().Outputs.EnergyCharging.LastAction)
+	assert.Equal(t, "hold charging", manager.GetShadowState().Outputs.EnergyCharging.PlannedAction)
 
 	t.Log("WHEN: Powerwall polling is explicitly disabled")
 	t.Setenv("TESLA_ENERGY_POLL_MINUTES", "0")
 	forecastOnly := NewManager(ctx, logger, true, states, nil, homeLat, homeLon)
 	forecastOnly.client = car
 	forecastOnly.Poll()
-	assert.Equal(t, "read-only: would start charging", forecastOnly.GetShadowState().Outputs.EnergyCharging.LastAction)
+	assert.Equal(t, "hold charging", forecastOnly.GetShadowState().Outputs.EnergyCharging.PlannedAction)
 	t.Log("WHEN: local Powerwall polling is configured with the Fleet interval set to zero")
 	site := powerwallsim.New("Example Garage")
 	site.Charge = 45
