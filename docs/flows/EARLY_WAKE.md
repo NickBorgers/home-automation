@@ -53,8 +53,9 @@ turn-on.
 A light group reports on when any of its members turns on. Home Assistant gives that report no user,
 even when the app turned on the member. On its own it looks like the Hue app. So the plugin reads the
 group's members (the `entity_id` attribute) and applies the same context rules to each one that is on.
-The group counts only if a person turned on at least one of them. Home Assistant reports a member
-before its group. If no member is on yet, the source is unknown and the house stays asleep.
+The group counts only if a person turned on at least one of them. Home Assistant can report the
+group after the first contributing member, while other member reports are still pending. If no
+member is on yet, the source is unknown and the house stays asleep.
 
 ## What it does
 
