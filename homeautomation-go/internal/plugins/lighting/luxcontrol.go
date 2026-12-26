@@ -155,7 +155,10 @@ type luxRoomState struct {
 	// skippedReport is the last cans report without an automation parent while another
 	// controller owned the room. It is checked before control is handed back.
 	skippedReport *ha.State
-	handoffTimer  clock.Timer
+	// forgotten is the last command forgetLuxCommand dropped. Its report can still arrive after
+	// another controller took the room (lateOwnReport).
+	forgotten    *luxCommand
+	handoffTimer clock.Timer
 	// christmasScene is the room's own Christmas scene that the plugin last tried to recall.
 	// christmasOwns is set from just before that recall until the recall fails or the scene stops
 	// applying. While it is set, the lux curve sends the cans and followers nothing.
@@ -935,7 +938,8 @@ func (m *Manager) handleCansChange(room *RoomConfig, newState *ha.State) {
 	if st.nudge != nil {
 		st.nudge.observe(observeLuxCans(newState, action, now), m.haClient.GetDisconnectCount())
 	}
-	if action == "skip" && (newState.Context == nil || newState.Context.ParentID == "") {
+	if action == "skip" && (newState.Context == nil || newState.Context.ParentID == "") &&
+		!lateOwnReport(room, st, newState, now) {
 		st.skippedReport = newState
 	}
 	// Hue Sync and other plugins own the lights when the room is not "on".
@@ -1085,6 +1089,23 @@ func (m *Manager) prepareSkippedRoomHandoff(room *RoomConfig, dayPhase string) b
 	}
 	m.luxMu.Unlock()
 	return false
+}
+
+// lateOwnReport reports whether a report from a skipped room is a late one from the last command
+// lighting sent before the skip. The report's user cannot tell: a Pico press is also the app's
+// command but a person's choice, and a light group often reports with no user. Only the commanded
+// level itself counts. A level the fade passes through could also be a person's choice.
+// Caller must hold luxMu.
+func lateOwnReport(room *RoomConfig, st *luxRoomState, s *ha.State, now time.Time) bool {
+	cmd := st.cmd
+	if cmd == nil {
+		cmd = st.forgotten
+	}
+	if cmd == nil || !now.Before(luxLateReportEnd(cmd)) {
+		return false
+	}
+	settled := luxFadeEnd(cmd).Add(fadeReportLag)
+	return manualChangeReason(cmd, s, room.LuxControl.HasColorTemp(), settled) == ""
 }
 
 func sameLightChoice(a, b *ha.State) bool {
@@ -1965,6 +1986,9 @@ func (m *Manager) forgetLuxCommand(room *RoomConfig) {
 		st.handoffTimer = nil
 	}
 	st.skippedReport = nil
+	if st.cmd != nil {
+		st.forgotten = st.cmd
+	}
 	st.cmd = nil
 	st.previous = nil
 	st.earlier = nil

@@ -86,3 +86,76 @@ func TestScenario_UserStory_TVHandOffPreservesManualLights(t *testing.T) {
 		return server.GetState("input_boolean.lux_hold_example_living").State == "on"
 	}, stateWaitTimeout, 10*time.Millisecond)
 }
+
+// A command that lighting sent just before the TV took over can report after it did. That report
+// is lighting's own, so it must not look like a choice someone made during playback. A Pico press
+// is also an app command, but a person made it, so it must still hold the room.
+//
+// INVARIANT: only a change that lighting did not command itself can hold a room at the handoff.
+func TestScenario_UserStory_TVHandOffIgnoresLightingsOwnLateReport(t *testing.T) {
+	const appUser = "app-user"
+	tests := []struct {
+		name     string
+		pct      float64 // reported level; 0 means the level lighting commanded
+		user     string
+		after    time.Duration // from the last lighting command to the report
+		wantHold bool
+	}{
+		{"lighting's own command reports late", 0, appUser, 2 * time.Second, false},
+		{"its group reports late with no user", 0, "", 2 * time.Second, false},
+		{"a Pico press during playback", 65, appUser, 2 * time.Second, true},
+		{"a person picks the same level long after", 0, "example-user", time.Hour, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newLuxHoldFixture(t)
+			room := &f.config.Rooms[0]
+			room.Conditions = append([]lighting.LightingCondition{
+				{Action: "skip", Variable: "isTVPlaying", Value: true},
+			}, room.Conditions...)
+			require.NoError(t, f.stateManager.SetBool("isTVPlaying", false))
+
+			t.Log("GIVEN: lighting turns the cans on, and the TV starts before they report")
+			f.server.SetState("light.kitchen_cans", "off", nil)
+			m := f.start()
+			defer m.Stop()
+			require.Eventually(t, func() bool { return len(f.lightCommands(0)) >= 2 }, 2*time.Second, 10*time.Millisecond)
+			waitForProcessing(t, f.stateManager)
+			require.NoError(t, f.stateManager.SetBool("isTVPlaying", true))
+			waitForProcessing(t, f.stateManager)
+
+			pct := tt.pct
+			for _, call := range f.lightCommands(0) {
+				if level, ok := call.ServiceData["brightness_pct"].(float64); ok && tt.pct == 0 &&
+					call.ServiceData["entity_id"] == "light.kitchen_cans" {
+					pct = level
+				}
+			}
+			require.NotZero(t, pct, "lighting must have commanded the cans")
+
+			t.Log("WHEN: a report arrives during playback, and playback then ends")
+			f.clock.Advance(tt.after)
+			f.server.SetStateWithContext("light.kitchen_cans", "on", map[string]interface{}{
+				"brightness": pct * 255 / 100, "color_temp_kelvin": 3000.0,
+			}, &StateContext{ID: "report-during-playback", UserID: tt.user})
+			require.Eventually(t, func() bool {
+				st, err := f.client.GetState("light.kitchen_cans")
+				return err == nil && st.Context != nil && st.Context.ID == "report-during-playback"
+			}, stateWaitTimeout, statePollInterval)
+			f.client.WaitForHandlers()
+			f.clock.Advance(time.Minute)
+			snapshot := f.server.ServiceCallCount()
+			require.NoError(t, f.stateManager.SetBool("isTVPlaying", false))
+
+			if tt.wantHold {
+				t.Log("THEN: a person chose this level, so the room is held")
+				require.Eventually(t, func() bool { return f.helperState() == "on" }, stateWaitTimeout, statePollInterval)
+				return
+			}
+			t.Log("THEN: nobody touched the lights, so lighting takes the room back")
+			require.Eventually(t, func() bool { return len(f.lightCommands(snapshot)) > 0 }, stateWaitTimeout,
+				statePollInterval, "lighting must control the room again")
+			require.Equal(t, "off", f.helperState(), "lighting's own report must not hold the room")
+		})
+	}
+}
