@@ -90,6 +90,8 @@ jobs:
             exit 1
           fi
 
+          trap 'rm -f "$OUTPUT_FILE"' EXIT
+
           # Extract the RESULT summary line from the AI's output
           # The stream-json format wraps content in JSON, so search for the RESULT marker
           if grep -q "RESULT: NO_DEPRECATIONS_FOUND" "$OUTPUT_FILE"; then
@@ -97,10 +99,9 @@ jobs:
             echo "## Deprecation Check: Clean" >> $GITHUB_STEP_SUMMARY
             echo "No deprecated Home Assistant APIs found in the codebase." >> $GITHUB_STEP_SUMMARY
           elif grep -q "RESULT: ISSUES_CREATED" "$OUTPUT_FILE"; then
-            COUNT=$(grep -oP 'RESULT: ISSUES_CREATED \K\d+' "$OUTPUT_FILE" || echo "?")
-            echo "⚠️ Created $COUNT issue(s) for deprecated API usage"
+            echo "⚠️ Created issues for deprecated API usage"
             echo "## Deprecation Check: Issues Created" >> $GITHUB_STEP_SUMMARY
-            echo "Created **$COUNT** issue(s) for deprecated HA API usage." >> $GITHUB_STEP_SUMMARY
+            echo "Created issues for deprecated HA API usage." >> $GITHUB_STEP_SUMMARY
             echo "The resolve-issue pipeline will auto-fix these." >> $GITHUB_STEP_SUMMARY
           elif grep -q "RESULT: ALL_DUPLICATES" "$OUTPUT_FILE"; then
             echo "ℹ️ All deprecations already tracked in existing issues"
