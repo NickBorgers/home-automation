@@ -721,6 +721,7 @@ func (s *MockHAServer) handleCallService(wrapper *connWrapper, msg json.RawMessa
 	// Track the service call for test verification
 	call := ServiceCall{
 		Timestamp:   time.Now(),
+		ContextID:   fmt.Sprintf("mock-%d", req.ID),
 		Domain:      req.Domain,
 		Service:     req.Service,
 		ServiceData: req.ServiceData,
@@ -733,7 +734,7 @@ func (s *MockHAServer) handleCallService(wrapper *connWrapper, msg json.RawMessa
 	s.respondersMu.RLock()
 	responder := s.responders[req.Domain+"."+req.Service]
 	s.respondersMu.RUnlock()
-	var result json.RawMessage
+	result := json.RawMessage(fmt.Sprintf(`{"context":{"id":%q}}`, call.ContextID))
 	if responder != nil {
 		// Decode separate request maps so the responder can edit them without changing call history.
 		var responderRequest CallServiceRequest
@@ -746,7 +747,7 @@ func (s *MockHAServer) handleCallService(wrapper *connWrapper, msg json.RawMessa
 			response, err = responder(responderCall)
 			if err == nil {
 				body := map[string]interface{}{
-					"context": map[string]interface{}{"id": fmt.Sprintf("mock-%d", req.ID)},
+					"context": map[string]interface{}{"id": call.ContextID},
 				}
 				if req.ReturnResponse {
 					body["response"] = response

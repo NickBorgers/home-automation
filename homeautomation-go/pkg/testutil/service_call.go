@@ -5,6 +5,7 @@ import "time"
 // ServiceCall records a service call for testing/verification
 type ServiceCall struct {
 	Timestamp   time.Time
+	ContextID   string
 	Domain      string
 	Service     string
 	ServiceData map[string]interface{}

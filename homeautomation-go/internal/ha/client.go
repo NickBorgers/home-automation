@@ -1398,6 +1398,31 @@ func isRetryableError(err error) bool {
 // Uses exponential backoff starting at 500ms, doubling each retry (capped at 15s).
 // The context can be used to cancel the operation during shutdown.
 func (c *Client) CallService(ctx context.Context, domain, service string, data map[string]interface{}) error {
+	_, err := c.callService(ctx, domain, service, data)
+	return err
+}
+
+// CallServiceWithContext returns the Home Assistant context ID for a successful service call.
+// A missing or unreadable context leaves the successful write unattributed.
+func (c *Client) CallServiceWithContext(
+	ctx context.Context, domain, service string, data map[string]interface{},
+) (string, error) {
+	raw, err := c.callService(ctx, domain, service, data)
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		Context Context `json:"context"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return "", nil
+	}
+	return result.Context.ID, nil
+}
+
+func (c *Client) callService(
+	ctx context.Context, domain, service string, data map[string]interface{},
+) (json.RawMessage, error) {
 	var lastErr error
 	delay := initialRetryDelay
 
@@ -1405,7 +1430,7 @@ func (c *Client) CallService(ctx context.Context, domain, service string, data m
 		// Check for context cancellation before each attempt
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("service call cancelled: %w", ctx.Err())
+			return nil, fmt.Errorf("service call cancelled: %w", ctx.Err())
 		default:
 		}
 
@@ -1421,7 +1446,7 @@ func (c *Client) CallService(ctx context.Context, domain, service string, data m
 			// Use select to respect context cancellation during retry delay
 			select {
 			case <-ctx.Done():
-				return fmt.Errorf("service call cancelled during retry: %w", ctx.Err())
+				return nil, fmt.Errorf("service call cancelled during retry: %w", ctx.Err())
 			case <-time.After(delay):
 			}
 
@@ -1439,7 +1464,7 @@ func (c *Client) CallService(ctx context.Context, domain, service string, data m
 			ServiceData: data,
 		}
 
-		_, err := c.sendMessage(req)
+		resp, err := c.sendMessage(req)
 		if err == nil {
 			c.recordServiceResult(true)
 			if attempt > 0 {
@@ -1449,7 +1474,7 @@ func (c *Client) CallService(ctx context.Context, domain, service string, data m
 					zap.Int("attempts", attempt+1),
 				)
 			}
-			return nil
+			return resp.Result, nil
 		}
 
 		lastErr = err
@@ -1457,12 +1482,12 @@ func (c *Client) CallService(ctx context.Context, domain, service string, data m
 		// Only retry for transient network errors
 		if !isRetryableError(err) {
 			c.recordServiceResult(false)
-			return err
+			return nil, err
 		}
 	}
 
 	c.recordServiceResult(false)
-	return fmt.Errorf("service call failed after %d attempts: %w", maxRetries+1, lastErr)
+	return nil, fmt.Errorf("service call failed after %d attempts: %w", maxRetries+1, lastErr)
 }
 
 // CallServiceWithResponse calls a Home Assistant service and returns the response data.

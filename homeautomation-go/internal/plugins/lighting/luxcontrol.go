@@ -155,10 +155,10 @@ type luxRoomState struct {
 	// skippedReport is the last cans report without an automation parent while another
 	// controller owned the room. It is checked before control is handed back.
 	skippedReport *ha.State
-	// forgotten is the last command forgetLuxCommand dropped. Its report can still arrive after
-	// another controller took the room (lateOwnReport).
-	forgotten    *luxCommand
-	handoffTimer clock.Timer
+	// Keep the last acknowledged cans write across forgetLuxCommand for skipped-room reports.
+	lastCansWrite    *luxCommand
+	cansWriteContext string
+	handoffTimer     clock.Timer
 	// christmasScene is the room's own Christmas scene that the plugin last tried to recall.
 	// christmasOwns is set from just before that recall until the recall fails or the scene stops
 	// applying. While it is set, the lux curve sends the cans and followers nothing.
@@ -910,7 +910,23 @@ func (m *Manager) sendLuxCommand(room *RoomConfig, cmd *luxCommand) error {
 	if err != nil {
 		return err
 	}
-	return m.haClient.CallService(ctx, "light", service, data)
+	caller, ok := m.haClient.(interface {
+		CallServiceWithContext(context.Context, string, string, map[string]interface{}) (string, error)
+	})
+	if !ok {
+		return m.haClient.CallService(ctx, "light", service, data)
+	}
+	id, err := caller.CallServiceWithContext(ctx, "light", service, data)
+	if err != nil {
+		return err
+	}
+	m.luxMu.Lock()
+	st := m.luxRoom(room.HueGroup)
+	if st.lastCansWrite == nil || !cmd.at.Before(st.lastCansWrite.at) {
+		st.lastCansWrite, st.cansWriteContext = cmd, id
+	}
+	m.luxMu.Unlock()
+	return nil
 }
 
 // handleCansChange checks every report from the cans the moment it arrives. While a
@@ -1091,21 +1107,28 @@ func (m *Manager) prepareSkippedRoomHandoff(room *RoomConfig, dayPhase string) b
 	return false
 }
 
-// lateOwnReport reports whether a report from a skipped room is a late one from the last command
-// lighting sent before the skip. The report's user cannot tell: a Pico press is also the app's
-// command but a person's choice, and a light group often reports with no user. Only the commanded
-// level itself counts. A level the fade passes through could also be a person's choice.
+// lateOwnReport requires the service context of an acknowledged write. Group updates can
+// lose that context, in which case the report stays on the normal handoff path.
 // Caller must hold luxMu.
 func lateOwnReport(room *RoomConfig, st *luxRoomState, s *ha.State, now time.Time) bool {
-	cmd := st.cmd
-	if cmd == nil {
-		cmd = st.forgotten
-	}
-	if cmd == nil || !now.Before(luxLateReportEnd(cmd)) {
+	cmd := st.lastCansWrite
+	if cmd == nil || !now.Before(luxLateReportEnd(cmd)) || st.cansWriteContext == "" ||
+		s.Context == nil || s.Context.ID != st.cansWriteContext {
 		return false
 	}
-	settled := luxFadeEnd(cmd).Add(fadeReportLag)
-	return manualChangeReason(cmd, s, room.LuxControl.HasColorTemp(), settled) == ""
+	if !cmd.on {
+		return s.State == "off"
+	}
+	brightness, ok := numberAttr(s.Attributes, "brightness")
+	if s.State != "on" || !ok || brightness != math.RoundToEven(float64(int(cmd.pct))*255/100) {
+		return false
+	}
+	if !room.LuxControl.HasColorTemp() {
+		return true
+	}
+	_, colored := activeColorMode(s)
+	kelvin, ok := numberAttr(s.Attributes, "color_temp_kelvin")
+	return !colored && ok && kelvin == float64(cmd.kelvin)
 }
 
 func sameLightChoice(a, b *ha.State) bool {
@@ -1986,9 +2009,6 @@ func (m *Manager) forgetLuxCommand(room *RoomConfig) {
 		st.handoffTimer = nil
 	}
 	st.skippedReport = nil
-	if st.cmd != nil {
-		st.forgotten = st.cmd
-	}
 	st.cmd = nil
 	st.previous = nil
 	st.earlier = nil
