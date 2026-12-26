@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	// WindowsOpenEntityID is the Home Assistant toggle for windows-open mode, in which heating and cooling pause.
+	// WindowsOpenEntityID is the Home Assistant toggle for windows-open mode.
 	WindowsOpenEntityID = "input_boolean.hvac_windows_open"
 
 	// WindowsOpenReminderInterval is how long the toggle stays on between one reminder and the next.
@@ -80,10 +80,10 @@ func (m *Manager) checkWindowsOpen() {
 	}
 }
 
-// sendWindowsOpenReminder reminds the household that windows-open mode is still on. It is deferable: the push
-// notification always goes out, but nothing is spoken while someone sleeps.
+// sendWindowsOpenReminder records a due reminder in shadow state. Outside read-only mode, configured push
+// is attempted without sleep suppression, and speech follows the shared deferable announcement policy.
 func (m *Manager) sendWindowsOpenReminder(hours int) {
-	body := fmt.Sprintf("Windows Open has been on for %d hours. Heating and cooling are paused. "+
+	body := fmt.Sprintf("Windows Open has been on for %d hours. "+
 		"Turn off Windows Open once the windows are closed.", hours)
 
 	m.logger.Info("Windows-open mode reminder due", zap.Int("hours_on", hours))

@@ -926,7 +926,8 @@ homeautomation-go/
 - ✅ Music Management plugin
 - ✅ Sleep Hygiene plugin
 - ✅ TV Monitoring plugin
-- ✅ Environmental plugin (humidity, water leak; a wet leak sensor re-alerts every 15 minutes until it reads anything but "on"; a temperature sensor on a device labelled `freeze_watch` sends an urgent alert below 33°F, repeats hourly, and sends a recovery notice at 36°F or above; while `input_boolean.hvac_windows_open` is on, a reminder every 4 hours of on-time, counted from its `last_changed`, pushed always and spoken only when nobody sleeps)
+- ✅ Environmental plugin (humidity, water leak; a wet leak sensor re-alerts every 15 minutes until it reads anything but "on"; a temperature sensor on a device labelled `freeze_watch` sends an urgent alert below 33°F, repeats hourly, and sends a recovery notice at 36°F or above).
+  While `input_boolean.hvac_windows_open` stays on, the plugin reminds every 4 hours of on-time, counted from its `last_changed`. Read-only mode records due reminders in shadow state without sending. Otherwise, configured push is attempted without sleep suppression, and speech follows the shared deferable announcement rules, which can allow speech on eligible non-bedroom speakers during early wake.
 - ✅ Security plugin
 - ✅ Sensor Health plugin (battery, node status, temp lockup)
 - ✅ Infrastructure plugin (septic system, thermostat monitoring)

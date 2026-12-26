@@ -21,8 +21,8 @@ func setToggle(t *testing.T, env *sensorMonitoringEnv, value string) {
 	waitForProcessing(t, env.manager)
 }
 
-// Story: Windows-open mode pauses heating and cooling, and it is easy to forget that it is on.
-// I get a reminder every 4 hours for as long as it stays on.
+// Story: It is easy to forget that windows-open mode is on.
+// I get a reminder every 4 hours for as long as it stays on, without a claim about HVAC status.
 //
 // Invariants:
 //   - No reminder before the toggle has been on for 4 hours.
@@ -53,10 +53,8 @@ func TestScenario_WindowsOpenReminder_EveryFourHoursWhileOn(t *testing.T) {
 	require.Equal(t, 1, count())
 	call := env.mockAlerter.Calls()[0]
 	assert.Equal(t, "Windows Open is still on", call.Title)
-	assert.Contains(t, call.Body, "Windows Open has been on for 4 hours")
-	assert.Contains(t, call.Body, "Heating and cooling are paused")
-	assert.Contains(t, call.Body, "Turn off Windows Open once the windows are closed")
-	assert.Equal(t, notify.UrgencyDeferable, call.Urgency, "a reminder does not wake anyone")
+	assert.Equal(t, "Windows Open has been on for 4 hours. Turn off Windows Open once the windows are closed.", call.Body)
+	assert.Equal(t, notify.UrgencyDeferable, call.Urgency, "speech uses the shared deferable policy")
 
 	t.Log("THEN T+7h59m: no extra reminder")
 	advance(3*time.Hour + 59*time.Minute)
