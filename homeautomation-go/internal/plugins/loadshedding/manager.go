@@ -276,7 +276,6 @@ func (m *Manager) Start() error {
 	m.loadWindowsTargetsLocked(false)
 	m.sheddingTargets, _ = m.loadHVACTargets(sheddingTargetsHelper)
 	pendingShedding := len(m.sheddingTargets) > 0
-	m.thermalBatteryMu.Unlock()
 	if level, err := m.stateManager.GetString("currentEnergyLevel"); pendingShedding && err == nil &&
 		level != energyStateRed {
 		m.stateMu.Lock()
@@ -288,9 +287,10 @@ func (m *Manager) Start() error {
 	// energy is red — load shedding may legitimately have those holds enabled, and
 	// the energy-change handler below will re-evaluate and re-establish them as needed.
 	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
-		level != energyStateRed && !pendingShedding && !m.hasWindowsRecovery() {
+		level != energyStateRed && !pendingShedding {
 		m.clearStaleThermostatHolds()
 	}
+	m.thermalBatteryMu.Unlock()
 
 	// Subscribe to energy level changes (shadow inputs captured automatically)
 	if err := m.subHelper.SubscribeToState("currentEnergyLevel", m.handleEnergyChange); err != nil {
@@ -597,7 +597,25 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 		return
 	}
 
-	m.captureSheddingTargetsLocked()
+	if _, err := m.haClient.GetState(windowsOpenHelper); err == nil && len(m.sheddingTargets) == 0 {
+		targets := make([]shadowstate.SavedSetpoint, 0, 2)
+		m.sheddingTargets = make(map[string]shadowstate.SavedSetpoint)
+		for _, entity := range []string{climateHouse, climateSuite} {
+			if m.windowsRecovery[entity] != nil {
+				continue
+			}
+			current, err := m.haClient.GetState(entity)
+			if err != nil || current.State == "off" || current.State == "unavailable" || current.State == "unknown" {
+				continue
+			}
+			target := climateTargets(entity, current)
+			targets = append(targets, target)
+			m.sheddingTargets[entity] = target
+		}
+		if len(targets) > 0 {
+			m.saveHVACTargets(m.ctx, sheddingTargetsHelper, targets)
+		}
+	}
 
 	// Turn on thermostat hold mode
 	m.logger.Info("Executing: Enable thermostat hold mode",
@@ -905,31 +923,6 @@ func (m *Manager) executeDeferredAction() {
 	if m.deferredActionDoneCallback != nil {
 		m.deferredActionDoneCallback()
 	}
-}
-
-// checkThermostatHoldState checks if thermostat holds are currently enabled
-// Returns true if at least one hold is on, false otherwise
-func (m *Manager) checkThermostatHoldState() (bool, error) {
-	// Get state of both thermostat hold switches
-	houseState, err := m.haClient.GetState(thermostatHoldHouse)
-	if err != nil {
-		return false, fmt.Errorf("failed to get house thermostat hold state: %w", err)
-	}
-
-	suiteState, err := m.haClient.GetState(thermostatHoldSuite)
-	if err != nil {
-		return false, fmt.Errorf("failed to get suite thermostat hold state: %w", err)
-	}
-
-	// Check if either hold is on
-	houseOn := houseState.State == "on"
-	suiteOn := suiteState.State == "on"
-
-	m.logger.Debug("Current thermostat hold states",
-		zap.Bool("house_hold", houseOn),
-		zap.Bool("suite_hold", suiteOn))
-
-	return houseOn || suiteOn, nil
 }
 
 // Reset re-evaluates current energy level and applies appropriate thermostat control

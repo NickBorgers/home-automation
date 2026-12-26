@@ -236,6 +236,9 @@ func (m *Manager) reconcileWindowsLocked(ctx context.Context) {
 			}
 		}
 		if matches {
+			if recovery.last.HVACMode == "" {
+				recovery.last = step
+			}
 			if step == target && !shedding {
 				if !m.windowsHelperMatches("off") {
 					return
@@ -328,32 +331,6 @@ func climateTargets(entity string, current *ha.State) shadowstate.SavedSetpoint 
 	return saved
 }
 
-func (m *Manager) captureSheddingTargetsLocked() {
-	if len(m.sheddingTargets) > 0 {
-		return
-	}
-	if _, err := m.haClient.GetState(windowsOpenHelper); err != nil {
-		return
-	}
-	targets := make([]shadowstate.SavedSetpoint, 0, 2)
-	m.sheddingTargets = make(map[string]shadowstate.SavedSetpoint)
-	for _, entity := range []string{climateHouse, climateSuite} {
-		if m.windowsRecovery[entity] != nil {
-			continue
-		}
-		current, err := m.haClient.GetState(entity)
-		if err != nil || current.State == "off" || current.State == "unavailable" || current.State == "unknown" {
-			continue
-		}
-		target := climateTargets(entity, current)
-		targets = append(targets, target)
-		m.sheddingTargets[entity] = target
-	}
-	if len(targets) > 0 {
-		m.saveHVACTargets(m.ctx, sheddingTargetsHelper, targets)
-	}
-}
-
 func (m *Manager) windowsHelperMatches(state string) bool {
 	latest, err := m.haClient.GetState(windowsOpenHelper)
 	return err == nil && latest.State == state
@@ -392,10 +369,4 @@ func (m *Manager) saveHVACTargets(ctx context.Context, helper string, targets []
 		return false
 	}
 	return true
-}
-
-func (m *Manager) hasWindowsRecovery() bool {
-	m.thermalBatteryMu.Lock()
-	defer m.thermalBatteryMu.Unlock()
-	return len(m.windowsRecovery) != 0
 }

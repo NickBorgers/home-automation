@@ -69,12 +69,33 @@ func testWindowsRecovery(t *testing.T, mode string, shedFirst bool) {
 	defer func() { manager.Stop() }()
 
 	if shedFirst {
+		server.SetServiceResponder("climate", "set_temperature", func(call ServiceCall) (interface{}, error) {
+			if _, batch := call.ServiceData["entity_id"].([]interface{}); batch {
+				server.SetState(heating, "heat", map[string]interface{}{"temperature": 65.0, "current_temperature": 70.0})
+				server.SetState(cooling, mode, map[string]interface{}{
+					"target_temp_low": 65.0, "target_temp_high": 80.0, "current_temperature": 74.0,
+				})
+			}
+			return nil, nil
+		})
 		require.NoError(t, state.SetString("currentEnergyLevel", "red"))
 		require.Eventually(t, manager.IsLoadSheddingOn, 2*time.Second, 10*time.Millisecond)
-		server.SetState(heating, "heat", map[string]interface{}{"temperature": 65.0, "current_temperature": 70.0})
-		server.SetState(cooling, mode, map[string]interface{}{
-			"target_temp_low": 65.0, "target_temp_high": 80.0, "current_temperature": 74.0,
-		})
+		snapshotIndex, wideningIndex := -1, -1
+		for index, call := range server.GetServiceCalls() {
+			if call.Domain == "input_text" && call.Service == "set_value" &&
+				call.ServiceData["entity_id"] == "input_text.hvac_shedding_targets" {
+				snapshotIndex = index
+			}
+			if call.Domain == "climate" && call.Service == "set_temperature" {
+				wideningIndex = index
+			}
+		}
+		require.GreaterOrEqual(t, snapshotIndex, 0)
+		require.Greater(t, wideningIndex, snapshotIndex, "snapshot comfort targets before widening")
+		require.Eventually(t, func() bool {
+			current, err := client.GetState(cooling)
+			return err == nil && current.Attributes["target_temp_high"] == 80.0
+		}, 2*time.Second, 10*time.Millisecond)
 		manager.Stop()
 		manager = startManager()
 	}
@@ -164,6 +185,13 @@ func testWindowsRecovery(t *testing.T, mode string, shedFirst bool) {
 		}
 		return false
 	}, 250*time.Millisecond, 10*time.Millisecond, "the room must approach its step before demand increases")
+
+	if shedFirst {
+		manager.Stop()
+		server.SetState(heating, "heat", map[string]interface{}{"temperature": 66.0, "current_temperature": 65.75})
+		coolState(mode, 79, 79.25)
+		manager = startManager()
+	}
 
 	// THEN: Each room advances in one-degree steps as it catches up.
 	for step := 1; step <= 5; step++ {
@@ -311,4 +339,39 @@ func TestScenario_WindowsOpen_RedTransitionDuringStartupHoldCleanup(t *testing.T
 		current, err := client.GetState(hold)
 		return err == nil && current.State == "on" && manager.IsLoadSheddingOn()
 	}, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestScenario_WindowsOpen_StartupClearsOnlyUnownedHold(t *testing.T) {
+	server, client, state, cleanup := setupTest(t)
+	defer cleanup()
+
+	const owned = "switch.most_of_house_thermostat_hold"
+	const unowned = "switch.primary_suite_thermostat_hold"
+	server.SetState("input_boolean.hvac_windows_open", "off", nil)
+	server.SetState("input_text.hvac_windows_targets",
+		`[{"entityId":"climate.most_of_house_thermostat","hvacMode":"heat","targetTemp":70}]`, nil)
+	server.SetState("input_text.hvac_shedding_targets", "", nil)
+	server.SetState(owned, "on", nil)
+	server.SetState(unowned, "on", nil)
+	server.SetState("climate.most_of_house_thermostat", "off", map[string]interface{}{"current_temperature": 66.0})
+	server.SetState("climate.primary_suite_thermostat", "unavailable", nil)
+	require.NoError(t, state.SyncFromHA())
+	require.NoError(t, state.SetString("currentEnergyLevel", "green"))
+
+	manager := loadshedding.NewManager(context.Background(), client, state, testlogger.New(),
+		false, shadowstate.NewSubscriptionRegistry(), nil, config.EVChargerConfig{})
+	manager.SetThermalBatteryHoldRevertDelayForTesting(10 * time.Millisecond)
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	clearedUnowned := false
+	for _, call := range server.GetServiceCalls() {
+		if call.Domain == "switch" && call.Service == "turn_off" {
+			entities := fmt.Sprint(call.ServiceData["entity_id"])
+			require.NotContains(t, entities, owned)
+			clearedUnowned = clearedUnowned || strings.Contains(entities, unowned)
+		}
+	}
+	require.True(t, clearedUnowned)
+	require.NotNil(t, server.FindServiceCall("climate", "set_temperature", "climate.most_of_house_thermostat"))
 }

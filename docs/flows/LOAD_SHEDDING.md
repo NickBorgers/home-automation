@@ -270,6 +270,9 @@ The yellow (15-59%) energy state is the wide hysteresis band that covers normal 
 
 **Dehumidifier policy:** Green, yellow, and red turn the dehumidifier off immediately, outside the HVAC/EV rate limit. White turns it on when it may be off. After a restart the plug state is unknown, so the first white level turns it on. A white level that follows an already-restored dehumidifier sends no command, so a manual "off" is not repeatedly overridden. Deferred HVAC/EV actions never restore the dehumidifier.
 
+The thermostat actions in this sequence apply to zones without a ventilation recovery journal.
+Journaled zones follow the [windows-open recovery flow](#windows-open-mode).
+
 ```mermaid
 sequenceDiagram
     participant Battery as Battery Level
@@ -433,13 +436,12 @@ flowchart TD
     Open["Windows-open helper turns on"] --> Save["Save each thermostat's mode and comfort targets<br/>Use pre-shedding targets when available"]
     Save --> Pause["Set HVAC modes to off"]
     Pause --> Close["Windows-open helper turns off"]
-    Close --> Resume["Resume saved modes with targets near room temperature"]
-    Resume --> Step["Check each zone every two minutes"]
-    Step --> Effective{"Load shedding active?"}
-    Effective -->|Yes| Restricted["Step toward restricted targets and retain journal"]
-    Effective -->|No| Advance["Step toward saved targets as room temperature permits"]
+    Close --> Effective{"Red or load shedding engaged?"}
+    Effective -->|Yes| Restricted["Resume or step toward restricted targets near room temperature<br/>Retain holds and journal"]
+    Effective -->|No| Advance["Resume or step toward saved targets near room temperature"]
     Restricted --> Step
     Advance -->|More recovery needed| Step
     Advance -->|Saved targets confirmed| Done["Release holds and clear saved recovery targets"]
+    Step["Check each zone every two minutes"] --> Effective
     Step -->|Windows reopen| Pause
 ```

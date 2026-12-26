@@ -178,7 +178,9 @@ flowchart LR
 
 ## Load Shedding Integration
 
-When energy is low, the load shedding plugin restricts HVAC:
+When energy is low, the load shedding plugin restricts HVAC. This sequence shows a zone
+without a ventilation recovery journal. Journaled zones follow the
+[windows-open recovery flow](./LOAD_SHEDDING.md#windows-open-mode).
 
 ```mermaid
 sequenceDiagram

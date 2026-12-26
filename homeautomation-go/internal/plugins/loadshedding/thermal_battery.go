@@ -1237,26 +1237,38 @@ func (m *Manager) resumePreheatFromHysteresisLocked() {
 // a service call to turn off holds failed and the caller should abort.
 //
 // IMPORTANT: this must NOT run while load shedding is active — load shedding
-// legitimately uses the same hold switches. Callers must guard against that.
+// legitimately uses the same hold switches. Callers must guard against that and
+// hold thermalBatteryMu to exclude concurrent changes to windows ownership.
 func (m *Manager) clearStaleThermostatHolds() bool {
-	holdOn, err := m.checkThermostatHoldState()
-	if err != nil {
-		m.logger.Warn("Failed to check thermostat hold state", zap.Error(err))
-		return true
+	holds := make([]string, 0, 2)
+	holdOn := false
+	for _, zone := range [...]struct{ entity, hold string }{
+		{climateHouse, thermostatHoldHouse}, {climateSuite, thermostatHoldSuite},
+	} {
+		if m.windowsRecovery[zone.entity] != nil {
+			continue
+		}
+		current, err := m.haClient.GetState(zone.hold)
+		if err != nil {
+			m.logger.Warn("Failed to check thermostat hold state", zap.String("entity", zone.hold), zap.Error(err))
+			continue
+		}
+		holdOn = holdOn || current.State == "on"
+		holds = append(holds, zone.hold)
 	}
 	if !holdOn {
 		return true
 	}
 
 	m.logger.Info("Clearing stale thermostat holds (likely from previous session), reverting to schedule",
-		zap.Strings("entities", []string{thermostatHoldHouse, thermostatHoldSuite}))
+		zap.Strings("entities", holds))
 
 	if m.readOnly {
 		return true
 	}
 
 	if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-		"entity_id": []string{thermostatHoldHouse, thermostatHoldSuite},
+		"entity_id": holds,
 	}); err != nil {
 		m.logger.Error("Failed to revert stale thermostat holds", zap.Error(err))
 		return false
