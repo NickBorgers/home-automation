@@ -315,8 +315,8 @@ func (m *Manager) controlCharging(ctx context.Context, vin string, atHome, hasLo
 	}
 
 	var vehicleWatts float64
-	if charging {
-		vehicleWatts = max(0, cs.chargerKW*1000)
+	if charging && cs.chargerVolts > 0 && cs.chargerAmps > 0 {
+		vehicleWatts = float64(cs.chargerVolts) * float64(cs.chargerAmps)
 	}
 	plan := m.chargingPlan(level, cs.battery, cs.limit, cs.maxAmps, vehicleWatts)
 
@@ -381,6 +381,8 @@ type chargeSnapshot struct {
 	amps          int
 	maxAmps       int
 	chargerKW     float64
+	chargerVolts  int
+	chargerAmps   int
 }
 
 // maybeWakeToCharge wakes a sleeping car (never an offline one) when one of

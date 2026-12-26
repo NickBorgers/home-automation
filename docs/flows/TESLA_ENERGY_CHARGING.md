@@ -19,8 +19,9 @@ the energy level controls charging:
 | unknown | Leave the car alone |
 
 Above the vehicle reserve, green and white require a fresh aggregate Powerwall reading with enough solar surplus for
-the selected current. The policy budgets `240 W` per amp for a nominal 240 V home charger. It subtracts the vehicle's
-reported charging power from measured home load before comparing the remaining load to solar production. This lets
+the selected current. The policy budgets `240 W` per amp for a nominal 240 V home charger. While the vehicle is
+charging, it estimates the draw from measured charger voltage and actual current and subtracts it from home load
+before comparing the remaining load to solar production. If either reading is missing, it subtracts nothing. This lets
 charging continue when its own draw consumes the surplus that started it. House-battery charge does not authorize or
 block charging. A disabled, missing, or stale Powerwall reading holds charging above reserve; so does an unknown
 maximum current when the plan calls for full speed. When surplus first covers the rate, a stopped vehicle last seen

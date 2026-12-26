@@ -525,6 +525,8 @@ func (m *Manager) Poll() {
 		amps:          data.ChargeState.ChargeCurrentRequest,
 		maxAmps:       data.ChargeState.ChargeCurrentRequestMax,
 		chargerKW:     data.ChargeState.ChargerPower,
+		chargerVolts:  data.ChargeState.ChargerVoltage,
+		chargerAmps:   data.ChargeState.ChargerActualCurrent,
 	})
 
 	m.logger.Info("Tesla state updated",
