@@ -169,8 +169,9 @@ type SchedulerConfig struct {
 	// empty, matched without regard to case. While the tank is empty, runs are vacuum only. Default
 	// "Clean Water Tank empty". See water.go.
 	WaterEmptyError string `yaml:"water_empty_error"`
-	// FreshwaterComponentEntity is an optional dock component sensor. When it remains at
-	// FreshwaterComponentOK while the robot is docked, the water-empty latch is cleared.
+	// FreshwaterComponentEntity is an optional dock component sensor. When it changes to
+	// FreshwaterComponentOK, the water-empty latch is cleared at once. If that change was not seen, the
+	// latch is cleared after the sensor stays there for FreshwaterStableFor while the robot is stationary.
 	FreshwaterComponentEntity string        `yaml:"freshwater_component_entity"`
 	FreshwaterComponentOK     string        `yaml:"freshwater_component_ok"`
 	FreshwaterStableForRaw    string        `yaml:"freshwater_stable_for"`

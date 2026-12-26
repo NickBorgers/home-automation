@@ -984,6 +984,10 @@ func (s *Scheduler) trackRun(now time.Time, st *valetudo.State) {
 	}
 	if s.waterErrorNow && st.Status == valetudo.StatusError && r.treatment != TreatmentVacuum {
 		// The robot cannot mop without water. End at once, so the next run can vacuum.
+		if !s.waterEmpty() {
+			s.freshwaterOKSince = time.Time{}
+			s.setWater(true, "the robot still reports the clean water tank is empty")
+		}
 		s.finish(now, outcomeNoWater, "the clean water tank is empty")
 		return
 	}

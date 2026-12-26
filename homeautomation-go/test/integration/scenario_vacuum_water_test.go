@@ -1,8 +1,17 @@
 package integration
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"homeautomation/internal/alert"
+	"homeautomation/internal/notify"
+	"homeautomation/internal/ntfy"
+	"homeautomation/internal/plugins/vacuum"
+	"homeautomation/internal/testlogger"
+	"homeautomation/internal/tts"
+	"homeautomation/pkg/plugin"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,8 +30,8 @@ import (
 // INVARIANTS:
 //   - When the error sensor reports the clean water tank empty, the run ends
 //     at once. It does not wait for stall_timeout.
-//   - input_boolean.vacuum_water_empty turns on and stays on until stable dock component
-//     evidence supports recovery or someone turns it off by hand after a refill.
+//   - input_boolean.vacuum_water_empty turns on and stays on until someone puts
+//     the tank back, stable dock component evidence supports recovery, or someone turns it off by hand after a refill.
 //   - While it is on, every run is vacuum only, even while the robot still
 //     reports the water error.
 //   - A room due for a full clean gets one vacuum pass per full interval. It
@@ -45,8 +54,23 @@ const freshwaterConfig = `
 
 // setWaterError sets the robot's error sensor and waits until the app sees it.
 func (v *vacuumScenario) setWaterError(text string) {
+	v.t.Helper()
 	v.server.SetState(vacuumErrSensor, text, map[string]interface{}{})
+	v.flushWaterEvents()
 	v.waitClient(vacuumErrSensor, text)
+}
+
+func (v *vacuumScenario) flushWaterEvents() {
+	v.t.Helper()
+	_, err := v.client.GetAllStates()
+	require.NoError(v.t, err)
+	v.client.WaitForHandlers()
+}
+
+func (v *vacuumScenario) setFreshwater(value string) {
+	v.t.Helper()
+	v.server.SetState(freshwaterSensor, value, map[string]interface{}{})
+	v.flushWaterEvents()
 }
 
 // finishRunAt lets the robot clean the given rooms in order and dock for good.
@@ -181,7 +205,8 @@ func TestScenario_Vacuum_OutOfWaterClearedByHand(t *testing.T) {
 }
 
 // GIVEN a water error latched vacuum-only mode while nobody was home
-// WHEN the generic error clears transiently, then the dock's freshwater component stays OK while docked
+// WHEN the generic error clears transiently, then the dock's freshwater component comes back from unavailable
+// as OK, so no one was seen to put the tank back, and stays OK while docked
 // THEN an unrelated robot error does not interfere, and full cleaning resumes only after stable confirmation
 func TestScenario_Vacuum_StableFreshwaterComponentRestoresFullRuns(t *testing.T) {
 	v := setupVacuumScenarioWith(t, nil, nil, freshwaterConfig, nil)
@@ -204,27 +229,17 @@ func TestScenario_Vacuum_StableFreshwaterComponentRestoresFullRuns(t *testing.T)
 		"a generic error clear must not prove that water is available")
 
 	t.Log("WHEN: the freshwater component becomes OK while the robot is docked")
-	v.server.SetState(freshwaterSensor, "ok", map[string]interface{}{})
-	v.waitClient(freshwaterSensor, "ok")
-	require.Eventually(t, func() bool {
-		return v.shadow.GetState().Inputs.Current[freshwaterSensor] == "ok"
-	}, 5*time.Second, 10*time.Millisecond)
+	v.setFreshwater("unavailable")
+	v.setFreshwater("ok")
 	v.tick()
 	v.advance(5 * time.Minute)
 	v.tick()
 	assert.Equal(t, "on", v.server.GetState(waterHelper).State,
 		"the component must remain OK for the full debounce interval")
-	v.server.SetState(freshwaterSensor, "empty", map[string]interface{}{})
-	v.waitClient(freshwaterSensor, "empty")
-	require.Eventually(t, func() bool {
-		return v.shadow.GetState().Inputs.Current[freshwaterSensor] == "empty"
-	}, 5*time.Second, 10*time.Millisecond)
+	v.setFreshwater("empty")
 	v.tick()
-	v.server.SetState(freshwaterSensor, "ok", map[string]interface{}{})
-	v.waitClient(freshwaterSensor, "ok")
-	require.Eventually(t, func() bool {
-		return v.shadow.GetState().Inputs.Current[freshwaterSensor] == "ok"
-	}, 5*time.Second, 10*time.Millisecond)
+	v.setFreshwater("unavailable")
+	v.setFreshwater("ok")
 	v.tick()
 
 	t.Log("AND: a separate route error occurs during confirmation")
@@ -243,7 +258,7 @@ func TestScenario_Vacuum_StableFreshwaterComponentRestoresFullRuns(t *testing.T)
 }
 
 // GIVEN a water error latched vacuum-only mode and a later route error cleared
-// WHEN the freshwater component stays OK while the robot is paused
+// WHEN the freshwater component comes back from unavailable as OK and stays OK while the robot is paused
 // THEN stable confirmation clears both the helper and shadow latch, and full cleaning resumes
 func TestScenario_Vacuum_StableFreshwaterComponentRecoversWhilePaused(t *testing.T) {
 	v := setupVacuumScenarioWith(t, nil, nil, freshwaterConfig, nil)
@@ -261,8 +276,8 @@ func TestScenario_Vacuum_StableFreshwaterComponentRecoversWhilePaused(t *testing
 	t.Log("WHEN: the route error clears and the freshwater component stays OK while the robot is paused")
 	v.setWaterError("No error")
 	v.robot.SetStatus("cleaning", "segment")
-	v.server.SetState(freshwaterSensor, "ok", map[string]interface{}{})
-	v.waitClient(freshwaterSensor, "ok")
+	v.setFreshwater("unavailable")
+	v.setFreshwater("ok")
 	v.tick()
 	v.advance(9 * time.Minute)
 	v.tick()
@@ -335,4 +350,104 @@ func TestScenario_Vacuum_FreshwaterRecoverySurvivesRestart(t *testing.T) {
 	t.Log("THEN: a fresh stable interval clears the latch")
 	v.advance(time.Minute)
 	waitForServerState(t, v.server, waterHelper, "off")
+}
+
+// Story: "When I put the refilled tank back, I want to hear that Casper is satisfied while I am still
+// standing there, not ten minutes later."
+//
+// GIVEN the water error was announced, a vacuum-only run cleared the error, and the robot is docked
+// WHEN someone takes the tank out, refills it and puts it back
+// THEN nothing is said while the tank is out, and the confirmation plays at once when it returns
+func TestScenario_Vacuum_RefillIsConfirmedWhenTheTankReturns(t *testing.T) {
+	v := setupVacuumScenarioWith(t, nil, nil, freshwaterConfig, nil)
+	require.NoError(t, v.sm.SetBool("isAnyoneHome", true))
+	require.NoError(t, v.sm.SetBool("isMasterAsleep", false))
+
+	cfg := &vacuum.Config{}
+	cfg.Vacuum.ErrorSensorID = vacuumErrSensor
+	cfg.Vacuum.NoErrorValue = "No error"
+	cfg.Vacuum.Announcement.MessagePrefix = "Casper needs attention"
+	cfg.Vacuum.Announcement.RepeatInterval = 2 * time.Hour
+	cfg.Vacuum.ClearAnnouncement.Message = "You have satisfied Casper"
+	cfg.Vacuum.ClearAnnouncement.ResolutionConditions = []vacuum.ResolutionCondition{
+		{EntityID: waterHelper, ResolvedValue: "off"},
+	}
+	logger := testlogger.New()
+	synth := &tts.MockSynthesizer{URL: "http://test/audio/vacuum.mp3"}
+	notifier := notify.NewManager(v.client, v.sm, synth, notify.DefaultConfig(), logger, false)
+	announcer := vacuum.NewManager(context.Background(), v.client, v.sm,
+		alert.NewManager(ntfy.NewMockClient(), notifier, logger), notifier, cfg, logger, false,
+		plugin.FixedTimeProvider{FixedTime: vacuumT0}, nil)
+	announcer.SetRepeatCheckIntervalForTest(time.Hour)
+	announcer.SetClearConfirmationForTest(30*time.Second, v.clk)
+	require.NoError(t, announcer.Start())
+	t.Cleanup(announcer.Stop)
+
+	t.Log("GIVEN: the empty tank was announced and latched vacuum-only mode")
+	v.robot.SetStatus("error", "none")
+	v.setWaterError(waterEmptyText)
+	v.tick()
+	waitForServerState(t, v.server, waterHelper, "on")
+	v.waitClient(waterHelper, "on")
+	require.Eventually(t, func() bool { return len(synth.Messages()) == 1 }, stateWaitTimeout, statePollInterval)
+
+	t.Log("AND: a vacuum-only run cleared the error, and the robot is back on the dock")
+	v.setWaterError("No error")
+	v.robot.SetStatus("docked", "none")
+	waitForCondition(t, func() bool { return announcer.GetShadowState().Outputs.RecoveryPending },
+		"the cleared error should start recovery verification")
+	v.flushWaterEvents()
+	v.advance(30 * time.Second)
+	waitForCondition(t, func() bool { return !announcer.GetShadowState().Outputs.RecoveryPending },
+		"the empty tank should block the recovery")
+	v.advance(30 * time.Minute)
+
+	t.Log("WHEN: someone takes the tank out to refill it")
+	v.setFreshwater("missing")
+	v.tick()
+	v.advance(2 * time.Minute)
+	assert.Equal(t, "on", v.server.GetState(waterHelper).State, "a missing tank is not a refill")
+
+	assert.Len(t, synth.Messages(), 1)
+
+	t.Log("AND: puts the tank back")
+	v.setFreshwater("ok")
+	v.tick()
+
+	t.Log("THEN: with no time passing, the latch clears and the confirmation plays")
+	waitForServerState(t, v.server, waterHelper, "off")
+	require.Eventually(t, func() bool { return len(synth.Messages()) == 2 }, stateWaitTimeout, statePollInterval,
+		"the confirmation must not wait for a debounce or another confirmation_delay")
+	assert.Equal(t, "You have satisfied Casper", synth.Messages()[1])
+}
+
+func TestScenario_Vacuum_ReseatedEmptyTankFallsBackToVacuuming(t *testing.T) {
+	v := setupVacuumScenarioWith(t, nil, nil, freshwaterConfig, nil)
+	require.NoError(t, v.sm.SetBool("isAnyoneHome", false))
+	v.markDirty("study")
+
+	t.Log("GIVEN: the robot still reports the water error")
+	v.robot.SetStatus("error", "none")
+	v.setWaterError(waterEmptyText)
+	v.tick()
+	waitForServerState(t, v.server, waterHelper, "on")
+
+	t.Log("WHEN: someone reseats the empty tank and a full run fails without a new error update")
+	v.setFreshwater("missing")
+	v.setFreshwater("ok")
+	v.tick()
+	waitForServerState(t, v.server, waterHelper, "off")
+	v.startRun()
+	require.Equal(t, "full", v.out().Run.Treatment)
+	v.robot.SetStatus("error", "none")
+	v.tick()
+	require.Nil(t, v.out().Run)
+	require.Equal(t, "no_water", v.out().LastRun.Outcome)
+
+	t.Log("THEN: the helper is on again and the next run vacuums instead of mopping")
+	require.True(t, v.out().WaterEmpty, "the full run disproved the refill")
+	waitForServerState(t, v.server, waterHelper, "on")
+	v.robot.SetStatus("docked", "none")
+	v.startRun()
+	require.Equal(t, "vacuum", v.out().Run.Treatment)
 }

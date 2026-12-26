@@ -22,10 +22,11 @@ value. Configure the water-empty helper to resolve at `off` so a vacuum-only ret
 cannot trigger a recovery announcement.
 
 A renewed or different error cancels the candidate. Unknown, unavailable, missing, or mismatched condition
-states never count as recovery. When a condition later resolves while the sensor is nominal, the stability
-window starts again. Repeated nominal updates produce at most one recovery announcement. On restart, an
-active error is announced as active; a nominal initial state does not invent a recovery for an error the
-process did not observe.
+states never count as recovery. The stability window starts when the sensor becomes nominal. When the last
+condition resolves after the window has passed, recovery is verified at once. Presence and sleep protection
+still govern whether the announcement plays. Repeated nominal updates produce at most one recovery
+announcement. On restart, an active error is announced as active; a nominal initial state does not invent
+a recovery for an error the process did not observe.
 
 Resolution conditions express durable scheduler or integration state without claiming that an override
 caused the sensor transition. A deployment can, for example, require its vacuum-only safeguard to be off
@@ -528,9 +529,16 @@ the error sensor of the `vacuum:` section. When the error text contains `schedul
   next pass is due. A room with its own `vacuum` interval gets no extra pass: its vacuum taint covers it.
 
 An optional `scheduler.freshwater_component_entity` supplies supporting recovery evidence. It is not a
-water-level measurement. When it stays at `freshwater_component_ok` (default `ok`) for
-`freshwater_stable_for` (default 10 minutes), the helper turns off once the robot is docked, idle or paused.
-A restart starts the confirmation interval again. Other robot errors do not affect this confirmation.
+water-level measurement.
+
+- When it changes from another known state, such as `empty` or `missing`, to `freshwater_component_ok`
+  (default `ok`), someone just put the tank back. The helper turns off at once, with no debounce, so that
+  person gets fast feedback. This holds whatever the robot is doing. A vacuum-only run in progress goes on.
+  If a full run then fails for lack of water, it re-latches vacuum-only mode even if the error text never
+  changed. That failure invalidates the earlier component evidence.
+- When that change was not seen, such as after a restart or an `unavailable` period, the component must stay
+  OK for `freshwater_stable_for` (default 10 minutes). The helper then turns off once the robot is docked,
+  idle or paused. A restart starts this interval again. Other robot errors do not affect it.
 
 The helper stays on across arrivals, general error clears, vacuum-only runs, and restarts. A freshwater
 component already reporting empty does not start the recovery interval. After refilling, someone can also
@@ -546,7 +554,7 @@ flowchart TD
     X --> H[vacuum_water_empty on]
     H --> P[Plans are vacuum only<br/>one pass per room per full interval]
     P --> C{Recovery confirmed?}
-    C -- "component stable, then robot stationary;<br/>or helper turned off by hand" --> F[Helper off: full runs again]
+    C -- "tank put back; or component stable,<br/>then robot stationary; or helper turned off by hand" --> F[Helper off: full runs again]
     C -- no --> P
     F -. tank still empty .-> E
 ```
