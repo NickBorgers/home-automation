@@ -152,8 +152,8 @@ graph TB
     Christmas -.->|Register Shadow| ShadowTracker
 
     Environmental -->|Entity Subscriptions| HAClient
-    Environmental -->|"Push notifications, including humidity warnings, critical alerts, and resolutions"| Ntfy
-    Environmental -->|"Spoken leak and freeze alerts"| HAClient
+    Environmental -->|"Push notifications, including humidity warnings, critical alerts, resolutions, and windows-open reminders"| Ntfy
+    Environmental -->|"Spoken leak and freeze alerts, and windows-open reminders"| HAClient
     Environmental -.->|Register Shadow| ShadowTracker
 
     SensorHealth -->|Entity Subscriptions| HAClient
@@ -1046,6 +1046,7 @@ graph LR
         WeatherStationHumidity[sensor.weather_station_humidity]
         WeatherStationIlluminance[sensor.weather_station_illuminance]
         WaterLeakSensors["binary_sensor.* (device_class moisture, or water_leak when no device_class)"]
+        WindowsOpenToggle["input_boolean.hvac_windows_open"]
         FreezeWatchSensors["sensor.* (device_class temperature, device labelled freeze_watch)"]
         BatteryStateSensors[sensor.*_battery]
         NodeStatusSensors[sensor.*_node_status]
@@ -1199,7 +1200,8 @@ graph LR
     WeatherStationHumidity -->|Outdoor Reference| EnvironmentalPlugin
     WaterLeakSensors --> EnvironmentalPlugin
     FreezeWatchSensors --> EnvironmentalPlugin
-    EnvironmentalPlugin -.->|"Notifications (leak alerts repeat every 15 min while wet; freeze alerts below 33°F repeat hourly until 36°F)"| Ntfy[ntfy.sh]
+    WindowsOpenToggle --> EnvironmentalPlugin
+    EnvironmentalPlugin -.->|"Notifications (leak alerts repeat every 15 min while wet; freeze alerts below 33°F repeat hourly until 36°F; windows-open reminder every 4 h while the toggle is on)"| Ntfy[ntfy.sh]
 
     BatteryStateSensors -->|Excludes Fleet Powerwall charge| SensorHealthPlugin
     NodeStatusSensors --> SensorHealthPlugin

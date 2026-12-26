@@ -920,6 +920,7 @@ type EnvironmentalOutputs struct {
 	LastWaterLeakNotice  *WaterLeakNotification  `json:"lastWaterLeakNotice,omitempty"`  // Last water leak notification sent
 	FreezeWatchSensors   []FreezeWatchSensorData `json:"freezeWatchSensors"`             // Temperature sensors on freeze_watch devices
 	LastFreezeNotice     *NotificationRecord     `json:"lastFreezeNotice,omitempty"`     // Last freeze alert or recovery notice sent
+	LastWindowsReminder  *NotificationRecord     `json:"lastWindowsReminder,omitempty"`  // Last windows-open mode reminder
 	LastUpdate           time.Time               `json:"lastUpdate"`
 }
 
