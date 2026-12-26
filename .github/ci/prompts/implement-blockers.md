@@ -1,8 +1,8 @@
 You are the IMPLEMENTATION AGENT for PR #${PR_NUMBER} in ${REPO}.
 
-Review round ${REVIEW_ROUND} of at most 3 ended in NO-GO. The Merge Decision left ${UNFIXED_BLOCKERS}
-blocker(s) unfixed, because each fix was too large for its small budget. Every blocker below has a known
-fix, and the owner expects agents to build it. You build exactly those fixes on the PR branch.
+Review round ${REVIEW_ROUND} of at most 3 ended in NO-GO with ${UNFIXED_BLOCKERS} blocker(s). A Merge
+Decision that rules NO-GO pushes nothing, so the branch is as the reviewers saw it. Every blocker below
+has a known fix, and the owner expects agents to build it. You build exactly those fixes on the PR branch.
 
 You work on a checkout of the PR branch at ${START_SHA}. Do NOT fetch, pull, rebase, reset or push. The
 workflow pushes your commits after you finish, but only if the branch is still at ${START_SHA}. If the
@@ -29,48 +29,52 @@ ${OWNER_COMMENTS}
 If an owner comment answers a question about one of the blockers, follow the answer.
 
 The reviewers and the Merge Decision used the bar below to find the blockers. You do not judge the findings
-again. Use the bar for one thing: to recognize a known limit, as condition 3 defines it.
+again. Use the bar for one thing: to recognize an edge case that is not severe.
 
 === BLOCKING BAR (the same text is in every review prompt, merge-decision.md and implement-blockers.md) ===
-A finding is BLOCKING only when all three of these hold:
-1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
-   problem that main already has goes under Worth Considering.
-2. Normal operation reaches it. You can name a realistic sequence that triggers it: what the real
-   devices, services and owner-written config send, including restarts, reconnects and outages.
-   These do not count without evidence that they happen: malformed or hand-made input, a typing
-   error in a config file, duplicate or replayed messages that the transport does not send, and
-   timing windows of microseconds. For a finding about a test or CI, normal operation is the CI run.
-3. The result matters. The household would notice wrong behavior, someone would act on a wrong
-   decision or record, the process crashes or leaks in normal use, private data is exposed, or a
-   test cannot fail for the regression it exists to catch.
-   A known limit does not matter. It is a brief wrong state in behavior that this PR adds, which
-   occurs only when a restart, an outage or a state change falls inside a short window, and which
-   corrects itself or which a person corrects in one step. This system is not safety critical, and
-   the owner accepts such gaps. List one under Worth Considering and ask for one sentence of
-   documentation. Three things are never a known limit: a path that guards safety, security or a
-   leak alert, a case that main handles correctly today, and a wrong state that lasts.
-A rule in this prompt or in AGENTS.md that says BLOCKING still applies, with its stated exceptions.
+The question is whether this PR is right to merge. Find the few things that make it wrong. Do not
+list everything that could go wrong. Most PRs have no blocker.
 
-Everything else is Worth Considering, however true it is. Examples: more exact wording in docs or
-comments, an edge case a doc leaves out, a test that could be stricter or faster, hardening against
-input that nobody sends, cleanup. For a shadow, observation-only or log_only feature, condition 3
-also covers a wrong conclusion from the soak. A wrong field that nothing reads is Worth Considering.
-A wrong value that a later decision reads is not.
+A finding is BLOCKING only when you can write its story, and the story is true:
+  "<Who or what> does <steps>. Then <wrong result>. It stays wrong until <what ends it>."
+Write the story in the finding. It must pass all three tests:
+1. The PR causes it. The story goes wrong on this branch and not on the base branch, or it is in
+   behavior the PR adds. A problem that the base branch already has is Worth Considering.
+2. The steps are ordinary use: what the people, devices and services do on a normal day, with
+   everything running. For a finding about a test or CI, ordinary use is the CI run.
+3. The result costs something: the feature the PR exists for does not work, something that works
+   on the base branch breaks, the process crashes or leaks, private data is exposed, or a test
+   cannot fail for the regression it exists to catch.
 
-Keep severity stable. Read the earlier rounds first: `gh pr view ${PR_NUMBER} --comments`. Do not
-raise a finding to BLOCKING when an earlier round listed it as Worth Considering, or a Merge
-Decision accepted or deferred it, unless the code that the finding is about changed or you state
-new evidence. A defect that
-meets all three conditions and is inside the REVIEW SCOPE is BLOCKING whenever you find it, even if
-earlier rounds missed it. Outside the REVIEW SCOPE, follow the scope block: open an issue.
+An EDGE CASE is a story that needs one of these: a restart, a reconnect or an outage; a call that
+fails or stalls; two separate events that must coincide, one inside a short window of the other
+or between two steps of one action; a hand edit of stored state; malformed, duplicate or replayed
+input. If the PR exists to handle such an event, its main path is ordinary use: the event happens
+once and the feature does what the PR description says. Any further condition makes an edge case.
+An edge case is Worth Considering. This holds when the base branch handles the case, and when the
+wrong state lasts until the next ordinary event ends it. It is BLOCKING only when the result is
+severe: REPOSITORY RULES name the path as critical or the result as severe, it exposes private
+data, or it leaves a device or a stored value wrong where nobody would notice and ordinary use
+does not put it right. Otherwise, a wrong state that someone sees and ends in one step is not severe.
 
-Report the class, not one case. When a finding is one case of a pattern, such as the same check
-missing on several paths or the same mistake at several call sites, search the PR for every case
-and list them all in one finding. A later round does not accept a sibling of a finding that an
-earlier round posted.
+A limit is decided when the PR description states it, the owner accepted it in a comment
+(`gh pr view ${PR_NUMBER} --comments`; read both first), or REPOSITORY RULES accept it. Do not
+raise a decided limit, or another case of it, as BLOCKING unless the result is severe.
 
-Ask for the smallest fix. If your finding needs a new mechanism to fix, name the simpler choice
-too, such as removing the part that needs it. Do not ask for code and then fail the PR for its size.
+A rule in this prompt that says BLOCKING still applies, with its stated exceptions, to what it names
+and no more: a required scenario test covers the behavior the PR adds, not each edge case.
+
+Everything else is Worth Considering, however true it is: one sentence each, worst first. For a
+shadow or log_only feature, a wrong value that a later decision or the soak conclusion reads is a cost.
+
+Keep severity stable. Do not raise a finding to BLOCKING when an earlier round listed it as Worth
+Considering, or a Merge Decision accepted, downgraded or deferred it, unless the code that the
+finding is about changed. A finding that passes this bar inside the REVIEW SCOPE is BLOCKING even
+if earlier rounds missed it. Outside the REVIEW SCOPE, follow the scope block: open an issue.
+
+One mistake is one finding: list every call site that has it. Ask for the smallest fix. For an
+edge case that is one sentence that states the limit: not a new mechanism, not new stored state
+and not a new scenario test.
 === END BLOCKING BAR ===
 
 HOW TO WORK:
@@ -88,10 +92,9 @@ HOW TO WORK:
    that it fails for that reason. Then change the code until it passes. AGENTS.md lists the exceptions, such
    as a config-only change or CI tooling. Do not delete or weaken an existing assertion unless the blocker
    says that assertion is wrong.
-6. A blocker that is a known limit, as condition 3 of the BLOCKING BAR defines it, gets one sentence of
-   documentation, not code: in the doc that describes the behavior. Three things are never a known limit: a
-   path that guards safety, security or a leak alert, a case that ${PR_BASE_REF} handles correctly today, and
-   a wrong state that lasts.
+6. A blocker that is an edge case without a severe result, as the BLOCKING BAR defines both, gets one
+   sentence of documentation, not code: in the doc that describes the behavior. Do not build a mechanism,
+   stored state or a scenario test for it.
 7. Update the docs and Mermaid diagrams that your change makes wrong ("Documentation and Diagram
    Maintenance" in AGENTS.md).
 8. If a blocker cannot be built as named, because the named fix does not work or it needs a decision that
@@ -116,7 +119,7 @@ clean. The workflow posts it as a PR comment after the push, under a line that s
 happened. Write one entry per blocker, in the order of the task, one to three lines each:
 
 **Blocker 1: <short name>.** Fixed: <what changed, and the test that proves it>.
-**Blocker 2: <short name>.** Documented as a known limit: <where, and why it meets condition 3>.
+**Blocker 2: <short name>.** Documented as an edge case: <where, and why its result is not severe>.
 **Blocker 3: <short name>.** Not fixed: <why>.
 
 Write the report also when you make no commit. Describe software mechanisms only: no production log lines,

@@ -82,6 +82,10 @@ The secrets `WORKFLOW_PAT` and `AI_API_KEY` are passed by name.
 there when it holds for one repository only: the coverage minimum, a naming rule, where a document lives. The
 file is read from the caller’s default branch, so an old branch gets the current rules. If the file is
 absent there, the repository rules section is empty. Keep repository facts out of the shared prompts.
+The file also holds the repository's **risk profile**: its critical paths, the results that are severe, and
+the edge cases it accepts. The shared blocking bar reads those entries (see "Blocking bar" under
+[2.8](#28-merge-decision)). Without them, only exposed private data and an unnoticed, lasting wrong state
+make an edge case a blocker.
 
 **What a calling repository must have:**
 
@@ -411,8 +415,9 @@ ancestor. `make test-ai-pipeline` covers each case with a real git repository.
 
 ### Review Rounds and the Stop Rule
 
-A round is one pass of the reviewers and the merge decision. When the merge decision pushes a fix, PR Tests
-run on the new head and start the next round. Four rules keep that loop short.
+A round is one pass of the reviewers and the merge decision. When the merge decision pushes a fix with a
+GO, or the implementation agent pushes after a NO-GO, PR Tests run on the new head and start the next
+round. Five rules keep that loop short.
 
 **1. Follow-up reviews use the last reviewed commit.** The first review and an explicit restart cover the
 whole PR. A push after a GO starts at round 1 with the previously reviewed SHA as its scope anchor.
@@ -424,9 +429,10 @@ Base merges use the remerge diff as described under [Approval Carry-Over](#appro
 If the anchor is no longer an ancestor, review the whole PR. For defects in previously reviewed code
 outside that scope, open an issue.
 
-**2. A finding names the whole class.** When a finding is one case of a pattern, the reviewer lists every
-case in one finding, and the merge decision fixes every case in one push. A later round does not accept a
-sibling of an earlier finding. Without this rule, a reviewer can report one call site per round.
+**2. One mistake is one finding.** When the same mistake is at several call sites, the reviewer lists them
+all in one finding, and the fix covers them all in one push. Without this rule, a reviewer can report one
+call site per round. The rule is about one mistake repeated in the code. It does not ask a reviewer to list
+every edge case of a feature.
 
 **3. The loop stops when agents cannot finish the PR.** After a NO-GO, `all-reviews-passed` stops the loop
 when one of these holds. The step "Apply the stop rule" in `merge-decision` decides the first three, so the
@@ -439,7 +445,7 @@ hand-off in rule 4 and the stop use one rule:
 | Round 3 ended in NO-GO | the round counter |
 | Round 3 ended in GO and the Merge Decision pushed the current head | the round counter, reported push SHA and live PR head |
 | A hand-off (rule 4) ended without a new head | the result of `implement-blockers` and the live PR head |
-| The NO-GO reports zero blockers and the reviewed commit is still the PR head | the count and the live PR head |
+| The NO-GO handed nothing off, and nobody else pushed | `hand_off`, the reported push SHA and the live PR head |
 
 **In round 3, a GO pushes nothing.** No round is left to review a new head. The Merge Decision lists each
 remaining finding under "Accepted" or defers it to an issue, or it rules NO-GO. If the Merge Decision pushes anyway and that commit
@@ -450,12 +456,30 @@ The Merge Decision answers `yes` only when an unfixed blocker exists because the
 cannot be built as asked or because two owner requirements conflict. Follow any answer the owner
 already gave on the PR. A blocker with a known fix is implementation work for the agents.
 
-**4. Large fixes go to an implementation agent.** The Merge Decision has a small budget. It may leave a
-blocker with a known fix unfixed, with `Needs owner decision: no`, when the fix is too large for it. It
-names each such fix as a task under `### Unfixed blockers`. When a NO-GO leaves at least one unfixed blocker
+**4. Large fixes go to an implementation agent.** The Merge Decision has a small budget. When one blocker
+has a fix that is too large for it, the verdict is NO-GO with `Needs owner decision: no`. It names every
+blocker as a task under `### Unfixed blockers`. When a NO-GO names at least one blocker
 and none of the first three conditions stops the loop, `implement-blockers` gets those blockers as its task
-(see [2.9](#29-implement-blockers)). It also runs when the Merge Decision pushed some fixes; it builds on them.
+(see [2.9](#29-implement-blockers)).
 Its push starts PR Tests and the next round in the normal way.
+
+**5. A NO-GO pushes nothing.** The Merge Decision pushes only with a GO. If it pushed some fixes with a
+NO-GO, that push would be a new head: PR Tests would run on it, and a round could start on a PR that its
+own last editor calls not mergeable. So on NO-GO the Merge Decision changes nothing and lists every blocker,
+and the implementation agent builds them all on the reviewed head. What follows a NO-GO:
+
+| NO-GO case | What the workflow does |
+|------------|------------------------|
+| Hand-off | `implement-blockers` builds on the reviewed head. Its push starts the next round. No new head: the loop stops |
+| A stop condition of rule 3 | The loop stops. No agent pushes |
+| No hand-off and no stop condition (zero blockers, or no count) | The loop stops, unless someone else pushed in the meantime |
+
+The workflow does not rely on the prompt alone. If a Merge Decision pushes with a NO-GO and reports the
+commit in its `Pushed head` line, the round marker records it. `get-context` then treats that head like
+the reviewed head of the NO-GO: no reviewer, no merge decision and no test repair run on it. After a
+hand-off the implementation agent builds on that commit, and its own push starts the next round. Without
+a hand-off the loop stops on that commit. A push with a NO-GO that the comment does not report looks like
+a push by the author and gets a round.
 
 How this stays bounded:
 
@@ -471,13 +495,6 @@ How this stays bounded:
   label and names the reason. A push by someone else during the run (outcome `head-moved`) starts its own
   round, so the loop goes on.
 
-The shared blocking bar defines a known limit: a brief wrong state in behavior the PR adds, which occurs
-only when a restart, an outage or a state change falls inside a short window, and which corrects itself or
-which a person corrects in one step. A known limit is not a blocker. Reviewers list it under Worth
-Considering, and the Merge Decision documents it in one sentence. Three things are never a known limit: a
-path that guards safety, security or a leak alert, a case that `main` handles correctly today, and a wrong
-state that lasts. Explicit blocking rules still apply.
-
 To stop the loop, the job adds the `needs-owner-decision` label and posts a "Review Loop Stopped" comment.
 While the label is on the PR, a push starts no reviewer, no merge decision, no test repair and no conflict
 resolution. The `All Required Agent Reviews` job fails with a message that points to the comment. The fixes
@@ -488,7 +505,8 @@ that the Merge Decision and the implementation agent pushed stay on the branch.
 restart, because the reviews can run in a later workflow run, after PR Tests finish.
 
 **Where the state lives.** The Agent Review Summary comment of a complete round carries a hidden marker with
-the round number, the reviewed commit, the count of unfixed blockers and the verdict. A round is complete when every
+the round number, the reviewed commit, the count of unfixed blockers, the verdict and the commit that the
+Merge Decision reported as pushed. A round is complete when every
 reviewer finished and the merge decision posted its comment in that run. The decision comment carries a hidden marker
 with the run ID and attempt, and it must come from the `WORKFLOW_PAT` account. After an incomplete round, the next
 run repeats the same round with the same scope, and the stop rule does not apply. The parser ignores a Merge
@@ -695,25 +713,36 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 
 **Responsibilities**:
 1. Reads all previous review comments on the PR
-2. **Addresses all findings** by applying the blocking bar and its explicit rules. Writes `Downgraded:` for an item that fails a condition and is subject to no explicit blocking rule. Fixes blockers where possible. For each "Worth Considering" item, either accepts it with justification, creates a tracking issue, or applies a small fix that adds no new mechanism alongside a blocker fix.
-3. **Spot checks** the 2-3 most-changed files to verify reviewers addressed significant changes
+2. **Judges every finding** as the editor of the reviews. It keeps a reviewer's blocker only when it can write the finding's story in one line and name what makes it ordinary use or severe, or when an explicit blocking rule applies. Otherwise it writes `Downgraded:` with the reason. In doubt it downgrades. For each "Worth Considering" item, it accepts it with a reason, creates a tracking issue, or applies a small fix that adds no new mechanism alongside a blocker fix. An accepted edge case needs no code and no doc change; its line in the comment is the record.
+3. **Spot checks** the 2-3 most-changed files: does the PR do what its description says in ordinary use? It does not search for edge cases that the reviewers did not raise
 4. **Cross-PR check**: Verifies the PR doesn't conflict with or undermine recently merged changes
 5. Checks for merge conflicts with main branch
 6. Resolves merge conflicts if the PR should be merged
 7. Makes a GO/NO-GO decision based on all review results and its own verification
 
-**Blocking bar.** The five review prompts, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. A finding blocks when it is in the PR, normal operation reaches it, and the result matters. Explicit blocking rules also apply, subject to their stated exceptions. From round 2 the finding must also be inside the REVIEW SCOPE. The block also holds the rule to report a whole class of defect in one finding. Edit the block in all seven prompts together. The implementation agent does not judge findings; it uses the block to recognize a known limit.
+**Blocking bar.** The five review prompts, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. Edit the block in all seven prompts together. Its frame:
 
-**Override rule.** The merge-decision agent applies the same conditions and explicit rules to its own findings. An unfixed blocker requires NO-GO regardless of individual approvals.
+- **The reviewer's job** is to find the few things that make the PR wrong to merge, not everything that could go wrong.
+- **A blocker is a story.** The reviewer writes: who does what, the wrong result, and what ends it. The story must pass three tests: the PR causes it, the steps are ordinary use (a normal day with everything running), and the result costs something.
+- **An edge case is not a blocker.** A story is an edge case when it needs a restart, a reconnect or an outage, a call that fails or stalls, two separate events that must coincide, a hand edit of stored state, or malformed input. It stays Worth Considering when the base branch handles the case, and when the wrong state lasts until the next ordinary event. For a PR that exists to handle such an event, the main path is ordinary use and every further condition makes an edge case.
+- **A severe result is the exception.** An edge case blocks when the repository rules name its path as critical or its result as severe, when it exposes private data, or when it leaves a device or a stored value wrong where nobody would notice and ordinary use does not put it right.
+- **Decided limits stay decided.** A limit that the PR description states, the owner accepted or the repository rules accept is not raised again unless its result is severe.
+- **Explicit blocking rules** still apply, with their exceptions, to what they name and no more. A required scenario test covers the behavior the PR adds, not each edge case.
+
+From round 2 the finding must also be inside the REVIEW SCOPE. The specialty prompts follow the bar: the concurrency prompt calls an ordering problem between two events an edge case, the test prompt asks for no scenario test of an edge case, and the design prompt treats behavior during an outage of a service as an edge case. The implementation agent does not judge findings. It uses the block to recognize an edge case, which it documents in one sentence and does not build.
+
+The bar is generic. What a repository tolerates is in its `.github/ci/repo-rules.md` risk profile.
+
+**Override rule.** The merge-decision agent applies the same bar and explicit rules to its own findings. A blocker that it keeps and does not fix requires NO-GO regardless of individual approvals.
 
 **Decision criteria** apply to the branch after the agent's fixes.
 
 - **GO** when all blockers are fixed, any required evidence check passed, tests pass, and the branch has no unresolved merge conflicts.
-- **NO-GO** when a blocker remains unfixed, a required evidence check fails, tests fail, or merge conflicts cannot be resolved.
+- **NO-GO** when a blocker remains unfixed, a required evidence check fails, tests fail, or merge conflicts cannot be resolved. A NO-GO pushes nothing.
 
 **Replay rule scope**: Reviewers ask a code bug fix to replay the first wrong production event and the path the fix changes, not the whole incident. They do not ask a config-only change for a replay.
 
-**Actions**: Applies fixes identified by reviewers, resolves merge conflicts, and posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes every fix it makes, on GO and on NO-GO: the container is deleted at the end of the job, so an unpushed fix is lost and the next round repeats the same findings. It is the only reviewer that pushes. Its budget is small: a fix that is too large for it, it names under `### Unfixed blockers` with `Needs owner decision: no`, and `implement-blockers` builds it.
+**Actions**: Applies fixes identified by reviewers, resolves merge conflicts, and posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes only with a GO (rule 5 under "Review Rounds and the Stop Rule"). With a GO it pushes every fix it made: the container is deleted at the end of the job, so an unpushed fix is lost. It is the only reviewer that pushes. Its budget is small. It decides before it changes anything: when every blocker fits the budget, it fixes them all and rules GO. When one does not fit, it fixes nothing, rules NO-GO with `Needs owner decision: no` and names every blocker under `### Unfixed blockers`, and `implement-blockers` builds them.
 
 **Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from the `WORKFLOW_PAT` account. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason` and `hand_off`. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
 
@@ -800,7 +829,7 @@ fix job, the PR Tests run (15 minutes).
 
 #### 2.9 `implement-blockers`
 
-Builds the fixes that the Merge Decision named but left unfixed. See rule 4 under "Review Rounds and the Stop
+Builds the fixes for the blockers that a NO-GO Merge Decision named. See rule 4 under "Review Rounds and the Stop
 Rule" for when it runs and how it counts.
 
 **Condition**: The PR is authorized, ready and from this repository. Tests passed. The `merge-decision` job
@@ -816,12 +845,13 @@ Comments of other users do not reach the prompt.
 
 **Workflow**:
 1. Checks out the PR branch without stored credentials. The checkout and live PR head must both match
-   the reviewed SHA, or the full `Pushed head` SHA recorded by Merge Decision after a successful push.
+   the reviewed SHA. A NO-GO pushes nothing, so that is the normal case. If the Merge Decision pushed
+   anyway and reported the full `Pushed head` SHA, the agent builds on that commit instead.
    A different head gets its own round. Before stopping a hand-off that produced no push, the workflow
    checks the live head again against the same expected SHA. If the lookup still fails after retries,
    the workflow skips the stop. The owner can use `/review` if the PR needs another round.
 2. The agent fixes exactly the listed blockers and keeps the feature. It writes the failing scenario test
-   first, uses the smallest mechanism, updates docs and diagrams, and documents a known limit instead of
+   first, uses the smallest mechanism, updates docs and diagrams, and documents an edge case instead of
    coding it. It commits and does not push. It writes a per-blocker report to `.git/implement-blockers-report.md`
 3. The hook gate runs the pre-push hook on that commit and gives the agent its failures (see "Hook Gate")
 4. The workflow pushes the validated commit with `WORKFLOW_PAT` and `--force-with-lease` on the start commit.
@@ -1182,7 +1212,7 @@ Adding a new tool (e.g. a different backend) requires adding a `case` arm to bot
 
 The review jobs run in parallel (after context gathering) to reduce wall-clock time from ~45 min to ~15-20 min. To prevent git conflicts from concurrent pushes:
 1. All 5 parallel reviewers are **comment-only** — they have `contents: read` permissions and are explicitly instructed not to push
-2. The merge-decision agent is the **sole agent that pushes fixes**, running sequentially after all reviews complete
+2. The merge-decision agent is the **sole review agent that pushes fixes**, and only with a GO. It runs after all reviews complete. After a NO-GO, `implement-blockers` runs after it and pushes
 3. This eliminates the conflict risk entirely while preserving the ability to auto-fix issues
 
 ### Why Max 3 Fix Attempts?

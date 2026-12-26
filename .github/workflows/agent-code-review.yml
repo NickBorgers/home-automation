@@ -563,7 +563,13 @@ jobs:
             fi
             if [[ "$LAST_ROUND" =~ ^[1-3]$ && -n "$LAST_SHA" ]]; then
               if [ "$VERDICT" != "go" ]; then
-                if [ "$LAST_SHA" = "$HEAD_SHA" ]; then
+                # A NO-GO covers the head it reviewed. It also covers a commit
+                # that its Merge Decision pushed against the rule "a NO-GO
+                # pushes nothing": the blockers are still open on that head, so
+                # no round is spent on it. The next round starts from the push
+                # of the implementation agent or of the author.
+                if [ "$LAST_SHA" = "$HEAD_SHA" ] ||
+                   { [ -n "$HEAD_SHA" ] && [[ "$LAST" == *" pushed=$HEAD_SHA "* ]]; }; then
                   SAME_HEAD_NO_GO=true
                 else
                   REVIEW_ROUND=$((LAST_ROUND < 3 ? LAST_ROUND + 1 : 3))
@@ -611,7 +617,7 @@ jobs:
           else
             SCOPE="=== REVIEW SCOPE: ROUND ${REVIEW_ROUND}, THE WHOLE PR ===
           $FULL_SCOPE A later round sees only the changes made after
-          this one, so report every blocker now.
+          this one, so apply the BLOCKING BAR to the whole PR now.
           === END REVIEW SCOPE ==="
           fi
 
@@ -2633,7 +2639,8 @@ jobs:
           fi
 
           if [ "${{ needs.get-context.outputs.same_head_no_go }}" = "true" ]; then
-            echo "This head already received a NO-GO. Push a new commit or restart the review."
+            echo "This head has a NO-GO: it was reviewed, or the Merge Decision pushed it with the NO-GO."
+            echo "Push a new commit or restart the review."
             exit 1
           fi
 
@@ -2962,7 +2969,13 @@ jobs:
               echo "go_pushed=$GO_PUSHED" >> "$GITHUB_OUTPUT"
               COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} verdict=go blockers= pushed=${PUSHED_SHA} -->\n"
             else
-              COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} verdict=no-go blockers=${UNFIXED_BLOCKERS} -->\n"
+              # A NO-GO must not push. If it did and reported it, record the
+              # commit: the next run then starts no round on it.
+              NO_GO_PUSHED=""
+              if [[ "$DECISION_HEAD" =~ ^[0-9a-f]{40}$ ]] && [ "$DECISION_HEAD" != "$REVIEWED_SHA" ]; then
+                NO_GO_PUSHED="$DECISION_HEAD"
+              fi
+              COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} verdict=no-go blockers=${UNFIXED_BLOCKERS} pushed=${NO_GO_PUSHED} -->\n"
             fi
           fi
           COMMENT+="**Review round:** ${REVIEW_ROUND:-1} of 3\n\n"
@@ -3088,10 +3101,13 @@ jobs:
           elif [ -z "$REASON" ]; then
             case "$HAND_OFF:$IMPLEMENT_OUTCOME" in
               false:*)
-                if [ "$UNFIXED_BLOCKERS" = "0" ]; then
-                  EXPECTED_SHA="$REVIEWED_SHA"
-                  REASON="The Merge Decision ended in NO-GO with no unfixed blocker to hand off and pushed no fix."
-                fi
+                # Nothing was handed off, so no agent push will start a round.
+                # Stop unless someone else pushed. A commit that the Merge
+                # Decision pushed with its NO-GO (DECISION_HEAD) is not such a
+                # push: get-context starts no round on it.
+                EXPECTED_SHA="$DECISION_HEAD"
+                ALSO_SHA="$REVIEWED_SHA"
+                REASON="The Merge Decision ended in NO-GO with no unfixed blocker to hand off."
                 ;;
               true:pushed|true:head-moved) ;;
               true:nothing) REASON="The implementation agent pushed no change for the ${UNFIXED_BLOCKERS} unfixed blocker(s)." ;;
@@ -3119,7 +3135,7 @@ jobs:
               echo "::warning::Could not confirm the live PR head. Skipping the review-loop stop."
               exit 0
             fi
-            if [ "$LIVE_HEAD" != "${EXPECTED_SHA:-$DECISION_HEAD}" ]; then
+            if [ "$LIVE_HEAD" != "${EXPECTED_SHA:-$DECISION_HEAD}" ] && [ "$LIVE_HEAD" != "${ALSO_SHA:-}" ]; then
               echo "The PR head moved to $LIVE_HEAD. That head gets its own round."
               exit 0
             fi

@@ -8,5 +8,16 @@ REPOSITORY RULES (from .github/ci/repo-rules.md of the repository you work in):
 - This repository is public. Follow "Public Text Describes Mechanisms, Not the Deployment" in AGENTS.md for every
   issue, PR, commit and comment.
 
+RISK PROFILE (what this repository tolerates; the BLOCKING BAR of the review agents reads it):
+- This is home automation. It is not safety critical. A feature must work in daily use. It may be wrong in
+  an edge case, and nobody builds a mechanism, stored state or a scenario test for one.
+- Critical paths: safety, security and leak alerts. Here an edge case can be a blocker.
+- Severe: heating or cooling left off or on, or EV charging left off, until someone finds it. An alert
+  that does not fire.
+- Never severe: a light or music in a wrong state. Someone sees or hears it and corrects it in one step.
+- Accepted: a restart, a reconnect or an outage may drop or misapply feature state such as a hold, a timer
+  or a mode, until the next ordinary event corrects it. A failed write may leave a helper stale until the
+  next write.
+
 ---
 

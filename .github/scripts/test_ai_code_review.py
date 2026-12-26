@@ -431,6 +431,32 @@ esac
         self.assertEqual(outputs["same_head_no_go"], "false")
         self.assertIn("THE WHOLE PR", outputs["scope"])
 
+    def test_head_that_a_no_go_pushed_gets_no_round(self):
+        # A NO-GO must push nothing. If its Merge Decision pushed SHA_B anyway, the blockers are
+        # still open there: no round runs until the implementation agent or the author pushes.
+        markers = [round_marker(1, SHA_A, 2, pushed=SHA_B)]
+        outputs = self.run_step(markers, head=SHA_B)
+        self.assertEqual(outputs["same_head_no_go"], "true")
+        self.assertEqual(outputs["review_round"], "1")
+        # The implementation agent built on that push: its head is round 2, compared with round 1.
+        outputs = self.run_step(markers, head=SHA_C)
+        self.assertEqual(outputs["same_head_no_go"], "false")
+        self.assertEqual(outputs["review_round"], "2")
+        self.assertEqual(outputs["prev_blockers"], "2")
+        self.assertIn(f"git diff {SHA_A}..HEAD", outputs["scope"])
+        # /review is the owner's "go again", also on that head.
+        outputs = self.run_step(markers, head=SHA_B, event="issue_comment")
+        self.assertEqual(outputs["same_head_no_go"], "false")
+        # A NO-GO that pushed nothing covers only the head it reviewed.
+        outputs = self.run_step([round_marker(1, SHA_A, 2)], head=SHA_B)
+        self.assertEqual(outputs["same_head_no_go"], "false")
+        self.assertEqual(outputs["review_round"], "2")
+
+    def test_first_round_scope_does_not_ask_for_every_possible_finding(self):
+        scope = self.run_step([])["scope"]
+        self.assertIn("apply the BLOCKING BAR to the whole PR now", scope)
+        self.assertNotIn("report every blocker", scope)
+
     def test_go_with_a_follow_up_head_clears_the_convergence_baseline(self):
         outputs = self.run_step([round_marker(3, SHA_A, verdict="go")])
         self.assertEqual(outputs["review_round"], "1")
@@ -688,9 +714,22 @@ fi
         self.assertEqual(self.stop(hand_off="true", result="failure", implement="", read_failures=3), "")
         self.assertEqual(self.stop(unfixed="0", read_failures=3), "")
 
-    def test_no_go_with_zero_blockers_stops_only_on_the_reviewed_head(self):
-        self.assert_stopped(self.stop(unfixed="0"), "no unfixed blocker")
-        self.assertEqual(self.stop(unfixed="0", live_head=SHA_B), "")
+    def test_no_go_without_a_hand_off_stops_unless_someone_else_pushed(self):
+        # No hand-off means no agent push will start a round. Zero blockers, or a count
+        # that the parser could not read: both stop instead of leaving the PR idle.
+        for unfixed in ("0", ""):
+            with self.subTest(unfixed=unfixed):
+                self.assert_stopped(self.stop(unfixed=unfixed), "no unfixed blocker")
+                self.assertEqual(self.stop(unfixed=unfixed, live_head=SHA_B), "")
+
+    def test_no_go_that_pushed_without_a_hand_off_stops_on_its_own_push(self):
+        # The Merge Decision pushed SHA_B with its NO-GO. That head gets no review round,
+        # so the loop must stop there. A later push by someone else (SHA_C) goes on.
+        for live_head in (SHA_B, SHA_A):
+            with self.subTest(live_head=live_head[:1]):
+                self.assert_stopped(self.stop(unfixed="0", decision_head=SHA_B, live_head=live_head),
+                                    "no unfixed blocker")
+        self.assertEqual(self.stop(unfixed="0", decision_head=SHA_B, live_head=SHA_C), "")
 
     def test_new_head_after_a_hand_off_continues(self):
         # pushed: the implementation starts the next round. head-moved: another push does.
@@ -699,7 +738,9 @@ fi
                 self.assertEqual(self.run_step(1, unfixed="2", implement=implement), "")
 
     def test_no_go_without_a_hand_off_ignores_the_implementation_job(self):
-        self.assertEqual(self.stop(hand_off="false", implement="", result="skipped"), "")
+        calls = self.stop(hand_off="false", implement="", result="skipped")
+        self.assert_stopped(calls, "no unfixed blocker")
+        self.assertNotIn("implementation agent", calls.split("**Reason:**", 1)[1].split("\n", 1)[0])
 
     def test_missing_rule_result_stops_instead_of_leaving_the_pr_idle(self):
         self.assert_stopped(self.stop(hand_off="", implement="", result="skipped"), "stop rule gave no result")
@@ -1305,10 +1346,60 @@ class ReviewGateWiringTest(unittest.TestCase):
             blocks.add(text.split("=== BLOCKING BAR", 1)[1].split("=== END BLOCKING BAR ===", 1)[0])
         self.assertEqual(len(blocks), 1, "the BLOCKING BAR text differs between prompts")
 
-    def test_merge_decision_pushes_fixes_on_no_go(self):
+    def test_merge_decision_pushes_only_with_a_go(self):
+        # A push with a NO-GO is a new head that its own last editor calls not mergeable.
         prompt = (PROMPTS / "merge-decision.md").read_text()
-        self.assertIn("PUSH EVERY FIX, ON GO AND ON NO-GO", prompt)
-        self.assertNotIn("IF GO with fixes applied", prompt)
+        for rule in ("**PUSH ONLY WITH A GO.**", "**A NO-GO pushes nothing.**",
+                     "`git reset --hard ${REVIEWED_SHA}`", "After a successful push with a GO"):
+            with self.subTest(rule):
+                self.assertIn(rule, prompt)
+        self.assertNotIn("ON GO AND ON NO-GO", prompt)
+        self.assertIn("A Merge\nDecision that rules NO-GO pushes nothing",
+                      (PROMPTS / "implement-blockers.md").read_text())
+
+    def test_blocking_bar_asks_for_a_story_and_sets_edge_cases_aside(self):
+        bar = (PROMPTS / "review-code.md").read_text().split("=== BLOCKING BAR", 1)[1]
+        bar = " ".join(bar.split("=== END BLOCKING BAR ===", 1)[0].split())
+        for rule in (
+                "Find the few things that make it wrong.",
+                "It stays wrong until <what ends it>.",
+                "The steps are ordinary use",
+                "An edge case is Worth Considering.",
+                "This holds when the base branch handles the case",
+                "BLOCKING only when the result is severe",
+                "REPOSITORY RULES name the path as critical or the result as severe",
+                "A limit is decided when the PR description states it",
+                "not a new mechanism, not new stored state and not a new scenario test"):
+            with self.subTest(rule):
+                self.assertIn(rule, bar)
+        # The sentences that made every restart and every lasting flag a blocker.
+        for old in ("including restarts, reconnects and outages", "a wrong state that lasts",
+                    "a case that main handles correctly today"):
+            with self.subTest(old):
+                self.assertNotIn(old, bar)
+
+    def test_specialty_rules_do_not_override_the_bar_for_edge_cases(self):
+        self.assertIn("Do\nnot ask for a scenario test of an edge case.", (PROMPTS / "review-test.md").read_text())
+        self.assertIn("so it is an edge case under the BLOCKING BAR", (PROMPTS / "review-concurrency.md").read_text())
+        design = (PROMPTS / "review-design.md").read_text()
+        self.assertIn("How a call behaves while its service is down is an edge case", design)
+        self.assertIn("A small one-use helper\n   function is Worth Considering.", design)
+
+    def test_merge_decision_edits_the_reviews(self):
+        prompt = (PROMPTS / "merge-decision.md").read_text()
+        for rule in ("You are the editor of the\nreviews, not one more reviewer.",
+                     "Keep it only when you can write its story in one line",
+                     "When in doubt, downgrade.",
+                     "Do not search for edge cases that the reviewers did not raise."):
+            with self.subTest(rule):
+                self.assertIn(rule, prompt)
+        self.assertNotIn("last line of defense", prompt)
+
+    def test_repository_rules_carry_the_risk_profile_the_bar_reads(self):
+        rules = (ROOT / ".github/ci/repo-rules.md").read_text()
+        for line in ("RISK PROFILE", "- Critical paths:", "- Severe:", "- Never severe:", "- Accepted:"):
+            with self.subTest(line):
+                self.assertIn(line, rules)
 
     def test_status_is_published_only_for_the_verified_ready_head(self):
         script = step_run_block("Create commit status for reviews")
@@ -1688,7 +1779,7 @@ class ImplementBlockersTest(unittest.TestCase):
     def test_prompt_keeps_the_agent_to_the_listed_blockers(self):
         for rule in ("Fix exactly the listed blockers", "Keep the feature that the PR exists for",
                      "Use the smallest mechanism that works", "Write the failing scenario test first",
-                     "no refactor\n   of adjacent code", "gets one sentence of\n   documentation, not code",
+                     "no refactor\n   of adjacent code", "gets one\n   sentence of documentation, not code",
                      "Update the docs and Mermaid diagrams", "Do not open issues or PRs"):
             with self.subTest(rule):
                 self.assertIn(rule, self.PROMPT)
@@ -1745,13 +1836,20 @@ class ImplementBlockersTest(unittest.TestCase):
     def test_summary_shows_the_implementation_run(self):
         body = self.run_summary(HAND_OFF="true", IMPLEMENT_OUTCOME="pushed", IMPLEMENT_SHA=SHA_B,
                                 IMPLEMENT_RESULT="success")
-        self.assertIn(f"<!-- ai-review-round round=1 sha={SHA_A} verdict=no-go blockers=2 -->", body)
+        self.assertIn(f"<!-- ai-review-round round=1 sha={SHA_A} verdict=no-go blockers=2 pushed= -->", body)
         self.assertIn("**Implementation run:** started for 2 unfixed blocker(s)", body)
         self.assertIn("| 🛠️ Implement Blockers | ✅ Pushed `bbbbbbb`: round 2 reviews it |", body)
         body = self.run_summary(HAND_OFF="true", IMPLEMENT_OUTCOME="", IMPLEMENT_RESULT="failure")
         self.assertIn("| 🛠️ Implement Blockers | ❌ Failed |", body)
         body = self.run_summary(HAND_OFF="false", IMPLEMENT_RESULT="skipped")
         self.assertNotIn("Implement", body)
+
+    def test_no_go_marker_records_a_push_that_the_decision_reported(self):
+        # get-context reads it and starts no round on that head.
+        body = self.run_summary(HAND_OFF="false", DECISION_HEAD=SHA_B)
+        self.assertIn(f"verdict=no-go blockers=2 pushed={SHA_B} -->", body)
+        body = self.run_summary(HAND_OFF="false", DECISION_HEAD=SHA_A)
+        self.assertIn("verdict=no-go blockers=2 pushed= -->", body)
 
     def run_report(self, report, **values):
         script = step_run_block("Post the implementation report")
