@@ -327,9 +327,10 @@ func (m *Manager) Start() error {
 // handleAudioResetChange responds to the manual audio reset trigger
 // (input_boolean.audio_reset, exposed to HomeKit via the Home Assistant bridge).
 // The name avoids the word "music": Siri heard "turn on music reset" as "play some music".
-// It acts on the false → true edge only. It clears the boolean first, so the reset
-// cannot fire again after a restart. It then runs Reset in a goroutine, because
-// Reset blocks on speaker calls and the state callback must return quickly.
+// It acts on the false → true edge only. It clears the stored music hold and then the boolean, so the
+// reset cannot fire again after a restart, and a restart during the reset does not restore the hold.
+// It then runs Reset in a goroutine, because Reset blocks on speaker calls and the state callback must
+// return quickly.
 func (m *Manager) handleAudioResetChange(key string, oldValue, newValue interface{}) {
 	triggered, ok := newValue.(bool)
 	if !ok {
@@ -342,6 +343,7 @@ func (m *Manager) handleAudioResetChange(key string, oldValue, newValue interfac
 
 	m.logger.Info("Manual audio reset triggered via audioReset state variable")
 
+	m.storeMusicHold(false)
 	if m.readOnly {
 		m.logger.Info("READ-ONLY: Would turn audioReset boolean off")
 	} else if err := m.stateManager.SetBool("audioReset", false); err != nil {
