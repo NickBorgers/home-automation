@@ -172,15 +172,10 @@ func TestScenario_VacuumError_TransientClearWhileConditionUnresolved(t *testing.
 	assert.Equal(t, "Mop Dock Clean Water Tank empty", shadow.CurrentError)
 	assert.False(t, shadow.RecoveryPending)
 
-	t.Log("WHEN: the durable condition resolves while the sensor remains stably nominal")
+	t.Log("WHEN: the durable condition resolves after the sensor was nominal for the whole confirmation delay")
 	env.server.SetState("input_boolean.vacuum_water_empty", "off", nil)
-	// RecoveryPending is now false; wait for the subscription callback to fire
-	// scheduleClearVerification and set it back to true before advancing the clock.
-	waitForCondition(t, func() bool { return env.vacuum.GetShadowState().Outputs.RecoveryPending },
-		"resolving the condition should restart stable recovery verification")
-	clk.Advance(30 * time.Second)
 
-	t.Log("THEN: exactly one verified recovery is announced and shadow state clears")
+	t.Log("THEN: with no further wait, exactly one verified recovery is announced and shadow state clears")
 	require.Eventually(t, func() bool {
 		return len(env.synth.Messages()) == 2
 	}, stateWaitTimeout, statePollInterval)
