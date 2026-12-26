@@ -2,14 +2,14 @@
 
 This document maps Node Red global state variables to their Home Assistant entity equivalents.
 
-**Last Updated:** 2026-12-03
+**Last Updated:** 2026-12-25
 
 ## Migration Summary
 
-- **Total state variables in Go implementation**: 52
-- **Synced with Home Assistant**: 47
+- **Total state variables in Go implementation**: 54
+- **Synced with Home Assistant**: 49
 - **Local-only (memory only)**: 5
-- **Booleans**: 36
+- **Booleans**: 38
 - **Numbers**: 3
 - **Text/String**: 8
 - **JSON (local-only)**: 1
@@ -18,9 +18,9 @@ This document maps Node Red global state variables to their Home Assistant entit
 
 ## Complete State Variable Reference
 
-All 52 state variables currently implemented in the Go application, organized by type.
+All 54 state variables currently implemented in the Go application, organized by type.
 
-### Boolean Variables (36)
+### Boolean Variables (38)
 
 | Variable | Home Assistant Entity | Description | Flags |
 |----------|----------------------|-------------|-------|
@@ -56,6 +56,7 @@ All 52 state variables currently implemented in the Go application, organized by
 | resetTV | input_boolean.reset_tv | Manual TV/Sync Box restart trigger (HomeKit Reset button) | - |
 | lightingReset | input_boolean.lighting_reset | Manual lighting reset trigger. Re-applies scenes for the current day phase (HomeKit "Lighting Reset" button). A reset left on while the app was down runs at startup | - |
 | audioReset | input_boolean.audio_reset | Manual audio reset trigger. Stops music and re-resolves it for the current mode (HomeKit "Audio Reset" button). A reset left on while the app was down runs at startup | - |
+| isMusicHoldActive | input_boolean.music_hold | Stored manual music hold. The music plugin writes it when a hold starts or ends and reads it only at startup, to restore the hold. Changing it by hand does not start or release a hold. Primary sleep and Audio Reset clear it | - |
 | isFrontOfHousePersonPresent | input_boolean.front_of_house_person_present | Front porch presence | - |
 | isChristmasMode | input_boolean.christmas | Durable Christmas mode, set by a person (HomeKit). No plugin writes it. Lighting prefers `scene.<id>_christmas` variants while it is on, and turns `holiday_light` lights on with their room; the christmas plugin turns them all off when it turns off | - |
 | isDarkButAwake | input_boolean.dark_but_awake | Persistent HomeKit lighting toggle. Turns off opted-in rooms and suppresses their automated lighting until cleared by the user, sleep detection, or Lighting Reset | - |

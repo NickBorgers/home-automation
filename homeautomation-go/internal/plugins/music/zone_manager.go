@@ -732,6 +732,10 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 
 	asleep, _ := zm.manager.stateManager.GetBool("isMasterAsleep")
 	reset := trigger == "reset"
+	if trigger == "startup" && !asleep && zm.manager.storedHoldApplies() {
+		zm.enterMusicHold(nil, "Restored after a restart", trigger)
+		return nil
+	}
 	zm.manager.shadowMu.Lock()
 	held := zm.manager.shadowState.Outputs.MusicHold
 	if held && (asleep || reset) {
@@ -742,6 +746,9 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	if held && !asleep && !reset {
 		return nil
 	}
+	// No hold is active from here. Store that before any speaker command, so that a restart cannot
+	// bring back a released hold. This also retries a release that failed to store.
+	zm.manager.storeMusicHold(false)
 
 	if !asleep && !reset {
 		for _, zone := range zm.GetActiveZones() {
@@ -785,7 +792,7 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 			zm.mu.RLock()
 			assignments := zm.speakerZone
 			zm.mu.RUnlock()
-			zm.enterMusicHold(assignments, trigger)
+			zm.enterMusicHold(assignments, "Manual playback detected", trigger)
 			return nil
 		}
 	}
@@ -833,7 +840,7 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	zoneToSpeakers, speakersToTurnOff := zm.assignSpeakersToZones()
 	// Check the same startup plan that resolution will apply. No speakers have been managed yet.
 	if trigger == "startup" && !asleep && zm.manager.startupPlaybackIsManual(zoneToSpeakers) {
-		zm.enterMusicHold(nil, trigger)
+		zm.enterMusicHold(nil, "Manual playback detected", trigger)
 		return nil
 	}
 
@@ -1041,13 +1048,16 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 }
 
 // enterMusicHold stops automatic playback so that manual playback continues. It keeps assignments, so
-// that the release can turn off speakers that the schedule no longer uses. Call with resolutionMu held.
-func (zm *ZoneManager) enterMusicHold(assignments map[string]string, trigger string) {
+// that the release can turn off speakers that the schedule no longer uses. It stores the hold, so that a
+// restart restores it. Call with resolutionMu held.
+func (zm *ZoneManager) enterMusicHold(assignments map[string]string, reason, trigger string) {
 	zm.manager.shadowMu.Lock()
 	zm.manager.setMusicHoldLocked(true)
 	zm.manager.shadowMu.Unlock()
-	zm.manager.updateShadowState("music_hold", "Manual playback detected", trigger)
-	zm.logger.Info("Holding music automation for manual playback", zap.String("trigger", trigger))
+	zm.manager.storeMusicHold(true)
+	zm.manager.updateShadowState("music_hold", reason, trigger)
+	zm.logger.Info("Holding music automation for manual playback",
+		zap.String("reason", reason), zap.String("trigger", trigger))
 	zm.manager.cancelAllFadeIns()
 	zm.manager.cancelPlaybackMonitor()
 	// Discard old assignments without fading them. Release must start
