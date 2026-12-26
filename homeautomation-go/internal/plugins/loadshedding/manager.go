@@ -88,15 +88,15 @@ const (
 
 // Manager manages thermostat control based on energy state.
 //
-// Two controllers live in this plugin: load shedding (shedding.go) and thermal battery
-// preconditioning (thermal_battery.go). Neither calls a thermostat service itself. Both go
-// through the thermostat arbiter (thermostats.go), which sends the commands and records
-// which claim owns each zone.
+// Three controllers live in this plugin: load shedding (shedding.go), thermal battery
+// preconditioning (thermal_battery.go) and windows-open mode (windows.go). None calls a
+// thermostat service itself. All go through the thermostat arbiter (thermostats.go), which
+// sends the commands and records which claim owns each zone.
 //
 // Lock model: mu is the policy lock. Every entry point takes it first and holds it for the
-// whole decision, including the service calls: the energy and presence handlers, Reset,
-// Stop, and the timer goroutines (preconditioning steps, deferred activation, hysteresis
-// expiry, deferred load shedding action). Functions whose names do not say otherwise
+// whole decision, including the service calls: the energy, presence and windows handlers,
+// Reset, Stop, and the timer goroutines (preconditioning steps, deferred activation,
+// hysteresis expiry, deferred load shedding action, windows reconcile pass). Functions whose names do not say otherwise
 // expect the caller to hold mu. forecastMu guards only the forecast cache. It may be taken
 // while mu is held, never the other way round.
 type Manager struct {
@@ -129,6 +129,17 @@ type Manager struct {
 
 	// Configurable rate limit interval (defaults to minActionInterval)
 	rateLimitInterval time.Duration
+
+	// Windows-open mode (windows.go). windows holds the zones that the mode owns, by
+	// climate entity. It is nil until the saved comfort targets have been read.
+	windows              map[string]*windowsZone
+	windowsStorageWarned bool
+	windowsStop          chan struct{}
+	// windowsWake asks the reconciler goroutine for a pass. It is not guarded by mu.
+	windowsWake chan struct{}
+	// preShedComfort holds the targets that each zone had when load shedding engaged.
+	// Windows-open mode returns to them when the windows open during shedding.
+	preShedComfort map[string]shadowstate.SavedSetpoint
 
 	// Deferred action mechanism for rate-limited actions
 	deferredAction *deferredAction
@@ -189,6 +200,7 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 
 	return &Manager{
 		thermostats:                           newThermostatArbiter(ctx, haClient, namedLogger, readOnly, shadowTracker),
+		windowsWake:                           make(chan struct{}, 1),
 		ctx:                                   ctx,
 		haClient:                              haClient,
 		stateManager:                          stateManager,
@@ -277,12 +289,17 @@ func (m *Manager) Start() error {
 	// or mid-hysteresis), clear them so the climate schedule resumes. Skip when current
 	// energy is red — load shedding may legitimately have those holds enabled, and
 	// the energy-change handler below will re-evaluate and re-establish them as needed.
+	// Zones that windows-open mode owns keep their holds: the saved comfort targets are
+	// read first, and the arbiter then leaves those zones out.
+	m.mu.Lock()
+	if !m.readOnly {
+		m.loadWindowsRecord()
+	}
 	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
 		level != energyStateRed {
-		m.mu.Lock()
 		m.clearStaleThermostatHolds()
-		m.mu.Unlock()
 	}
+	m.mu.Unlock()
 
 	// Subscribe to energy level changes (shadow inputs captured automatically)
 	if err := m.subHelper.SubscribeToState("currentEnergyLevel", m.handleEnergyChange); err != nil {
@@ -298,6 +315,13 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("failed to subscribe to isEveryoneAsleep: %w", err)
 	}
 
+	// Windows-open mode reconciles when its helper or a thermostat report changes
+	for _, entity := range []string{windowsOpenHelper, climateHouse, climateSuite} {
+		if err := m.subHelper.SubscribeToEntity(entity, m.handleWindowsInput); err != nil {
+			return fmt.Errorf("failed to subscribe to %s: %w", entity, err)
+		}
+	}
+
 	// Initialize shadow state with current input values (after subscriptions registered)
 	m.subHelper.CaptureInitialInputs()
 
@@ -309,6 +333,14 @@ func (m *Manager) Start() error {
 		m.logger.Info("Initial energy level", zap.String("level", currentLevel))
 		m.handleEnergyChange("currentEnergyLevel", "", currentLevel)
 	}
+
+	// The energy handler above ends with a windows reconcile pass. Run one here too, for
+	// the case that the energy level could not be read.
+	m.mu.Lock()
+	m.reconcileWindows()
+	m.windowsStop = make(chan struct{})
+	go m.runWindowsReconciler(m.windowsStop, m.thermalBatteryPollInt)
+	m.mu.Unlock()
 
 	m.enabled = true
 	m.logger.Info("Load Shedding Manager started successfully")
@@ -330,6 +362,10 @@ func (m *Manager) Stop() {
 	m.stopDeferredActivationTimer()
 	m.stopHysteresisTimer()
 	m.cancelDeferredAction()
+	if m.windowsStop != nil {
+		close(m.windowsStop)
+		m.windowsStop = nil
+	}
 	m.mu.Unlock()
 
 	m.subHelper.UnsubscribeAll()
@@ -405,6 +441,9 @@ func (m *Manager) handleEnergyChangeWithTrigger(key string, oldValue, newValue i
 		m.logger.Warn("Unknown energy state",
 			zap.String("state", newLevel))
 	}
+
+	// The energy policy may have changed the goal of a zone that windows-open mode owns.
+	m.reconcileWindows()
 }
 
 // Reset re-evaluates current energy level and applies appropriate thermostat control

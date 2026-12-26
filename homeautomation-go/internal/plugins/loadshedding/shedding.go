@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"time"
 
+	"homeautomation/internal/shadowstate"
+
 	"go.uber.org/zap"
 )
 
@@ -77,6 +79,15 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 		reason := fmt.Sprintf("Energy state is %s (low battery) - would restrict HVAC and disable EV charger", energyLevel)
 		m.recordAction(true, "enable", reason, true, tempLowRestricted, tempHighRestricted, trigger)
 		return
+	}
+
+	// Remember the targets that the zones have now. Windows-open mode returns to them
+	// when the windows open while the restricted band is in place.
+	m.preShedComfort = make(map[string]shadowstate.SavedSetpoint)
+	for _, entity := range m.thermostats.climateEntities() {
+		if sp, _, err := m.thermostats.readSetpoint(entity); err == nil && sp.HVACMode != "off" {
+			m.preShedComfort[entity] = sp
+		}
 	}
 
 	// Turn on thermostat hold mode
@@ -225,6 +236,7 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 	// Update state tracking and last action time
 	m.loadSheddingOn = false
 	m.nonHVACLoadsShed = false
+	m.preShedComfort = nil
 	m.thermostats.assign(claimSchedule)
 
 	m.lastAction = time.Now()
@@ -320,6 +332,7 @@ func (m *Manager) executeDeferredAction(action *deferredAction) {
 	case "disable":
 		m.executeDisableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
 	}
+	m.reconcileWindows()
 	m.mu.Unlock()
 
 	// Notify test callback if set
