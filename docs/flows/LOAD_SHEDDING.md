@@ -375,8 +375,8 @@ waited for the lock, it does nothing.
 
 ## Windows-Open Mode
 
-Windows-open mode stops heating and cooling while the windows are open. After they close, it returns each
-thermostat to its target in small steps. A heat pump that sees a large gap between the room and the target can
+Windows-open mode turns off each eligible running zone while the windows are open. After they close, it returns
+each zone that it paused to its target in small steps. "Behavior" below says which zones are eligible. A heat pump that sees a large gap between the room and the target can
 start its auxiliary heat strips. Small steps keep the gap small. The plugin does not control the auxiliary heat
 or the defrost cycle directly. It only changes the mode and the targets.
 
@@ -398,8 +398,14 @@ flowchart TD
     trigger["Helper changed, thermostat reported,<br/>energy level changed, or 2-minute timer"]
     trigger --> helper{"Windows helper"}
 
-    helper -->|on| capture["First pass for a running zone:<br/>end preconditioning,<br/>save the comfort target, hold on"]
-    capture -->|Record fits and mode supports recovery| off["Mode off<br/>(sent again until reported)"]
+    helper -->|on| claimed{"Zone already<br/>claimed?"}
+    claimed -->|yes| off["Mode off<br/>(one command, then wait for its report)"]
+    claimed -->|no| eligible{"Running, in a mode that<br/>recovery supports?"}
+    eligible -->|no| skipped["Leave the zone unclaimed<br/>under ordinary control"]
+    eligible -->|yes| saved{"Comfort target saved<br/>in the helper?"}
+    saved -->|no| skipped
+    saved -->|yes| capture["Claim the zone, hold on"]
+    capture --> off
 
     helper -->|off| owned{"Zone saved<br/>as paused?"}
     owned -->|no| nothing["Nothing to do"]
@@ -407,7 +413,7 @@ flowchart TD
     goal -->|yes| restricted["Goal = restricted band"]
     goal -->|no| comfort["Goal = saved comfort target"]
     restricted --> step
-    comfort --> step["Resume with a target at most<br/>one step beyond the room"]
+    comfort --> step["Resume with a target at most<br/>2°F beyond the room"]
     step --> reached{"At goal and no<br/>pause report pending?"}
     reached -->|no| wait["Wait for the room,<br/>then the next step"]
     reached -->|yes, shedding engaged| stay["Stay held at the restricted band"]
@@ -421,17 +427,18 @@ flowchart TD
 - **Pause.** A running zone is paused only if it advertises a supported resume mode and its saved record fits
   within the helper's configured capacity. The record uses the live HVAC mode; cached targets are reused only
   if they fit that mode. A zone already off is left alone.
-- **Recovery.** With a room reading, every target command is at most 1°F beyond that reading in the direction
-  that makes the equipment run. Recovery can take another step when the room comes within 0.5°F of the target
-  and the next target fits the bound. The 30-minute timeout never overrides the bound. Heating and cooling
-  are capped independently, so a room already between the two targets gets its comfort targets at once.
+  A zone that the mode skips stays unclaimed, under ordinary control.
+- **Recovery.** With a room reading, a target is at most 2°F beyond that reading in the direction that makes the
+  equipment run. Targets are whole degrees, rounded toward the room, and they follow the room until they reach
+  the goal. Heating and cooling are paced independently, so a room already between the two targets gets its
+  comfort targets at once. To change the limit, change `windowsRecoveryMaxGap` in `windows.go`.
 - **End.** At the goal the hold is released, and the thermostat follows its own schedule again.
 
 ### Priority (default, can be changed)
 
 The issue that asked for this mode did not say how it ranks against the other controllers. The default is:
 
-1. **Windows open: the zone is off, at every energy level.** Off uses less energy than the restricted band, so
+1. **Windows open: a claimed zone is off, at every energy level.** A skipped zone follows the rules below. Off uses less energy than the restricted band, so
    this also satisfies load shedding.
 2. **Load shedding** decides the goal of the recovery. While it is engaged, recovery paces to the restricted band
    and the zone stays held there. When shedding ends, recovery continues in steps to the comfort target. Load
@@ -452,12 +459,15 @@ failed command is corrected by a later pass.
 
 - The only saved data is the comfort target of each paused zone. After a restart, everything else is computed
   again from the current inputs.
-- Thermostats can report a command late. The pass builds its steps on the last target it commanded, not on the
-  reported one. When the windows close, the pass always sends the mode, even if the thermostat still reports the
+- Thermostats can report a command late. The pass remembers the last target it commanded, and
+  sends it again if the thermostat does not report it. When the windows close, the pass always sends the mode, even if the thermostat still reports the
   mode from before the pause. It sends the mode and paced target together when supported; if separate commands
   are needed, it sends the paced target immediately after enabling the zone. If the zone still reports off
   after a timer interval, the pass retries the resume using the current room reading. A recovery cannot release
   the zone while the accepted pause still lacks an off report, even if the old mode and targets match the goal.
+- The pass sends no second pause while an accepted one lacks its report. A pause that fails is sent again on the
+  next pass. If no report arrives in 30 minutes, the pass treats the pause as lost: it sends a new one while the
+  windows are open, and it can release the zone after they close.
 - A zone that this mode owns is invisible to the other controllers. Their hold, band and release commands skip
   it, and the pass applies their policy to it instead.
 
@@ -472,8 +482,6 @@ failed command is corrected by a later pass.
   and the recovery paces to them. The schedule sets the right targets in one move when the hold is released.
 - The saved comfort target is the one from the start of the pause. If the thermostat's schedule has moved to a
   different target since then, the last move to it, at the release of the hold, is not paced.
-- A restart during a recovery starts the pacing again from the room temperature. The target can move back by one
-  degree once.
 - During a recovery the plugin turns a zone on again if someone turns it off. To keep heating and cooling off,
   turn the helper on.
 - If Home Assistant or a thermostat cannot be reached, nothing changes until it can. The next pass then sends

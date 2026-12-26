@@ -29,11 +29,9 @@ const (
 	// windowsComfortHelper stores the comfort target of each paused zone, so a restart can finish the recovery.
 	windowsComfortHelper = "input_text.hvac_windows_comfort"
 
-	// windowsRecoveryStep is how far a target may be beyond the room temperature, in degrees F.
-	windowsRecoveryStep = thermalBatteryStepSize
-	// windowsRecoveryCloseEnough lets the next step start when the room is this close to the
-	// current target. A thermostat can stop a little short of its target.
-	windowsRecoveryCloseEnough = 0.5
+	// windowsRecoveryMaxGap is how far a target may be beyond the room temperature, in
+	// degrees F. A larger gap can start auxiliary heat.
+	windowsRecoveryMaxGap = 2.0
 
 	inputTextDefaultMaxLength = 100
 )
@@ -44,6 +42,8 @@ type windowsZone struct {
 	comfort shadowstate.SavedSetpoint
 	// pausePendingAfter is the last mode change before an accepted, unconfirmed pause.
 	pausePendingAfter *time.Time
+	// pauseSentAt is when that pause was sent.
+	pauseSentAt time.Time
 	// combinedResumeOff tracks a combined command sent while off, in case the
 	// integration accepted the temperature but ignored the mode.
 	combinedResumeOff bool
@@ -51,8 +51,8 @@ type windowsZone struct {
 	// The fields below describe the current recovery. They live in memory only.
 	// After a restart the recovery starts again from the room temperature.
 
-	// written is the last target that this recovery commanded. Reports can be late, so
-	// the steps build on what was commanded, not on what the thermostat reports.
+	// written is the last target that this recovery commanded. Reports can be
+	// late, so a new target is compared with this one and not with the reported one.
 	written *shadowstate.SavedSetpoint
 	// resumedAt is when the mode was last commanded on. Zero means not yet.
 	resumedAt time.Time
@@ -314,26 +314,37 @@ func (m *Manager) pauseZone(zone thermostatZone, known map[string]shadowstate.Sa
 	}
 
 	m.thermostats.assignZone(zone.climate, claimWindowsOpen)
+	if !wz.resumedAt.IsZero() {
+		// The windows opened again. The resume replaced the earlier pause, so send a new one.
+		wz.pausePendingAfter = nil
+	}
 	wz.written = nil
 	wz.resumedAt = time.Time{}
 	wz.combinedResumeOff = false
 	m.confirmWindowsPause(wz, state)
-	if reported.HVACMode != "off" {
+	// Send no second pause while an accepted one is outstanding. It could arrive after the
+	// recovery released the zone, and then nothing would turn the zone on again.
+	if reported.HVACMode != "off" && wz.pausePendingAfter == nil {
 		if err := m.thermostats.setMode(zone.climate, "off"); err != nil {
 			m.logger.Warn("Failed to pause a zone", zap.String("entity", zone.climate), zap.Error(err))
-		} else if wz.pausePendingAfter == nil {
-			wz.pausePendingAfter = &state.LastChanged
+			return
 		}
+		wz.pausePendingAfter = &state.LastChanged
+		wz.pauseSentAt = time.Now()
 	}
 }
 
+// confirmWindowsPause stops waiting for an accepted pause when the thermostat has reported
+// off, or when the longest wait has passed. A pause that was lost must not block a new
+// pause or the release of the zone forever.
 func (m *Manager) confirmWindowsPause(wz *windowsZone, reported *ha.State) {
 	if wz.pausePendingAfter == nil {
 		return
 	}
 	off, _ := m.windowsOffReports.Load(reported.EntityID)
 	offAt, _ := off.(time.Time)
-	if reported.State == "off" || offAt.After(*wz.pausePendingAfter) {
+	if reported.State == "off" || offAt.After(*wz.pausePendingAfter) ||
+		time.Since(wz.pauseSentAt) >= m.thermalBatteryMaxStepWaitDur {
 		wz.pausePendingAfter = nil
 	}
 }
@@ -363,7 +374,7 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 		if mode == "" {
 			return
 		}
-		target := pacedSetpoint(goal, wz.written, room, hasRoom, false)
+		target := pacedSetpoint(goal, room, hasRoom)
 		combined := hasGoal && !wz.combinedResumeOff && m.thermostats.setSetpointWithMode(target, mode) == nil
 		if !combined {
 			if hasGoal {
@@ -407,8 +418,7 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 	}
 
 	if hasGoal {
-		force := wz.written != nil && now.Sub(wz.steppedAt) >= m.thermalBatteryMaxStepWaitDur
-		next := pacedSetpoint(goal, wz.written, room, hasRoom, force)
+		next := pacedSetpoint(goal, room, hasRoom)
 		if wz.written == nil || next != *wz.written {
 			if err := m.thermostats.setSetpoint(next); err != nil {
 				m.logger.Warn("Failed to set a recovery target", zap.Error(err))
@@ -517,66 +527,33 @@ func sameSetpointMode(left, right string) bool {
 	return left == right || (left == "auto" && right == "heat_cool") || (left == "heat_cool" && right == "auto")
 }
 
-// pacedSetpoint returns the next targets on the way from written to goal. written is nil
-// on the first step. Without a room temperature there is nothing to pace against, so the
-// result is the goal.
-func pacedSetpoint(goal shadowstate.SavedSetpoint, written *shadowstate.SavedSetpoint, room float64, hasRoom bool,
-	force bool) shadowstate.SavedSetpoint {
+// pacedSetpoint returns the targets for the current room temperature, on the way to goal.
+// They follow the room, so the gap stays within windowsRecoveryMaxGap. Without a room
+// temperature there is nothing to pace against, so the result is the goal.
+func pacedSetpoint(goal shadowstate.SavedSetpoint, room float64, hasRoom bool) shadowstate.SavedSetpoint {
 	next := goal
 	if !hasRoom {
 		return next
 	}
-	var prev shadowstate.SavedSetpoint
-	if written != nil {
-		prev = *written
-	}
 	switch goal.HVACMode {
 	case "heat":
-		next.TargetTemp = pacedHeatTarget(goal.TargetTemp, prev.TargetTemp, written != nil, room, force)
+		next.TargetTemp = pacedHeatTarget(goal.TargetTemp, room)
 	case "cool":
-		next.TargetTemp = pacedCoolTarget(goal.TargetTemp, prev.TargetTemp, written != nil, room, force)
+		next.TargetTemp = pacedCoolTarget(goal.TargetTemp, room)
 	case "heat_cool", "auto":
-		next.TargetLow = pacedHeatTarget(goal.TargetLow, prev.TargetLow, written != nil, room, force)
-		next.TargetHigh = pacedCoolTarget(goal.TargetHigh, prev.TargetHigh, written != nil, room, force)
+		next.TargetLow = pacedHeatTarget(goal.TargetLow, room)
+		next.TargetHigh = pacedCoolTarget(goal.TargetHigh, room)
 	}
 	return next
 }
 
-// pacedHeatTarget is the pacing rule for a target that starts heating. The target is never
-// more than one step above the room. It moves up when the room is close to the current
-// target, or when force says that the room took too long, always within the same bound.
-// Intermediate targets are whole degrees, rounded toward the room.
-func pacedHeatTarget(goal, written float64, hasWritten bool, room float64, force bool) float64 {
-	limit := math.Floor(room + windowsRecoveryStep)
-	if !hasWritten {
-		return math.Min(goal, limit)
-	}
-	if goal <= written {
-		return math.Min(goal, limit)
-	}
-	if force {
-		return math.Min(goal, math.Min(limit, written+windowsRecoveryStep))
-	}
-	if room < written-windowsRecoveryCloseEnough {
-		return math.Min(written, limit)
-	}
-	return math.Min(goal, limit)
+// pacedHeatTarget limits a target that starts heating. Intermediate targets are whole
+// degrees, rounded toward the room.
+func pacedHeatTarget(goal, room float64) float64 {
+	return math.Min(goal, math.Floor(room+windowsRecoveryMaxGap))
 }
 
-// pacedCoolTarget is pacedHeatTarget for a target that starts cooling.
-func pacedCoolTarget(goal, written float64, hasWritten bool, room float64, force bool) float64 {
-	limit := math.Ceil(room - windowsRecoveryStep)
-	if !hasWritten {
-		return math.Max(goal, limit)
-	}
-	if goal >= written {
-		return math.Max(goal, limit)
-	}
-	if force {
-		return math.Max(goal, math.Max(limit, written-windowsRecoveryStep))
-	}
-	if room > written+windowsRecoveryCloseEnough {
-		return math.Max(written, limit)
-	}
-	return math.Max(goal, limit)
+// pacedCoolTarget limits a target that starts cooling.
+func pacedCoolTarget(goal, room float64) float64 {
+	return math.Max(goal, math.Ceil(room-windowsRecoveryMaxGap))
 }

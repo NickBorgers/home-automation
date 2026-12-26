@@ -205,8 +205,9 @@ When energy is abundant (white level), the load shedding plugin activates **ther
 See [LOAD_SHEDDING.md](./LOAD_SHEDDING.md) for thermostat control and thermal battery details.
 
 The sequence above shows zones that follow their schedule. The same plugin has an optional
-[windows-open mode](./LOAD_SHEDDING.md#windows-open-mode). While its helper is on, the zones are off at every
-energy level, and red changes no thermostat. After the windows close, each zone returns in small steps: to the
+[windows-open mode](./LOAD_SHEDDING.md#windows-open-mode). While its helper is on, each zone that the mode
+claimed is off at every energy level, and red does not change it. A zone that the mode skipped still follows the
+sequence above. After the windows close, each claimed zone returns in small steps: to the
 restricted band while load shedding is engaged, else to its comfort target. Thermal battery mode does not run
 while the windows are open or while a zone recovers.
 

@@ -390,8 +390,8 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - Turn the optional EV charger off at red and back on when energy recovers (skipped when `ev_charger_config.yaml`
   configures no EV charger)
 - **Thermal battery**: Pre-condition house by shifting HVAC setpoints when energy is abundant (white level)
-- **Windows-open mode** (optional, needs two HA helpers): Turn the thermostats off while
-  `input_boolean.hvac_windows_open` is on, then return each one to its target in small steps. One reconcile
+- **Windows-open mode** (optional, needs two HA helpers): Pause eligible running zones while
+  `input_boolean.hvac_windows_open` is on, then return each paused zone to its target in small steps. One reconcile
   pass computes everything from the current inputs; only the comfort targets are saved, in
   `input_text.hvac_windows_comfort`. See [LOAD_SHEDDING.md](../flows/LOAD_SHEDDING.md#windows-open-mode).
 - **Thermostat arbiter**: The controllers above decide; one arbiter sends every thermostat command and records

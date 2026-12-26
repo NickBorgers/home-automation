@@ -11,58 +11,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPacedHeatTarget(t *testing.T) {
+func TestPacedTargets(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name       string
-		goal       float64
-		written    float64
-		hasWritten bool
-		room       float64
-		force      bool
-		want       float64
+		name  string
+		paced func(goal, room float64) float64
+		goal  float64
+		room  float64
+		want  float64
 	}{
-		{name: "first step is one step above a cold room", goal: 70, room: 64, want: 65},
-		{name: "first step rounds toward the room", goal: 70, room: 64.6, want: 65},
-		{name: "first step is the goal when the room is near it", goal: 70, room: 69.5, want: 70},
-		{name: "first step is the goal when the room is above it", goal: 70, room: 73, want: 70},
-		{name: "waits while the room is below the target", goal: 70, written: 66, hasWritten: true, room: 65.4, want: 66},
-		{name: "rounds the room-relative cap toward the room", goal: 70, written: 66, hasWritten: true, room: 65.5, want: 66},
-		{name: "steps from the room when the room is ahead", goal: 70, written: 66, hasWritten: true, room: 68, want: 69},
-		{name: "never passes the goal", goal: 70, written: 69, hasWritten: true, room: 72, want: 70},
-		{name: "a lower goal still respects the cap", goal: 65, written: 68, hasWritten: true, room: 60, want: 61},
-		{name: "timeout cannot advance past the cap", goal: 70, written: 66, hasWritten: true, room: 65.25, force: true, want: 66},
+		{name: "heat: two degrees above a cold room", paced: pacedHeatTarget, goal: 70, room: 64, want: 66},
+		{name: "heat: rounds toward the room", paced: pacedHeatTarget, goal: 70, room: 64.6, want: 66},
+		{name: "heat: the goal when the room is near it", paced: pacedHeatTarget, goal: 70, room: 68, want: 70},
+		{name: "heat: the goal when the room is above it", paced: pacedHeatTarget, goal: 70, room: 73, want: 70},
+		{name: "cool: two degrees below a warm room", paced: pacedCoolTarget, goal: 74, room: 80, want: 78},
+		{name: "cool: rounds toward the room", paced: pacedCoolTarget, goal: 74, room: 79.4, want: 78},
+		{name: "cool: the goal when the room is near it", paced: pacedCoolTarget, goal: 74, room: 76, want: 74},
+		{name: "cool: the goal when the room is below it", paced: pacedCoolTarget, goal: 74, room: 70, want: 74},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, pacedHeatTarget(tt.goal, tt.written, tt.hasWritten, tt.room, tt.force))
-		})
-	}
-}
-
-func TestPacedCoolTarget(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name       string
-		goal       float64
-		written    float64
-		hasWritten bool
-		room       float64
-		force      bool
-		want       float64
-	}{
-		{name: "first step is one step below a warm room", goal: 74, room: 80, want: 79},
-		{name: "first step rounds toward the room", goal: 74, room: 79.4, want: 79},
-		{name: "first step is the goal when the room is below it", goal: 74, room: 70, want: 74},
-		{name: "waits while the room is above the target", goal: 74, written: 78, hasWritten: true, room: 78.6, want: 78},
-		{name: "rounds the room-relative cap toward the room", goal: 74, written: 78, hasWritten: true, room: 78.5, want: 78},
-		{name: "steps from the room when the room is ahead", goal: 74, written: 78, hasWritten: true, room: 76, want: 75},
-		{name: "a higher goal still respects the cap", goal: 80, written: 76, hasWritten: true, room: 85, want: 84},
-		{name: "timeout cannot advance past the cap", goal: 74, written: 78, hasWritten: true, room: 78.75, force: true, want: 78},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, pacedCoolTarget(tt.goal, tt.written, tt.hasWritten, tt.room, tt.force))
+			assert.Equal(t, tt.want, tt.paced(tt.goal, tt.room))
 		})
 	}
 }
@@ -72,22 +41,22 @@ func TestPacedSetpoint(t *testing.T) {
 	band := shadowstate.SavedSetpoint{EntityID: climateHouse, HVACMode: "heat_cool", TargetLow: 70, TargetHigh: 74}
 
 	t.Run("a band keeps its far side at the goal", func(t *testing.T) {
-		got := pacedSetpoint(band, nil, 64, true, false)
-		assert.Equal(t, 65.0, got.TargetLow)
+		got := pacedSetpoint(band, 64, true)
+		assert.Equal(t, 66.0, got.TargetLow)
 		assert.Equal(t, 74.0, got.TargetHigh)
 	})
 	t.Run("a room inside the band gets the goal at once", func(t *testing.T) {
-		assert.Equal(t, band, pacedSetpoint(band, nil, 72, true, false))
+		assert.Equal(t, band, pacedSetpoint(band, 72, true))
 	})
 	t.Run("without a room temperature the goal applies", func(t *testing.T) {
-		assert.Equal(t, band, pacedSetpoint(band, nil, 0, false, false))
+		assert.Equal(t, band, pacedSetpoint(band, 0, false))
 	})
 	t.Run("auto is paced like heat_cool", func(t *testing.T) {
 		auto := band
 		auto.HVACMode = "auto"
-		got := pacedSetpoint(auto, nil, 80, true, false)
+		got := pacedSetpoint(auto, 80, true)
 		assert.Equal(t, 70.0, got.TargetLow)
-		assert.Equal(t, 79.0, got.TargetHigh)
+		assert.Equal(t, 78.0, got.TargetHigh)
 	})
 }
 
