@@ -114,6 +114,10 @@ reviewed, and its push starts the next round. No round is spent on a head that s
 5. CROSS-PR CHECK: Read the recent context above. Does this PR conflict with or
    undermine recently merged changes? (e.g., tests still exercising a removed feature)
 6. FIX OR HAND OFF. You are the only agent that pushes with a GO. Decide before you change anything:
+   - First check proportion, whatever the size of the fix. A blocker whose smallest fix is out of
+     proportion (see NEEDS OWNER DECISION) gets no fix and no hand-off: the verdict is NO-GO with
+     `Needs owner decision: yes`. If an owner comment on this PR approves that fix, proportion no longer
+     limits it: say "Owner approved: <fix>" in that blocker, and fix it or hand it off by budget.
    - Every blocker you kept has a fix that fits your small budget, such as a guard, a doc correction
      or one test: fix them all, with every case of the same mistake. The verdict is then GO.
    - One blocker does not fit, such as new state per room or per device or several new scenario

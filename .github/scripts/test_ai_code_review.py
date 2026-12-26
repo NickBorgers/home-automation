@@ -1792,6 +1792,13 @@ class ImplementBlockersTest(unittest.TestCase):
         self.assertIn("- The fix is out of proportion.", decision)
         self.assertIn('reported the blocker as "too large"', decision)
         self.assertNotIn("whatever its size", decision)
+        # Proportion comes before the budget, and only an owner approval lifts it.
+        step = decision.split("6. FIX OR HAND OFF.", 1)[1]
+        self.assertLess(step.index("First check proportion"), step.index("fits your small budget"))
+        self.assertIn('"Owner approved: <fix>"', step)
+        self.assertIn('A blocker that says "Owner approved" is exempt from this limit', implement)
+        # A run that ends with no commit still gives the owner the choice in its report.
+        self.assertIn("Owner: accept\nthis limit, or approve this fix in a comment", implement)
 
     def test_prompt_keeps_the_agent_to_the_listed_blockers(self):
         for rule in ("Fix exactly the listed blockers", "Keep the feature that the PR exists for",

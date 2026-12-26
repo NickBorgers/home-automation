@@ -460,8 +460,12 @@ proportion is implementation work for the agents.
 **A fix stays in proportion.** A fix is out of proportion when it changes code that other features share,
 adds stored state, or is larger than the PR's own change to production code. The Merge Decision then asks
 the owner to accept the limit or to approve the larger fix. The implementation agent does not build such a
-fix: it reports the blocker as "too large", and the next Merge Decision asks the owner. `repo-rules.md`
-names the shared code of this repository.
+fix: it reports the blocker as "too large", with what the fix would touch and the choice for the owner.
+If that leaves no commit, the loop stops, and the report in the PR carries the choice. If other fixes were
+pushed, the next round runs, and its Merge Decision asks the owner. The Merge Decision checks proportion
+before its own budget, so it does not push a short fix to shared code either. An owner comment that
+approves a named fix lifts the limit for that fix only. `repo-rules.md` names the shared code of this
+repository.
 
 **4. Large fixes go to an implementation agent.** The Merge Decision has a small budget. When one blocker
 has a fix that is too large for it, the verdict is NO-GO with `Needs owner decision: no`. It names every
