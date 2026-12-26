@@ -14,7 +14,9 @@
 # "By hand" means the Home Assistant context of the change has no parent_id
 # (not an automation) and a user_id that is not the app's own (from
 # auth/current_user). The Hue app, wall switches, HomeKit, voice and the HA
-# dashboard count. Lux control, scenes, Picos and path lights never do.
+# dashboard count. Lux control, scenes, Picos and path lights never do. A light
+# group also reports on when one of its members turns on, so the plugin checks who
+# turned on the members before it counts a group.
 #
 # The pantry is NOT listed: it is the night path to the bedroom and the nursery.
 # Kitchen and living Picos wake the house through pico_config.yaml

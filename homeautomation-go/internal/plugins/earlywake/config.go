@@ -8,7 +8,8 @@
 // "By hand" is read from the Home Assistant context of the state change. The
 // app's own commands carry the app's user ID (auth/current_user). Automation
 // changes carry a parent ID. The Hue app, a wall switch, HomeKit, voice and the
-// HA dashboard carry neither, or a person's user ID.
+// HA dashboard carry neither, or a person's user ID. A light group that turns on
+// because one of its members did also carries neither, so its members are checked.
 package earlywake
 
 import (
