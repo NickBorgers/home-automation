@@ -518,6 +518,12 @@ func (m *Manager) fadeInSpeaker(ctx context.Context, speaker string, target int)
 - `TestFadeInCancellation_NewPlaybackCancelsActiveFadeIns`
 - `TestFadeInCancellation_CancelledBeforeStart`
 
+In lighting, a newer room evaluation can cancel a scene recall waiting in a service retry. Check
+the room context after the recall returns and exit if it was canceled, before updating room state
+or evaluating lux. The newer evaluation decides whether to recall the scene or use the lux fallback.
+The [reconnect scenario](../../homeautomation-go/test/integration/scenario_christmas_mode_test.go)
+covers this in `TestScenario_UserStory_ChristmasRoomSceneCanceledDuringReconnect`.
+
 **Production Impact**:
 - **Before Fix**: Volume jumping during music changes, false "human override" detection
 - **After Fix**: Clean handoff between playback sequences, no spurious aborts

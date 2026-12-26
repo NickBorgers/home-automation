@@ -40,6 +40,9 @@ func createPlugin(ctx *plugin.Context) (plugin.Plugin, error) {
 
 	manager := NewManager(ctx.ShutdownCtx, haClient, stateManager, ctx.Logger, ctx.ReadOnly, ctx.Registry, ctx.SoCoCliURL, ctx.AlertNotifier)
 	manager.SetMasterBedroomDoorSensor(cfg.MasterBedroomDoorSensor)
+	if g := cfg.GuestAsleepWhenEmpty; g != nil {
+		manager.SetGuestAsleepWhenEmpty(ctx.Occupancy, g.Areas, g.EmptyFor)
+	}
 	return &pluginAdapter{manager: manager}, nil
 }
 

@@ -7,7 +7,7 @@ What this protects:
   * Each live `run-ci-agent` call site whose prompt commits or pushes runs the
     caller's `setup_command`, and this repository's callers install the hooks with it.
     The agent container has Go, so the hooks work there.
-  * No workflow `run:` step commits. One step pushes: the test fixer publishes the
+  * No workflow `run:` step commits. Two steps push: the test fixer and the implementation job publish the
     commit that the hook gate validated, with hooks off. The runner container has no
     Go, so a hook that needs Go must never run on the runner.
   * The committing prompts tell the agent how to push with the hooks active.
@@ -32,7 +32,10 @@ COMMITTING_PROMPTS = {
     "resolve-pr-conflicts.md",
     "merge-decision.md",
     "fix-test-failures.md",
+    "implement-blockers.md",
 }
+# Prompts whose agent commits and never pushes: the hook gate runs the final hook and the workflow pushes.
+GATED_PROMPTS = {"fix-test-failures.md", "implement-blockers.md"}
 # Prompts whose agent only reads and comments. A new call site must be listed in
 # one of the two sets, so a new agent cannot skip the hook decision by accident.
 READ_ONLY_PROMPTS = {
@@ -109,7 +112,8 @@ class CallSites(unittest.TestCase):
         self.assertLess(action.index('bash -c "$SETUP_COMMAND"'), action.index("| envsubst"))
 
     def test_runner_never_commits_and_pushes_only_the_validated_fix(self):
-        # The one allowed push turns the hooks off: they ran in the agent container on this SHA.
+        # The allowed push turns the hooks off: they ran in the agent container on this SHA.
+        # One push per gated job: the test fixer and the implementation agent.
         allowed = 'if git -c core.hooksPath=/dev/null -c "$AUTH_HEADER" push \\'
         seen = 0
         for name in sorted(os.listdir(WORKFLOWS)):
@@ -128,7 +132,7 @@ class CallSites(unittest.TestCase):
                         continue
                     with self.subTest(workflow=name, line=line):
                         self.assertIsNone(GIT_WRITE.search(code), line)
-        self.assertEqual(seen, 1)
+        self.assertEqual(seen, len(GATED_PROMPTS))
 
 
 class Matchers(unittest.TestCase):
@@ -153,7 +157,7 @@ class Prompts(unittest.TestCase):
                 self.assertIn("git status --porcelain", text)
                 self.assertIn("--no-verify", text)
                 self.assertIn("${SETUP_COMMAND}", text)
-                if prompt == "fix-test-failures.md":
+                if prompt in GATED_PROMPTS:
                     # The hook gate runs the final hook, and the workflow pushes.
                     self.assertIn("Never push", text)
                 else:

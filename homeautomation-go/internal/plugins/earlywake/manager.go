@@ -158,7 +158,7 @@ func (m *Manager) handleLightChange(entityID string, oldState, newState *ha.Stat
 		change.ContextParent = newState.Context.ParentID
 	}
 
-	change.Decision = m.judge(newState.Context)
+	change.Decision = m.judge(newState)
 	change.Manual = change.Decision == ""
 	if !change.Manual {
 		m.shadowTracker.RecordLightChange(change)
@@ -217,12 +217,33 @@ func (m *Manager) handleLightChange(entityID string, oldState, newState *ha.Stat
 
 // judge returns why a turn-on is not manual, or "" if it is.
 //
+// A light group reports on when any member turns on, and that report has no user whoever did it.
+// So a group with no user counts as manual only if one of its lit members does. Home Assistant
+// reports the member before the group.
+func (m *Manager) judge(newState *ha.State) string {
+	reason := m.judgeContext(newState.Context)
+	members, _ := newState.Attributes["entity_id"].([]interface{})
+	if reason != "" || newState.Context.UserID != "" || len(members) == 0 {
+		return reason
+	}
+	for _, member := range members {
+		entityID, _ := member.(string)
+		st, err := m.haClient.GetState(entityID)
+		if err == nil && st != nil && st.State == "on" && m.judgeContext(st.Context) == "" {
+			return ""
+		}
+	}
+	return "group: no member was turned on by a person"
+}
+
+// judgeContext returns why a context is not a person's, or "" if it is.
+//
 //   - No context: not manual. Home Assistant always sends one; without it the
 //     source is unknown, so the house stays asleep.
 //   - A parent ID: an automation or script made the change.
 //   - The app's user ID: the app's own command (lux control, scenes, Picos, path lights).
 //   - An empty user ID or another user's ID: a person (Hue app, wall switch, dashboard).
-func (m *Manager) judge(ctx *ha.Context) string {
+func (m *Manager) judgeContext(ctx *ha.Context) string {
 	if ctx == nil {
 		return "no context: source unknown"
 	}

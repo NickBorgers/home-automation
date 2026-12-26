@@ -21,7 +21,7 @@ A doc finding is BLOCKING when a doc in the list above says something false abou
 changes, or lacks an update that the list above maps to this change. An edge case or exception that a correct doc
 does not mention, and wording that could be more exact, are Worth Considering.
 
-=== BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
+=== BLOCKING BAR (the same text is in every review prompt, merge-decision.md and implement-blockers.md) ===
 A finding is BLOCKING only when all three of these hold:
 1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
    problem that main already has goes under Worth Considering.

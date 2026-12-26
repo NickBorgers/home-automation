@@ -243,6 +243,31 @@ covers companion scenes and lux accent scenes.
 - When the mode changes, the plugin re-applies scenes at once in every room whose conditions
   say `on`. Rooms that are off, skipped (for example while the TV plays) or held after a manual
   change are left alone.
+- A lux-controlled room can have its own Christmas scene, `scene.{room}_{dayPhase}_christmas`.
+  While that scene exists, the plugin recalls it for the whole room, ceiling cans included. Then it
+  recalls the accent scene (its Christmas variant if there is one), because an accent zone can hold
+  lights outside the room. The accent scene sets a light that is in both, except in a
+  `has_dynamics` room: there the delayed dynamic recall of the room scene comes last. When the mode
+  ends, or the phase has no such scene, the lux curve drives the cans again.
+  - The scene's existence opts the room in. The lux curve hands the cans and follower lights to the
+    scene only when the plugin recalls the scene for the current phase. Until that recall succeeds,
+    the curve drives them and the accent scene is recalled as usual.
+  - When the scene applies but has not been recalled, the next lux tick asks for a room evaluation,
+    which recalls it. This covers a start while the mode is on, and a scene that comes back after an
+    outage. When the scene becomes `unavailable`, the curve takes the room back at the next tick.
+  - If Home Assistant rejects the recall, the plugin recalls the accent scene and the curve keeps
+    the room. Ticks retry after ten minutes if the scene still applies. A room evaluation can
+    trigger an earlier attempt. When a newer evaluation cancels a pending room recall, that evaluation
+    decides whether to recall the scene or use the fallback.
+  - Just before the recall, the plugin cancels lux writes to the cans and followers that wait in a
+    service retry, for example during a reconnect, and sends no new ones during the recall or while the scene owns the room.
+  - The entity ID must match exactly. The room name is the room's `hue_group`, not its accent group.
+  - Lights that neither scene contains stay at their last level during the recall or while the scene owns the room.
+    Examples are a non-Hue dimmer used as the cans, and follower strips. Remove a leftover
+    `<Phase> Christmas` scene from the room where you do not want this.
+  - A manual change to the cans does not hold the room while the scene owns it. The change lasts
+    until the next room evaluation. A hold that is already set still wins. When a hold ends, the
+    room's scene is recalled again.
 - The lighting shadow state records the recalled entity in `rooms.<room>.sceneEntityId`.
 
 ### Bright Mode

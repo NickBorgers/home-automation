@@ -269,7 +269,7 @@ func Run() {
 	// Set up reconnect callback to resync state after connection recovery.
 	// This prevents missed state updates during connection gaps.
 	// Uses retry with exponential backoff to handle transient failures.
-	client.SetReconnectCallback(func() {
+	reconcileState := func() bool {
 		logger.Info("Reconnect detected, syncing state from HA to recover any missed events...")
 
 		maxRetries := 3
@@ -293,10 +293,12 @@ func Run() {
 			} else {
 				logger.Info("State sync after reconnect completed successfully",
 					zap.Int("attempt", attempt))
-				return
+				return true
 			}
 		}
-	})
+		return false
+	}
+	client.SetReconnectCallback(func() { reconcileState() })
 
 	// Load energy configuration for computed state registry
 	energyConfigPath := filepath.Join(configDir, "energy_config.yaml")
@@ -502,6 +504,8 @@ func Run() {
 		}
 	}
 
+	RegisterPluginReconnect(client, shutdownCtx, reconcileState, plugins)
+
 	// Defer stopping all plugins in reverse order
 	defer func() {
 		for i := len(plugins) - 1; i >= 0; i-- {
@@ -638,4 +642,21 @@ func buildStdoutCore(config zap.Config, logFilePath string) (zapcore.Core, error
 	// Combine both sinks
 	multiSink := zapcore.NewMultiWriteSyncer(stdoutSink, fileSink)
 	return zapcore.NewCore(encoder, multiSink, config.Level), nil
+}
+
+// RegisterPluginReconnect runs plugin reconciliation after Home Assistant state sync succeeds.
+func RegisterPluginReconnect(
+	client *ha.Client, shutdownCtx context.Context, reconcileState func() bool, plugins []plugin.Plugin,
+) {
+	// Entity subscriptions do not replay changes missed during the connection gap.
+	client.SetReconnectCallback(func() {
+		if !reconcileState() || shutdownCtx.Err() != nil {
+			return
+		}
+		for _, p := range plugins {
+			if reconciler, ok := p.(interface{ ReconcileBrightnessAfterReconnect() }); ok {
+				reconciler.ReconcileBrightnessAfterReconnect()
+			}
+		}
+	})
 }

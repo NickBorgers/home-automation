@@ -51,7 +51,7 @@ PR Tests already passed on this head, and the checkout is set up. Do not run the
 (`make unit-tests`, `make integration-tests`, `go test`). You do not change code, so a new run
 tells you nothing that PR Tests did not. Read the tests instead.
 
-=== BLOCKING BAR (the same text is in every review prompt and in merge-decision.md) ===
+=== BLOCKING BAR (the same text is in every review prompt, merge-decision.md and implement-blockers.md) ===
 A finding is BLOCKING only when all three of these hold:
 1. It is in this PR. The defect is in lines the diff changes, or in behavior the diff turns on. A
    problem that main already has goes under Worth Considering.
