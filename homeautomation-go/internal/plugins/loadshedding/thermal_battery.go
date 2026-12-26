@@ -321,7 +321,10 @@ func (m *Manager) runDeferredActivationTimer(cancelCh <-chan struct{}) {
 func (m *Manager) activateThermalBattery() {
 	m.thermalBatteryMu.Lock()
 	defer m.thermalBatteryMu.Unlock()
+	m.activateThermalBatteryLocked()
+}
 
+func (m *Manager) activateThermalBatteryLocked() {
 	helper, err := m.haClient.GetState(windowsOpenHelper)
 	if len(m.windowsRecovery) > 0 || (err == nil && helper.State == "on") {
 		m.shadowTracker.RecordThermalBatterySkipped("windows-open mode or recovery")

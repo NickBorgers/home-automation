@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,19 +14,25 @@ import (
 	"homeautomation/internal/testlogger"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestScenario_WindowsOpen_RecoversHeatingAndCooling(t *testing.T) {
 	for _, mode := range []string{"cool", "heat_cool"} {
-		t.Run(mode, func(t *testing.T) { testWindowsRecovery(t, mode, false) })
+		t.Run(mode, func(t *testing.T) { testWindowsRecovery(t, mode, false, false) })
 	}
 }
 
 func TestScenario_WindowsOpen_RecoversComfortAfterSheddingAndRestart(t *testing.T) {
-	testWindowsRecovery(t, "heat_cool", true)
+	testWindowsRecovery(t, "heat_cool", true, false)
 }
 
-func testWindowsRecovery(t *testing.T, mode string, shedFirst bool) {
+func TestScenario_WindowsOpen_SheddingCarriesThroughYellowRestart(t *testing.T) {
+	testWindowsRecovery(t, "heat_cool", false, true)
+}
+
+func testWindowsRecovery(t *testing.T, mode string, shedFirst, ventilateFirst bool) {
 	server, client, state, cleanup := setupTest(t)
 	defer cleanup()
 
@@ -117,11 +124,22 @@ func testWindowsRecovery(t *testing.T, mode string, shedFirst bool) {
 	// WHEN: The windows close after the rooms have drifted from their targets.
 	server.SetState(heating, "off", map[string]interface{}{"temperature": 70.0, "current_temperature": 66.0})
 	coolState("off", 74, 78)
-	// Restart with a pending journal, closed windows and red energy.
+	restartLevel := "red"
+	if ventilateFirst {
+		require.NoError(t, state.SetString("currentEnergyLevel", "red"))
+		require.True(t, manager.IsLoadSheddingOn())
+		require.Zero(t, server.CountServiceCalls("climate", "set_temperature"), "both targets belong to ventilation")
+		restartLevel = "yellow"
+	}
 	manager.Stop()
-	server.SetState(windows, "off", nil)
-	require.NoError(t, state.SetString("currentEnergyLevel", "red"))
+	if !ventilateFirst {
+		server.SetState(windows, "off", nil)
+	}
+	require.NoError(t, state.SetString("currentEnergyLevel", restartLevel))
 	manager = startManager()
+	if ventilateFirst {
+		server.SetState(windows, "off", nil)
+	}
 	holdBeforeRecovery := func(entity, hold string) bool {
 		held := false
 		for _, call := range server.GetServiceCalls() {
@@ -221,6 +239,11 @@ func testWindowsRecovery(t *testing.T, mode string, shedFirst bool) {
 	}, 2*time.Second, 10*time.Millisecond)
 	require.NotNil(t, server.FindServiceCall("switch", "turn_off", "switch.most_of_house_thermostat_hold"))
 	require.NotNil(t, server.FindServiceCall("switch", "turn_off", "switch.primary_suite_thermostat_hold"))
+	if ventilateFirst {
+		journal, err := client.GetState("input_text.hvac_shedding_targets")
+		require.NoError(t, err)
+		require.Equal(t, "[]", journal.State, "green clears the persisted shedding engagement")
+	}
 }
 
 // The room cools while HVAC is paused. Resuming an automatic band must send the
@@ -374,4 +397,199 @@ func TestScenario_WindowsOpen_StartupClearsOnlyUnownedHold(t *testing.T) {
 	}
 	require.True(t, clearedUnowned)
 	require.NotNil(t, server.FindServiceCall("climate", "set_temperature", "climate.most_of_house_thermostat"))
+}
+
+func TestScenario_WindowsOpen_CloseBeforePauseStateArrives(t *testing.T) {
+	server, client, state, cleanup := setupTest(t)
+	defer cleanup()
+
+	const windows = "input_boolean.hvac_windows_open"
+	const journal = "input_text.hvac_windows_targets"
+	const climate = "climate.most_of_house_thermostat"
+	const hold = "switch.most_of_house_thermostat_hold"
+	server.SetState(windows, "off", nil)
+	server.SetState(journal, "", nil)
+	server.SetState(climate, "heat", map[string]interface{}{"temperature": 70.0, "current_temperature": 70.0})
+	server.SetState("climate.primary_suite_thermostat", "off", nil)
+	require.NoError(t, state.SyncFromHA())
+	require.NoError(t, state.SetString("currentEnergyLevel", "green"))
+	manager := loadshedding.NewManager(context.Background(), client, state, testlogger.New(),
+		false, shadowstate.NewSubscriptionRegistry(), nil, config.EVChargerConfig{})
+	const poll = 50 * time.Millisecond
+	manager.SetThermalBatteryPollIntervalForTesting(poll)
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	server.SetState(windows, "on", nil)
+	require.Eventually(t, func() bool { return server.CountServiceCalls("climate", "set_hvac_mode") > 0 },
+		2*time.Second, 5*time.Millisecond)
+	_, err := client.GetAllStates()
+	require.NoError(t, err)
+	server.SetState(windows, "off", nil)
+	require.Never(t, func() bool {
+		return server.FindServiceCall("switch", "turn_off", hold) != nil
+	}, 3*poll, 5*time.Millisecond, "the accepted pause has not reported off yet")
+
+	server.SetState(climate, "off", map[string]interface{}{"current_temperature": 68.0})
+	require.Eventually(t, func() bool {
+		call := climateSetpointForEntity(server.GetServiceCalls(), climate)
+		return call != nil && call.ServiceData["hvac_mode"] == "heat" && call.ServiceData["temperature"] == 69.0
+	}, 2*time.Second, 5*time.Millisecond, "resume with the first bounded setpoint")
+	server.SetState(climate, "heat", map[string]interface{}{"temperature": 69.0, "current_temperature": 69.0})
+	require.Eventually(t, func() bool {
+		call := climateSetpointForEntity(server.GetServiceCalls(), climate)
+		return call != nil && call.ServiceData["temperature"] == 70.0
+	}, 2*time.Second, 5*time.Millisecond)
+	server.SetState(climate, "heat", map[string]interface{}{"temperature": 70.0, "current_temperature": 70.0})
+	require.Eventually(t, func() bool {
+		return server.FindServiceCall("switch", "turn_off", hold) != nil
+	}, 2*time.Second, 5*time.Millisecond)
+}
+
+func TestScenario_WindowsOpen_RechecksWhiteAfterRecovery(t *testing.T) {
+	server, client, state, cleanup := setupTest(t)
+	defer cleanup()
+
+	const windows = "input_boolean.hvac_windows_open"
+	const journal = "input_text.hvac_windows_targets"
+	zones := []string{"climate.most_of_house_thermostat", "climate.primary_suite_thermostat"}
+	server.SetState(windows, "off", nil)
+	server.SetState(journal, "", nil)
+	server.SetState("sensor.weather_station_temperature", "35.0", nil)
+	attrs := map[string]interface{}{"target_temp_low": 69.0, "target_temp_high": 72.0, "current_temperature": 69.0}
+	for _, zone := range zones {
+		server.SetState(zone, "heat_cool", attrs)
+	}
+	require.NoError(t, state.SyncFromHA())
+	require.NoError(t, state.SetBool("isAnyoneHome", true))
+	require.NoError(t, state.SetBool("isEveryoneAsleep", false))
+	require.NoError(t, state.SetString("currentEnergyLevel", "white"))
+	manager := loadshedding.NewManager(context.Background(), client, state, testlogger.New(),
+		false, shadowstate.NewSubscriptionRegistry(), nil, config.EVChargerConfig{})
+	const poll = 50 * time.Millisecond
+	manager.SetThermalBatteryPollIntervalForTesting(poll)
+	manager.SetThermalBatteryHoldRevertDelayForTesting(10 * time.Millisecond)
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+	require.True(t, manager.IsThermalBatteryActive(), "preconditioning is eligible before ventilation")
+
+	server.SetState(windows, "on", nil)
+	for _, zone := range zones {
+		require.Eventually(t, func() bool {
+			return server.FindServiceCall("climate", "set_hvac_mode", zone) != nil
+		}, 2*time.Second, 5*time.Millisecond)
+		server.SetState(zone, "off", attrs)
+	}
+	require.Eventually(t, func() bool { return !manager.IsThermalBatteryActive() }, 2*time.Second, 5*time.Millisecond)
+	server.ClearServiceCalls()
+	server.SetState(windows, "off", nil)
+	require.Eventually(t, func() bool { return server.CountServiceCalls("climate", "set_temperature") >= 2 },
+		2*time.Second, 5*time.Millisecond)
+	require.Never(t, func() bool {
+		for _, call := range server.GetServiceCalls() {
+			if call.Domain == "climate" && call.Service == "set_temperature" &&
+				(call.ServiceData["target_temp_low"] != 69.0 || call.ServiceData["target_temp_high"] != 72.0) {
+				return true
+			}
+		}
+		return false
+	}, 3*poll, 5*time.Millisecond, "only recovery may write until the thermostats confirm comfort")
+	for _, zone := range zones {
+		server.SetState(zone, "heat_cool", attrs)
+	}
+	require.Eventually(t, manager.IsThermalBatteryActive, 2*time.Second, 5*time.Millisecond,
+		"persistent white must be reconsidered after the recovery journal clears")
+}
+
+func TestScenario_WindowsOpen_ExpiredSheddingActionCannotOverridePolicy(t *testing.T) {
+	for _, pending := range []string{"enable", "disable"} {
+		t.Run(pending, func(t *testing.T) {
+			server, client, state, cleanup := setupTest(t)
+			defer cleanup()
+
+			const windows = "input_boolean.hvac_windows_open"
+			const climate = "climate.most_of_house_thermostat"
+			const charger = "switch.example_ev"
+			server.SetState(windows, "off", nil)
+			server.SetState("input_text.hvac_windows_targets", "", nil)
+			server.SetState("input_text.hvac_shedding_targets", "", nil)
+			server.SetState(climate, "heat", map[string]interface{}{"temperature": 70.0, "current_temperature": 70.0})
+			server.SetState("climate.primary_suite_thermostat", "off", nil)
+			require.NoError(t, state.SyncFromHA())
+			require.NoError(t, state.SetString("currentEnergyLevel", "red"))
+			core, logs := observer.New(zap.InfoLevel)
+			manager := loadshedding.NewManager(context.Background(), client, state, zap.New(core),
+				false, shadowstate.NewSubscriptionRegistry(), nil, config.EVChargerConfig{Switch: charger})
+			manager.SetRateLimitIntervalForTesting(0)
+			manager.SetThermalBatteryPollIntervalForTesting(50 * time.Millisecond)
+			done := make(chan struct{}, 1)
+			manager.SetDeferredActionDoneCallback(func() { done <- struct{}{} })
+			require.NoError(t, manager.Start())
+			defer manager.Stop()
+			queuedLevel, opposingLevel, chargerService := "green", "red", "turn_on"
+			if pending == "enable" {
+				require.NoError(t, state.SetString("currentEnergyLevel", "green"))
+				queuedLevel, opposingLevel, chargerService = "red", "white", "turn_off"
+			}
+			manager.SetRateLimitIntervalForTesting(750 * time.Millisecond)
+			server.SetState(windows, "on", nil)
+			require.Eventually(t, func() bool { return server.CountServiceCalls("climate", "set_hvac_mode") > 0 },
+				2*time.Second, 5*time.Millisecond)
+			server.SetState(climate, "off", map[string]interface{}{"current_temperature": 64.0})
+			require.NoError(t, state.SetString("currentEnergyLevel", queuedLevel))
+			require.Len(t, logs.FilterMessage("📅 Scheduling deferred action").All(), 1)
+
+			blocked, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			var blockOnce sync.Once
+			server.SetServiceResponder("climate", "set_temperature", func(call ServiceCall) (interface{}, error) {
+				if call.ServiceData["entity_id"] == climate {
+					blockOnce.Do(func() { close(blocked); <-release })
+				}
+				return nil, nil
+			})
+			server.ClearServiceCalls()
+			server.SetState(windows, "off", nil)
+			select {
+			case <-blocked:
+			case <-time.After(2 * time.Second):
+				t.Fatal("recovery did not reach the blocked service")
+			}
+			require.Eventually(t, func() bool {
+				return logs.FilterMessage("⏰ Executing deferred action after rate limit expired").Len() == 1
+			}, 2*time.Second, 5*time.Millisecond)
+			opposingEvents := logs.FilterMessage("Energy level changed").FilterField(zap.String("new_level", opposingLevel))
+			previousEvents := opposingEvents.Len()
+			server.SetState("input_text.current_energy_level", opposingLevel, nil)
+			require.Eventually(t, func() bool {
+				return logs.FilterMessage("Energy level changed").FilterField(zap.String("new_level", opposingLevel)).Len() > previousEvents
+			}, 2*time.Second, 5*time.Millisecond)
+			yellowDone := make(chan error, 1)
+			go func() { yellowDone <- state.SetString("currentEnergyLevel", "yellow") }()
+			require.Eventually(t, func() bool {
+				level, err := state.GetString("currentEnergyLevel")
+				return err == nil && level == "yellow"
+			}, 2*time.Second, 5*time.Millisecond, "yellow must carry the opposing policy before the lock is released")
+			unblock()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("deferred action did not finish")
+			}
+			select {
+			case err := <-yellowDone:
+				require.NoError(t, err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("yellow transition did not finish")
+			}
+			require.Nil(t, server.FindServiceCall("switch", chargerService, charger))
+			for _, call := range server.GetServiceCalls() {
+				if _, batch := call.ServiceData["entity_id"].([]interface{}); batch {
+					require.NotContains(t, fmt.Sprint(call.ServiceData["entity_id"]), "thermostat", "stale HVAC policy write")
+				}
+			}
+			require.Equal(t, pending == "disable", manager.IsLoadSheddingOn())
+		})
+	}
 }

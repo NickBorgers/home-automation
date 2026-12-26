@@ -339,6 +339,10 @@ A 1-hour minimum interval between actions prevents:
 - Excessive wear on HVAC equipment
 - User frustration from constant changes
 
+Deferred HVAC and charger actions remain cancelable until they acquire the HVAC lock. They
+recheck the effective policy before writing: yellow carries the last applicable policy and does
+not revive an action superseded by red, green, or white.
+
 ```mermaid
 flowchart LR
     subgraph RateCheck["Rate Limit Check"]
@@ -348,14 +352,20 @@ flowchart LR
     end
 
     subgraph Result["Result"]
-        blocked["Action blocked"]
-        allowed["Action allowed"]
+        blocked["Wait until the rate limit expires"]
+        lock["Acquire the HVAC lock"]
+        policy{"Action still matches effective policy?"}
+        allowed["Apply HVAC and charger policy"]
     end
 
     lastAction --> compare
     now --> compare
     compare -->|Yes| blocked
-    compare -->|No| allowed
+    compare -->|No| lock
+    blocked --> lock
+    lock --> policy
+    policy -->|Yes| allowed
+    policy -->|No| cancel["Discard superseded action"]
 
     style blocked fill:#e74c3c,color:#fff
     style allowed fill:#27ae60,color:#fff
@@ -418,14 +428,19 @@ With the windows closed, it restores heating, cooling or an automatic band with 
 of up to 1°F from room temperature. Each zone can advance towards its saved target by up to
 1°F per two-minute check as its room temperature comes within 0.5°F of the previous step.
 Temporary holds protect the intermediate targets from the thermostat schedule. A thermostat
-that was already off stays off. Thermal battery preconditioning waits during ventilation and
-recovery. Auxiliary heat and defrost remain under the thermostat and equipment's control.
+that was already off stays off. If the windows close after a pause was accepted but before the
+thermostat reports `off`, recovery waits for that report before resuming. Thermal battery
+preconditioning waits during ventilation and recovery. Once ventilation releases HVAC ownership,
+the plugin checks normal preconditioning eligibility once if energy is still white. Auxiliary heat
+and defrost remain under the thermostat and equipment's control.
 
 During load shedding, recovery uses the restricted targets and retains the saved targets and
 holds. If shedding began first, ventilation uses the pre-shedding comfort targets, which survive
-an application restart. Once shedding ends, recovery confirms those comfort targets before releasing
-holds. If the application restarts while the pre-shedding helper write is unavailable, ventilation can
-use the thermostat's currently reported targets for that session.
+an application restart. Shedding engagement is saved even if ventilation already owns every comfort
+target, so a restart at yellow still carries the restricted policy. Once shedding ends, recovery
+confirms the comfort targets before releasing holds. If the application restarts while the
+pre-shedding helper write is unavailable, ventilation can use the thermostat's currently reported
+targets for that session.
 
 The thermostat integration must support `off` and accept `hvac_mode` with `climate.set_temperature`
 when resuming. Check that schedules and other climate automations respect the ventilation helper
@@ -436,12 +451,14 @@ flowchart TD
     Open["Windows-open helper turns on"] --> Save["Save each thermostat's mode and comfort targets<br/>Use pre-shedding targets when available"]
     Save --> Pause["Set HVAC modes to off"]
     Pause --> Close["Windows-open helper turns off"]
-    Close --> Effective{"Red or load shedding engaged?"}
+    Close --> Confirm["Wait for off report if a pause is outstanding"]
+    Confirm --> Effective{"Red or load shedding engaged?"}
     Effective -->|Yes| Restricted["Resume or step toward restricted targets near room temperature<br/>Retain holds and journal"]
     Effective -->|No| Advance["Resume or step toward saved targets near room temperature"]
     Restricted --> Step
     Advance -->|More recovery needed| Step
     Advance -->|Saved targets confirmed| Done["Release holds and clear saved recovery targets"]
+    Done --> Eligibility["When all zones finish, recheck preconditioning if energy is white"]
     Step["Check each zone every two minutes"] --> Effective
     Step -->|Windows reopen| Pause
 ```

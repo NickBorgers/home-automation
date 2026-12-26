@@ -1775,6 +1775,10 @@ func (m *Manager) handleSexModeOn() {
   still belongs to the current timer after acquiring the lock. A hold alone cannot establish that
   load shedding ran, because recovery also uses those switches and Home Assistant may still report
   a hold during handoff.
+- `internal/plugins/loadshedding/manager.go` leaves a deferred action in its cancelable slot while
+  it waits for `thermalBatteryMu`. Opposing energy changes can invalidate it without waiting for HVAC
+  I/O. Once the action acquires the lock, it checks both its identity and the effective shedding policy
+  before changing HVAC or charger outputs.
 
 **References**: Issues #1171, #1564
 

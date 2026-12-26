@@ -125,9 +125,11 @@ type Manager struct {
 	deferredTimer    *time.Timer
 	deferredMu       sync.Mutex
 	deferredStopChan chan struct{}
+	sheddingPolicy   string
 
 	// Windows mode recovery is guarded by thermalBatteryMu.
 	windowsRecovery map[string]*windowsRecovery
+	windowsOwned    bool
 	sheddingTargets map[string]shadowstate.SavedSetpoint
 	windowsCancel   context.CancelFunc
 	windowsDone     chan struct{}
@@ -273,9 +275,10 @@ func (m *Manager) Start() error {
 
 	m.thermalBatteryMu.Lock()
 	m.windowsRecovery = nil
+	m.windowsOwned = false
 	m.loadWindowsTargetsLocked(false)
 	m.sheddingTargets, _ = m.loadHVACTargets(sheddingTargetsHelper)
-	pendingShedding := len(m.sheddingTargets) > 0
+	pendingShedding := m.sheddingTargets != nil
 	if level, err := m.stateManager.GetString("currentEnergyLevel"); pendingShedding && err == nil &&
 		level != energyStateRed {
 		m.stateMu.Lock()
@@ -392,6 +395,16 @@ func (m *Manager) handleEnergyChangeWithTrigger(key string, oldValue, newValue i
 		if s, ok := newValue.(string); ok {
 			newLevel = s
 		}
+	}
+	switch newLevel {
+	case energyStateRed, energyStateGreen, energyStateWhite:
+		m.deferredMu.Lock()
+		m.sheddingPolicy = "disable"
+		if newLevel == energyStateRed {
+			m.sheddingPolicy = "enable"
+		}
+		m.cancelDeferredActionLocked()
+		m.deferredMu.Unlock()
 	}
 
 	m.logger.Info("Energy level changed",
@@ -547,9 +560,6 @@ func (m *Manager) enableLoadShedding(energyLevel string, trigger string) {
 		zap.String("trigger", trigger),
 		zap.String("reason", "Energy state is "+energyLevel+" (low battery)"))
 
-	// Cancel any pending disable action since we're now enabling
-	m.cancelDeferredAction()
-
 	// Check if load shedding is already enabled
 	m.stateMu.Lock()
 	alreadyEnabled := m.loadSheddingOn
@@ -568,14 +578,10 @@ func (m *Manager) enableLoadShedding(energyLevel string, trigger string) {
 		return
 	}
 
-	m.executeEnableLoadShedding(energyLevel, trigger)
+	m.executeSheddingAction(&deferredAction{actionType: "enable", energyLevel: energyLevel, trigger: trigger}, false)
 }
 
-// executeEnableLoadShedding performs the actual enable action (called directly or deferred)
-func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) {
-	m.thermalBatteryMu.Lock()
-	defer m.thermalBatteryMu.Unlock()
-
+func (m *Manager) executeEnableLoadSheddingLocked(energyLevel string, trigger string) {
 	// Re-check if load shedding is already enabled (state may have changed)
 	m.stateMu.Lock()
 	alreadyEnabled := m.loadSheddingOn
@@ -597,8 +603,8 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 		return
 	}
 
-	if _, err := m.haClient.GetState(windowsOpenHelper); err == nil && len(m.sheddingTargets) == 0 {
-		targets := make([]shadowstate.SavedSetpoint, 0, 2)
+	if _, err := m.haClient.GetState(windowsOpenHelper); err == nil && m.sheddingTargets == nil {
+		var targets []shadowstate.SavedSetpoint
 		m.sheddingTargets = make(map[string]shadowstate.SavedSetpoint)
 		for _, entity := range []string{climateHouse, climateSuite} {
 			if m.windowsRecovery[entity] != nil {
@@ -612,9 +618,7 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 			targets = append(targets, target)
 			m.sheddingTargets[entity] = target
 		}
-		if len(targets) > 0 {
-			m.saveHVACTargets(m.ctx, sheddingTargetsHelper, targets)
-		}
+		m.saveHVACTargets(m.ctx, sheddingTargetsHelper, targets)
 	}
 
 	// Turn on thermostat hold mode
@@ -699,9 +703,6 @@ func (m *Manager) disableLoadShedding(energyLevel string, trigger string) {
 		zap.String("trigger", trigger),
 		zap.String("reason", "Energy state is "+energyLevel+" (battery restored)"))
 
-	// Cancel any pending enable action since we're now disabling
-	m.cancelDeferredAction()
-
 	// Check if load shedding is already disabled
 	m.stateMu.Lock()
 	alreadyDisabled := !m.loadSheddingOn
@@ -716,7 +717,7 @@ func (m *Manager) disableLoadShedding(energyLevel string, trigger string) {
 	// Note: we used to bail here if HA showed holds already off, on the assumption
 	// "holds off → load shedding fully disabled". That assumption no longer holds —
 	// thermal-battery hysteresis and the Start() stale-hold cleanup can independently
-	// turn holds off, leaving the EV charger still shed. executeDisableLoadShedding
+	// turn holds off, leaving the EV charger still shed. executeDisableLoadSheddingLocked
 	// is idempotent on holds (turn_off-when-off is a no-op in HA), so we always run
 	// the full disable to guarantee the EV charger gets restored.
 
@@ -727,14 +728,10 @@ func (m *Manager) disableLoadShedding(energyLevel string, trigger string) {
 		return
 	}
 
-	m.executeDisableLoadShedding(energyLevel, trigger)
+	m.executeSheddingAction(&deferredAction{actionType: "disable", energyLevel: energyLevel, trigger: trigger}, false)
 }
 
-// executeDisableLoadShedding performs the actual disable action (called directly or deferred)
-func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string) {
-	m.thermalBatteryMu.Lock()
-	defer m.thermalBatteryMu.Unlock()
-
+func (m *Manager) executeDisableLoadSheddingLocked(energyLevel string, trigger string) {
 	// Re-check if load shedding is already disabled (state may have changed)
 	m.stateMu.Lock()
 	alreadyDisabled := !m.loadSheddingOn
@@ -783,7 +780,7 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 		}
 	}
 
-	if len(m.sheddingTargets) > 0 {
+	if m.sheddingTargets != nil {
 		m.saveHVACTargets(m.ctx, sheddingTargetsHelper, []shadowstate.SavedSetpoint{})
 		m.sheddingTargets = nil
 	}
@@ -853,6 +850,9 @@ func (m *Manager) checkRateLimit() (bool, time.Duration) {
 func (m *Manager) scheduleDeferredAction(actionType string, energyLevel string, trigger string, delay time.Duration) {
 	m.deferredMu.Lock()
 	defer m.deferredMu.Unlock()
+	if m.sheddingPolicy != actionType {
+		return
+	}
 
 	// Cancel any existing deferred action
 	if m.deferredTimer != nil {
@@ -860,11 +860,12 @@ func (m *Manager) scheduleDeferredAction(actionType string, energyLevel string, 
 		m.deferredTimer = nil
 	}
 
-	m.deferredAction = &deferredAction{
+	action := &deferredAction{
 		actionType:  actionType,
 		energyLevel: energyLevel,
 		trigger:     trigger,
 	}
+	m.deferredAction = action
 
 	m.logger.Info("📅 Scheduling deferred action",
 		zap.String("action_type", actionType),
@@ -872,7 +873,7 @@ func (m *Manager) scheduleDeferredAction(actionType string, energyLevel string, 
 		zap.Duration("delay", delay))
 
 	m.deferredTimer = time.AfterFunc(delay, func() {
-		m.executeDeferredAction()
+		m.executeDeferredAction(action)
 	})
 }
 
@@ -880,7 +881,10 @@ func (m *Manager) scheduleDeferredAction(actionType string, energyLevel string, 
 func (m *Manager) cancelDeferredAction() {
 	m.deferredMu.Lock()
 	defer m.deferredMu.Unlock()
+	m.cancelDeferredActionLocked()
+}
 
+func (m *Manager) cancelDeferredActionLocked() {
 	if m.deferredTimer != nil {
 		m.deferredTimer.Stop()
 		m.deferredTimer = nil
@@ -895,14 +899,12 @@ func (m *Manager) cancelDeferredAction() {
 }
 
 // executeDeferredAction executes the pending deferred action
-func (m *Manager) executeDeferredAction() {
+func (m *Manager) executeDeferredAction(action *deferredAction) {
 	m.deferredMu.Lock()
-	action := m.deferredAction
-	m.deferredAction = nil
-	m.deferredTimer = nil
+	pending := m.deferredAction == action
 	m.deferredMu.Unlock()
 
-	if action == nil {
+	if !pending {
 		return
 	}
 
@@ -911,17 +913,43 @@ func (m *Manager) executeDeferredAction() {
 		zap.String("energy_level", action.energyLevel),
 		zap.String("trigger", action.trigger))
 
-	// Execute the deferred action
-	switch action.actionType {
-	case "enable":
-		m.executeEnableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
-	case "disable":
-		m.executeDisableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
-	}
+	m.executeSheddingAction(action, true)
 
 	// Notify test callback if set
 	if m.deferredActionDoneCallback != nil {
 		m.deferredActionDoneCallback()
+	}
+}
+
+func (m *Manager) executeSheddingAction(action *deferredAction, deferred bool) {
+	m.thermalBatteryMu.Lock()
+	defer m.thermalBatteryMu.Unlock()
+
+	m.deferredMu.Lock()
+	if deferred {
+		if m.deferredAction != action {
+			m.deferredMu.Unlock()
+			return
+		}
+		m.deferredAction = nil
+		m.deferredTimer = nil
+	}
+	policy := m.sheddingPolicy
+	level, _ := m.stateManager.GetString("currentEnergyLevel")
+	m.deferredMu.Unlock()
+	if policy != action.actionType || (level == energyStateRed && policy != "enable") ||
+		((level == energyStateGreen || level == energyStateWhite) && policy != "disable") {
+		return
+	}
+
+	trigger := action.trigger
+	if deferred {
+		trigger += " (deferred)"
+	}
+	if action.actionType == "enable" {
+		m.executeEnableLoadSheddingLocked(action.energyLevel, trigger)
+	} else {
+		m.executeDisableLoadSheddingLocked(action.energyLevel, trigger)
 	}
 }
 
