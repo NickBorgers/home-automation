@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -268,4 +269,46 @@ func TestScenario_WindowsOpen_ResumesAutomaticHeatingNearRoomTemperature(t *test
 		}
 		return false
 	}, 2*time.Second, 10*time.Millisecond, "red must shed the EV load even while the prior hold still reads on")
+}
+
+func TestScenario_WindowsOpen_RedTransitionDuringStartupHoldCleanup(t *testing.T) {
+	server, client, state, cleanup := setupTest(t)
+	defer cleanup()
+
+	const hold = "switch.most_of_house_thermostat_hold"
+	server.SetState(hold, "on", nil)
+	server.SetState("switch.primary_suite_thermostat_hold", "on", nil)
+	require.NoError(t, state.SyncFromHA())
+	require.NoError(t, state.SetString("currentEnergyLevel", "green"))
+	registry := shadowstate.NewSubscriptionRegistry()
+	cleanupSubscriptions := make(chan []string, 1)
+	server.SetServiceResponder("switch", "turn_off", func(call ServiceCall) (interface{}, error) {
+		if !strings.Contains(fmt.Sprint(call.ServiceData["entity_id"]), hold) {
+			return nil, nil
+		}
+		cleanupSubscriptions <- registry.GetStateSubscriptions("loadshedding")
+		server.SetState(hold, "off", nil)
+		server.SetState("input_text.current_energy_level", "red", nil)
+		return nil, nil
+	})
+	server.SetServiceResponder("switch", "turn_on", func(call ServiceCall) (interface{}, error) {
+		server.SetState(hold, "on", nil)
+		return nil, nil
+	})
+
+	manager := loadshedding.NewManager(context.Background(), client, state, testlogger.New(),
+		false, registry, nil, config.EVChargerConfig{})
+	manager.SetThermalBatteryHoldRevertDelayForTesting(100 * time.Millisecond)
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+	select {
+	case subscriptions := <-cleanupSubscriptions:
+		require.NotContains(t, subscriptions, "currentEnergyLevel")
+	default:
+		t.Fatal("startup did not clear the stale hold")
+	}
+	require.Eventually(t, func() bool {
+		current, err := client.GetState(hold)
+		return err == nil && current.State == "on" && manager.IsLoadSheddingOn()
+	}, 2*time.Second, 10*time.Millisecond)
 }

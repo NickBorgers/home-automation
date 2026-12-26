@@ -283,6 +283,14 @@ func (m *Manager) Start() error {
 		m.loadSheddingOn = true
 		m.stateMu.Unlock()
 	}
+	// Restart safety: if a previous process left thermostat holds enabled (mid-thermal-battery
+	// or mid-hysteresis), clear them so the climate schedule resumes. Skip when current
+	// energy is red — load shedding may legitimately have those holds enabled, and
+	// the energy-change handler below will re-evaluate and re-establish them as needed.
+	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
+		level != energyStateRed && !pendingShedding && !m.hasWindowsRecovery() {
+		m.clearStaleThermostatHolds()
+	}
 
 	// Subscribe to energy level changes (shadow inputs captured automatically)
 	if err := m.subHelper.SubscribeToState("currentEnergyLevel", m.handleEnergyChange); err != nil {
@@ -315,14 +323,6 @@ func (m *Manager) Start() error {
 
 	// Capture inputs and restore any saved recovery before applying the initial energy policy.
 	m.subHelper.CaptureInitialInputs()
-	// Restart safety: if a previous process left thermostat holds enabled (mid-thermal-battery
-	// or mid-hysteresis), clear them so the climate schedule resumes. Skip when current
-	// energy is red — load shedding may legitimately have those holds enabled, and
-	// the energy-change handler below will re-evaluate and re-establish them as needed.
-	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
-		level != energyStateRed && !pendingShedding && !m.hasWindowsRecovery() {
-		m.clearStaleThermostatHolds()
-	}
 
 	// Process initial state
 	currentLevel, err := m.stateManager.GetString("currentEnergyLevel")
