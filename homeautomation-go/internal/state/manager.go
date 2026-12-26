@@ -1,7 +1,6 @@
 package state
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -544,11 +543,6 @@ func (m *Manager) GetBool(key string) (bool, error) {
 
 // SetBool sets a boolean state variable
 func (m *Manager) SetBool(key string, value bool) error {
-	return m.SetBoolContext(context.Background(), key, value)
-}
-
-// SetBoolContext sets a boolean state variable with a context for the Home Assistant write.
-func (m *Manager) SetBoolContext(ctx context.Context, key string, value bool) error {
 	variable, key, ok := m.canonicalVariable(key)
 	if !ok {
 		return fmt.Errorf("variable %s not found", key)
@@ -596,13 +590,8 @@ func (m *Manager) SetBoolContext(ctx context.Context, key string, value bool) er
 	}
 
 	// Sync to HA
-	service := "turn_off"
-	if value {
-		service = "turn_on"
-	}
-	if err := m.client.CallService(ctx, "input_boolean", service, map[string]interface{}{
-		"entity_id": "input_boolean." + extractEntityName(entityID),
-	}); err != nil {
+	entityName := extractEntityName(entityID)
+	if err := m.client.SetInputBoolean(entityName, value); err != nil {
 		// Rollback cache and pending write on error
 		m.cacheMu.Lock()
 		m.cache[key] = oldValue

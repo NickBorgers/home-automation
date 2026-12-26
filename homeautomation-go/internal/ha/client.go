@@ -258,9 +258,8 @@ type Client struct {
 	// Connection metrics (protected by connMu)
 	disconnectCount    int       // Total number of disconnections
 	lastDisconnectTime time.Time // When the last disconnect occurred
+	writeTimeoutCount  int       // Number of write timeouts detected
 	connectedAt        time.Time // When the current connection was established
-
-	writeTimeoutCount atomic.Int64
 
 	msgID             int // Protected by writeMu (not separate mutex) to ensure atomic ID+send
 	pending           map[int]chan Message
@@ -288,7 +287,7 @@ type Client struct {
 	cancel       context.CancelFunc
 	ctxMu        sync.RWMutex // Protects ctx and cancel
 	reconnect    bool
-	writeMu      chan struct{} // Protects websocket writes AND msgID counter
+	writeMu      sync.Mutex // Protects websocket writes AND msgID counter
 
 	// Ping goroutine lifecycle management
 	pingCancel  context.CancelFunc // Cancels the ping goroutine; protected by connMu
@@ -357,7 +356,6 @@ func NewClient(url, token string, logger *zap.Logger) *Client {
 		url:               url,
 		token:             token,
 		logger:            logger,
-		writeMu:           make(chan struct{}, 1),
 		pending:           make(map[int]chan Message),
 		subscribers:       make(map[string][]subscriberEntry),
 		entityEventQueues: make(map[string]chan entityEventJob),
@@ -397,9 +395,9 @@ func (c *Client) Connect() error {
 	// Reset message ID counter for new connection
 	// Each WebSocket session expects message IDs to start from 1
 	// Protected by writeMu for consistency, though not strictly needed during Connect
-	c.writeMu <- struct{}{}
+	c.writeMu.Lock()
 	c.msgID = 0
-	<-c.writeMu
+	c.writeMu.Unlock()
 
 	// Connect to WebSocket with proper TCP keepalive configuration.
 	// We use syscalls to configure TCP_KEEPIDLE, TCP_KEEPINTVL, and TCP_KEEPCNT
@@ -471,9 +469,9 @@ func (c *Client) Connect() error {
 		Type:        "auth",
 		AccessToken: c.token,
 	}
-	c.writeMu <- struct{}{}
+	c.writeMu.Lock()
 	err = c.conn.WriteJSON(authMsg)
-	<-c.writeMu
+	c.writeMu.Unlock()
 
 	if err != nil {
 		c.conn.Close()
@@ -581,9 +579,9 @@ func (c *Client) Disconnect() error {
 
 	if c.conn != nil {
 		// Send close message (protected by writeMu)
-		c.writeMu <- struct{}{}
+		c.writeMu.Lock()
 		c.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-		<-c.writeMu
+		c.writeMu.Unlock()
 
 		c.conn.Close()
 		c.conn = nil
@@ -706,7 +704,9 @@ func (c *Client) GetLastDisconnectTime() time.Time {
 // GetWriteTimeoutCount returns the number of write timeouts detected.
 // Write timeouts indicate the connection is stale and trigger reconnection.
 func (c *Client) GetWriteTimeoutCount() int {
-	return int(c.writeTimeoutCount.Load())
+	c.connMu.RLock()
+	defer c.connMu.RUnlock()
+	return c.writeTimeoutCount
 }
 
 // GetConnectionDuration returns how long the current connection has been active.
@@ -809,19 +809,9 @@ func (c *Client) nextMsgID() int {
 // This fixes the race condition where goroutines could get sequential IDs but send them
 // out of order, causing Home Assistant to return "id_reuse" errors.
 func (c *Client) sendMessage(msg interface{}) (*Message, error) {
-	return c.sendMessageContext(context.Background(), msg)
-}
-
-func (c *Client) sendMessageContext(requestCtx context.Context, msg interface{}) (*Message, error) {
 	// Capture connection reference while holding the lock to prevent race with Disconnect().
 	// Invariant: connected == true implies conn != nil (enforced by Connect/Disconnect).
-	if _, bounded := requestCtx.Deadline(); bounded {
-		if !c.connMu.TryRLock() {
-			return nil, fmt.Errorf("not connected: connection changing")
-		}
-	} else {
-		c.connMu.RLock()
-	}
+	c.connMu.RLock()
 	if !c.connected {
 		c.connMu.RUnlock()
 		return nil, fmt.Errorf("not connected")
@@ -843,15 +833,7 @@ func (c *Client) sendMessageContext(requestCtx context.Context, msg interface{})
 	//   2. Goroutine B gets ID 101
 	//   3. Goroutine B sends ID 101 first
 	//   4. Goroutine A sends ID 100 -> HA returns "id_reuse" error
-	select {
-	case c.writeMu <- struct{}{}:
-	case <-requestCtx.Done():
-		return nil, requestCtx.Err()
-	}
-	if err := requestCtx.Err(); err != nil {
-		<-c.writeMu
-		return nil, err
-	}
+	c.writeMu.Lock()
 
 	// Generate message ID while holding writeMu
 	msgID := c.nextMsgID()
@@ -878,7 +860,7 @@ func (c *Client) sendMessageContext(requestCtx context.Context, msg interface{})
 		m.ID = msgID
 		c.registerMQTTMsgID(msgID, m.Topic)
 	default:
-		<-c.writeMu
+		c.writeMu.Unlock()
 		return nil, fmt.Errorf("unsupported message type")
 	}
 
@@ -888,21 +870,8 @@ func (c *Client) sendMessageContext(requestCtx context.Context, msg interface{})
 	c.pendingMu.Unlock()
 
 	// Send message while still holding writeMu
-	writeDeadline := time.Now().Add(writeWait)
-	if deadline, ok := requestCtx.Deadline(); ok && deadline.Before(writeDeadline) {
-		writeDeadline = deadline
-	}
-	err := conn.SetWriteDeadline(writeDeadline)
-	if err == nil {
-		err = conn.WriteJSON(msg)
-	}
-	if err != nil && strings.Contains(err.Error(), "i/o timeout") {
-		timeoutNum := c.writeTimeoutCount.Add(1)
-		c.logger.Warn("Write timeout detected, closing connection to trigger reconnect",
-			zap.Error(err), zap.Int64("timeout_number", timeoutNum))
-		conn.Close()
-	}
-	<-c.writeMu
+	err := conn.WriteJSON(msg)
+	c.writeMu.Unlock()
 
 	// Clean up on exit
 	defer func() {
@@ -912,6 +881,18 @@ func (c *Client) sendMessageContext(requestCtx context.Context, msg interface{})
 	}()
 
 	if err != nil {
+		// If write failed with timeout, the connection is likely dead.
+		// Close it immediately to trigger reconnection rather than waiting
+		// for the next ping or accumulating more failed retries.
+		if strings.Contains(err.Error(), "i/o timeout") {
+			c.connMu.Lock()
+			c.writeTimeoutCount++
+			timeoutNum := c.writeTimeoutCount
+			c.connMu.Unlock()
+			c.logger.Warn("Write timeout detected, closing connection to trigger reconnect",
+				zap.Error(err), zap.Int("timeout_number", timeoutNum))
+			conn.Close()
+		}
 		return nil, fmt.Errorf("failed to send message: %w", err)
 	}
 
@@ -930,8 +911,6 @@ func (c *Client) sendMessageContext(requestCtx context.Context, msg interface{})
 		return &resp, nil
 	case <-time.After(10 * time.Second):
 		return nil, fmt.Errorf("timeout waiting for response")
-	case <-requestCtx.Done():
-		return nil, requestCtx.Err()
 	case <-ctx.Done():
 		return nil, fmt.Errorf("client disconnected")
 	}
@@ -1227,7 +1206,7 @@ func (c *Client) sendImmediatePing(conn *managedConn) error {
 	if conn == nil || conn.IsClosed() {
 		return errConnectionClosed
 	}
-	c.writeMu <- struct{}{}
+	c.writeMu.Lock()
 	msgID := c.nextMsgID()
 	pingReq := PingRequest{
 		ID:   msgID,
@@ -1235,7 +1214,7 @@ func (c *Client) sendImmediatePing(conn *managedConn) error {
 	}
 	conn.SetWriteDeadline(time.Now().Add(writeWait))
 	err := conn.WriteJSON(pingReq)
-	<-c.writeMu
+	c.writeMu.Unlock()
 
 	if err != nil {
 		return err
@@ -1460,7 +1439,7 @@ func (c *Client) CallService(ctx context.Context, domain, service string, data m
 			ServiceData: data,
 		}
 
-		_, err := c.sendMessageContext(ctx, req)
+		_, err := c.sendMessage(req)
 		if err == nil {
 			c.recordServiceResult(true)
 			if attempt > 0 {

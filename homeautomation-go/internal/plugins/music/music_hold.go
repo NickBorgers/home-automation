@@ -1,12 +1,7 @@
 package music
 
 import (
-	"context"
-	"encoding/json"
-	"maps"
-	"slices"
 	"time"
-	"unicode/utf8"
 
 	"go.uber.org/zap"
 )
@@ -14,66 +9,24 @@ import (
 const (
 	// The entities of isMusicHoldActive and isMasterAsleep, whose change times startup compares.
 	musicHoldEntityID    = "input_boolean.music_hold"
-	musicHoldScopeEntity = "input_text.music_hold_speakers"
 	primarySleepEntityID = "input_boolean.master_asleep"
 
 	// sleepAfterHoldMargin separates a real sleep from two helpers that Home Assistant restored
 	// together. After its own restart, their change times differ by less than this.
-	sleepAfterHoldMargin  = time.Minute
-	musicHoldWriteTimeout = time.Second
-	musicHoldScopeMax     = 255
+	sleepAfterHoldMargin = time.Minute
 )
 
-// storeMusicHold saves the managed speaker scope before setting the hold toggle. Both writes share a
-// short deadline, so control continues in memory even if Home Assistant does not answer. The state
-// manager skips unchanged toggle writes and rolls back its cache on failure so a later clear can retry.
-func (m *Manager) storeMusicHold(held bool, assignments map[string]string) {
+// storeMusicHold writes the hold to its Home Assistant helper, so that the next startup can restore it.
+// The plugin owns the helper: it writes the helper and reads it only at startup. SetBool skips a write
+// when the helper already matches, so repeated calls are cheap and a call after a failed write tries
+// again. After a failure the hold still works in memory.
+func (m *Manager) storeMusicHold(held bool) {
 	if m.readOnly {
 		return
 	}
-	ctx, cancel := context.WithTimeout(m.ctx, musicHoldWriteTimeout)
-	defer cancel()
-	if held {
-		speakers := slices.AppendSeq([]string{}, maps.Keys(assignments))
-		slices.Sort(speakers)
-		encoded, err := json.Marshal(speakers)
-		if err != nil {
-			m.logger.Warn("Failed to encode the held speaker scope", zap.Error(err))
-			return
-		}
-		if utf8.RuneCount(encoded) > musicHoldScopeMax {
-			m.logger.Warn("Held speaker scope exceeds the Home Assistant text helper limit")
-			return
-		}
-		if err := m.haClient.CallService(ctx, "input_text", "set_value", map[string]interface{}{
-			"entity_id": musicHoldScopeEntity,
-			"value":     string(encoded),
-		}); err != nil {
-			m.logger.Warn("Failed to store the held speaker scope in Home Assistant", zap.Error(err))
-			return
-		}
-	}
-	if err := m.stateManager.SetBoolContext(ctx, "isMusicHoldActive", held); err != nil {
+	if err := m.stateManager.SetBool("isMusicHoldActive", held); err != nil {
 		m.logger.Warn("Failed to store the music hold in Home Assistant", zap.Bool("held", held), zap.Error(err))
 	}
-}
-
-func (m *Manager) storedHoldAssignments() map[string]string {
-	stored, err := m.haClient.GetState(musicHoldScopeEntity)
-	if err != nil || stored == nil {
-		return nil
-	}
-	var speakers []string
-	if err := json.Unmarshal([]byte(stored.State), &speakers); err != nil || speakers == nil {
-		return nil
-	}
-	assignments := make(map[string]string, len(speakers))
-	for _, speaker := range speakers {
-		if speaker != "" {
-			assignments[speaker] = ""
-		}
-	}
-	return assignments
 }
 
 // storedHoldApplies reports whether startup should restore the stored hold. Primary sleep ends a hold,

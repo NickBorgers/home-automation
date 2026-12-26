@@ -2,7 +2,6 @@ package integration
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,15 +24,8 @@ const musicHoldHelper = "input_boolean.music_hold"
 // startHoldMusic starts a music manager on the Tidal test config, as one run of the app does.
 func startHoldMusic(t *testing.T, client ha.HAClient, stateManager *state.Manager, socoURL string) *music.Manager {
 	t.Helper()
-	return startHoldMusicWithConfig(t, client, stateManager, socoURL, tidalHoldTestConfig)
-}
-
-func startHoldMusicWithConfig(
-	t *testing.T, client ha.HAClient, stateManager *state.Manager, socoURL, fixture string,
-) *music.Manager {
-	t.Helper()
 	var config music.MusicConfig
-	require.NoError(t, yaml.Unmarshal([]byte(fixture), &config))
+	require.NoError(t, yaml.Unmarshal([]byte(tidalHoldTestConfig), &config))
 	require.NoError(t, stateManager.SyncFromHA())
 	logger := testlogger.New()
 	manager := music.NewManager(context.Background(), client, stateManager, &config, logger, false, nil, nil)
@@ -56,107 +48,6 @@ func setHoldHome(server *MockHAServer, dayPhase string) {
 	server.SetState("input_boolean.master_asleep", "off", nil)
 	server.SetState("input_text.day_phase", dayPhase, nil)
 	server.SetState(musicHoldHelper, "off", nil)
-}
-
-func TestScenario_MusicHoldQuietsExcludedSpeaker(t *testing.T) {
-	for _, scenario := range []struct {
-		name, release string
-		restart       bool
-		scheduleShift bool
-		withholdClear bool
-	}{
-		{name: "sleep after restart", release: "input_boolean.master_asleep", restart: true},
-		{name: "reset after changed schedule", release: "input_boolean.audio_reset", restart: true, scheduleShift: true},
-		{name: "sleep with an unanswered helper write", release: "input_boolean.master_asleep", withholdClear: true},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			server, client, stateManager, cleanup := setupTest(t)
-			defer cleanup()
-			soco := newFakeSoCoServer()
-			socoServer := httptest.NewServer(soco)
-			defer socoServer.Close()
-
-			const presenceTrigger = "      - variable: isAnyoneHome\n        value: true\n"
-			fixture := strings.ReplaceAll(tidalHoldTestConfig, presenceTrigger, presenceTrigger+`      - variable: isMasterAsleep
-        value: false
-`)
-			fixture = strings.Replace(fixture, "music:\n", `  - name: "sleep"
-    priority: 100
-    trigger:
-      - variable: isMasterAsleep
-        value: true
-music:
-  sleep:
-    participants:
-      - player_name: "Lounge"
-        base_volume: 5
-    playback_options:
-      - uri: https://tidal.com/browse/playlist/scheduled-sleep
-        media_type: tidal
-        volume_multiplier: 1.0
-`, 1)
-			t.Log("GIVEN a stored Tidal hold on a speaker managed before the hold")
-			setHoldHome(server, "night")
-			first := startHoldMusicWithConfig(t, client, stateManager, socoServer.URL, fixture)
-			defer first.Stop()
-			waitForCondition(t, func() bool {
-				return zonePlaybackStatus(first, "sleep-prep") == music.ZonePlaybackPlaying && soco.volume("Pantry") == 9
-			}, "scheduled playback should be active")
-			soco.playTidalQueue("Pantry", []string{"listener-track"}, 20)
-			soco.playTidalQueue("Den", []string{"unrelated-track"}, 17)
-			server.SetState("input_text.day_phase", "morning", nil)
-			waitForHoldHelper(t, server, "on")
-
-			if scenario.restart {
-				t.Log("WHEN the app restarts, the listener's music is still held")
-				first.Stop()
-				if scenario.scheduleShift {
-					server.SetState("input_text.day_phase", "evening", nil)
-				}
-				second := startHoldMusicWithConfig(t, client, stateManager, socoServer.URL, fixture)
-				defer second.Stop()
-				require.True(t, second.GetShadowState().Outputs.MusicHold)
-				require.Equal(t, 20, soco.volume("Pantry"))
-			}
-
-			if scenario.withholdClear {
-				attempted := make(chan struct{})
-				unblock := make(chan struct{})
-				var once, signalAttempt sync.Once
-				respond := func() { once.Do(func() { close(unblock) }) }
-				defer respond()
-				server.SetServiceResponder("input_boolean", "turn_off", func(call ServiceCall) (interface{}, error) {
-					if call.ServiceData["entity_id"] == musicHoldHelper {
-						signalAttempt.Do(func() { close(attempted) })
-						<-unblock
-						return nil, errors.New("helper write did not apply")
-					}
-					return nil, nil
-				})
-				server.SetState(scenario.release, "on", nil)
-				select {
-				case <-attempted:
-				case <-time.After(5 * time.Second):
-					t.Fatal("sleep release did not attempt the helper clear")
-				}
-				t.Log("THEN direct control quiets the speaker before Home Assistant answers")
-				require.Eventually(t, func() bool { return soco.volume("Pantry") == 0 }, 2*time.Second, 10*time.Millisecond)
-				require.Equal(t, "on", server.GetState(musicHoldHelper).State)
-				server.SetServiceResponder("input_boolean", "turn_off", nil)
-				respond()
-				t.Log("WHEN a later schedule change resolves, it retries the failed clear")
-				server.SetState("input_text.day_phase", "night", nil)
-			} else {
-				t.Log("WHEN sleep or reset releases the hold into a schedule that excludes the held speaker")
-				server.SetState(scenario.release, "on", nil)
-			}
-
-			t.Log("THEN the helper clears and only the managed speaker goes quiet")
-			waitForHoldHelper(t, server, "off")
-			waitForCondition(t, func() bool { return soco.volume("Pantry") == 0 }, "the excluded speaker should fade out")
-			require.Equal(t, 17, soco.volume("Den"))
-		})
-	}
 }
 
 // User story: "I picked my own Tidal playlist, and the automation left it alone. The app restarts for

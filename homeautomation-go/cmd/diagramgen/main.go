@@ -222,15 +222,12 @@ func analyzeFile(filename, pluginName string) (PluginAnalysis, error) {
 			return true
 		}
 
-		keyArgument := 0
-		if methodName == "SetBoolContext" {
-			keyArgument = 1
-		}
-		if len(call.Args) <= keyArgument {
+		// Extract the first string argument (variable name)
+		if len(call.Args) == 0 {
 			return true
 		}
 
-		varName := extractStringLiteral(call.Args[keyArgument])
+		varName := extractStringLiteral(call.Args[0])
 		if varName == "" {
 			return true
 		}
@@ -240,7 +237,7 @@ func analyzeFile(filename, pluginName string) (PluginAnalysis, error) {
 			subscribes[varName] = true
 		case "GetBool", "GetString", "GetNumber", "GetJSON":
 			reads[varName] = true
-		case "SetBool", "SetBoolContext", "SetString", "SetNumber", "SetJSON":
+		case "SetBool", "SetString", "SetNumber", "SetJSON":
 			writes[varName] = true
 		}
 

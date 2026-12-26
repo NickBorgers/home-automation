@@ -145,22 +145,19 @@ finds a playing source that differs from the scheduled playlist, it holds automa
 and volume changes until the primary sleep state becomes active or someone runs audio reset. The plugin
 resolves the schedule again on release.
 
-To restore holds after an app restart, create two Home Assistant helpers: the **Music Hold** Toggle
-(`input_boolean.music_hold`, tracked as `isMusicHoldActive`) and the **Music Hold Speakers** Text helper
-(`input_text.music_hold_speakers`, maximum length 255). Leave both initial values unset so Home
-Assistant restores them after its own restart. Without the helpers, the hold still works in memory.
+The plugin stores the hold in the Home Assistant Toggle helper `input_boolean.music_hold`
+(`isMusicHoldActive`), so that the hold survives an app restart. Create it with the name **Music Hold**.
+Leave the initial value unset, so that Home Assistant restores it after its own restart. Without the helper,
+the hold still works, but startup cannot restore it from storage.
 
-The plugin saves the names of the managed speakers before it sets the hold toggle. On release it
-attempts to clear the toggle before it sends speaker commands or acknowledges Audio Reset. The
-persistence attempt has a one-second budget, including response waits and retries. If the clear fails,
-speaker control proceeds and the next resolution retries it. Editing the helpers by hand does not
-start or release a hold. Use Audio Reset to release one.
+The plugin owns the helper. It writes the helper when a hold starts, and it writes the release before it
+sends any speaker command. Audio reset clears the helper before it turns itself off. The plugin reads the
+helper only at startup, so turning it on or off by hand does not start or release a hold. Use audio reset
+to release one.
 
 After an app restart, a stored hold continues whatever the speakers are playing, even if the music is paused.
-On release, the plugin uses the restored speaker scope to quiet previously managed speakers excluded
-by the new schedule, even if the schedule changed during the hold. Startup requires a valid saved
-scope. It clears the stored hold instead if primary sleep is active or its helper's last-change time is
-more than one minute newer than the hold helper's. This timestamp check is a proxy for sleep during downtime.
+The plugin clears the stored hold instead if primary sleep is active or its helper's last-change time is more
+than one minute newer than the hold helper's. This timestamp check is a proxy for sleep during downtime.
 
 When startup does not restore a hold and primary sleep is inactive, the plugin checks for manual playback
 before it starts any zone. It holds when the lead speaker of a scheduled zone is playing a source that no configured mode could
@@ -173,15 +170,13 @@ the same track URI format for both sources.
 ```mermaid
 flowchart TD
     Resolve["Resolve music zones"] --> Release{"Primary sleep or audio reset?"}
-    Release -->|Yes| Resume["Attempt bounded clear, quiet excluded held speakers, and apply schedule"]
+    Release -->|Yes| Resume["Clear hold and stored hold, then apply schedule"]
     Release -->|No| Held{"Music hold active in memory?"}
     Held -->|Yes| Preserve["Leave playback alone"]
     Held -->|No| Stored{"Startup with a stored hold not rejected by the sleep timestamp check?"}
-    Stored -->|Yes| Scope{"Valid saved speaker scope?"}
-    Scope -->|Yes| Preserve
-    Scope -->|No| Override
+    Stored -->|Yes| Preserve
     Stored -->|No| Override{"Manual source on an active lead, or on a scheduled lead at startup?"}
-    Override -->|Yes| Enable["Enable music hold and attempt to save scope and toggle"]
+    Override -->|Yes| Enable["Enable music hold"]
     Enable --> Preserve
     Override -->|No| Schedule["Apply schedule"]
 ```
@@ -208,8 +203,8 @@ so even a reset during the refresh cannot renew a pending command.
 Each of these needs a failed write, a restart in a short window, or a hand edit. A hold that startup
 restores by mistake ends at the next primary sleep or audio reset.
 
-- If storing a new hold fails, including when the speaker list exceeds the text helper's limit, startup
-  cannot restore it from storage, but it can still detect manual playback and start a new hold.
+- If the write that stores a new hold fails, startup cannot restore it from storage, but it can still
+  detect manual playback and start a new hold.
 - If the write that stores a release fails, and the app restarts before the next zone resolution writes it
   again, startup restores the released hold.
 - A restart in the middle of a system-wide reset, before the music plugin's part of it runs, can restore
