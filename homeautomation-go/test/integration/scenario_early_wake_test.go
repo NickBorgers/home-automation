@@ -232,11 +232,11 @@ func TestScenario_EarlyWake_GroupTurnOnIsJudgedByItsMembers(t *testing.T) {
 	)
 	app := &StateContext{ID: "ctx-app", UserID: appUserID}
 	hueApp := &StateContext{ID: "ctx-hue-app"}
+	automation := &StateContext{ID: "ctx-automation", ParentID: "ctx-parent"}
 
 	type report struct {
 		entity string
 		ctx    *StateContext
-		after  time.Duration
 	}
 	tests := []struct {
 		name     string
@@ -244,15 +244,15 @@ func TestScenario_EarlyWake_GroupTurnOnIsJudgedByItsMembers(t *testing.T) {
 		wantWake bool
 	}{
 		{"the app lights one member on the night path", []report{
-			{memberA, app, 0}, {group, hueApp, 0}}, false},
-		{"the app's member reports just after its group", []report{
-			{group, hueApp, 0}, {memberA, app, 100 * time.Millisecond}}, false},
+			{memberA, app}, {group, hueApp}}, false},
+		{"an automation lights one member", []report{
+			{memberA, automation}, {group, hueApp}}, false},
+		{"no member explains the group", []report{
+			{group, hueApp}}, false},
 		{"a person turns on the group in the Hue app", []report{
-			{memberA, hueApp, 0}, {memberB, hueApp, 0}, {group, hueApp, 0}}, true},
-		{"a person's group reports before its members", []report{
-			{group, hueApp, 0}, {memberA, hueApp, 100 * time.Millisecond}}, true},
+			{memberA, hueApp}, {memberB, hueApp}, {group, hueApp}}, true},
 		{"the app lights one member and a person the other", []report{
-			{memberA, app, 0}, {memberB, hueApp, 0}, {group, hueApp, 0}}, true},
+			{memberA, app}, {memberB, hueApp}, {group, hueApp}}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -269,7 +269,6 @@ func TestScenario_EarlyWake_GroupTurnOnIsJudgedByItsMembers(t *testing.T) {
 
 			t.Log("WHEN: members turn on, and the group reports on with no user")
 			for _, r := range tt.reports {
-				time.Sleep(r.after)
 				attrs := map[string]interface{}{}
 				if r.entity == group {
 					attrs = groupAttrs
@@ -283,13 +282,13 @@ func TestScenario_EarlyWake_GroupTurnOnIsJudgedByItsMembers(t *testing.T) {
 					"a person's group turn-on must start early wake")
 				return
 			}
-			t.Log("THEN: the app did it, so the house stays asleep")
+			t.Log("THEN: no person did it, so the house stays asleep")
 			require.Eventually(t, func() bool {
 				last := env.earlyWake.GetShadowState().Outputs.LastLightChange
 				return last != nil && last.EntityID == group
 			}, stateWaitTimeout, statePollInterval, "the group's turn-on must be judged")
 			requireStaysFalse(t, env.stateManager, "isEarlyWakeActive",
-				"a group the app lit through a member must never wake the house")
+				"a group that no person lit must never wake the house")
 			requireStaysFalse(t, env.stateManager, "isAnyoneHomeAndAwake", "the house must stay asleep")
 		})
 	}

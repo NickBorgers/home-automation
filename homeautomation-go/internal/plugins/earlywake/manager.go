@@ -12,12 +12,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// A group can report on just before its members do. These bound the wait for the first member.
-const (
-	memberReportWait = time.Second
-	memberReportPoll = 50 * time.Millisecond
-)
-
 // Manager is the early wake plugin.
 type Manager struct {
 	ctx          context.Context
@@ -223,14 +217,33 @@ func (m *Manager) handleLightChange(entityID string, oldState, newState *ha.Stat
 
 // judge returns why a turn-on is not manual, or "" if it is.
 //
+// A light group reports on when any member turns on, and that report has no user whoever did it.
+// So a group with no user counts as manual only if one of its lit members does. Home Assistant
+// reports the member before the group.
+func (m *Manager) judge(newState *ha.State) string {
+	reason := m.judgeContext(newState.Context)
+	members, _ := newState.Attributes["entity_id"].([]interface{})
+	if reason != "" || newState.Context.UserID != "" || len(members) == 0 {
+		return reason
+	}
+	for _, member := range members {
+		entityID, _ := member.(string)
+		st, err := m.haClient.GetState(entityID)
+		if err == nil && st != nil && st.State == "on" && m.judgeContext(st.Context) == "" {
+			return ""
+		}
+	}
+	return "group: no member was turned on by a person"
+}
+
+// judgeContext returns why a context is not a person's, or "" if it is.
+//
 //   - No context: not manual. Home Assistant always sends one; without it the
 //     source is unknown, so the house stays asleep.
 //   - A parent ID: an automation or script made the change.
 //   - The app's user ID: the app's own command (lux control, scenes, Picos, path lights).
-//   - No user, on a group whose lit members were all turned on by the app: the app's own command.
-//   - Any other empty user ID, or another user's ID: a person (Hue app, wall switch, dashboard).
-func (m *Manager) judge(newState *ha.State) string {
-	ctx := newState.Context
+//   - An empty user ID or another user's ID: a person (Hue app, wall switch, dashboard).
+func (m *Manager) judgeContext(ctx *ha.Context) string {
 	if ctx == nil {
 		return "no context: source unknown"
 	}
@@ -244,51 +257,7 @@ func (m *Manager) judge(newState *ha.State) string {
 	if ctx.UserID == appUserID {
 		return "the app's own command"
 	}
-	if ctx.UserID == "" && m.appLitMembers(newState, appUserID) {
-		return "the app's own command to a member of this group"
-	}
 	return ""
-}
-
-// appLitMembers reports whether a light group is on only because the app turned on some of its
-// members. The group's own report carries no user in that case, exactly like a Hue app turn-on.
-// The group was off a moment ago, so every member that is on now has just turned on.
-//
-// It returns false for a light that is not a group, and if no member reports on in time.
-func (m *Manager) appLitMembers(group *ha.State, appUserID string) bool {
-	members, _ := group.Attributes["entity_id"].([]interface{})
-	if len(members) == 0 {
-		return false
-	}
-	deadline := time.Now().Add(memberReportWait)
-	for {
-		lit := 0
-		for _, member := range members {
-			entityID, ok := member.(string)
-			if !ok {
-				continue
-			}
-			st, err := m.haClient.GetState(entityID)
-			if err != nil || st == nil || st.State != "on" {
-				continue
-			}
-			if st.Context == nil || st.Context.UserID != appUserID {
-				return false
-			}
-			lit++
-		}
-		if lit > 0 {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		select {
-		case <-m.ctx.Done():
-			return false
-		case <-time.After(memberReportPoll):
-		}
-	}
 }
 
 // handleAnyoneAsleepChange clears early wake on a normal wake (isAnyoneAsleep true->false).

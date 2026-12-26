@@ -38,9 +38,11 @@ flowchart TD
     K -- no --> N4[Ignore: retry the lookup next time]
     K -- yes --> U{user_id = app user?}
     U -- yes --> N5[Ignore: the app's own command]
-    U -- no --> G{No user_id, and a group whose<br/>lit members were all turned on by the app?}
-    G -- yes --> N6[Ignore: the app lit a member]
+    U -- no --> G{A group with no user_id?}
     G -- no --> W[Set isEarlyWakeActive = true]
+    G -- yes --> M{Did a person turn on<br/>any lit member?}
+    M -- yes --> W
+    M -- no --> N6[Ignore: no person lit the group]
 ```
 
 An empty `user_id` (the Hue app, a wall switch, HomeKit, voice) or another user's ID (the HA
@@ -50,9 +52,9 @@ turn-on.
 
 A light group reports on when any of its members turns on. Home Assistant gives that report no user,
 even when the app turned on the member. On its own it looks like the Hue app. So the plugin reads the
-group's members (the `entity_id` attribute) and checks the context of each one that is on. If the app
-turned on all of them, the plugin ignores the group. If a person turned on at least one, the house
-wakes. If the group reports first, the plugin waits up to 1 second for a member to report.
+group's members (the `entity_id` attribute) and applies the same context rules to each one that is on.
+The group counts only if a person turned on at least one of them. Home Assistant reports a member
+before its group. If no member is on yet, the source is unknown and the house stays asleep.
 
 ## What it does
 
