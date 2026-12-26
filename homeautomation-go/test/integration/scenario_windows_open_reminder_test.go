@@ -52,9 +52,10 @@ func TestScenario_WindowsOpenReminder_EveryFourHoursWhileOn(t *testing.T) {
 	advance(time.Minute)
 	require.Equal(t, 1, count())
 	call := env.mockAlerter.Calls()[0]
-	assert.Contains(t, call.Body, "still on")
+	assert.Equal(t, "Windows Open is still on", call.Title)
+	assert.Contains(t, call.Body, "Windows Open has been on for 4 hours")
 	assert.Contains(t, call.Body, "Heating and cooling are paused")
-	assert.Contains(t, call.Body, "Turn it off once the windows are closed")
+	assert.Contains(t, call.Body, "Turn off Windows Open once the windows are closed")
 	assert.Equal(t, notify.UrgencyDeferable, call.Urgency, "a reminder does not wake anyone")
 
 	t.Log("THEN T+7h59m: no extra reminder")

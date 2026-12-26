@@ -83,8 +83,8 @@ func (m *Manager) checkWindowsOpen() {
 // sendWindowsOpenReminder reminds the household that windows-open mode is still on. It is deferable: the push
 // notification always goes out, but nothing is spoken while someone sleeps.
 func (m *Manager) sendWindowsOpenReminder(hours int) {
-	body := fmt.Sprintf("Windows-open mode is still on after %d hours. Heating and cooling are paused. "+
-		"Turn it off once the windows are closed.", hours)
+	body := fmt.Sprintf("Windows Open has been on for %d hours. Heating and cooling are paused. "+
+		"Turn off Windows Open once the windows are closed.", hours)
 
 	m.logger.Info("Windows-open mode reminder due", zap.Int("hours_on", hours))
 	m.shadowTracker.RecordWindowsOpenReminder(body)
@@ -98,7 +98,7 @@ func (m *Manager) sendWindowsOpenReminder(hours int) {
 		return
 	}
 	err := m.alerter.Send(context.Background(), alert.Alert{
-		Title:   "Windows-open mode",
+		Title:   "Windows Open is still on",
 		Body:    body,
 		Urgency: notify.UrgencyDeferable,
 		Tags:    []string{"window"},
