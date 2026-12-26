@@ -2,7 +2,10 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -53,6 +56,7 @@ type hvacSimZone struct {
 	hold    string
 	dual    bool // true: low and high targets; false: one target
 	onMode  string
+	modes   []string
 	mode    string
 	low     float64
 	high    float64
@@ -60,7 +64,8 @@ type hvacSimZone struct {
 	room    float64
 	holdOn  bool
 	// pendingOff is true when an "off" command was accepted but is not applied yet.
-	pendingOff bool
+	pendingOff    bool
+	enableHeatGap float64
 }
 
 // hvacSim is a small thermostat simulator. It applies climate and hold-switch service
@@ -74,7 +79,8 @@ type hvacSim struct {
 	// deliverPendingOff applies them later.
 	delayOff bool
 	// dropWhileOff makes the simulator ignore a target that arrives while the zone is off.
-	dropWhileOff bool
+	dropWhileOff   bool
+	rejectCombined bool
 	// maxHeatGap and maxCoolGap record the largest distance between a written target
 	// and the room temperature, in the direction that makes the equipment run.
 	maxHeatGap float64
@@ -89,6 +95,7 @@ func newHVACSim(server *MockHAServer, mode string) *hvacSim {
 		{"climate.primary_suite_thermostat", "switch.primary_suite_thermostat_hold"},
 	} {
 		zone := &hvacSimZone{climate: z.climate, hold: z.hold, onMode: mode, mode: mode, room: 72}
+		zone.modes = []string{"off", mode}
 		switch mode {
 		case "heat":
 			zone.temp, zone.room = 70, 70
@@ -104,19 +111,30 @@ func newHVACSim(server *MockHAServer, mode string) *hvacSim {
 
 	server.SetServiceResponder("climate", "set_hvac_mode", func(call ServiceCall) (interface{}, error) {
 		mode, _ := call.ServiceData["hvac_mode"].(string)
+		var modeErr error
 		sim.forZones(call, func(zone *hvacSimZone) {
+			if !slices.Contains(zone.modes, mode) {
+				modeErr = fmt.Errorf("unsupported mode %s", mode)
+				return
+			}
 			if mode == "off" && sim.delayOff {
 				zone.pendingOff = true
 				return
 			}
-			zone.mode = mode
+			zone.setMode(mode)
 			sim.publish(zone)
 		})
-		return nil, nil
+		return nil, modeErr
 	})
 	server.SetServiceResponder("climate", "set_temperature", func(call ServiceCall) (interface{}, error) {
+		mode, _ := call.ServiceData["hvac_mode"].(string)
+		var modeErr error
 		sim.forZones(call, func(zone *hvacSimZone) {
-			if sim.dropWhileOff && zone.mode == "off" {
+			if mode != "" && (sim.rejectCombined || !slices.Contains(zone.modes, mode)) {
+				modeErr = fmt.Errorf("unsupported combined command in mode %s", mode)
+				return
+			}
+			if mode == "" && sim.dropWhileOff && zone.mode == "off" {
 				return
 			}
 			sim.writes++
@@ -136,9 +154,12 @@ func newHVACSim(server *MockHAServer, mode string) *hvacSim {
 				zone.high = v
 				sim.maxCoolGap = math.Max(sim.maxCoolGap, zone.room-v)
 			}
+			if mode != "" {
+				zone.setMode(mode)
+			}
 			sim.publish(zone)
 		})
-		return nil, nil
+		return nil, modeErr
 	})
 	for _, service := range []string{"turn_on", "turn_off"} {
 		on := service == "turn_on"
@@ -184,7 +205,7 @@ func (sim *hvacSim) forZones(call ServiceCall, fn func(zone *hvacSimZone)) {
 
 // publish reports the zone to HA. The caller holds the lock, or the simulator is not shared yet.
 func (sim *hvacSim) publish(zone *hvacSimZone) {
-	attrs := map[string]interface{}{"current_temperature": zone.room}
+	attrs := map[string]interface{}{"current_temperature": zone.room, "hvac_modes": zone.modes}
 	if zone.dual {
 		attrs["target_temp_low"] = zone.low
 		attrs["target_temp_high"] = zone.high
@@ -192,6 +213,13 @@ func (sim *hvacSim) publish(zone *hvacSimZone) {
 		attrs["temperature"] = zone.temp
 	}
 	sim.server.SetState(zone.climate, zone.mode, attrs)
+}
+
+func (zone *hvacSimZone) setMode(mode string) {
+	if zone.mode == "off" && mode != "off" {
+		zone.enableHeatGap = zone.heatTarget() - zone.room
+	}
+	zone.mode = mode
 }
 
 // setRoom moves the room temperature of every zone.
@@ -262,14 +290,15 @@ func (z hvacSimZone) running() bool { return z.mode != "off" }
 
 // windowsFixture is a load shedding manager wired to the mock HA server and the simulator.
 type windowsFixture struct {
-	t      *testing.T
-	server *MockHAServer
-	client *ha.Client
-	state  *state.Manager
-	sim    *hvacSim
-	ls     *loadshedding.Manager
-	ev     config.EVChargerConfig
-	poll   time.Duration
+	t        *testing.T
+	server   *MockHAServer
+	client   *ha.Client
+	state    *state.Manager
+	sim      *hvacSim
+	ls       *loadshedding.Manager
+	ev       config.EVChargerConfig
+	poll     time.Duration
+	stepWait time.Duration
 }
 
 // newWindowsFixture seeds the helpers and two zones in the given mode, at green energy.
@@ -293,7 +322,7 @@ func newWindowsFixtureWithHelpers(t *testing.T, mode string, helpers bool) *wind
 
 	if helpers {
 		server.SetState(windowsHelper, "off", nil)
-		server.SetState(windowsComfortHelper, "", nil)
+		server.SetState(windowsComfortHelper, "", map[string]interface{}{"max": 255.0})
 	}
 	server.SetState("sensor.weather_station_temperature", "35.0", nil)
 	f.sim = newHVACSim(server, mode)
@@ -314,6 +343,9 @@ func (f *windowsFixture) start() {
 		shadowstate.NewSubscriptionRegistry(), nil, f.ev)
 	f.ls.SetRateLimitIntervalForTesting(0)
 	f.ls.SetThermalBatteryPollIntervalForTesting(f.poll)
+	if f.stepWait > 0 {
+		f.ls.SetThermalBatteryMaxStepWaitForTesting(f.stepWait)
+	}
 	f.ls.SetThermalBatteryHoldRevertDelayForTesting(0)
 	require.NoError(f.t, f.ls.Start())
 }
@@ -438,19 +470,29 @@ func TestScenario_WindowsOpen_InertWithoutHelpers(t *testing.T) {
 
 func TestScenario_WindowsClose_PacedRecovery(t *testing.T) {
 	cases := []struct {
-		name    string
-		mode    string
-		heating bool
+		name     string
+		mode     string
+		heating  bool
+		autoBand bool
 	}{
-		{"heat_cool heating", "heat_cool", true},
-		{"heat_cool cooling", "heat_cool", false},
-		{"heat", "heat", true},
-		{"cool", "cool", false},
+		{"heat_cool heating", "heat_cool", true, false},
+		{"heat_cool cooling", "heat_cool", false, false},
+		{"auto-only cooling", "auto", false, false},
+		{"auto with heat_cool", "auto", true, true},
+		{"heat", "heat", true, false},
+		{"cool", "cool", false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// GIVEN: The windows were open and the room drifted far from the comfort target
 			f := newWindowsFixture(t, tc.mode)
+			f.stepWait = 14 * f.poll
+			if tc.autoBand {
+				for _, zone := range f.sim.zones {
+					zone.modes = append(zone.modes, "heat_cool")
+					f.sim.publish(zone)
+				}
+			}
 			f.start()
 			f.openWindows()
 			drift := 64.0
@@ -469,9 +511,16 @@ func TestScenario_WindowsClose_PacedRecovery(t *testing.T) {
 				f.eventually(func() bool {
 					return f.sim.all(func(z hvacSimZone) bool { return z.running() && z.holdOn && z.heatTarget() == 65 })
 				}, "first heating target must be one step above the room")
+				if tc.autoBand {
+					assert.True(t, f.sim.all(func(zone hvacSimZone) bool { return zone.mode == "heat_cool" }))
+				}
 				f.never(func() bool { return !f.sim.all(func(z hvacSimZone) bool { return z.heatTarget() == 65 }) },
 					"the target must not move before the room does")
 				assert.True(t, f.allOwnedBy("windows_recovery"))
+				f.sim.setRoom(64.5)
+				f.never(func() bool { heat, _ := f.sim.gaps(); return heat > 1 }, "fractional heating step must stay bounded")
+				f.sim.setRoom(64.25)
+				f.never(func() bool { heat, _ := f.sim.gaps(); return heat > 1 }, "timed heating step must stay bounded")
 				f.warmTo(65, 70)
 			} else {
 				f.eventually(func() bool {
@@ -479,6 +528,10 @@ func TestScenario_WindowsClose_PacedRecovery(t *testing.T) {
 				}, "first cooling target must be one step below the room")
 				f.never(func() bool { return !f.sim.all(func(z hvacSimZone) bool { return z.coolTarget() == 79 }) },
 					"the target must not move before the room does")
+				f.sim.setRoom(79.5)
+				f.never(func() bool { _, cool := f.sim.gaps(); return cool > 1 }, "fractional cooling step must stay bounded")
+				f.sim.setRoom(79.75)
+				f.never(func() bool { _, cool := f.sim.gaps(); return cool > 1 }, "timed cooling step must stay bounded")
 				f.coolTo(79, 74)
 			}
 
@@ -486,9 +539,10 @@ func TestScenario_WindowsClose_PacedRecovery(t *testing.T) {
 			t.Log("THEN: Recovery ends at the comfort target with the hold released")
 			f.eventually(f.released, "recovery must end with the zones running and released")
 			f.assertPaced()
-			if tc.mode == "heat_cool" {
-				assert.True(t, f.sim.all(func(z hvacSimZone) bool { return z.low == 70 && z.high == 74 }),
-					"both comfort targets are back")
+			if tc.mode == "heat_cool" || tc.mode == "auto" {
+				assert.True(t, f.sim.all(func(zone hvacSimZone) bool {
+					return zone.mode == tc.mode && zone.low == 70 && zone.high == 74
+				}), "the original mode and both comfort targets are back")
 			}
 		})
 	}
@@ -547,6 +601,60 @@ func TestScenario_WindowsOpen_DuringLoadShedding(t *testing.T) {
 	f.eventually(f.released, "recovery must end released at the comfort target")
 	assert.True(t, f.sim.all(func(z hvacSimZone) bool { return z.low == 70 && z.high == 74 }))
 	f.assertPaced()
+}
+
+func TestScenario_WindowsOpen_DuringLoadSheddingAfterModeChange(t *testing.T) {
+	fixture := newWindowsFixture(t, "heat_cool")
+	fixture.start()
+	require.NoError(t, fixture.state.SetString("currentEnergyLevel", "red"))
+	fixture.eventually(func() bool {
+		return fixture.sim.all(func(zone hvacSimZone) bool { return zone.holdOn && zone.low == 65 && zone.high == 80 })
+	}, "GIVEN: shedding has saved the original dual targets and applied the restricted band")
+	fixture.sim.mu.Lock()
+	for _, zone := range fixture.sim.zones {
+		zone.modes = append(zone.modes, "cool")
+		zone.mode, zone.dual, zone.temp, zone.onMode = "cool", false, 74, "cool"
+		fixture.sim.publish(zone)
+	}
+	fixture.sim.mu.Unlock()
+	fixture.openWindows()
+	fixture.closeWindows()
+	fixture.eventually(func() bool {
+		return fixture.sim.all(func(zone hvacSimZone) bool { return zone.mode == "cool" && zone.temp == 80 })
+	}, "THEN: recovery uses the selected cool mode even while shedding continues")
+	require.NoError(t, fixture.state.SetString("currentEnergyLevel", "green"))
+	fixture.eventually(fixture.released, "the cool-only mode and its target must recover")
+	for _, call := range fixture.server.GetServiceCalls() {
+		mode, _ := call.ServiceData["hvac_mode"].(string)
+		assert.NotContains(t, []string{"heat", "heat_cool", "auto"}, mode, "recovery must never re-enable heating")
+	}
+}
+
+func TestScenario_WindowsOpen_ComfortHelperCapacity(t *testing.T) {
+	fixture := newWindowsFixture(t, "heat_cool")
+	fixture.server.SetState(windowsComfortHelper, "", map[string]interface{}{"max": 100.0})
+	fixture.start()
+	fixture.server.SetState(windowsHelper, "on", nil)
+	fixture.eventually(func() bool {
+		return fixture.comfortRecord() != "" && fixture.server.CountServiceCalls("climate", "set_hvac_mode") >= 1
+	}, "WHEN: the windows open and at least one zone fits in the default-sized helper")
+	fixture.never(func() bool {
+		var saved map[string]json.RawMessage
+		return json.Unmarshal([]byte(fixture.comfortRecord()), &saved) != nil ||
+			!fixture.sim.all(func(zone hvacSimZone) bool { return zone.running() || saved[zone.climate] != nil })
+	}, "THEN: no zone may be off without a saved record, even if HA acknowledges oversized writes")
+	fixture.start()
+	fixture.closeWindows()
+	fixture.eventually(fixture.released, "any recorded pause must still recover after restart")
+}
+
+func TestScenario_WindowsOpen_LeavesUnsupportedModeUnclaimed(t *testing.T) {
+	fixture := newWindowsFixture(t, "fan_only")
+	fixture.start()
+	fixture.server.SetState(windowsHelper, "on", nil)
+	fixture.never(func() bool {
+		return fixture.comfortRecord() != "" || fixture.server.CountServiceCalls("climate", "set_hvac_mode") != 0
+	}, "a zone without a paced resume mode must not be saved or paused")
 }
 
 func TestScenario_WindowsOpen_SheddingStartsWhileOpenAndOutlastsIt(t *testing.T) {
@@ -709,12 +817,14 @@ func TestScenario_WindowsOpen_LatePauseReport(t *testing.T) {
 	f.closeWindows()
 	f.eventually(func() bool {
 		for _, call := range f.server.GetServiceCalls() {
-			if call.Domain == "climate" && call.Service == "set_hvac_mode" && call.ServiceData["hvac_mode"] != "off" {
+			mode, _ := call.ServiceData["hvac_mode"].(string)
+			if call.Domain == "climate" && mode != "" && mode != "off" {
 				return true
 			}
 		}
 		return false
 	}, "closing must send a resume command even though the thermostat still reports the old mode")
+	f.never(f.released, "pre-pause mode and targets cannot confirm that the outstanding pause has applied")
 	f.sim.deliverPendingOff()
 
 	// THEN: The late "off" does not stick. The zones run again and are released.
@@ -725,23 +835,39 @@ func TestScenario_WindowsOpen_LatePauseReport(t *testing.T) {
 }
 
 func TestScenario_WindowsClose_ThermostatDropsTargetWhileOff(t *testing.T) {
-	// GIVEN: A thermostat that ignores a target while it is off, and a cold room
-	f := newWindowsFixture(t, "heat_cool")
-	f.start()
-	f.sim.mu.Lock()
-	f.sim.dropWhileOff = true
-	f.sim.mu.Unlock()
-	f.openWindows()
-	f.sim.setRoom(64)
+	t.Run("combined", func(t *testing.T) {
+		// GIVEN: A thermostat that ignores a target while it is off, and a cold room
+		f := newWindowsFixture(t, "heat_cool")
+		f.start()
+		f.sim.mu.Lock()
+		f.sim.dropWhileOff = true
+		f.sim.mu.Unlock()
+		f.openWindows()
+		f.sim.setRoom(64)
 
-	// WHEN: The windows close. The first target is dropped, so the zone resumes at its old target.
-	f.closeWindows()
+		// WHEN: The windows close. A separate target command while off would be ignored.
+		f.closeWindows()
 
-	// THEN: The pass sees that the thermostat does not show the commanded target and sends it again
-	f.eventually(func() bool { return f.sim.all(func(z hvacSimZone) bool { return z.running() && z.low == 65 }) },
-		"the first recovery target must be sent again when the thermostat dropped it")
-	f.warmTo(65, 70)
-	f.eventually(f.released, "recovery must end released at the comfort target")
+		// THEN: The effective target at turn-on is paced, not just the target after a retry.
+		f.eventually(func() bool { return f.sim.all(func(z hvacSimZone) bool { return z.running() && z.low == 65 }) },
+			"the first recovery target must be applied")
+		assert.True(t, f.sim.all(func(zone hvacSimZone) bool { return zone.enableHeatGap == 1 }),
+			"the effective heating target must be paced at turn-on")
+		f.warmTo(65, 70)
+		f.eventually(f.released, "recovery must end released at the comfort target")
+	})
+	t.Run("separate commands required", func(t *testing.T) {
+		fixture := newWindowsFixture(t, "heat_cool")
+		fixture.poll = 2 * time.Second
+		fixture.sim.dropWhileOff, fixture.sim.rejectCombined = true, true
+		fixture.start()
+		fixture.openWindows()
+		fixture.sim.setRoom(64)
+		fixture.closeWindows()
+		require.Eventually(t, func() bool {
+			return fixture.sim.all(func(zone hvacSimZone) bool { return zone.running() && zone.low == 65 })
+		}, fixture.poll/2, 5*time.Millisecond, "the paced target must be reissued after turn-on in the same pass")
+	})
 }
 
 func TestScenario_WindowsOpen_ReopenDuringRecovery(t *testing.T) {

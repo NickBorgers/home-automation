@@ -27,11 +27,11 @@ func TestPacedHeatTarget(t *testing.T) {
 		{name: "first step is the goal when the room is near it", goal: 70, room: 69.5, want: 70},
 		{name: "first step is the goal when the room is above it", goal: 70, room: 73, want: 70},
 		{name: "waits while the room is below the target", goal: 70, written: 66, hasWritten: true, room: 65.4, want: 66},
-		{name: "steps when the room is close to the target", goal: 70, written: 66, hasWritten: true, room: 65.5, want: 67},
+		{name: "rounds the room-relative cap toward the room", goal: 70, written: 66, hasWritten: true, room: 65.5, want: 66},
 		{name: "steps from the room when the room is ahead", goal: 70, written: 66, hasWritten: true, room: 68, want: 69},
 		{name: "never passes the goal", goal: 70, written: 69, hasWritten: true, room: 72, want: 70},
-		{name: "a lower goal applies at once", goal: 65, written: 68, hasWritten: true, room: 60, want: 65},
-		{name: "force moves one step without the room", goal: 70, written: 66, hasWritten: true, room: 60, force: true, want: 67},
+		{name: "a lower goal still respects the cap", goal: 65, written: 68, hasWritten: true, room: 60, want: 61},
+		{name: "timeout cannot advance past the cap", goal: 70, written: 66, hasWritten: true, room: 65.25, force: true, want: 66},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -55,10 +55,10 @@ func TestPacedCoolTarget(t *testing.T) {
 		{name: "first step rounds toward the room", goal: 74, room: 79.4, want: 79},
 		{name: "first step is the goal when the room is below it", goal: 74, room: 70, want: 74},
 		{name: "waits while the room is above the target", goal: 74, written: 78, hasWritten: true, room: 78.6, want: 78},
-		{name: "steps when the room is close to the target", goal: 74, written: 78, hasWritten: true, room: 78.5, want: 77},
+		{name: "rounds the room-relative cap toward the room", goal: 74, written: 78, hasWritten: true, room: 78.5, want: 78},
 		{name: "steps from the room when the room is ahead", goal: 74, written: 78, hasWritten: true, room: 76, want: 75},
-		{name: "a higher goal applies at once", goal: 80, written: 76, hasWritten: true, room: 85, want: 80},
-		{name: "force moves one step without the room", goal: 74, written: 78, hasWritten: true, room: 85, force: true, want: 77},
+		{name: "a higher goal still respects the cap", goal: 80, written: 76, hasWritten: true, room: 85, want: 84},
+		{name: "timeout cannot advance past the cap", goal: 74, written: 78, hasWritten: true, room: 78.75, force: true, want: 78},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

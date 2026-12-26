@@ -35,14 +35,18 @@ const (
 	// current target. A thermostat can stop a little short of its target.
 	windowsRecoveryCloseEnough = 0.5
 
-	// inputTextMaxLength is the default maximum length of an input_text value.
-	inputTextMaxLength = 255
+	inputTextDefaultMaxLength = 100
 )
 
 // windowsZone is a zone that windows-open mode owns: paused, or on its way back.
 type windowsZone struct {
 	// comfort is the mode and the targets to return to. It is the only saved field.
 	comfort shadowstate.SavedSetpoint
+	// pausePendingAfter is the last mode change before an accepted, unconfirmed pause.
+	pausePendingAfter *time.Time
+	// combinedResumeOff tracks a combined command sent while off, in case the
+	// integration accepted the temperature but ignored the mode.
+	combinedResumeOff bool
 
 	// The fields below describe the current recovery. They live in memory only.
 	// After a restart the recovery starts again from the room temperature.
@@ -68,9 +72,12 @@ type comfortRecord struct {
 }
 
 // handleWindowsInput asks for a reconcile pass when the helper or a thermostat changes.
-// It only wakes the reconciler and takes no lock: a state change can be delivered while a
-// decision that holds mu waits for its own service call.
-func (m *Manager) handleWindowsInput(_ string, _, _ *ha.State) {
+// It records off feedback and wakes the reconciler without taking the policy lock: a
+// state change can be delivered while a decision that holds mu waits for its service call.
+func (m *Manager) handleWindowsInput(entity string, _, reported *ha.State) {
+	if entity != windowsOpenHelper && reported != nil && reported.State == "off" {
+		m.windowsOffReports.Store(entity, reported.LastChanged)
+	}
 	select {
 	case m.windowsWake <- struct{}{}:
 	default: // a pass is already requested
@@ -165,6 +172,15 @@ func (m *Manager) loadWindowsRecord() bool {
 
 // saveWindowsRecord writes the comfort targets of the owned zones to the storage helper.
 func (m *Manager) saveWindowsRecord() bool {
+	helper, err := m.haClient.GetState(windowsComfortHelper)
+	if err != nil || helper.State == "unavailable" {
+		m.logger.Warn("Cannot read the comfort storage helper", zap.Error(err))
+		return false
+	}
+	maxLength, ok := helper.Attributes["max"].(float64)
+	if !ok {
+		maxLength = inputTextDefaultMaxLength
+	}
 	value := ""
 	if len(m.windows) > 0 {
 		records := make(map[string]comfortRecord, len(m.windows))
@@ -175,11 +191,17 @@ func (m *Manager) saveWindowsRecord() bool {
 			}
 		}
 		encoded, err := json.Marshal(records)
-		if err != nil || len(encoded) > inputTextMaxLength {
-			m.logger.Warn("Cannot encode the comfort targets", zap.Int("length", len(encoded)), zap.Error(err))
+		if err != nil {
+			m.logger.Warn("Cannot encode the comfort targets", zap.Error(err))
 			return false
 		}
 		value = string(encoded)
+	}
+	length := len([]rune(value))
+	if float64(length) > maxLength {
+		m.logger.Warn("Comfort targets exceed storage helper capacity; configure max: 255",
+			zap.Float64("max", maxLength), zap.Int("length", length))
+		return false
 	}
 	if err := m.haClient.CallService(m.ctx, "input_text", "set_value", map[string]interface{}{
 		"entity_id": windowsComfortHelper,
@@ -260,9 +282,17 @@ func (m *Manager) pauseZone(zone thermostatZone, known map[string]shadowstate.Sa
 			// Someone turned this zone off. It is not ours to turn on later.
 			return
 		}
+		mode := resumeMode(reported.HVACMode, state)
+		if mode == "" || (mode == "auto" && (reported.TargetLow == 0 || reported.TargetHigh <= reported.TargetLow)) {
+			m.logger.Warn("Skipping windows pause: zone has no supported paced resume mode",
+				zap.String("entity", zone.climate), zap.String("mode", reported.HVACMode))
+			return
+		}
 		comfort := reported
 		if sp, ok := known[zone.climate]; ok {
-			comfort = sp
+			if sameSetpointMode(sp.HVACMode, reported.HVACMode) {
+				comfort.TargetTemp, comfort.TargetLow, comfort.TargetHigh = sp.TargetTemp, sp.TargetLow, sp.TargetHigh
+			}
 		} else if m.thermostats.owner[zone.climate] != claimSchedule {
 			// Another controller set the reported targets, and the comfort target is not
 			// known (after a restart). Keep the mode only.
@@ -286,10 +316,25 @@ func (m *Manager) pauseZone(zone thermostatZone, known map[string]shadowstate.Sa
 	m.thermostats.assignZone(zone.climate, claimWindowsOpen)
 	wz.written = nil
 	wz.resumedAt = time.Time{}
+	wz.combinedResumeOff = false
+	m.confirmWindowsPause(wz, state)
 	if reported.HVACMode != "off" {
 		if err := m.thermostats.setMode(zone.climate, "off"); err != nil {
 			m.logger.Warn("Failed to pause a zone", zap.String("entity", zone.climate), zap.Error(err))
+		} else if wz.pausePendingAfter == nil {
+			wz.pausePendingAfter = &state.LastChanged
 		}
+	}
+}
+
+func (m *Manager) confirmWindowsPause(wz *windowsZone, reported *ha.State) {
+	if wz.pausePendingAfter == nil {
+		return
+	}
+	off, _ := m.windowsOffReports.Load(reported.EntityID)
+	offAt, _ := off.(time.Time)
+	if reported.State == "off" || offAt.After(*wz.pausePendingAfter) {
+		wz.pausePendingAfter = nil
 	}
 }
 
@@ -305,46 +350,53 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 		return
 	}
 	m.thermostats.assignZone(zone.climate, claimWindowsRecovery)
+	m.confirmWindowsPause(wz, state)
 
 	now := time.Now()
 	goal, hasGoal := m.recoveryGoal(wz.comfort)
 	room, hasRoom := state.Attributes["current_temperature"].(float64)
 
-	if wz.resumedAt.IsZero() {
-		// First pass of this recovery. Send the first target, then the mode. The reported
-		// mode can still be the one from before the pause, so the mode is always sent.
-		// A failed target must not keep the zone off: the mode is sent anyway, and the
-		// next pass sends the target again.
-		if hasGoal {
-			target := pacedSetpoint(goal, nil, room, hasRoom, false)
-			if err := m.thermostats.setSetpoint(target); err != nil {
-				m.logger.Warn("Failed to set the first recovery target", zap.Error(err))
-			} else {
-				wz.written = &target
-				wz.steppedAt = now
-			}
-		}
-		if err := m.thermostats.setMode(zone.climate, resumeMode(wz.comfort.HVACMode)); err != nil {
-			m.logger.Warn("Failed to resume a zone", zap.String("entity", zone.climate), zap.Error(err))
-			return
-		}
-		wz.resumedAt = now
-		m.logger.Info("Windows closed: resuming zone", zap.String("entity", zone.climate))
-		return
-	}
-
 	// The settle time lets the reports of the last commands arrive before a pass trusts them.
 	settled := now.Sub(wz.resumedAt) >= m.thermalBatteryPollInt
-	if reported.HVACMode == "off" {
-		// The report of the pause can arrive after the resume command. If the zone still
-		// reports off after the settle time, send the mode again.
-		if settled {
-			if err := m.thermostats.setMode(zone.climate, resumeMode(wz.comfort.HVACMode)); err == nil {
-				wz.resumedAt = now
+	mode := resumeMode(wz.comfort.HVACMode, state)
+	if wz.resumedAt.IsZero() || (reported.HVACMode == "off" && settled) {
+		if mode == "" {
+			return
+		}
+		target := pacedSetpoint(goal, wz.written, room, hasRoom, false)
+		combined := hasGoal && !wz.combinedResumeOff && m.thermostats.setSetpointWithMode(target, mode) == nil
+		if !combined {
+			if hasGoal {
+				if err := m.thermostats.setSetpoint(target); err != nil {
+					m.logger.Debug("Cannot preload the resume target", zap.Error(err))
+				}
 			}
+			if err := m.thermostats.setMode(zone.climate, mode); err != nil {
+				m.logger.Warn("Failed to resume a zone", zap.String("entity", zone.climate), zap.Error(err))
+				return
+			}
+		}
+		if wz.resumedAt.IsZero() {
+			m.logger.Info("Windows closed: resuming zone", zap.String("entity", zone.climate))
+		}
+		wz.combinedResumeOff = combined && reported.HVACMode == "off"
+		wz.resumedAt = now
+		if hasGoal {
+			if !combined {
+				if err := m.thermostats.setSetpoint(target); err != nil {
+					m.logger.Warn("Failed to set the resume target", zap.Error(err))
+					return
+				}
+			}
+			wz.written = &target
+			wz.steppedAt = now
 		}
 		return
 	}
+	if reported.HVACMode == "off" {
+		return
+	}
+	wz.combinedResumeOff = false
 	if settled {
 		// Without the hold, the thermostat's schedule can replace the recovery targets.
 		if on, err := m.thermostats.holdOn(zone); err == nil && !on {
@@ -366,15 +418,14 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 			wz.steppedAt = now
 			return
 		}
-		// Check that the thermostat shows the commanded targets. A thermostat can drop a
-		// target, for example one that it received while it was off. Compare only when it
+		// Check that the thermostat shows the commanded targets. Compare only when it
 		// still reports the kind of mode that was saved: if someone changed the mode during
 		// recovery, the saved targets no longer apply. A thermostat that never reports the
-		// targets must not keep the zone held for ever, so the check ends after the longest
-		// wait of one step.
-		sameKind := resumeMode(reported.HVACMode) == resumeMode(goal.HVACMode)
+		// final target must not keep the zone held forever, so stop waiting for that report
+		// after the longest wait of one step.
+		sameKind := sameSetpointMode(reported.HVACMode, goal.HVACMode)
 		gaveUp := now.Sub(wz.steppedAt) >= m.thermalBatteryMaxStepWaitDur
-		if sameKind && !gaveUp && (reported.TargetTemp != next.TargetTemp ||
+		if sameKind && (!gaveUp || next != goal) && (reported.TargetTemp != next.TargetTemp ||
 			reported.TargetLow != next.TargetLow || reported.TargetHigh != next.TargetHigh) {
 			// Send the targets again after the settle time.
 			if now.Sub(wz.steppedAt) >= m.thermalBatteryPollInt && now.Sub(wz.repeatedAt) >= m.thermalBatteryPollInt {
@@ -391,14 +442,14 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 
 	// The zone is at its goal. While load shedding is engaged the goal is the restricted
 	// band, and the zone stays here until shedding ends and the comfort target is the goal.
-	if !settled || m.loadSheddingOn {
+	if !settled || wz.pausePendingAfter != nil || m.loadSheddingOn {
 		return
 	}
 	if err := m.thermostats.setZoneHold(zone, false); err != nil {
 		m.logger.Warn("Failed to release a recovered zone", zap.String("entity", zone.climate), zap.Error(err))
 		return
 	}
-	if wz.comfort.HVACMode == "auto" {
+	if wz.comfort.HVACMode == "auto" && reported.HVACMode == "heat_cool" {
 		// Recovery ran in "heat_cool". Put back the mode that the zone had before the pause.
 		if err := m.thermostats.setMode(zone.climate, "auto"); err != nil {
 			m.logger.Warn("Failed to restore the mode of a recovered zone", zap.String("entity", zone.climate), zap.Error(err))
@@ -439,14 +490,31 @@ func (m *Manager) recoveryGoal(comfort shadowstate.SavedSetpoint) (shadowstate.S
 	return goal, false
 }
 
-// resumeMode returns the mode to command when a zone resumes. "auto" would hand the zone
-// back to the thermostat's own schedule at once, so recovery uses "heat_cool": the same
-// two targets, held. Releasing the hold at the end returns the zone to its schedule.
-func resumeMode(mode string) string {
-	if mode == "auto" {
+// resumeMode selects an advertised mode that accepts the saved target shape. Prefer
+// heat_cool for auto when available, so the schedule does not override recovery.
+func resumeMode(mode string, reported *ha.State) string {
+	modes, _ := reported.Attributes["hvac_modes"].([]interface{})
+	hasOff, hasMode, hasHeatCool := false, false, false
+	for _, value := range modes {
+		advertised, _ := value.(string)
+		hasOff = hasOff || advertised == "off"
+		hasMode = hasMode || advertised == mode
+		hasHeatCool = hasHeatCool || advertised == "heat_cool"
+	}
+	if hasOff && mode == "auto" && hasHeatCool {
 		return "heat_cool"
 	}
-	return mode
+	if hasOff && hasMode {
+		switch mode {
+		case "heat", "cool", "heat_cool", "auto":
+			return mode
+		}
+	}
+	return ""
+}
+
+func sameSetpointMode(left, right string) bool {
+	return left == right || (left == "auto" && right == "heat_cool") || (left == "heat_cool" && right == "auto")
 }
 
 // pacedSetpoint returns the next targets on the way from written to goal. written is nil
@@ -476,37 +544,39 @@ func pacedSetpoint(goal shadowstate.SavedSetpoint, written *shadowstate.SavedSet
 
 // pacedHeatTarget is the pacing rule for a target that starts heating. The target is never
 // more than one step above the room. It moves up when the room is close to the current
-// target, or when force says that the room took too long. Moving down needs no pacing.
+// target, or when force says that the room took too long, always within the same bound.
 // Intermediate targets are whole degrees, rounded toward the room.
 func pacedHeatTarget(goal, written float64, hasWritten bool, room float64, force bool) float64 {
+	limit := math.Floor(room + windowsRecoveryStep)
 	if !hasWritten {
-		return math.Min(goal, math.Floor(room+windowsRecoveryStep))
+		return math.Min(goal, limit)
 	}
 	if goal <= written {
-		return goal
+		return math.Min(goal, limit)
 	}
 	if force {
-		return math.Min(goal, written+windowsRecoveryStep)
+		return math.Min(goal, math.Min(limit, written+windowsRecoveryStep))
 	}
 	if room < written-windowsRecoveryCloseEnough {
-		return written
+		return math.Min(written, limit)
 	}
-	return math.Min(goal, math.Floor(math.Max(written, room)+windowsRecoveryStep))
+	return math.Min(goal, limit)
 }
 
 // pacedCoolTarget is pacedHeatTarget for a target that starts cooling.
 func pacedCoolTarget(goal, written float64, hasWritten bool, room float64, force bool) float64 {
+	limit := math.Ceil(room - windowsRecoveryStep)
 	if !hasWritten {
-		return math.Max(goal, math.Ceil(room-windowsRecoveryStep))
+		return math.Max(goal, limit)
 	}
 	if goal >= written {
-		return goal
+		return math.Max(goal, limit)
 	}
 	if force {
-		return math.Max(goal, written-windowsRecoveryStep)
+		return math.Max(goal, math.Max(limit, written-windowsRecoveryStep))
 	}
 	if room > written+windowsRecoveryCloseEnough {
-		return written
+		return math.Max(written, limit)
 	}
-	return math.Max(goal, math.Ceil(math.Min(written, room)-windowsRecoveryStep))
+	return math.Max(goal, limit)
 }

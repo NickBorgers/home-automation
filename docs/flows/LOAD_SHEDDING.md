@@ -387,7 +387,7 @@ Create two helpers in Home Assistant. Without them the mode does nothing, and th
 | Helper | Type | Purpose |
 |--------|------|---------|
 | `input_boolean.hvac_windows_open` | Toggle | Turn on while the windows are open. Turn off when they are closed. A person, a dashboard button or an HA automation can do this. |
-| `input_text.hvac_windows_comfort` | Text (default maximum length 255) | Storage for the plugin. It holds the target of each paused zone, so a restart can finish the recovery. Do not edit it. |
+| `input_text.hvac_windows_comfort` | Text (set the maximum length to **255**, or `max: 255` in YAML) | Storage for the plugin. It holds the target of each paused zone, so a restart can finish the recovery. Do not edit it. |
 
 The mode does nothing in read-only mode.
 
@@ -399,7 +399,7 @@ flowchart TD
     trigger --> helper{"Windows helper"}
 
     helper -->|on| capture["First pass for a running zone:<br/>end preconditioning,<br/>save the comfort target, hold on"]
-    capture --> off["Mode off<br/>(sent again until reported)"]
+    capture -->|Record fits and mode supports recovery| off["Mode off<br/>(sent again until reported)"]
 
     helper -->|off| owned{"Zone saved<br/>as paused?"}
     owned -->|no| nothing["Nothing to do"]
@@ -407,8 +407,8 @@ flowchart TD
     goal -->|yes| restricted["Goal = restricted band"]
     goal -->|no| comfort["Goal = saved comfort target"]
     restricted --> step
-    comfort --> step["Target = at most one step beyond the room,<br/>then mode on"]
-    step --> reached{"Target at goal<br/>and reported?"}
+    comfort --> step["Resume with a target at most<br/>one step beyond the room"]
+    step --> reached{"At goal and no<br/>pause report pending?"}
     reached -->|no| wait["Wait for the room,<br/>then the next step"]
     reached -->|yes, shedding engaged| stay["Stay held at the restricted band"]
     reached -->|yes, not engaged| release["Hold off, clear the saved target,<br/>evaluate preconditioning again"]
@@ -418,12 +418,13 @@ flowchart TD
     style release fill:#27ae60,color:#fff
 ```
 
-- **Pause.** When the helper turns on, each zone that is running is turned off. A zone that was already off is
-  left alone, also after the windows close.
-- **Recovery.** When the helper turns off, the first target is at most 1°F beyond the room temperature, in the
-  direction that makes the equipment run. The zone is then turned on. When the room comes within 0.5°F of the
-  target, the target moves one more step. A step waits at most 30 minutes for the room. In a zone with a heat
-  target and a cool target, both move this way, so a room between the two targets gets its comfort targets at once.
+- **Pause.** A running zone is paused only if it advertises a supported resume mode and its saved record fits
+  within the helper's configured capacity. The record uses the live HVAC mode; cached targets are reused only
+  if they fit that mode. A zone already off is left alone.
+- **Recovery.** With a room reading, every target command is at most 1°F beyond that reading in the direction
+  that makes the equipment run. Recovery can take another step when the room comes within 0.5°F of the target
+  and the next target fits the bound. The 30-minute timeout never overrides the bound. Heating and cooling
+  are capped independently, so a room already between the two targets gets its comfort targets at once.
 - **End.** At the goal the hold is released, and the thermostat follows its own schedule again.
 
 ### Priority (default, can be changed)
@@ -453,10 +454,10 @@ failed command is corrected by a later pass.
   again from the current inputs.
 - Thermostats can report a command late. The pass builds its steps on the last target it commanded, not on the
   reported one. When the windows close, the pass always sends the mode, even if the thermostat still reports the
-  mode from before the pause. A recovery does not end until the commands have had one timer interval to be
-  reported. If the zone reports off after that time, the mode is sent again. If the thermostat does not show a
-  commanded target after that time (it may have dropped a target that arrived while it was off), the target is
-  sent again.
+  mode from before the pause. It sends the mode and paced target together when supported; if separate commands
+  are needed, it sends the paced target immediately after enabling the zone. If the zone still reports off
+  after a timer interval, the pass retries the resume using the current room reading. A recovery cannot release
+  the zone while the accepted pause still lacks an off report, even if the old mode and targets match the goal.
 - A zone that this mode owns is invisible to the other controllers. Their hold, band and release commands skip
   it, and the pass applies their policy to it instead.
 

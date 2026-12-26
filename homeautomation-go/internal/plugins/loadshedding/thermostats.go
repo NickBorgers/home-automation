@@ -218,11 +218,18 @@ func (a *thermostatArbiter) setBand(low, high float64) error {
 // one target for "heat" and "cool", a low and a high target for "heat_cool" and "auto".
 // It does not change the mode of the thermostat.
 func (a *thermostatArbiter) setSetpoint(sp shadowstate.SavedSetpoint) error {
+	return a.setSetpointWithMode(sp, "")
+}
+
+func (a *thermostatArbiter) setSetpointWithMode(sp shadowstate.SavedSetpoint, mode string) error {
 	if a.readOnly {
 		return nil
 	}
 	data := map[string]interface{}{
 		"entity_id": sp.EntityID,
+	}
+	if mode != "" {
+		data["hvac_mode"] = mode
 	}
 	switch sp.HVACMode {
 	case "heat", "cool":

@@ -136,6 +136,8 @@ type Manager struct {
 	windowsStorageWarned bool
 	windowsHelperWarned  bool
 	windowsStop          chan struct{}
+	// windowsOffReports preserves each zone's latest off report across coalesced wakes.
+	windowsOffReports sync.Map
 	// windowsWake asks the reconciler goroutine for a pass. It is not guarded by mu.
 	windowsWake chan struct{}
 	// preShedComfort holds the targets that each zone had when load shedding engaged.
