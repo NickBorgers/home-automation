@@ -13,8 +13,9 @@ RISK PROFILE (what this repository tolerates; the BLOCKING BAR of the review age
   an edge case, and nobody builds a mechanism, stored state or a scenario test for one.
 - Critical paths: safety, security and leak alerts. Here an edge case can be a blocker.
 - Severe: heating or cooling left off or on, or EV charging left off, until someone finds it. An alert
-  that does not fire.
-- Never severe: a light or music in a wrong state. Someone sees or hears it and corrects it in one step.
+  that does not fire. A bright light or music that comes on, or stays on, beside people who sleep.
+- Not severe: any other light or music in a wrong state. Someone sees or hears it and corrects it in
+  one step.
 - Accepted: a restart, a reconnect or an outage may drop or misapply feature state such as a hold, a timer
   or a mode, until the next ordinary event corrects it. A failed write may leave a helper stale until the
   next write.
