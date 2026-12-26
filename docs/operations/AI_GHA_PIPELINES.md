@@ -417,8 +417,8 @@ run on the new head and start the next round. Four rules keep that loop short.
 **1. Follow-up reviews use the last reviewed commit.** The first review and an explicit restart cover the
 whole PR. A push after a GO starts at round 1 with the previously reviewed SHA as its scope anchor.
 A fix that the Merge Decision pushed with its GO is the exception: it is the next round of the same count.
-The summary marker of a GO records `pushed=yes` when the PR head moved during the round, and the next run
-counts on from that round. So a loop of GO rounds that each push a fix reaches round 3 like any other loop.
+The summary marker of a GO records the SHA from the Merge Decision’s `Pushed head` field. Only a
+follow-up run for that exact SHA counts on from that round. So a loop of GO rounds that each push a fix reaches round 3 like any other loop.
 The scope includes changes since that commit, plus any blockers the last Merge Decision left unfixed.
 Base merges use the remerge diff as described under [Approval Carry-Over](#approval-carry-over).
 If the anchor is no longer an ancestor, review the whole PR. For defects in previously reviewed code
@@ -437,15 +437,14 @@ hand-off in rule 4 and the stop use one rule:
 | The blocker needs the owner's decision | `**Needs owner decision:** yes` in the Merge Decision comment |
 | The count of unfixed blockers did not fall | `**Unfixed blockers:** N`, compared with the last round |
 | Round 3 ended in NO-GO | the round counter |
-| Round 3 ended in GO, but the PR head moved during the round | the round counter and the live PR head |
+| Round 3 ended in GO and the Merge Decision pushed the current head | the round counter, reported push SHA and live PR head |
 | A hand-off (rule 4) ended without a new head | the result of `implement-blockers` and the live PR head |
 | The NO-GO reports zero blockers and the reviewed commit is still the PR head | the count and the live PR head |
 
 **In round 3, a GO pushes nothing.** No round is left to review a new head. The Merge Decision lists each
-remaining finding under "Accepted" or defers it to an issue, or it rules NO-GO. If a change reaches the
-branch during a round 3 GO anyway, the loop stops. The GO then covers the commit before that change, and the
-owner merges after reading the change or restarts with `/review`. A push by a person during that round
-stops the loop in the same way.
+remaining finding under "Accepted" or defers it to an issue, or it rules NO-GO. If the Merge Decision pushes anyway and that commit
+is still the PR head, the loop stops. The GO then covers the commit before that change, and the
+owner merges after reading the change or restarts with `/review`. An author push starts a new count or follows the approval carry-over rules above.
 
 The Merge Decision answers `yes` only when an unfixed blocker exists because the issue or PR request
 cannot be built as asked or because two owner requirements conflict. Follow any answer the owner

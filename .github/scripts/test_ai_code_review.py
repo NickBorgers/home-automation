@@ -442,14 +442,15 @@ esac
 
     def test_go_that_pushed_a_fix_keeps_the_round_count(self):
         # Round 1 GO pushed, round 2 GO pushed: the head of that push is round 3, not round 1.
-        outputs = self.run_step([round_marker(1, SHA_A, verdict="go", pushed="yes")])
+        outputs = self.run_step([round_marker(1, SHA_A, verdict="go", pushed=SHA_B)])
         self.assertEqual(outputs["review_round"], "2")
         self.assertEqual(outputs["prev_blockers"], "")
         self.assertIn(f"git diff {SHA_A}..HEAD", outputs["scope"])
-        chain = [round_marker(1, SHA_C, verdict="go", pushed="yes"),
-                 round_marker(2, SHA_A, verdict="go", pushed="yes")]
+        chain = [round_marker(1, SHA_C, verdict="go", pushed=SHA_A),
+                 round_marker(2, SHA_A, verdict="go", pushed=SHA_B)]
         self.assertEqual(self.run_step(chain)["review_round"], "3")
-        chain.append(round_marker(3, SHA_C, verdict="go", pushed="yes"))
+        self.assertEqual(self.run_step(chain, head=SHA_C)["review_round"], "1")
+        chain.append(round_marker(3, SHA_C, verdict="go", pushed=SHA_B))
         self.assertEqual(self.run_step(chain)["review_round"], "3")
 
     def test_push_after_a_go_that_pushed_nothing_starts_a_new_count(self):
@@ -578,7 +579,7 @@ class StopReviewLoopTest(unittest.TestCase):
             return read_outputs(output)
 
     def stop(self, stop_reason="", hand_off="false", unfixed="", implement="pushed", result="success", live_head=None, read_failures=0,
-             decision="NO-GO", round_number=1):
+             decision="NO-GO", round_number=1, decision_head=SHA_A):
         script = step_run_block("Stop the review loop")
         with tempfile.TemporaryDirectory() as tmp:
             gh = """if [ "$1" = api ]; then
@@ -597,7 +598,7 @@ fi
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls), GH_TOKEN="x",
                        PR_NUMBER="7", REPO="o/r", STOP_REASON=stop_reason, HAND_OFF=hand_off,
                        UNFIXED_BLOCKERS=unfixed, IMPLEMENT_OUTCOME=implement, IMPLEMENT_RESULT=result,
-                       REVIEW_ROUND=str(round_number), DECISION_HEAD=SHA_A, REVIEWED_SHA=SHA_A,
+                       REVIEW_ROUND=str(round_number), DECISION_HEAD=decision_head, REVIEWED_SHA=SHA_A,
                        MERGE_DECISION=decision,
                        MOCK_HEAD=SHA_A if live_head is None else live_head,
                        READS=str(reads), READ_FAILURES=str(read_failures))
@@ -618,13 +619,15 @@ fi
         self.assertIn(reason, calls)
 
     def test_go_that_pushed_stops_only_in_round_three(self):
-        # The step runs for a GO only when the head moved during the round.
+        # The step runs for a GO only when the Merge Decision reported a push.
         for round_number in (1, 2):
             with self.subTest(round_number):
                 self.assertEqual(self.stop(decision="GO", round_number=round_number, live_head=SHA_B), "")
-        self.assert_stopped(self.stop(decision="GO", round_number=3, live_head=SHA_B), "Round 3 ended in GO")
+        self.assert_stopped(self.stop(decision="GO", round_number=3, live_head=SHA_B, decision_head=SHA_B),
+                            "Round 3 ended in GO")
+        self.assertEqual(self.stop(decision="GO", round_number=3, live_head=SHA_C, decision_head=SHA_B), "")
 
-    def test_stop_step_runs_for_a_go_only_when_the_head_moved(self):
+    def test_stop_step_runs_for_a_go_only_when_the_agent_pushed(self):
         condition = REVIEW_WORKFLOW.split("- name: Stop the review loop", 1)[1].split("env:", 1)[0]
         self.assertIn("needs.merge-decision.outputs.decision == 'GO' && steps.summary.outputs.go_pushed == 'yes'",
                       condition)
@@ -1630,6 +1633,16 @@ class ImplementBlockersTest(unittest.TestCase):
         self.assertIn("Accepted: a nit", task)
 
     @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_go_preserves_the_reported_push_separately_from_the_reviewed_head(self):
+        body = ("## 🚦 Merge Decision\n<!-- ai-review-decision run=2-1 -->\n"
+                f"**Decision: 🟢 GO**\n**Reviewed head:** `{SHA_A}`\n")
+        for pushed in ("", SHA_B):
+            suffix = f"**Pushed head:** `{pushed}`\n" if pushed else ""
+            outputs = self.decision_outputs(body + suffix)
+            self.assertEqual(outputs["decision"], "GO")
+            self.assertEqual(outputs["decision_head"], pushed or SHA_A)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
     def test_hand_off_accepts_only_the_decision_head(self):
         body = ("## 🚦 Merge Decision\n<!-- ai-review-decision run=2-1 -->\n"
                 "**Decision: 🔴 NO-GO**\n**Unfixed blockers:** 1\n")
@@ -1710,24 +1723,24 @@ class ImplementBlockersTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             return calls.read_text()
 
-    def test_go_marker_records_a_head_that_moved_during_the_round(self):
-        # The next run reads "pushed=yes" and keeps the round count for the new head.
+    def test_go_marker_records_only_a_reported_push(self):
+        # The next run reads the pushed SHA and keeps the round count for the new head.
         script = step_run_block("Post review summary comment")
-        for live_head, pushed in ((SHA_B, "yes"), (SHA_A, "no"), ("", "no")):
-            with self.subTest(live_head[:1]), tempfile.TemporaryDirectory() as tmp:
-                gh = 'if [ "$1" = api ]; then echo "$LIVE"; exit 0; fi\n' + StopReviewLoopTest.GH
+        for decision_head, pushed in ((SHA_B, SHA_B), (SHA_A, ""), ("", "")):
+            with self.subTest(decision_head[:1]), tempfile.TemporaryDirectory() as tmp:
+                gh = 'if [ "$1" = api ]; then echo cccccccccccccccccccccccccccccccccccccccc; exit 0; fi\n' + StopReviewLoopTest.GH
                 bin_dir = fake_bin(tmp, gh)
                 calls, output = Path(tmp, "calls"), Path(tmp, "out")
                 env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls), PR_NUMBER="7",
                            REPO="o/r", RUN_ID="1", SERVER_URL="https://github.com", TESTS_PASSED="true",
                            MERGE_DECISION="GO", DECISION_CURRENT="true", REVIEW_ROUND="2", REVIEWED_SHA=SHA_A,
-                           CHECK_OUTCOME="success", LIVE=live_head, GITHUB_OUTPUT=str(output))
+                           CHECK_OUTCOME="success", DECISION_HEAD=decision_head, GITHUB_OUTPUT=str(output))
                 result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True,
                                         stdin=subprocess.DEVNULL, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"<!-- ai-review-round round=2 sha={SHA_A} verdict=go blockers= pushed={pushed} -->",
                               calls.read_text())
-                self.assertEqual(read_outputs(output)["go_pushed"], pushed)
+                self.assertEqual(read_outputs(output)["go_pushed"], "yes" if pushed else "no")
 
     def test_summary_shows_the_implementation_run(self):
         body = self.run_summary(HAND_OFF="true", IMPLEMENT_OUTCOME="pushed", IMPLEMENT_SHA=SHA_B,
