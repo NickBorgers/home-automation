@@ -399,6 +399,16 @@ A Home Assistant automation can drive the helper from window contacts. Create a 
 value, and no configured initial value so Home Assistant restores it after a restart.
 Create `input_text.hvac_shedding_targets` with the same settings to retain comfort targets
 from before load shedding widens the band.
+Each climate entity must report a numeric `current_temperature` while off so recovery can
+calculate the first target.
+
+Known limits:
+
+- If a Home Assistant write fails while shedding starts or ends and the application then restarts,
+  the leftover pre-shedding snapshot can skip shedding at the next red or send ventilation recovery
+  to the earlier comfort targets. The next return to green or white clears it.
+- If energy recovers while the windows are open and a thermostat or the recovery helper is
+  unavailable, that zone recovers only to the restricted targets, and its schedule then resumes.
 
 The load shedding plugin saves each running thermostat's mode and targets before turning it off.
 With the windows closed, it restores heating, cooling or an automatic band with an initial demand
