@@ -1373,13 +1373,16 @@ class ReviewGateWiringTest(unittest.TestCase):
                 "including any required first-event replay",
                 "For a non-blocking edge case, at most document the limit in one sentence",
                 "not a new mechanism, not new stored state and not an extra scenario test",
-                # A reviewer cannot see the deployment, so an unclaimed device behavior is an edge case.
-                "neither the PR description nor REPOSITORY RULES says the feature supports",
+                "device or service behavior outside the feature's supported contract",
+                "Existing contracts, docs, tests and intentional handling on the base branch count as evidence of support",
                 "by hand while the feature is part way through an action",
                 # A severe race blocked once in each round, in a narrower order each time.
-                "Ask for the backstop, not for a guard on each order.",
-                "one more order of the same events is Worth Considering",
-                "A missing test for one more branch of code that only an edge case reaches is Worth Considering."):
+                "For a severe timing or ordering failure, ask for one backstop if a bounded check can end the wrong "
+                "state before the severe consequence, not a guard on each order.",
+                "Downgrade another order of the same events only if the backstop prevents the severe consequence in that order.",
+                "If recovery cannot prevent the severe consequence, require prevention instead.",
+                "test the actual fix: the backstop where it applies, otherwise the fix that prevents the severe result.",
+                "Extra coverage for another order already protected by the backstop is Worth Considering."):
             with self.subTest(rule):
                 self.assertIn(rule, bar)
         # The sentences that made every restart and every lasting flag a blocker.
@@ -1405,12 +1408,16 @@ class ReviewGateWiringTest(unittest.TestCase):
                      "When in doubt, downgrade.",
                      "Name the test that each blocker passes.",
                      "If none of the three fits, downgrade it.",
-                     "name the backstop that the branch lacks",
+                     "Require a backstop only for\n     a timing or ordering failure it can correct before the severe consequence.",
+                     '"Downgraded: edge case" only if the backstop prevents the severe consequence in that order.',
                      "Kept ([ordinary use | severe edge case | rule: its name])",
                      "Do not search for edge cases that the reviewers did not raise."):
             with self.subTest(rule):
                 self.assertIn(rule, prompt)
         self.assertNotIn("last line of defense", prompt)
+        implementation = " ".join((PROMPTS / "implement-blockers.md").read_text().split())
+        self.assertIn("If recovery cannot prevent that consequence, build and test the fix that prevents it instead.",
+                      implementation)
 
     def test_repository_rules_carry_the_risk_profile_the_bar_reads(self):
         rules = (ROOT / ".github/ci/repo-rules.md").read_text()
