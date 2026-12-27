@@ -73,8 +73,9 @@ lux_curve:
 	}
 	quiet := func() {
 		t.Helper()
+		previous := seen
 		require.Never(t, func() bool {
-			return len(server.GetServiceCalls()) > seen
+			return len(server.GetServiceCalls()) > previous
 		}, 150*time.Millisecond, 10*time.Millisecond)
 	}
 
@@ -111,7 +112,15 @@ lux_curve:
 
 	t.Log("WHEN: I dim the warm light by hand, THEN the next curve tick leaves both lights alone")
 	report(warm, "on", 128)
-	mockClock.Advance(2 * time.Minute)
+	mockClock.Advance(time.Minute)
+	require.Eventually(t, func() bool {
+		return manager.GetShadowState().Outputs.LuxControl[warm].Held
+	}, time.Second, 10*time.Millisecond)
+	quiet()
+
+	t.Log("WHEN: I restore full brightness without reactivating the mix, THEN the next curve tick still leaves both lights alone")
+	report(warm, "on", 255)
+	mockClock.Advance(time.Minute)
 	quiet()
 
 	t.Log("WHEN: I press Pico off, THEN both lights turn off and stay off through the next tick")
