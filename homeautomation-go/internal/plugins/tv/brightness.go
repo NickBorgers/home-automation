@@ -254,7 +254,8 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 
 func boostsTVBrightness(input string) bool {
 	switch strings.ToLower(input) {
-	case "nintendoswitch", "nintendo switch", "kaleidascape", "kaleidescape", "blu-ray", "bluray", "blu-ray player":
+	case "nintendoswitch", "nintendo switch", "kaleidascape", "kaleidescape",
+		"blu-ray", "blu ray", "bluray", "blu-ray player":
 		return true
 	default:
 		return false
