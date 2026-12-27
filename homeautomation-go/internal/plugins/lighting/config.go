@@ -218,22 +218,25 @@ func (c *HueConfig) validateLux() error {
 			break
 		}
 	}
-	if !controlled {
+	if !controlled && c.ColorMix == nil {
 		return nil
 	}
 	if c.LuxCurve == nil || len(c.LuxCurve.Points) == 0 {
-		return fmt.Errorf("lux_control is set on a room but lux_curve has no points")
+		return fmt.Errorf("lux_control and color_mix require lux_curve points")
+	}
+	for _, p := range c.LuxCurve.Points {
+		if p.Anchor == "" || p.Lux <= 0 || p.Kelvin <= 0 {
+			return fmt.Errorf("lux_curve point %q needs an anchor, lux > 0 and kelvin > 0", p.Anchor)
+		}
+	}
+	if !controlled {
+		return nil
 	}
 	if c.LuxCurve.OutdoorSensor == "" {
 		return fmt.Errorf("lux_curve.outdoor_sensor is required")
 	}
 	if c.LuxCurve.darkBelowLux() < 0 || c.LuxCurve.lightAboveLux() <= c.LuxCurve.darkBelowLux() {
 		return fmt.Errorf("lux_curve dark_below_lux must be non-negative and below light_above_lux")
-	}
-	for _, p := range c.LuxCurve.Points {
-		if p.Anchor == "" || p.Lux <= 0 || p.Kelvin <= 0 {
-			return fmt.Errorf("lux_curve point %q needs an anchor, lux > 0 and kelvin > 0", p.Anchor)
-		}
 	}
 	tvRooms := 0
 	for _, r := range c.Rooms {
@@ -379,6 +382,16 @@ type HueConfig struct {
 	Rooms         []RoomConfig         `yaml:"rooms"`
 	LuxCurve      *LuxCurveConfig      `yaml:"lux_curve"`
 	ColorTracking *ColorTrackingConfig `yaml:"color_tracking"`
+	ColorMix      *ColorMixConfig      `yaml:"color_mix"`
+}
+
+// ColorMixConfig follows the house Kelvin curve with a manually switched pair of fixed-white lights.
+type ColorMixConfig struct {
+	WarmLight    string `yaml:"warm_light"`
+	CoolLight    string `yaml:"cool_light"`
+	WarmKelvin   int    `yaml:"warm_kelvin"`
+	CoolKelvin   int    `yaml:"cool_kelvin"`
+	PicoDeviceID string `yaml:"pico_device_id"`
 }
 
 // ColorTrackingConfig copies color, but not brightness or power state, between light groups.
@@ -402,6 +415,11 @@ func LoadConfig(path string) (*HueConfig, error) {
 
 	if err := config.validateLux(); err != nil {
 		return nil, fmt.Errorf("invalid lux config: %w", err)
+	}
+	if mix := config.ColorMix; mix != nil &&
+		(!strings.HasPrefix(mix.WarmLight, "light.") || !strings.HasPrefix(mix.CoolLight, "light.") ||
+			mix.WarmLight == mix.CoolLight || mix.WarmKelvin <= 0 || mix.CoolKelvin <= mix.WarmKelvin) {
+		return nil, fmt.Errorf("invalid color_mix config: need distinct light entities and 0 < warm_kelvin < cool_kelvin")
 	}
 	if config.ColorTracking != nil &&
 		(!strings.HasPrefix(config.ColorTracking.SourceEntity, "light.") ||
