@@ -643,18 +643,34 @@ func TestScenario_UserStory_InputChangeIsNotAManualBrightnessChoice(t *testing.T
 
 			t.Log("GIVEN: the TV follows the room on an unboosted input")
 			server.SetState(tv.TVRemoteEntity, "on", nil)
-			server.SetState(tv.SyncBoxHDMIInputEntity, "AppleTV", nil)
+			server.SetState(tv.SyncBoxHDMIInputEntity, "unknown", nil)
+			server.SetState(tv.SyncBoxLightSyncEntity, "off", nil)
+			server.SetState(tv.SyncBoxBrightnessEntity, "50", nil)
 			require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 100))
 			require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50))
 			fake := &fakeBraviaTV{current: 30}
-			mgr := tv.NewManager(context.Background(), client, stateManager, testlogger.New(), false, nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			mgr := tv.NewManager(ctx, client, stateManager, testlogger.New(), false, nil)
 			mgr.SetPictureClient(fake)
-			mgr.SetBrightnessPowerOnDelay(settle)
+			mgr.SetBrightnessPowerOnDelay(0)
 			mgr.SetBrightnessMismatchRecoveryDelay(time.Hour)
+			settling, settled := make(chan struct{}), make(chan struct{})
+			mgr.SetSleepFunc(func(delay time.Duration) {
+				if delay != settle {
+					time.Sleep(delay)
+					return
+				}
+				close(settling)
+				select {
+				case <-settled:
+				case <-ctx.Done():
+				}
+			})
 			require.NoError(t, mgr.Start())
 			defer mgr.Stop()
 			require.Eventually(t, func() bool { return fake.brightness() == 26 }, stateWaitTimeout, statePollInterval)
-			time.Sleep(2 * settle) // Let startup's own delayed applies finish.
+			mgr.SetBrightnessPowerOnDelay(settle)
 
 			held := func() bool {
 				b := mgr.GetShadowState().Outputs.Brightness
@@ -665,19 +681,37 @@ func TestScenario_UserStory_InputChangeIsNotAManualBrightnessChoice(t *testing.T
 				fake.pressRemote(6)
 				require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 49))
 				require.Eventually(t, held, stateWaitTimeout, statePollInterval)
-				server.SetState(tv.SyncBoxHDMIInputEntity, "Kaleidascape", nil)
-			} else {
-				t.Log("WHEN: the input is reported, and then the TV loads a dim preset")
-				server.SetState(tv.SyncBoxHDMIInputEntity, "Kaleidascape", nil)
-				require.Eventually(t, func() bool { return fake.brightness() == 50 }, stateWaitTimeout, statePollInterval)
+			}
+			server.SetState(tv.SyncBoxHDMIInputEntity, "Kaleidascape", nil)
+			select {
+			case <-settling:
+			case <-time.After(stateWaitTimeout):
+				t.Fatal("input change did not reach the settle gate")
+			}
+			t.Log("THEN: the movie gets the bright picture before the delayed apply")
+			require.Equal(t, 50, fake.brightness())
+			require.False(t, held())
+
+			observedBeforeSet := 50
+			if !tc.presetFirst {
+				t.Log("WHEN: after the input report, light sync turns on and detects the dim preset")
 				fake.pressRemote(6)
-				require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 49))
+				server.SetState(tv.SyncBoxLightSyncEntity, "on", nil)
+				require.Eventually(t, func() bool {
+					brightness := mgr.GetShadowState().Outputs.Brightness
+					return brightness != nil && brightness.Trigger == "sync_active" && brightness.TV.Held &&
+						brightness.TV.Current == 6 && syncBoxBrightness(server) == 80
+				}, stateWaitTimeout, statePollInterval)
+				observedBeforeSet = 6
 			}
 
-			t.Log("THEN: the movie gets the bright picture without waiting for the recovery hold")
-			require.Eventually(t, func() bool { return fake.brightness() == 50 && !held() },
-				stateWaitTimeout, statePollInterval)
-			time.Sleep(2 * settle) // The input has settled: later changes are a viewer's choice.
+			t.Log("THEN: the delayed apply restores the bright picture without retaining the hold")
+			close(settled)
+			require.Eventually(t, func() bool {
+				brightness := mgr.GetShadowState().Outputs.Brightness
+				return brightness != nil && brightness.Trigger == "hdmi_input" &&
+					brightness.TV.Current == observedBeforeSet && !brightness.TV.Held && fake.brightness() == 50
+			}, stateWaitTimeout, statePollInterval)
 
 			t.Log("WHEN: the viewer then dims the picture, THEN the recovery hold keeps that choice")
 			fake.pressRemote(35)

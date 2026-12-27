@@ -213,6 +213,11 @@ func (m *Manager) Start() error {
 	return nil
 }
 
+// SetSleepFunc replaces the manager's delay function. Call it before Start.
+func (m *Manager) SetSleepFunc(sleep func(time.Duration)) {
+	m.sleepFunc = sleep
+}
+
 // Stop stops the TV Manager and cleans up subscriptions
 func (m *Manager) Stop() {
 	m.logger.Info("Stopping TV Manager")

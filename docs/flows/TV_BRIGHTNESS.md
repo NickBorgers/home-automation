@@ -38,7 +38,7 @@ The Nintendo Switch, Kaleidescape, and Blu-ray inputs (including the label `Blu 
 - The Bravia target is the TV's reported maximum, however dim the room is.
 - The Hue Sync target is 30 percentage points above the room percentage, up to 80%. If the room percentage is already above 80%, the light behind the TV follows the room. The boost applies only while light sync is on, and never turns it on.
 
-Selecting any other input returns both devices to the current room target.
+Selecting any other input returns both calculated targets to their room-based values. It does not clear an active Hue Sync manual hold.
 
 Each input change applies twice: at once, and again after 10 seconds. The TV can load a different picture preset when its source changes, a little before or after Home Assistant reports the input. Both applies forget the TV's remembered value and end its recovery hold, so a preset is not mistaken for a manual choice. A sync box dropout (`unavailable`) is not an input change.
 
@@ -76,7 +76,7 @@ The TV brightness needs the TV's pre-shared key. Home Assistant's `braviatv` int
 3. Set `BRAVIA_IP` and `BRAVIA_PSK` in the app's environment. See `homeautomation-go/.env.example` for quoting a key with special characters.
 4. At startup, check the log line `TV brightness control enabled`. Its `psk_length` must match your key's length.
 
-Without these variables, the sync box still follows the room, and the TV brightness is left alone.
+These variables are only required for picture brightness control. Without them, Hue Sync still follows the room with the input-dependent boost while syncing.
 
 Only one lux room may set `tv_room: true` in `hue_config.yaml`. The Living room sets it.
 
