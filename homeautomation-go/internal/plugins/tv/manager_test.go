@@ -571,10 +571,10 @@ func TestTVManager_Stop_CleansUpSubscriptions(t *testing.T) {
 		t.Fatalf("Failed to start TV manager: %v", err)
 	}
 
-	// Verify subscriptions exist: 6 HA (including sync-box light sync) and 4 state
+	// Verify subscriptions exist: 7 HA (including soundbar audio format) and 4 state
 	// (including both TV-room brightness inputs).
-	if len(manager.subHelper.GetHASubscriptions()) != 6 {
-		t.Errorf("Expected 6 HA subscriptions after Start(), got %d", len(manager.subHelper.GetHASubscriptions()))
+	if len(manager.subHelper.GetHASubscriptions()) != 7 {
+		t.Errorf("Expected 7 HA subscriptions after Start(), got %d", len(manager.subHelper.GetHASubscriptions()))
 	}
 	if len(manager.subHelper.GetStateSubscriptions()) != 4 {
 		t.Errorf("Expected 4 state subscriptions after Start(), got %d", len(manager.subHelper.GetStateSubscriptions()))
@@ -1058,10 +1058,10 @@ func TestTVManager_Start_AddsPhysicalPowerSubscription(t *testing.T) {
 		t.Fatalf("Failed to start TV manager: %v", err)
 	}
 
-	// Verify subscriptions exist: 6 HA (including sync-box light sync) and 4 state
+	// Verify subscriptions exist: 7 HA (including soundbar audio format) and 4 state
 	// (including both TV-room brightness inputs).
-	if len(manager.subHelper.GetHASubscriptions()) != 6 {
-		t.Errorf("Expected 6 HA subscriptions after Start(), got %d", len(manager.subHelper.GetHASubscriptions()))
+	if len(manager.subHelper.GetHASubscriptions()) != 7 {
+		t.Errorf("Expected 7 HA subscriptions after Start(), got %d", len(manager.subHelper.GetHASubscriptions()))
 	}
 	if len(manager.subHelper.GetStateSubscriptions()) != 4 {
 		t.Errorf("Expected 4 state subscriptions after Start(), got %d", len(manager.subHelper.GetStateSubscriptions()))

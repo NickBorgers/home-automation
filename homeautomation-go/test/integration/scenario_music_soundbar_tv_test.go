@@ -10,8 +10,10 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/music"
 	"homeautomation/internal/plugins/statetracking"
+	"homeautomation/internal/plugins/tv"
 	"homeautomation/internal/state"
 	"homeautomation/internal/testlogger"
 )
@@ -83,6 +85,7 @@ music:
 
 type soundbarTVEnv struct {
 	server       *MockHAServer
+	client       ha.HAClient
 	stateManager *state.Manager
 	music        *music.Manager
 }
@@ -119,7 +122,7 @@ func setupSoundbarTVTest(t *testing.T) *soundbarTVEnv {
 	server.SetState("input_boolean.master_asleep", "off", nil)
 	waitForBoolState(t, stateManager, "isAnyoneHome", true)
 
-	return &soundbarTVEnv{server: server, stateManager: stateManager, music: musicManager}
+	return &soundbarTVEnv{server: server, client: client, stateManager: stateManager, music: musicManager}
 }
 
 // callsTouching returns the speaker commands that name the entity as a target or a group member.
@@ -209,4 +212,84 @@ func TestScenario_TVStartsDuringMusic_ZoneChangeLeavesSoundbarAlone(t *testing.T
 
 	assert.Empty(t, callsTouching(env.server.GetServiceCallsSince(snapshot), "media_player.soundbar"),
 		"music plugin must send nothing to the Soundbar while the TV plays")
+}
+
+func TestScenario_AppleTVAudioKeepsMusicOffSoundbar(t *testing.T) {
+	t.Parallel()
+	env := setupSoundbarTVTest(t)
+	tvManager := tv.NewManager(context.Background(), env.client, env.stateManager, testlogger.New(), false, nil)
+	const audioFormatEntity = "sensor.soundbar_audio_input_format"
+	quietDebounce := 2 * time.Second
+	tvManager.SetSoundbarQuietDebounce(quietDebounce)
+
+	t.Log("GIVEN: the TV is playing another source and Apple TV reports idle")
+	env.server.SetState(tv.AppleTVEntity, "idle", nil)
+	env.server.SetState(tv.TVRemoteEntity, "on", nil)
+	env.server.SetState(tv.SyncBoxSoftwarePowerEntity, "on", nil)
+	env.server.SetState(tv.SyncBoxHDMIInputEntity, "Other", nil)
+	env.server.SetState(audioFormatEntity, "No input", nil)
+	require.NoError(t, tvManager.Start())
+	t.Cleanup(tvManager.Stop)
+	waitForBoolState(t, env.stateManager, "isTVPlaying", true)
+
+	t.Log("WHEN: the source switches to Apple TV before the soundbar reports audio")
+	env.server.SetState(tv.SyncBoxHDMIInputEntity, "AppleTV", nil)
+	waitForCondition(t, func() bool {
+		return tvManager.GetShadowState().Outputs.CurrentHDMIInput == "AppleTV"
+	})
+	env.client.WaitForHandlers()
+
+	t.Log("THEN: sync and soundbar ownership must survive the gap before the first audio reading")
+	playing, err := env.stateManager.GetBool("isTVPlaying")
+	require.NoError(t, err)
+	require.True(t, playing)
+	assert.False(t, tvManager.IsLightSyncOffPending())
+
+	t.Log("WHEN: audio arrives, briefly goes quiet, then returns while Apple TV remains idle")
+	env.server.SetState(audioFormatEntity, "PCM 2.0", nil)
+	waitForCondition(t, func() bool {
+		return tvManager.GetShadowState().Inputs.Current[audioFormatEntity] == "PCM 2.0"
+	})
+	env.client.WaitForHandlers()
+	env.server.SetState(audioFormatEntity, "PCM 2.0 no audio", nil)
+	waitForCondition(t, func() bool {
+		return tvManager.GetShadowState().Inputs.Current[audioFormatEntity] == "PCM 2.0 no audio"
+	})
+	env.client.WaitForHandlers()
+	env.server.SetState(audioFormatEntity, "Unknown audio input format: 42", nil)
+	waitForCondition(t, func() bool {
+		return tvManager.GetShadowState().Inputs.Current[audioFormatEntity] == "Unknown audio input format: 42"
+	})
+	env.client.WaitForHandlers()
+	env.server.SetState(audioFormatEntity, "unavailable", nil)
+
+	t.Log("WHEN: a music zone starts while the Apple TV still reports idle")
+	snapshot := env.server.ServiceCallCount()
+	env.server.SetState("input_text.day_phase", "evening", nil)
+	waitForCondition(t, func() bool {
+		return len(callsTouching(env.server.GetServiceCallsSince(snapshot), "media_player.kitchen")) > 0
+	}, "music should start on the other speaker")
+	env.server.SetState("media_player.soundbar", "playing", map[string]interface{}{"volume_level": 0.25})
+
+	t.Log("THEN: missing data and the earlier quiet timer must not release the soundbar or undo manual volume")
+	require.Never(t, func() bool {
+		playing, err := env.stateManager.GetBool("isTVPlaying")
+		return err != nil || !playing || tvManager.IsLightSyncOffPending()
+	}, quietDebounce+100*time.Millisecond, statePollInterval)
+	assert.Empty(t, callsTouching(env.server.GetServiceCallsSince(snapshot), "media_player.soundbar"))
+
+	t.Log("WHEN: the soundbar stays quiet, the next music zone may use it again")
+	env.server.SetState(audioFormatEntity, "No audio", nil)
+	waitForBoolState(t, env.stateManager, "isTVPlaying", false)
+	snapshot = env.server.ServiceCallCount()
+	env.server.SetState("input_text.day_phase", "winddown", nil)
+	waitForCondition(t, func() bool {
+		return len(callsTouching(env.server.GetServiceCallsSince(snapshot), "media_player.soundbar")) > 0
+	}, "music can use the soundbar once TV playback has ended")
+
+	t.Log("WHEN: audio alone starts playback again, panel power-off still ends it immediately")
+	env.server.SetState(audioFormatEntity, "PCM 2.0", nil)
+	waitForBoolState(t, env.stateManager, "isTVPlaying", true)
+	env.server.SetState(tv.TVRemoteEntity, "off", nil)
+	waitForBoolState(t, env.stateManager, "isTVPlaying", false)
 }
