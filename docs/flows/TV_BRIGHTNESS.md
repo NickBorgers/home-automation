@@ -20,7 +20,8 @@ flowchart LR
     TVPlugin -->|TV on?| Map[Separate device mappings]
     Map -->|calibrated Bravia target| Boost[Add 30 TV units for boosted inputs, capped at maximum]
     Input[Hue Sync HDMI input] --> Boost
-    Boost -->|REST| TV[Bravia picture<br/>brightness 0-50]
+    Boost --> Recovery[Defer writes on a writable mismatch<br/>for up to two minutes]
+    Recovery -->|REST| TV[Bravia picture<br/>brightness 0-50]
     Map -->|room percentage; number.set_value| Sync[Hue Sync output<br/>brightness 1-100]
 ```
 
@@ -40,7 +41,7 @@ The plugin acts only while the TV is on (`media_player.sony_xr_65a80k`). It chan
 
 When the TV turns off or enters standby, the plugin immediately ends the brightness session and clears both devices' independent holds and remembered values. When the TV turns on, one per-session readiness gate waits 10 seconds. The Bravia API answers "not power-on" while the panel starts. Target changes and Hue Sync activation during that window do not bypass the gate or queue separate writes. When the gate opens, one apply uses the latest target for both devices. Power-off and a newer on-session invalidate older delayed work.
 
-The first apply after readiness establishes the controller's baseline, so a startup-transition value (including zero) is not treated as a manual choice. A session is verified for later manual-hold purposes only after the process observes an off-to-on edge; an initial Home Assistant `on` snapshot may be stale.
+The first apply after readiness establishes the controller's baseline, so a startup-transition value (including zero) is not treated as a manual choice. An initial Home Assistant `on` snapshot may be stale; the shadow marks a session verified only after the process observes an off-to-on edge. This flag is diagnostic and does not gate recovery holds.
 
 ## Display off while Home Assistant says the TV is on
 
@@ -50,7 +51,7 @@ The Bravia entity in Home Assistant can be stale. The plugin then tries the TV w
 
 A person can change the TV brightness with the remote, or the sync box brightness in the Hue app. The sync box keeps that choice until the TV turns off and on again. Because Bravia does not expose who changed a picture setting, the TV uses the bounded policy below.
 
-- Before each change, the plugin reads the device. For the TV, an unexpected value is checked with a same-value picture-setting write. This no-op establishes only whether the display accepts picture writes; it does not establish who or what changed the value. If the display accepts it during a verified power session, the plugin starts a two-minute recovery hold. It keeps reading and recalculating the live goal during that hold. A matching observation cancels the hold; a persistent mismatch is preserved until the bound expires, then calculated control resumes at the latest target. During an unverified session, the mismatch is recorded as `cause unknown` and calculated control continues. If Bravia rejects it as display-off, the plugin waits without creating a hold. The sync box continues to use its Home Assistant reading and one-point rounding tolerance.
+- Before each change, the plugin reads the device. For the TV, an unexpected value is checked with a same-value picture-setting write. This no-op establishes only whether the display accepts picture writes; it does not establish who or what changed the value. If the display accepts it, the plugin starts a two-minute recovery hold, even if it started while the TV was already on. It keeps reading and recalculating the live goal during that hold. A matching observation cancels the hold; a persistent mismatch is preserved until the bound expires, then the next update resumes calculated control at the latest target. If Bravia rejects it as display-off, the plugin waits without creating a hold. The sync box continues to use its Home Assistant reading and one-point rounding tolerance.
 - The TV and the sync box are held separately.
 - A picture mode change can also change the TV brightness. For example, Dolby Vision content uses its own picture mode. The recovery hold does not claim whether a mismatch came from a person, picture mode, source transition, delayed state, or another actor.
 - After the readiness apply succeeds, Bravia exposes no authorship for later setting changes. The bounded policy therefore trades permanent preservation of a genuine remote choice for reliable recovery from ambiguous automatic changes. A genuine choice is preserved for the grace period and then calculated control resumes. Turning the TV off still ends the hold immediately and invalidates delayed session work.
