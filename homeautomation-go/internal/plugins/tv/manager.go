@@ -262,6 +262,12 @@ func (m *Manager) initializeStates() error {
 
 // handleAppleTVStateChange processes media_player.big_beautiful_oled state changes
 func (m *Manager) handleAppleTVStateChange(entityID string, oldState, newState *ha.State) {
+	if isSteamLinkApp(oldState) != isSteamLinkApp(newState) {
+		if input, err := m.haClient.GetState(SyncBoxHDMIInputEntity); err == nil && input != nil &&
+			strings.Contains(input.State, "AppleTV") {
+			go m.applyBrightness("apple_tv_app")
+		}
+	}
 	if newState == nil {
 		return
 	}
@@ -547,6 +553,10 @@ func (m *Manager) handleHDMIInputChange(entityID string, oldState, newState *ha.
 
 	if oldState == nil || (oldState.State == nintendoSwitchInput) != (hdmiInput == nintendoSwitchInput) {
 		go m.applyBrightness("hdmi_input")
+	} else if strings.Contains(oldState.State, "AppleTV") != strings.Contains(hdmiInput, "AppleTV") {
+		if app, err := m.haClient.GetState(AppleTVEntity); err == nil && isSteamLinkApp(app) {
+			go m.applyBrightness("hdmi_input")
+		}
 	}
 }
 

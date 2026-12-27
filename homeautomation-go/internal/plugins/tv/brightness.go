@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,9 @@ const (
 	// switchBrightnessBoost adds 30% of the Bravia brightness range for Switch gameplay.
 	switchBrightnessBoost = 0.30
 	nintendoSwitchInput   = "Nintendoswitch"
+
+	steamLinkTVBoost      = 30
+	steamLinkSyncBoxBoost = 30
 
 	// syncBoxMinStep is the smallest sync box change worth a command, in percentage points.
 	syncBoxMinStep = 2
@@ -246,14 +250,26 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 		return
 	}
 	frac := braviaBrightnessFraction(pct)
-	if input, err := m.haClient.GetState(SyncBoxHDMIInputEntity); err == nil && input != nil &&
-		input.State == nintendoSwitchInput {
-		frac = math.Min(1, frac+switchBrightnessBoost)
+	tvBoost := 0
+	if input, err := m.haClient.GetState(SyncBoxHDMIInputEntity); err == nil && input != nil {
+		switch {
+		case input.State == nintendoSwitchInput:
+			frac = math.Min(1, frac+switchBrightnessBoost)
+		case strings.Contains(input.State, "AppleTV"):
+			if app, err := m.haClient.GetState(AppleTVEntity); err == nil && isSteamLinkApp(app) {
+				tvBoost = steamLinkTVBoost
+				pct += steamLinkSyncBoxBoost
+			}
+		}
 	}
 	rec.TargetLux, rec.Fraction = lux, frac
 	rec.Decision = "applied"
-	rec.SyncBox = m.applySyncBoxBrightness()
-	rec.TV = m.applyTVBrightness(frac)
+	rec.SyncBox = m.applySyncBoxBrightness(pct)
+	rec.TV = m.applyTVBrightness(frac, tvBoost)
+}
+
+func isSteamLinkApp(app *ha.State) bool {
+	return app != nil && tvPowerStateIsOn(app.State) && app.Attributes["app_name"] == "Steam Link"
 }
 
 // braviaBrightnessFraction maps the actual Hue Sync control output to the Bravia range. The
@@ -268,12 +284,8 @@ func braviaBrightnessFraction(hueSyncPct float64) float64 {
 }
 
 // applySyncBoxBrightness sets number.sync_box_brightness through Home Assistant.
-func (m *Manager) applySyncBoxBrightness() shadowstate.DeviceBrightnessState {
+func (m *Manager) applySyncBoxBrightness(pct float64) shadowstate.DeviceBrightnessState {
 	dev := &m.bright.syncBox
-	pct, err := m.stateManager.GetNumber("tvRoomBrightnessPct")
-	if err != nil {
-		return shadowstate.DeviceBrightnessState{Decision: "no curve brightness yet"}
-	}
 	goal := syncBoxBrightnessGoal(pct)
 	out := shadowstate.DeviceBrightnessState{Goal: goal, ReadSource: SyncBoxBrightnessEntity}
 
@@ -309,7 +321,7 @@ func syncBoxBrightnessGoal(pct float64) int {
 }
 
 // applyTVBrightness reads the TV's brightness and range, then sets it.
-func (m *Manager) applyTVBrightness(frac float64) shadowstate.DeviceBrightnessState {
+func (m *Manager) applyTVBrightness(frac float64, boost int) shadowstate.DeviceBrightnessState {
 	dev := &m.bright.tv
 	out := shadowstate.DeviceBrightnessState{ReadSource: "bravia.getPictureQualitySettings"}
 	if dev.hasObserved {
@@ -333,7 +345,7 @@ func (m *Manager) applyTVBrightness(frac float64) shadowstate.DeviceBrightnessSt
 		out.Decision = "read failed: " + err.Error()
 		return out
 	}
-	out.Goal = s.Min + int(math.Round(frac*float64(s.Max-s.Min)))
+	out.Goal = min(s.Max, s.Min+int(math.Round(frac*float64(s.Max-s.Min)))+boost)
 	out.Current = s.Current
 	out.Observed = true
 	out.ObservedAt = m.timeNow()
