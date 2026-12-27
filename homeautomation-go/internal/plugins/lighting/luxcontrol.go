@@ -357,7 +357,7 @@ func (m *Manager) startLux() error {
 			rooms = append(rooms, &m.config.Rooms[i])
 		}
 	}
-	if len(rooms) == 0 || m.config.LuxCurve == nil {
+	if (len(rooms) == 0 && m.config.ColorMix == nil) || m.config.LuxCurve == nil {
 		return nil
 	}
 	if m.anchorResolver == nil {
@@ -393,7 +393,9 @@ func (m *Manager) startLux() error {
 	close(holdsRestored)
 
 	// Darkness can re-evaluate rooms through the condition subscriptions registered by Start.
-	m.sampleOutdoor(m.clock.Now())
+	if len(rooms) > 0 {
+		m.sampleOutdoor(m.clock.Now())
+	}
 
 	for _, room := range rooms {
 		if !luxActive(room) {
@@ -464,6 +466,9 @@ func (m *Manager) runLuxLoop(tick time.Duration) {
 
 // luxTick evaluates every lux-managed room once.
 func (m *Manager) luxTick() {
+	if m.config.ColorMix != nil {
+		m.refreshColorMix()
+	}
 	for i := range m.config.Rooms {
 		room := &m.config.Rooms[i]
 		if luxManaged(room) {

@@ -954,6 +954,7 @@ flowchart TD
 
 The graph shows plugin dependencies for a subset of the 54 registered state variables. The registry
 contains 38 synchronized booleans, 3 synchronized numbers, 8 synchronized strings, and 5 local-only variables.
+Direct Home Assistant inputs are not counted as registered variables.
 
 ```mermaid
 graph LR
@@ -1041,7 +1042,7 @@ graph LR
         EarlyWakePlugin[Early Wake Plugin<br/>Order: 56]
     end
 
-    subgraph "HA Entities (Sensors)"
+    subgraph "External Home Assistant Inputs"
         SoundbarAudioFormat[sensor.soundbar_audio_input_format]
         HumiditySensors[sensor.*_humidity]
         WeatherStationHumidity[sensor.weather_station_humidity]
@@ -1061,6 +1062,8 @@ graph LR
         EightSleepStage[sensor.*_eight_sleep_side_sleep_stage]
         LivingCans[light.living_cans]
         BackHallLight[light.back_hall_bottom]
+        ColorMixLights[Configured warm and cool light states]
+        ColorMixPico[Optional configured Pico on and off presses]
     end
 
     NickHome --> StateTracking
@@ -1136,6 +1139,8 @@ graph LR
     LivingCans -->|Manual Override Detection| Lighting
     LivingCans -->|Color Tracking Source| Lighting
     BackHallLight -->|Color Tracking Target State| Lighting
+    ColorMixLights -->|Fixed-white mix| Lighting
+    ColorMixPico -->|Fixed-white mix| Lighting
 
     BatteryPercent --> Energy
     Energy --> BatteryLevel
