@@ -19,7 +19,7 @@ import (
 
 // TV and Hue Sync box brightness follow the TV room's calibrated Hue output (see
 // docs/flows/TV_BRIGHTNESS.md). The numeric percentages are not equivalent: Hue Sync receives the
-// room percentage directly, while Bravia uses a separately calibrated perceptual mapping.
+// room percentage as its baseline, while Bravia uses a separately calibrated perceptual mapping.
 const (
 	// SyncBoxBrightnessEntity is the Hue Sync box brightness (1-100).
 	SyncBoxBrightnessEntity = "number.sync_box_brightness"
@@ -28,7 +28,11 @@ const (
 	// with Bravia brightness 0. Bravia still emits visible panel light at 0, while Hue at 0% does not.
 	BraviaDarkHueSyncPct = 24.0
 
-	tvInputBrightnessBoost = 30
+	// Boosted inputs set the picture to the TV's maximum. The light behind the TV gets
+	// syncBoxInputBoost points above the room, up to syncBoxInputBoostCeiling: full output there is
+	// too bright next to the picture.
+	syncBoxInputBoost        = 30.0
+	syncBoxInputBoostCeiling = 80.0
 
 	// syncBoxMinStep is the smallest sync box change worth a command, in percentage points.
 	syncBoxMinStep = 2
@@ -37,7 +41,8 @@ const (
 	syncBoxManualTolerance = 1
 
 	// BrightnessPowerOnDelay is how long to wait after the TV turns on. The Bravia API answers
-	// "not power-on" for a few seconds while the panel starts.
+	// "not power-on" for a few seconds while the panel starts. An input change waits as long before
+	// its second apply, because the TV loads the new source's picture preset during that time.
 	BrightnessPowerOnDelay = 10 * time.Second
 
 	// braviaCallTimeout bounds one read-then-write against the TV.
@@ -82,6 +87,8 @@ type brightnessControl struct {
 	// powerOnGen is incremented each time the TV turns on, so a delayed goroutine from a prior
 	// power-on cycle can detect that it has been superseded and exit without clearing state.
 	powerOnGen uint64
+	// inputGen is incremented on each input change, so only the latest change's delayed apply runs.
+	inputGen uint64
 	// powerSessionVerified is true only after this process observes an off-to-on edge. An initial
 	// HA "on" snapshot may be stale and cannot establish that brightness readings share a session.
 	powerSessionVerified bool
@@ -151,6 +158,30 @@ func (m *Manager) brightnessOnPowerOn(powerSessionVerified bool) {
 		m.bright.startupReady = true
 		m.applyBrightnessLocked("tv_power_on")
 	}()
+}
+
+// brightnessOnInputChange applies the new input's target now, and again after the TV has settled.
+// The TV can load another picture preset when its source changes. That is not a viewer's choice, so
+// both applies first forget the TV's remembered value and hold. The sync box has no such presets.
+func (m *Manager) brightnessOnInputChange() {
+	m.bright.mu.Lock()
+	delay := m.bright.powerOnDelay
+	m.bright.inputGen++
+	inputGen, powerGen := m.bright.inputGen, m.bright.powerOnGen
+	m.bright.tv = deviceBrightness{}
+	m.applyBrightnessLocked("hdmi_input")
+	m.bright.mu.Unlock()
+
+	if delay > 0 {
+		m.sleepFunc(delay)
+	}
+	m.bright.mu.Lock()
+	defer m.bright.mu.Unlock()
+	if m.ctx.Err() != nil || m.bright.inputGen != inputGen || m.bright.powerOnGen != powerGen {
+		return // stopped, or superseded by a later input or power change
+	}
+	m.bright.tv = deviceBrightness{}
+	m.applyBrightnessLocked("hdmi_input")
 }
 
 // brightnessOnPowerOff ends the current brightness session immediately. Incrementing powerOnGen
@@ -246,13 +277,14 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 	}
 	frac := braviaBrightnessFraction(pct)
 	input, err := m.haClient.GetState(SyncBoxHDMIInputEntity)
+	boosted := err == nil && input != nil && inputBoostsBrightness(input.State)
 	rec.TargetLux, rec.Fraction = lux, frac
 	rec.Decision = "applied"
-	rec.SyncBox = m.applySyncBoxBrightness()
-	rec.TV = m.applyTVBrightness(frac, err == nil && input != nil && boostsTVBrightness(input.State))
+	rec.SyncBox = m.applySyncBoxBrightness(syncBoxBrightnessGoal(pct, boosted))
+	rec.TV = m.applyTVBrightness(frac, boosted)
 }
 
-func boostsTVBrightness(input string) bool {
+func inputBoostsBrightness(input string) bool {
 	switch strings.ToLower(input) {
 	case "nintendoswitch", "nintendo switch", "kaleidascape", "kaleidescape",
 		"blu-ray", "blu ray", "bluray", "blu-ray player":
@@ -274,13 +306,8 @@ func braviaBrightnessFraction(hueSyncPct float64) float64 {
 }
 
 // applySyncBoxBrightness sets number.sync_box_brightness through Home Assistant.
-func (m *Manager) applySyncBoxBrightness() shadowstate.DeviceBrightnessState {
+func (m *Manager) applySyncBoxBrightness(goal int) shadowstate.DeviceBrightnessState {
 	dev := &m.bright.syncBox
-	pct, err := m.stateManager.GetNumber("tvRoomBrightnessPct")
-	if err != nil {
-		return shadowstate.DeviceBrightnessState{Decision: "no curve brightness yet"}
-	}
-	goal := syncBoxBrightnessGoal(pct)
 	out := shadowstate.DeviceBrightnessState{Goal: goal, ReadSource: SyncBoxBrightnessEntity}
 
 	syncState, err := m.haClient.GetState(SyncBoxLightSyncEntity)
@@ -310,7 +337,10 @@ func (m *Manager) applySyncBoxBrightness() shadowstate.DeviceBrightnessState {
 	})
 }
 
-func syncBoxBrightnessGoal(pct float64) int {
+func syncBoxBrightnessGoal(pct float64, boosted bool) int {
+	if boosted {
+		pct = math.Max(pct, math.Min(syncBoxInputBoostCeiling, pct+syncBoxInputBoost))
+	}
 	return int(math.Max(1, math.Min(100, math.Round(pct))))
 }
 
@@ -341,7 +371,7 @@ func (m *Manager) applyTVBrightness(frac float64, boosted bool) shadowstate.Devi
 	}
 	out.Goal = s.Min + int(math.Round(frac*float64(s.Max-s.Min)))
 	if boosted {
-		out.Goal = min(s.Max, out.Goal+tvInputBrightnessBoost)
+		out.Goal = s.Max
 	}
 	out.Current = s.Current
 	out.Observed = true
