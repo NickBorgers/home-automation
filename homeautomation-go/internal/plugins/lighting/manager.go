@@ -244,6 +244,12 @@ func (m *Manager) Start() error {
 	}
 
 	m.subHelper.CaptureInitialInputs()
+	if phase, err := m.stateManager.GetString("dayPhase"); err == nil {
+		synced, _ := m.stateManager.SyncedString("dayPhase")
+		if phase == "night" || synced == "night" {
+			m.setAllNightLights(phase == "night", "startup")
+		}
+	}
 
 	// A reset turned on while the app was down produces no change event, so it
 	// would stay on and never run. Treat it as a fresh trigger. The reset
@@ -322,6 +328,9 @@ func (m *Manager) handleDayPhaseChange(key string, oldValue, newValue interface{
 	m.logger.Info("Day phase changed, activating scenes",
 		zap.Any("old", oldValue),
 		zap.String("new", newPhase))
+	if (newPhase == "night") != (oldValue == "night") {
+		m.setAllNightLights(newPhase == "night", key)
+	}
 
 	// Activate scenes for all rooms based on new day phase
 	// dayPhase changes always affect all rooms (like "reset" in Node-RED)
@@ -1539,6 +1548,14 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 			}
 		}
 	}
+	if m.allNightLightsActive() {
+		if held == nil {
+			held = make(map[string][]string)
+		}
+		for light := range m.config.AllNightLights {
+			held[light] = append(held[light], "all-night lights")
+		}
+	}
 	// While the away night light is active, no room's turn-off may cover any room's night lights: a
 	// night light can also sit in another room's area or light group.
 	nightActive := m.awayNightLightActive()
@@ -1666,6 +1683,55 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 
 // awayNightLightOwner names the away night light where held lights are logged.
 const awayNightLightOwner = "away night light"
+
+func (m *Manager) allNightLightsActive() bool {
+	if len(m.config.AllNightLights) == 0 {
+		return false
+	}
+	phase, err := m.stateManager.GetString("dayPhase")
+	return err == nil && phase == "night"
+}
+
+func (m *Manager) setAllNightLights(on bool, trigger string) {
+	const name = "All-night lights"
+	lights := slices.Sorted(maps.Keys(m.config.AllNightLights))
+	if len(lights) == 0 {
+		return
+	}
+	service, reason := "turn_off", "Released at the end of night"
+	if on {
+		service, reason = "turn_on", "Set to minimum for night"
+	}
+	if m.readOnly {
+		m.recordAction(name, service, "Would: "+reason, "", false, trigger)
+		return
+	}
+	m.luxMu.Lock()
+	for _, room := range m.luxRooms {
+		for _, light := range lights {
+			delete(room.followers, light)
+			delete(room.previousFollowers, light)
+		}
+	}
+	m.luxMu.Unlock()
+	var err error
+	if on {
+		for _, light := range lights {
+			data := map[string]interface{}{"entity_id": light, "brightness": m.config.AllNightLights[light]}
+			if callErr := m.haClient.CallService(m.ctx, "light", service, data); callErr != nil {
+				err = errors.Join(err, fmt.Errorf("turn on %s: %w", light, callErr))
+			}
+		}
+	} else {
+		err = m.haClient.CallService(m.ctx, "light", service, map[string]interface{}{"entity_id": lights})
+	}
+	if err != nil {
+		m.logger.Error("All-night lights command failed", zap.String("service", service), zap.Error(err))
+		m.recordAction(name, "error", err.Error(), "", false, trigger)
+		return
+	}
+	m.recordAction(name, service, reason, "", !on, trigger)
+}
 
 // awayNightLightActive reports whether nobody is home and it is dark outside. It is false when either
 // state cannot be read, so rooms then turn off fully.

@@ -11,7 +11,7 @@ The Picos control nothing inside Lutron. Home Assistant reports each press as a
 | Pantry Primary Suite Door | By the primary suite door | pantry | `light.pantry_area`, `light.pantry_under_cabinet` |
 | Pantry Pantry Lights Pico | In the pantry | pantry | same as above |
 | Pantry Kitchen Lights Pico | In the pantry | kitchen | `light.kitchen_cans`, `light.kitchen_main_lights` |
-| Hallway Between Bedrooms (2-button Pico) | Back Hall, between the bedrooms | back hall (awake), back hall night (asleep) | `light.back_hall_bottom` (awake), `light.back_hall_top` (asleep) |
+| Hallway Between Bedrooms (2-button Pico) | Back Hall, between the bedrooms | back hall (awake), back hall night (asleep outside `night`), path only (asleep during `night`) | `light.back_hall_bottom` (awake), `light.back_hall_top` (asleep outside `night`) |
 | Hallway Hall Light Switch by Living | Back Hall, by Living | back hall | `light.back_hall_bottom` |
 | Hallway Living Switch | Back Hall | living | `light.living_cans` |
 
@@ -60,11 +60,12 @@ the walk to the living room and the guest bathroom without waking the house.
 
 ```mermaid
 flowchart TD
-    U[Up press stepped the back hall] --> A{isAnyoneHomeAndAwake?}
+    U[Up press] --> A{isAnyoneHomeAndAwake?}
     A -- yes --> S[Skip path lights]
     A -- no --> L[For each path light that is off:<br/>turn_on brightness_pct 5, color_temp_kelvin 2200<br/>no kelvin for a brightness-only light<br/>remember it]
     L --> T[Restart the off_after timer, 15 min]
     D[Down press turned the back hall off] --> O[Turn off the remembered path lights]
+    N[Down press while path-only] --> O
     T -- elapsed --> O
 ```
 
@@ -75,6 +76,8 @@ flowchart TD
   A light that reports no color modes still gets the kelvin.
 - A light that was already on is never touched, and never turned off by the plugin.
 - A down press that only dims the back hall leaves the path lights on.
+- With `path_only_at_night`, an asleep-house press during the `night` day phase skips the stepped
+  target so the all-night light stays at its minimum. Up lights the path; down clears it.
 - Path lights are the app's own commands, so they never set `isEarlyWakeActive`.
 - Without house state (no state manager) or in `READ_ONLY=true`, path lights and `wakes_house` do
   nothing.

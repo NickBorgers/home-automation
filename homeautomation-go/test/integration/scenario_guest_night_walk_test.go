@@ -157,6 +157,7 @@ func TestScenario_GuestNightWalk_PicoLightsTheWay(t *testing.T) {
 	t.Parallel()
 	env, cleanup := setupGuestWalkTest(t)
 	defer cleanup()
+	require.NoError(t, env.manager.SetString("dayPhase", "winddown"))
 
 	t.Log("GIVEN: the guest is marked asleep in HomeKit, and the hosts go to bed")
 	env.server.SetState("input_boolean.guest_asleep", "on", nil)
@@ -210,6 +211,37 @@ func TestScenario_GuestNightWalk_PicoLightsTheWay(t *testing.T) {
 	t.Log("THEN: the back hall and the path lights turn off")
 	for _, l := range append([]string{guestHallUpLight}, pl.Lights...) {
 		env.requireLightCall(t, snapshot, "turn_off", l)
+	}
+}
+
+func TestScenario_GuestNightWalk_PicoLeavesAllNightLightAlone(t *testing.T) {
+	t.Parallel()
+	env, cleanup := setupGuestWalkTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: everyone is asleep during scheduled night and the hall night light is at minimum")
+	env.server.SetState("input_boolean.guest_asleep", "on", nil)
+	env.server.SetState("input_boolean.master_asleep", "on", nil)
+	waitForBoolState(t, env.manager, "isAnyoneHomeAndAwake", false)
+	env.server.SetState(guestHallUpLight, "on", map[string]interface{}{"brightness": 1})
+
+	t.Log("WHEN: the guest presses up to walk the path and down on the way back")
+	snapshot := env.server.ServiceCallCount()
+	env.press("on")
+	for _, entity := range env.button.PathLights.Lights {
+		env.requireLightCall(t, snapshot, "turn_on", entity)
+	}
+	for _, call := range env.server.GetServiceCallsSince(snapshot) {
+		require.NotContains(t, serviceEntities(call), guestHallUpLight, "up must leave the night light at minimum")
+	}
+	env.press("off")
+	for _, entity := range env.button.PathLights.Lights {
+		env.requireLightCall(t, snapshot, "turn_off", entity)
+	}
+
+	t.Log("THEN: neither press changes the hall night light")
+	for _, call := range env.server.GetServiceCallsSince(snapshot) {
+		assert.NotContains(t, serviceEntities(call), guestHallUpLight)
 	}
 }
 
