@@ -19,7 +19,7 @@ import (
 
 // TV and Hue Sync box brightness follow the TV room's calibrated Hue output (see
 // docs/flows/TV_BRIGHTNESS.md). The numeric percentages are not equivalent: Hue Sync receives the
-// room percentage directly, while Bravia uses a separately calibrated perceptual mapping.
+// room percentage as its baseline, while Bravia uses a separately calibrated perceptual mapping.
 const (
 	// SyncBoxBrightnessEntity is the Hue Sync box brightness (1-100).
 	SyncBoxBrightnessEntity = "number.sync_box_brightness"
@@ -28,7 +28,8 @@ const (
 	// with Bravia brightness 0. Bravia still emits visible panel light at 0, while Hue at 0% does not.
 	BraviaDarkHueSyncPct = 24.0
 
-	tvInputBrightnessBoost = 30
+	tvInputBrightnessBoost      = 30
+	syncBoxInputBrightnessBoost = 20
 
 	// syncBoxMinStep is the smallest sync box change worth a command, in percentage points.
 	syncBoxMinStep = 2
@@ -246,10 +247,14 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 	}
 	frac := braviaBrightnessFraction(pct)
 	input, err := m.haClient.GetState(SyncBoxHDMIInputEntity)
+	boosted := err == nil && input != nil && boostsTVBrightness(input.State)
 	rec.TargetLux, rec.Fraction = lux, frac
 	rec.Decision = "applied"
-	rec.SyncBox = m.applySyncBoxBrightness()
-	rec.TV = m.applyTVBrightness(frac, err == nil && input != nil && boostsTVBrightness(input.State))
+	if boosted {
+		pct += syncBoxInputBrightnessBoost
+	}
+	rec.SyncBox = m.applySyncBoxBrightness(pct)
+	rec.TV = m.applyTVBrightness(frac, boosted)
 }
 
 func boostsTVBrightness(input string) bool {
@@ -273,12 +278,8 @@ func braviaBrightnessFraction(hueSyncPct float64) float64 {
 }
 
 // applySyncBoxBrightness sets number.sync_box_brightness through Home Assistant.
-func (m *Manager) applySyncBoxBrightness() shadowstate.DeviceBrightnessState {
+func (m *Manager) applySyncBoxBrightness(pct float64) shadowstate.DeviceBrightnessState {
 	dev := &m.bright.syncBox
-	pct, err := m.stateManager.GetNumber("tvRoomBrightnessPct")
-	if err != nil {
-		return shadowstate.DeviceBrightnessState{Decision: "no curve brightness yet"}
-	}
 	goal := syncBoxBrightnessGoal(pct)
 	out := shadowstate.DeviceBrightnessState{Goal: goal, ReadSource: SyncBoxBrightnessEntity}
 
