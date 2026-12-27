@@ -551,7 +551,7 @@ func (m *Manager) handleHDMIInputChange(entityID string, oldState, newState *ha.
 	// Calculate isTVPlaying based on HDMI input
 	m.calculateTVPlaying(hdmiInput)
 
-	if oldState == nil || (oldState.State == nintendoSwitchInput) != (hdmiInput == nintendoSwitchInput) {
+	if oldState == nil || boostsTVBrightness(oldState.State) != boostsTVBrightness(hdmiInput) {
 		go m.applyBrightness("hdmi_input")
 	} else if strings.Contains(oldState.State, "AppleTV") != strings.Contains(hdmiInput, "AppleTV") {
 		if app, err := m.haClient.GetState(AppleTVEntity); err == nil && isSteamLinkApp(app) {

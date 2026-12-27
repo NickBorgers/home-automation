@@ -28,9 +28,7 @@ const (
 	// with Bravia brightness 0. Bravia still emits visible panel light at 0, while Hue at 0% does not.
 	BraviaDarkHueSyncPct = 24.0
 
-	// switchBrightnessBoost adds 30% of the Bravia brightness range for Switch gameplay.
-	switchBrightnessBoost = 0.30
-	nintendoSwitchInput   = "Nintendoswitch"
+	tvInputBrightnessBoost = 30
 
 	steamLinkTVBoost      = 30
 	steamLinkSyncBoxBoost = 30
@@ -253,8 +251,8 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 	tvBoost := 0
 	if input, err := m.haClient.GetState(SyncBoxHDMIInputEntity); err == nil && input != nil {
 		switch {
-		case input.State == nintendoSwitchInput:
-			frac = math.Min(1, frac+switchBrightnessBoost)
+		case boostsTVBrightness(input.State):
+			tvBoost = tvInputBrightnessBoost
 		case strings.Contains(input.State, "AppleTV"):
 			if app, err := m.haClient.GetState(AppleTVEntity); err == nil && isSteamLinkApp(app) {
 				tvBoost = steamLinkTVBoost
@@ -270,6 +268,15 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 
 func isSteamLinkApp(app *ha.State) bool {
 	return app != nil && tvPowerStateIsOn(app.State) && app.Attributes["app_name"] == "Steam Link"
+}
+
+func boostsTVBrightness(input string) bool {
+	switch strings.ToLower(input) {
+	case "nintendoswitch", "nintendo switch", "kaleidascape", "kaleidescape", "blu-ray", "bluray", "blu-ray player":
+		return true
+	default:
+		return false
+	}
 }
 
 // braviaBrightnessFraction maps the actual Hue Sync control output to the Bravia range. The

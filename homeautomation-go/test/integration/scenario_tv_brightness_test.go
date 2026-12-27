@@ -489,9 +489,9 @@ func TestScenario_UserStory_TVAndHueBacklightFollowRoomCurve(t *testing.T) {
 		2*time.Second, 10*time.Millisecond, "night: TV=%d sync=%d", fake.brightness(), syncBoxBrightness(server))
 }
 
-// TestScenario_UserStory_SwitchBoostsOnlyTVPicture verifies that the picture gets brighter for
-// gameplay while the backlight follows the room curve throughout the input transitions.
-func TestScenario_UserStory_SwitchBoostsOnlyTVPicture(t *testing.T) {
+// TestScenario_UserStory_InputsBoostOnlyTVPicture verifies that selected inputs keep the
+// picture 30 units above the room target, capped at the TV maximum, without boosting Hue Sync.
+func TestScenario_UserStory_InputsBoostOnlyTVPicture(t *testing.T) {
 	server, client, stateManager, cleanup := setupTest(t)
 	defer cleanup()
 
@@ -514,23 +514,40 @@ func TestScenario_UserStory_SwitchBoostsOnlyTVPicture(t *testing.T) {
 	server.SetState(tv.TVRemoteEntity, "on", nil)
 	require.Eventually(t, func() bool { return fake.brightness() == 0 }, 2*time.Second, 10*time.Millisecond)
 
-	t.Log("WHEN: the input switches to Nintendo Switch, THEN the picture brightens without a backlight write")
-	server.SetState(tv.SyncBoxHDMIInputEntity, "Nintendoswitch", nil)
-	require.Eventually(t, func() bool { return fake.brightness() == 15 }, 2*time.Second, 10*time.Millisecond)
-	require.Zero(t, syncBoxBrightnessWrites(server))
+	for _, step := range []struct {
+		input string
+		want  int
+	}{
+		{"Nintendoswitch", 30},
+		{"Kaleidascape", 30},
+		{"Blu-ray", 30},
+		{"AppleTV", 0},
+		{"Nintendo Switch", 30},
+		{"AppleTV", 0},
+		{"Kaleidascape", 30},
+		{"AppleTV", 0},
+		{"Blu-ray", 30},
+	} {
+		t.Logf("WHEN: the input changes to %s, THEN only the picture uses the input-specific target", step.input)
+		server.SetState(tv.SyncBoxHDMIInputEntity, step.input, nil)
+		client.WaitForHandlers()
+		require.Eventually(t, func() bool { return fake.brightness() == step.want }, stateWaitTimeout, statePollInterval)
+		require.Zero(t, syncBoxBrightnessWrites(server))
+	}
+	require.Equal(t, []int{0, 30, 0, 30, 0, 30, 0, 30}, fake.writtenValues())
 
-	t.Log("WHEN: the room target rises during gameplay, THEN the picture stops at its maximum")
-	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 85))
+	t.Log("WHEN: the room target rises below the cap, THEN the picture adds 30 to the calibrated target")
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 30))
 	require.Eventually(t, func() bool {
-		return fake.brightness() == 50 && syncBoxBrightness(server) == 85
-	}, 2*time.Second, 10*time.Millisecond)
+		return fake.brightness() == 38 && syncBoxBrightness(server) == 30
+	}, stateWaitTimeout, statePollInterval)
 	require.Equal(t, 1, syncBoxBrightnessWrites(server))
 
-	t.Log("WHEN: the room target changes during gameplay, THEN only the picture retains its boost")
+	t.Log("WHEN: the room target rises, THEN the picture caps at maximum and Hue Sync follows the room")
 	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50))
 	require.Eventually(t, func() bool {
-		return fake.brightness() == 41 && syncBoxBrightness(server) == 50
-	}, 2*time.Second, 10*time.Millisecond)
+		return fake.brightness() == 50 && syncBoxBrightness(server) == 50
+	}, stateWaitTimeout, statePollInterval)
 	require.Equal(t, 2, syncBoxBrightnessWrites(server))
 
 	t.Log("WHEN: the input switches away, THEN the picture resumes the latest room target")
@@ -549,8 +566,8 @@ func TestScenario_UserStory_SwitchBrightnessRecoversAfterReconnect(t *testing.T)
 		want                    int
 	}{
 		{"switch away while TV stays on", true, "Nintendoswitch", "AppleTV", "on", 0},
-		{"turn TV on and select Switch", false, "AppleTV", "Nintendoswitch", "on", 15},
-		{"turn TV off and switch away", true, "Nintendoswitch", "AppleTV", "off", 15},
+		{"turn TV on and select Switch", false, "AppleTV", "Nintendoswitch", "on", 30},
+		{"turn TV off and switch away", true, "Nintendoswitch", "AppleTV", "off", 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, client, stateManager, cleanup := setupTest(t)
@@ -583,7 +600,7 @@ func TestScenario_UserStory_SwitchBrightnessRecoversAfterReconnect(t *testing.T)
 
 			if tc.initiallyOn {
 				server.SetState(tv.TVRemoteEntity, "on", nil)
-				require.Eventually(t, func() bool { return fake.brightness() == 15 }, 2*time.Second, 10*time.Millisecond)
+				require.Eventually(t, func() bool { return fake.brightness() == 30 }, 2*time.Second, 10*time.Millisecond)
 			}
 
 			t.Log("WHEN: the HDMI selector or TV power changes during the outage")

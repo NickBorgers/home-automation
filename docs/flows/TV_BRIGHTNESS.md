@@ -18,7 +18,7 @@ flowchart LR
     Pct --> TVPlugin
     Reconnect[Successful HA reconnect state sync] -->|reconcile power and input| TVPlugin
     TVPlugin -->|TV on?| Map[Separate device mappings]
-    Map -->|calibrated log mapping| Boost[Apply picture boost for qualifying input or app]
+    Map -->|calibrated Bravia base target| Boost[Add 30 TV units for qualifying input or app, capped at maximum]
     Input[Hue Sync HDMI input] --> Boost
     AppleTV[Apple TV current app name] --> Boost
     Boost -->|REST| TV[Bravia picture<br/>brightness 0-50]
@@ -33,7 +33,7 @@ flowchart LR
 4. The lighting plugin converts needed lux (target minus estimated daylight) through the Living cans' calibration curve. It publishes that 0–100 output as `tvRoomBrightnessPct` even while Hue Sync causes the room to be skipped.
 5. The same percentage is the Hue Sync base target. The TV plugin applies any boost described below, then rounds and clamps the target to 1–100. It sends updates only while `switch.sync_box_light_sync` is on.
 
-When the Hue Sync Box reports the Nintendo Switch input, the Bravia target increases by 30% of its supported range, capped at the maximum. Nintendo Switch does not boost Hue Sync brightness. Switching away recalculates brightness for the newly selected source. After Home Assistant reconnects and state sync succeeds, the plugin reconciles any change in observed TV power. A recovered power-on waits for the normal startup delay, and an already-on TV recalculates brightness from the current input.
+When the Hue Sync Box reports a Nintendo Switch, Kaleidescape, or Blu-ray input, the Bravia target increases by 30 brightness units, capped at the TV's reported maximum. The boost stays on when switching among these inputs. Selecting an unboosted input reapplies the current room target. After Home Assistant reconnects and state sync succeeds, the plugin reconciles any change in observed TV power. A recovered power-on waits for the normal startup delay, and an already-on TV recalculates brightness from the current input. These inputs do not boost Hue Sync brightness.
 
 When Apple TV is the selected HDMI input and its current app name is `Steam Link`, the plugin adds 30 units to the room-based Bravia target and 30 percentage points to the Hue Sync target, capped at the TV's reported maximum and 100% respectively. Leaving Steam Link for another Apple TV app or switching to an unboosted input restores the latest room targets. The list of installed apps does not trigger the boost.
 
