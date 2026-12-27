@@ -427,7 +427,7 @@ HA state changes of `input_boolean.hvac_windows_open` and the two `climate` ther
 - **Playback Detection**: Monitor Apple TV state → Update `isAppleTVPlaying` and `isTVPlaying`
 - **TV Panel Kill Switch**: The Sony panel going `off` forces `isTVPlaying=false` and light sync off. The plugin ignores a panel `off` when the Apple TV is the active input and began playing *after* the panel last changed (HA `last_changed` times). That order means the Bravia integration is frozen. The Integration Watchdog then reloads it
 - **TV State Tracking**: Sync box sensors → Determine `isTVOn`
-- **Brightness Adjustment**: `tvRoomBrightnessPct` → Set Hue Sync box brightness directly; Bravia uses a separately calibrated dark-end mapping
+- **Brightness Adjustment**: `tvRoomBrightnessPct` supplies the Hue Sync base target; Bravia uses a separately calibrated base mapping. Steam Link on the selected Apple TV input raises both targets, with Hue Sync writes gated on active light sync. See [TV Brightness](../flows/TV_BRIGHTNESS.md).
 
 **Events Consumed:** `ha.media_player.apple_tv.changed`, `ha.sensor.hue_sync.changed`, `state.tvRoomBrightnessPct.changed`
 
