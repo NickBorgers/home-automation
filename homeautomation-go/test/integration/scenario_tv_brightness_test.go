@@ -658,7 +658,6 @@ func TestScenario_UserStory_InputChangeIsNotAManualBrightnessChoice(t *testing.T
 			settling, settled := make(chan struct{}), make(chan struct{})
 			mgr.SetSleepFunc(func(delay time.Duration) {
 				if delay != settle {
-					time.Sleep(delay)
 					return
 				}
 				close(settling)
