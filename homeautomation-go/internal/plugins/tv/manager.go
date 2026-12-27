@@ -66,6 +66,9 @@ const (
 	// after Apple TV reports "paused". Prevents flapping due to Apple TV
 	// integration briefly reporting "paused" state during active playback.
 	LightSyncOffDebounce = 60 * time.Second
+
+	soundbarAudioFormatEntity = "sensor.soundbar_audio_input_format"
+	soundbarQuietDebounce     = 6 * time.Minute
 )
 
 // Manager handles TV monitoring and manipulation
@@ -103,6 +106,12 @@ type Manager struct {
 	tvRemoteChangedAt   time.Time // when the panel entity last changed state
 	appleTVPlayingSince time.Time // when the Apple TV began playing; zero when not playing
 
+	playbackMu            sync.Mutex
+	soundbarAudioFormat   string
+	soundbarQuietUntil    time.Time
+	soundbarQuietTimer    *time.Timer
+	soundbarQuietDebounce time.Duration
+
 	// Light sync debounce state
 	lightSyncOffMu       sync.Mutex
 	lightSyncOffPending  bool          // true if a turn_off is pending
@@ -138,6 +147,7 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 		sleepFunc:             time.Sleep,
 		audioSystemRetryDelay: audioSystemRetryDelay,
 		lightSyncOffDebounce:  LightSyncOffDebounce,
+		soundbarQuietDebounce: soundbarQuietDebounce,
 	}
 	m.bright.powerOnDelay = BrightnessPowerOnDelay
 	m.bright.mismatchRecoveryDelay = brightnessMismatchRecoveryDelay
@@ -186,6 +196,15 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("failed to subscribe to isAppleTVPlaying: %w", err)
 	}
 
+	if err := m.subHelper.SubscribeToEntity(soundbarAudioFormatEntity, func(_ string, oldState, newState *ha.State) {
+		if newState != nil && newState.State != "unknown" && newState.State != "unavailable" &&
+			(oldState == nil || newState.State != oldState.State) {
+			m.recalculateTVPlaying(true)
+		}
+	}); err != nil {
+		return fmt.Errorf("failed to subscribe to %s: %w", soundbarAudioFormatEntity, err)
+	}
+
 	// Subscribe to resetTV for the manual "Reset TV" HomeKit button. When the
 	// boolean flips on we power-cycle the sync box and bounce the Apple TV.
 	if err := m.subHelper.SubscribeToState("resetTV", m.handleResetTVChange); err != nil {
@@ -218,12 +237,20 @@ func (m *Manager) SetSleepFunc(sleep func(time.Duration)) {
 	m.sleepFunc = sleep
 }
 
+// SetSoundbarQuietDebounce overrides the delay before quiet Apple TV audio releases the soundbar. Call before Start.
+func (m *Manager) SetSoundbarQuietDebounce(delay time.Duration) {
+	m.soundbarQuietDebounce = delay
+}
+
 // Stop stops the TV Manager and cleans up subscriptions
 func (m *Manager) Stop() {
 	m.logger.Info("Stopping TV Manager")
 
 	// Unsubscribe from all subscriptions
 	m.subHelper.UnsubscribeAll()
+	m.playbackMu.Lock()
+	m.resetSoundbarQuiet()
+	m.playbackMu.Unlock()
 
 	m.logger.Info("TV Manager stopped")
 }
@@ -356,6 +383,9 @@ func (m *Manager) updateTVPower(entityID string, newState *ha.State) {
 	// TV turning on is intentionally ignored: the sync box state drives light sync enablement,
 	// not the TV panel (which may just be showing a screensaver).
 	if !isOn {
+		m.playbackMu.Lock()
+		defer m.playbackMu.Unlock()
+		m.resetSoundbarQuiet()
 		m.logger.Info("TV panel turned off, forcing isTVPlaying=false and light sync off",
 			zap.String("tv_state", newState.State))
 
@@ -424,6 +454,9 @@ func (m *Manager) handleSyncBoxPowerChange(entityID string, oldState, newState *
 			zap.String("entity_id", entityID))
 		m.shadowTracker.UpdateSyncBoxAvailable(false)
 
+		m.playbackMu.Lock()
+		defer m.playbackMu.Unlock()
+		m.resetSoundbarQuiet()
 		// Clear TV states immediately — the sync box is down, so nothing is playing
 		if err := m.stateManager.SetBool("isTVon", false); err != nil {
 			if errors.Is(err, state.ErrReadOnlyMode) {
@@ -479,6 +512,9 @@ func (m *Manager) handleSyncBoxPowerChange(entityID string, oldState, newState *
 
 	// If sync box is off, then it's definitely not playing
 	if !isTVOn {
+		m.playbackMu.Lock()
+		defer m.playbackMu.Unlock()
+		m.resetSoundbarQuiet()
 		if err := m.stateManager.SetBool("isTVPlaying", false); err != nil {
 			if errors.Is(err, state.ErrReadOnlyMode) {
 				m.logger.Debug("Skipping isTVPlaying update in read-only mode",
@@ -563,20 +599,26 @@ func (m *Manager) handleAppleTVPlayingChange(key string, oldValue, newValue inte
 		zap.Any("old", oldValue),
 		zap.Any("new", newValue))
 
-	// Get current HDMI input to recalculate isTVPlaying
-	hdmiInputState, err := m.haClient.GetState("select.sync_box_hdmi_input")
+	m.recalculateTVPlaying(false)
+}
+
+func (m *Manager) recalculateTVPlaying(appleTVOnly bool) {
+	hdmiInputState, err := m.haClient.GetState(SyncBoxHDMIInputEntity)
 	if err != nil {
 		m.logger.Warn("Failed to get HDMI input state", zap.Error(err))
 		return
 	}
 
-	if hdmiInputState != nil {
+	if hdmiInputState != nil && (!appleTVOnly || strings.Contains(hdmiInputState.State, "AppleTV")) {
 		m.calculateTVPlaying(hdmiInputState.State)
 	}
 }
 
 // calculateTVPlaying determines isTVPlaying based on HDMI input and Apple TV state
 func (m *Manager) calculateTVPlaying(hdmiInput string) {
+	m.playbackMu.Lock()
+	defer m.playbackMu.Unlock()
+
 	// First check if TV is on - if not, nothing is playing
 	isTVOn, err := m.stateManager.GetBool("isTVon")
 	if err != nil {
@@ -645,17 +687,48 @@ func (m *Manager) calculateTVPlaying(hdmiInput string) {
 	// Check if Apple TV is the current input
 	isAppleTVInput := strings.Contains(hdmiInput, "AppleTV")
 
+	wasTVPlaying, err := m.stateManager.GetBool("isTVPlaying")
+	if err != nil {
+		m.logger.Error("Failed to get current isTVPlaying, defaulting to false", zap.Error(err))
+		wasTVPlaying = false
+	}
+
 	var isTVPlaying bool
 
 	if isAppleTVInput {
-		// If Apple TV is selected, isTVPlaying = isAppleTVPlaying
 		isAppleTVPlaying, err := m.stateManager.GetBool("isAppleTVPlaying")
 		if err != nil {
 			m.logger.Error("Failed to get isAppleTVPlaying", zap.Error(err))
 			return
 		}
-		isTVPlaying = isAppleTVPlaying
+		formatState, err := m.haClient.GetState(soundbarAudioFormatEntity)
+		if err != nil {
+			m.logger.Debug("Failed to get soundbar audio format", zap.Error(err))
+		} else if formatState != nil {
+			format := strings.ToLower(strings.TrimSpace(formatState.State))
+			if format != "" && format != "unknown" && format != "unavailable" {
+				m.soundbarAudioFormat = format
+			}
+		}
+		format := m.soundbarAudioFormat
+		quiet := format == "no input" || format == "no input connected" || strings.HasSuffix(format, "no audio")
+		isTVPlaying = isAppleTVPlaying || (format != "" && !quiet)
+		if isTVPlaying {
+			m.resetSoundbarQuiet()
+		} else if quiet && wasTVPlaying {
+			if m.soundbarQuietUntil.IsZero() {
+				m.soundbarQuietUntil = time.Now().Add(m.soundbarQuietDebounce)
+				m.soundbarQuietTimer = time.AfterFunc(m.soundbarQuietDebounce, func() {
+					m.recalculateTVPlaying(true)
+				})
+			}
+			isTVPlaying = time.Now().Before(m.soundbarQuietUntil)
+			if !isTVPlaying {
+				m.resetSoundbarQuiet()
+			}
+		}
 	} else {
+		m.resetSoundbarQuiet()
 		// If other input (e.g., console, cable), assume TV is playing
 		isTVPlaying = true
 	}
@@ -666,11 +739,6 @@ func (m *Manager) calculateTVPlaying(hdmiInput string) {
 		zap.Bool("is_tv_playing", isTVPlaying))
 
 	// Update isTVPlaying state variable
-	wasTVPlaying, err := m.stateManager.GetBool("isTVPlaying")
-	if err != nil {
-		m.logger.Error("Failed to get current isTVPlaying, defaulting to false", zap.Error(err))
-		wasTVPlaying = false
-	}
 	if err := m.stateManager.SetBool("isTVPlaying", isTVPlaying); err != nil {
 		if errors.Is(err, state.ErrReadOnlyMode) {
 			m.logger.Debug("Skipping isTVPlaying update in read-only mode",
@@ -697,6 +765,14 @@ func (m *Manager) calculateTVPlaying(hdmiInput string) {
 
 	// Control sync box light sync based on TV playing state
 	m.controlSyncBoxLightSync(isTVPlaying)
+}
+
+func (m *Manager) resetSoundbarQuiet() {
+	if m.soundbarQuietTimer != nil {
+		m.soundbarQuietTimer.Stop()
+		m.soundbarQuietTimer = nil
+	}
+	m.soundbarQuietUntil = time.Time{}
 }
 
 // stateChangedAt returns Home Assistant's last_changed time for a state, or the current

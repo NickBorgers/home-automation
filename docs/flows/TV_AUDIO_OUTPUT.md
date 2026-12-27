@@ -16,6 +16,36 @@ The command is sent only after `isTVPlaying` becomes true. At that point the
 music plugin's Soundbar `hands_off` rule prevents grouping, volume, mute, or
 playback commands from competing with TV ownership.
 
+## Apple TV activity
+
+The Apple TV input counts as playing if its media player reports playback or
+the soundbar reports a live TV audio format. This protects audio from apps that
+leave the media player idle. It does not identify apps or change the brightness
+boost rules. `unknown` and `unavailable` do not replace the last valid format.
+A value ending in `no audio`, `No input`, or `No input connected` counts as quiet;
+an unrecognized audio format still counts as audio.
+
+```mermaid
+flowchart TD
+    Power{TV and sync box allow playback?} -->|No| Released[TV not playing]
+    Power -->|Yes| Source{Apple TV input?}
+    Source -->|No| Protected[TV playing]
+    Source -->|Yes| Active{Player playing or live audio format?}
+    Active -->|Yes| Protected
+    Active -->|No| Quiet{Already playing and last valid format is quiet?}
+    Quiet -->|No| Released
+    Quiet -->|Yes| Grace[Start or continue quiet hold]
+    Grace -->|Before deadline| Protected
+    Grace -->|Deadline reached| Released
+```
+
+On an already active TV, the six-minute quiet debounce also bridges a source
+switch before the first live format report. TV and sync-box power-off rules
+still apply immediately. During playback, light sync stays enabled, room
+lighting defers to it where configured, and music follows its hands-off and
+speaker-mute rules. The soundbar becomes eligible at the next music zone start
+after TV playback ends.
+
 ## Deployment verification
 
 After deployment, begin a new TV playback session and verify:
