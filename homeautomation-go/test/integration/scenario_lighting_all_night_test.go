@@ -2,6 +2,8 @@ package integration
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -27,39 +29,40 @@ func TestScenario_LightingAllNight(t *testing.T) {
 		{"entity_id": "light.example_hall_other", "area_id": "example_hall"},
 	}, nil)
 	minima := map[string]int{follower: 4, hallTop: 7}
-	config := &lighting.HueConfig{
-		AllNightLights: minima,
-		LuxCurve: &lighting.LuxCurveConfig{
-			Points: []lighting.LuxCurvePoint{
-				{Anchor: "test.start", Lux: 80, Kelvin: 3000}, {Anchor: "test.end", Lux: 80, Kelvin: 3000},
-			},
-			TickSeconds: 3600,
-		},
-		Rooms: []lighting.RoomConfig{
-			{
-				HueGroup:   "Example Room",
-				HASSAreaID: "example_room",
-				Conditions: []lighting.LightingCondition{
-					{Action: "off", Variable: "isAnyoneHomeAndAwake", Value: false},
-					{Action: "on", Variable: "isAnyoneHomeAndAwake", Value: true},
-				},
-				LuxControl: &lighting.LuxControlConfig{
-					Mode:       lighting.LuxModeActive,
-					Cans:       cans,
-					Calibrated: true,
-					Calibration: []lighting.CalibrationPoint{
-						{BrightnessPct: 1, Lux: 1}, {BrightnessPct: 100, Lux: 100},
-					},
-					FollowerLights: []lighting.LuxFollower{{Entity: follower, Gain: 0.75}},
-				},
-			},
-			{
-				HueGroup:   "Example Hall",
-				HASSAreaID: "example_hall",
-				Conditions: []lighting.LightingCondition{{Action: "off", Variable: "isAnyoneHomeAndAwake", Value: false}},
-			},
-		},
-	}
+	const fixture = `
+all_night_lights:
+  light.example_night_follower: 4
+  light.example_night_hall: 7
+lux_curve:
+  outdoor_sensor: sensor.example_outdoor_lux
+  tick_seconds: 3600
+  points:
+    - {anchor: test.start, lux: 80, kelvin: 3000}
+    - {anchor: test.end, lux: 80, kelvin: 3000}
+rooms:
+  - hue_group: Example Room
+    hass_area_id: example_room
+    conditions:
+      - {action: "off", variable: isAnyoneHomeAndAwake, value: false}
+      - {action: "on", variable: isAnyoneHomeAndAwake, value: true}
+    lux_control:
+      mode: active
+      cans: light.example_cans
+      calibrated: true
+      calibration:
+        - {brightness_pct: 1, lux: 1}
+        - {brightness_pct: 100, lux: 100}
+      follower_lights:
+        - {entity: light.example_night_follower, gain: 0.75}
+  - hue_group: Example Hall
+    hass_area_id: example_hall
+    conditions:
+      - {action: "off", variable: isAnyoneHomeAndAwake, value: false}
+`
+	configPath := filepath.Join(t.TempDir(), "hue_config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(fixture), 0o600))
+	config, err := lighting.LoadConfig(configPath)
+	require.NoError(t, err)
 	now := time.Date(2026, 1, 1, 22, 0, 0, 0, time.UTC)
 	mockClock := clock.NewMockClock(now)
 	manager := lighting.NewManager(context.Background(), client, stateManager, config, testlogger.New(), false, nil)

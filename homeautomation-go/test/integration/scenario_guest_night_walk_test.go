@@ -2,6 +2,8 @@ package integration
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -25,8 +27,7 @@ import (
 //    rest of the house stays asleep. A down press on the same Pico turns it
 //    all off again."
 //
-// These tests use the shipped configs/pico_config.yaml, so they also catch a
-// config change that drops the guest's Pico or its path lights.
+// These tests load a synthetic YAML config to exercise the Pico settings.
 //
 // The house sleeps only when everyone is asleep: the master, and the guest if
 // there is one (isAnyoneHomeAndAwake follows isEveryoneAsleep).
@@ -67,31 +68,35 @@ func setupGuestWalkTest(t *testing.T) (*guestWalkEnv, func()) {
 	server, client, manager, baseCleanup := setupTest(t)
 	require.NoError(t, manager.SetupComputedStateV2())
 
-	target := picos.Target{Name: "example hall", Lights: []string{"light.example_guest_hall_down"}}
-	sleepTarget := picos.Target{Name: "example hall at bedtime", Lights: []string{guestHallUpLight}}
-	button := picos.Button{
-		Name:            "Example guest Pico",
-		DeviceID:        "example-guest-pico",
-		Target:          target.Name,
-		SleepTarget:     sleepTarget.Name,
-		PathOnlyAtNight: true,
-		PathLights: &picos.PathLights{
-			Lights:        []string{guestPathFirstLight, guestPathSecondLight, guestBathroomLight},
-			BrightnessPct: 8,
-			Kelvin:        2400,
-			OffAfter:      10 * time.Minute,
-		},
-	}
-	cfg := &picos.Config{
-		OnPct:             25,
-		StepPct:           10,
-		OffAtOrBelowPct:   25,
-		TransitionSeconds: 0.4,
-		RecentSeconds:     1,
-		Targets:           []picos.Target{target, sleepTarget},
-		Buttons:           []picos.Button{button},
-	}
-	require.NoError(t, cfg.Validate())
+	const fixture = `
+on_pct: 25
+step_pct: 10
+off_at_or_below_pct: 25
+transition_seconds: 0.4
+recent_seconds: 1
+targets:
+  - name: example hall
+    lights: [light.example_guest_hall_down]
+  - name: example hall at bedtime
+    lights: [light.example_guest_hall_up]
+buttons:
+  - name: Example guest Pico
+    device_id: example-guest-pico
+    target: example hall
+    sleep_target: example hall at bedtime
+    path_only_at_night: true
+    path_lights:
+      lights: [light.example_path_first, light.example_path_second, light.example_path_bathroom]
+      brightness_pct: 8
+      kelvin: 2400
+      off_after: 10m
+`
+	configPath := filepath.Join(t.TempDir(), "pico_config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(fixture), 0o600))
+	cfg, err := picos.LoadConfig(configPath)
+	require.NoError(t, err)
+	button := cfg.Buttons[0]
+	target := cfg.Targets[0]
 
 	server.SetState(guestHallUpLight, "off", nil)
 	for _, l := range target.Lights {
