@@ -1,8 +1,4 @@
 ---
-all_night_lights:
-  light.alcove_alcove_alcove_ceiling: 2  # HA brightness 1 rounds to 0% in Caseta.
-  light.back_hall_top: 1
-
 color_tracking:
   # Keep only the Back Hall bottom warmer than the lux-controlled Living cans. The target's reported
   # color-temperature limits are respected. Power and brightness remain under their existing controls.
@@ -80,9 +76,6 @@ rooms:
       # The TV follows target lux; Hue Sync follows this room's calibrated percentage.
       # See docs/flows/TV_BRIGHTNESS.md.
       tv_room: true
-      follower_lights:
-        - entity: light.alcove_alcove_alcove_ceiling
-          gain: 1
       calibrated: true
       calibration:            # MEASURED, handheld lux meter, 4000 K, in the dark
         - brightness_pct: 5

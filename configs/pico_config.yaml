@@ -85,7 +85,6 @@ buttons:
     device_id: 80f92d7f29fdbef7643ed1b002532267
     target: back hall
     sleep_target: back hall night
-    path_only_at_night: true
     path_lights:
       # The two north living cans. Hue names both "Living Can NE"; one is really NW.
       lights:

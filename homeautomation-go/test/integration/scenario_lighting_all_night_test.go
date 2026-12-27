@@ -2,7 +2,6 @@ package integration
 
 import (
 	"context"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -18,24 +17,49 @@ func TestScenario_LightingAllNight(t *testing.T) {
 	server, client, stateManager, cleanup := setupTest(t)
 	defer cleanup()
 
-	const alcove = "light.alcove_alcove_alcove_ceiling"
-	const hallTop = "light.back_hall_top"
-	const cans = "light.living_cans"
+	const follower = "light.example_night_follower"
+	const hallTop = "light.example_night_hall"
+	const cans = "light.example_cans"
 	server.SetRegistries([]map[string]interface{}{
-		{"entity_id": alcove, "area_id": "living"},
-		{"entity_id": cans, "area_id": "living"},
-		{"entity_id": hallTop, "area_id": "back_hall"},
-		{"entity_id": "light.example_hall_down", "area_id": "back_hall"},
+		{"entity_id": follower, "area_id": "example_room"},
+		{"entity_id": cans, "area_id": "example_room"},
+		{"entity_id": hallTop, "area_id": "example_hall"},
+		{"entity_id": "light.example_hall_other", "area_id": "example_hall"},
 	}, nil)
-	config, err := lighting.LoadConfig(filepath.Join(repoConfigDir, "hue_config.yaml"))
-	require.NoError(t, err)
-	config.Rooms = slices.DeleteFunc(config.Rooms, func(room lighting.RoomConfig) bool {
-		return room.HueGroup != "Living" && room.HueGroup != "Back Hall"
-	})
-	config.LuxCurve.Points = []lighting.LuxCurvePoint{
-		{Anchor: "test.start", Lux: 80, Kelvin: 3000}, {Anchor: "test.end", Lux: 80, Kelvin: 3000},
+	minima := map[string]int{follower: 4, hallTop: 7}
+	config := &lighting.HueConfig{
+		AllNightLights: minima,
+		LuxCurve: &lighting.LuxCurveConfig{
+			Points: []lighting.LuxCurvePoint{
+				{Anchor: "test.start", Lux: 80, Kelvin: 3000}, {Anchor: "test.end", Lux: 80, Kelvin: 3000},
+			},
+			TickSeconds: 3600,
+		},
+		Rooms: []lighting.RoomConfig{
+			{
+				HueGroup:   "Example Room",
+				HASSAreaID: "example_room",
+				Conditions: []lighting.LightingCondition{
+					{Action: "off", Variable: "isAnyoneHomeAndAwake", Value: false},
+					{Action: "on", Variable: "isAnyoneHomeAndAwake", Value: true},
+				},
+				LuxControl: &lighting.LuxControlConfig{
+					Mode:       lighting.LuxModeActive,
+					Cans:       cans,
+					Calibrated: true,
+					Calibration: []lighting.CalibrationPoint{
+						{BrightnessPct: 1, Lux: 1}, {BrightnessPct: 100, Lux: 100},
+					},
+					FollowerLights: []lighting.LuxFollower{{Entity: follower, Gain: 0.75}},
+				},
+			},
+			{
+				HueGroup:   "Example Hall",
+				HASSAreaID: "example_hall",
+				Conditions: []lighting.LightingCondition{{Action: "off", Variable: "isAnyoneHomeAndAwake", Value: false}},
+			},
+		},
 	}
-	config.LuxCurve.TickSeconds = 3600
 	now := time.Date(2026, 1, 1, 22, 0, 0, 0, time.UTC)
 	mockClock := clock.NewMockClock(now)
 	manager := lighting.NewManager(context.Background(), client, stateManager, config, testlogger.New(), false, nil)
@@ -66,18 +90,17 @@ func TestScenario_LightingAllNight(t *testing.T) {
 			if call.Service == "turn_off" {
 				require.Nil(t, call.ServiceData["area_id"], "area turn-offs must exclude night lights")
 			}
-			for _, entity := range []string{alcove, hallTop} {
+			for entity, minimum := range minima {
 				if slices.Contains(serviceEntities(call), entity) {
 					require.Equal(t, "turn_on", call.Service, "night lights must never turn off overnight")
-					brightness, ok := call.ServiceData["brightness"].(float64)
-					require.True(t, ok && brightness > 0 && brightness <= 3, "night brightness must be about 1%% or less")
+					require.Equal(t, float64(minimum), call.ServiceData["brightness"], "night brightness for %s", entity)
 					require.NotContains(t, call.ServiceData, "color_temp_kelvin")
 					lit[entity] = true
 				}
 			}
 		}
 		if wantOn {
-			require.True(t, lit[alcove] && lit[hallTop], "both lights must turn on at the minimum")
+			require.True(t, lit[follower] && lit[hallTop], "both lights must turn on at their own minimum")
 		}
 	}
 
@@ -86,17 +109,17 @@ func TestScenario_LightingAllNight(t *testing.T) {
 	require.NoError(t, stateManager.SetString("dayPhase", "night"))
 	waitForServiceCallWithEntitySince(t, server, snapshot, "light", "turn_on", hallTop)
 	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
-	t.Log("THEN: both night lights take the minimum, even while the living cans run")
+	t.Log("THEN: both night lights take the minimum, even while the cans run")
 	checkNightLights(snapshot, true)
 	followedCurve := false
 	for _, call := range filterServiceCalls(server.GetServiceCallsSince(0)[:snapshot], "light", "turn_on") {
-		if call.ServiceData["entity_id"] == alcove {
+		if call.ServiceData["entity_id"] == follower {
 			require.Positive(t, call.ServiceData["brightness_pct"])
 			require.NotContains(t, call.ServiceData, "color_temp_kelvin")
 			followedCurve = true
 		}
 	}
-	require.True(t, followedCurve, "before night the alcove should run as a brightness-only lux follower")
+	require.True(t, followedCurve, "before night the follower should track lux with brightness only")
 
 	t.Log("WHEN: someone brightens the room before going to sleep")
 	snapshot = server.ServiceCallCount()
@@ -128,7 +151,7 @@ func TestScenario_LightingAllNight(t *testing.T) {
 	require.NoError(t, stateManager.SetString("dayPhase", "morning"))
 	waitForCondition(t, func() bool {
 		for _, call := range filterServiceCalls(server.GetServiceCallsSince(snapshot), "light", "turn_off") {
-			if slices.Contains(serviceEntities(call), alcove) && slices.Contains(serviceEntities(call), hallTop) {
+			if slices.Contains(serviceEntities(call), follower) && slices.Contains(serviceEntities(call), hallTop) {
 				return true
 			}
 		}
@@ -137,5 +160,5 @@ func TestScenario_LightingAllNight(t *testing.T) {
 	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
 	snapshot = server.ServiceCallCount()
 	require.NoError(t, stateManager.SetBool("isAnyoneHomeAndAwake", true))
-	waitForServiceCallWithEntitySince(t, server, snapshot, "light", "turn_on", alcove)
+	waitForServiceCallWithEntitySince(t, server, snapshot, "light", "turn_on", follower)
 }

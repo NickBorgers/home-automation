@@ -11,7 +11,7 @@ The Picos control nothing inside Lutron. Home Assistant reports each press as a
 | Pantry Primary Suite Door | By the primary suite door | pantry | `light.pantry_area`, `light.pantry_under_cabinet` |
 | Pantry Pantry Lights Pico | In the pantry | pantry | same as above |
 | Pantry Kitchen Lights Pico | In the pantry | kitchen | `light.kitchen_cans`, `light.kitchen_main_lights` |
-| Hallway Between Bedrooms (2-button Pico) | Back Hall, between the bedrooms | back hall (awake), back hall night (asleep outside `night`), path only (asleep during `night`) | `light.back_hall_bottom` (awake), `light.back_hall_top` (asleep outside `night`) |
+| Hallway Between Bedrooms (2-button Pico) | Back Hall, between the bedrooms | back hall (awake), back hall night (asleep) | `light.back_hall_bottom` (awake), `light.back_hall_top` (asleep) |
 | Hallway Hall Light Switch by Living | Back Hall, by Living | back hall | `light.back_hall_bottom` |
 | Hallway Living Switch | Back Hall | living | `light.living_cans` |
 
@@ -23,8 +23,9 @@ The `kitchen` and `living` targets have `wakes_house: true`. An up-press that tu
 from off while someone is asleep sets `isEarlyWakeActive` (see [EARLY_WAKE.md](./EARLY_WAKE.md)). The
 pantry and back hall targets are night paths and never wake the house.
 
-The guest Pico uses its `sleep_target` when nobody is home and awake. The upward-facing light
-becomes the reference for both brightness steps and turning the hall light off.
+When nobody is home and awake, a Pico with a `sleep_target` normally steps that target. For the
+guest Pico, the upward-facing light is the reference for brightness steps and for turning the target
+off. A path-only press skips the brightness checks and leaves the sleep target untouched.
 
 ## What a press does
 
@@ -37,7 +38,11 @@ flowchart TD
     P -- yes --> N{Sleep target set and nobody home and awake?}
     N -- yes --> NT[Select sleep target]
     N -- no --> AT[Select normal target]
-    NT --> D{button_type}
+    NT --> NPO{path_only_at_night enabled and dayPhase is night?}
+    NPO -- yes --> PD{button_type}
+    PD -- on --> PU[Start path lights only]
+    PD -- off --> PO[Clear remembered path lights only]
+    NPO -- no --> D{button_type}
     AT --> D
     D -- on --> U{Reference light off?}
     D -- off --> L{Level at or below 30%?}
@@ -76,8 +81,9 @@ flowchart TD
   A light that reports no color modes still gets the kelvin.
 - A light that was already on is never touched, and never turned off by the plugin.
 - A down press that only dims the back hall leaves the path lights on.
-- With `path_only_at_night`, an asleep-house press during the `night` day phase skips the stepped
-  target so the all-night light stays at its minimum. Up lights the path; down clears it.
+- `path_only_at_night` requires both `sleep_target` and `path_lights`. With this option, a press
+  during the `night` day phase while nobody is home and awake skips the stepped target so the
+  all-night light stays at its minimum. Up lights the path; down clears it.
 - Path lights are the app's own commands, so they never set `isEarlyWakeActive`.
 - Without house state (no state manager) or in `READ_ONLY=true`, path lights and `wakes_house` do
   nothing.
