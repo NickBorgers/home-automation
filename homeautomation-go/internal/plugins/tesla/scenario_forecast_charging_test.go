@@ -2,6 +2,7 @@ package tesla
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -16,6 +17,63 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestScenario_TeslaCharging_SteadySolarAcrossChargingPolls(t *testing.T) {
+	fleet := &fakeFleet{
+		vehicles: []teslaapi.VehicleSummary{{VIN: "BBB", State: "online"}},
+		data:     &teslaapi.VehicleData{DriveState: teslaapi.DriveState{Latitude: homeLat, Longitude: homeLon}},
+	}
+	manager, _, _, scheduled := newChargingManager(fleet, "green")
+	manager.readOnly = true
+	manager.cfg.EnergySiteIDs = []int64{1}
+	cloud := &fakePowerwallCloud{}
+	manager.powerwall = cloud
+
+	for _, step := range []struct {
+		story                 string
+		solar, home, batteryW float64
+		houseSOC              float64
+		carCharging           bool
+		wantAction            string
+	}{
+		{"GIVEN: high house SOC but insufficient surplus", 3000, 2000, -1000, 70, false, "hold charging"},
+		{"WHEN T+0: surplus cannot cover selected speed", 3000, 1700, -1300, 25, false, "hold charging"},
+		{"WHEN T+2m: surplus covers charging at low house SOC", 3000, 950, -2050, 25, false, "charge"},
+		{"THEN T+5m: counting the car in house load must not stop it", 3000, 2870, -130, 25, true, "charge"},
+		{"THEN T+7m: under steady sun charging stays authorized", 3000, 2870, -130, 25, true, "charge"},
+		{"THEN T+9m: house battery discharge cannot replace solar", 2200, 2870, 670, 65, true, "hold charging"},
+	} {
+		t.Log(step.story)
+		cloud.status = teslaapi.SiteLiveStatus{
+			SolarPower: step.solar, LoadPower: step.home, BatteryPower: step.batteryW, PercentageCharged: step.houseSOC,
+		}
+		fleet.data.ChargeState = teslaapi.ChargeState{
+			BatteryLevel: 60, ChargeLimitSOC: 80, ChargeCurrentRequest: 8,
+			ChargeCurrentRequestMax: 32, ChargingState: "Stopped",
+		}
+		if step.carCharging {
+			require.NoError(t, json.Unmarshal([]byte(`{"charging_state":"Charging","charger_power":1,
+				"charger_voltage":240,"charger_actual_current":8}`), &fleet.data.ChargeState))
+		}
+		manager.PollPowerwall()
+		reading := manager.GetShadowState().Outputs.Powerwall
+		require.False(t, reading.LastUpdate.IsZero(), reading.LastError)
+		manager.Poll()
+		outputs := manager.GetShadowState().Outputs
+		require.Empty(t, outputs.LastError)
+		charging := outputs.EnergyCharging
+		assert.Equal(t, step.wantAction, charging.PlannedAction, step.story)
+		switch {
+		case !step.carCharging && step.wantAction == "charge":
+			assert.Equal(t, "read-only: would start charging", charging.LastAction)
+		case step.carCharging && step.wantAction == "hold charging":
+			assert.Equal(t, "read-only: would stop charging", charging.LastAction)
+		default:
+			assert.Empty(t, charging.CommandResult, "steady-state polling must not issue a command")
+		}
+	}
+	assert.Equal(t, []time.Duration{commandVerificationDelay}, *scheduled)
+}
 
 func TestScenario_TeslaCharging_ForecastGreenBeforeHouseBatteryRecovers(t *testing.T) {
 	// Polls are synchronous. The test does not start the manager's background loops.
@@ -73,20 +131,21 @@ func TestScenario_TeslaCharging_ForecastGreenBeforeHouseBatteryRecovers(t *testi
 	cloud.status.SolarPower, cloud.status.GridPower = 7000, -4500
 	manager.PollPowerwall()
 	manager.Poll()
-	assert.Equal(t, "hold charging", manager.GetShadowState().Outputs.EnergyCharging.PlannedAction)
+	assert.Equal(t, "read-only: would start charging", manager.GetShadowState().Outputs.EnergyCharging.LastAction)
 
-	t.Log("WHEN: the house battery reaches 60% while the forecast stays green")
-	cloud.status.PercentageCharged = 60
+	t.Log("WHEN: the house battery recovers but there is no longer enough solar")
+	cloud.status.PercentageCharged = 70
+	cloud.status.SolarPower, cloud.status.GridPower = 3000, -500
 	manager.PollPowerwall()
 	manager.Poll()
-	assert.Equal(t, "read-only: would start charging", manager.GetShadowState().Outputs.EnergyCharging.LastAction)
+	assert.Equal(t, "hold charging", manager.GetShadowState().Outputs.EnergyCharging.PlannedAction)
 
 	t.Log("WHEN: Powerwall polling is explicitly disabled")
 	t.Setenv("TESLA_ENERGY_POLL_MINUTES", "0")
 	forecastOnly := NewManager(ctx, logger, true, states, nil, homeLat, homeLon)
 	forecastOnly.client = car
 	forecastOnly.Poll()
-	assert.Equal(t, "read-only: would start charging", forecastOnly.GetShadowState().Outputs.EnergyCharging.LastAction)
+	assert.Equal(t, "hold charging", forecastOnly.GetShadowState().Outputs.EnergyCharging.PlannedAction)
 	t.Log("WHEN: local Powerwall polling is configured with the Fleet interval set to zero")
 	site := powerwallsim.New("Example Garage")
 	site.Charge = 45

@@ -300,16 +300,18 @@ func (m *Manager) PollPowerwall() {
 		func(e powerwallEntity) string { return formatReading(e.sensor.value(e.status), e.sensor.decimals) })
 	m.shadowTracker.UpdatePowerwall(record)
 
-	if m.charger != nil && supportsCharging(previous, record.LastUpdate) != supportsCharging(record, record.LastUpdate) {
+	if m.charger != nil {
 		m.chargeMu.Lock()
 		c := &m.charge
 		recheck := c.seen && c.atHome && c.plugged && !c.override &&
 			c.battery > energyChargingFloorPercent && c.battery < c.limit
+		vehicle := m.GetShadowState().Outputs
+		plan := planCharging(m.energyLevel(), c.battery, c.limit, vehicle.ChargeAmpsMax)
 		m.chargeMu.Unlock()
-		if recheck {
-			if level := m.energyLevel(); level == "green" || level == "white" {
-				m.schedulePollAfter(commandVerificationDelay)
-			}
+		if recheck && vehicle.ChargingState == "Stopped" && plan.action == chargeNow &&
+			!supportsCharging(previous, record.LastUpdate, plan.amps, 0) &&
+			supportsCharging(record, record.LastUpdate, plan.amps, 0) {
+			m.schedulePollAfter(commandVerificationDelay)
 		}
 	}
 

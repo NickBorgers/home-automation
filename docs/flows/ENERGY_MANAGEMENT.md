@@ -213,9 +213,9 @@ while the windows are open or while a zone recovers.
 
 The Tesla plugin also reads `currentEnergyLevel`. Below 50%, it charges at full speed. At 50%, green and white
 also charge at full speed, while red and yellow hold.
-Above 50%, red and yellow hold. Green permits 8 A and white permits full speed. With Powerwall polling enabled,
-both require a fresh aggregate reading with at least 60% house battery charge. A lower charge holds charging even
-with solar surplus. A missing or stale reading also holds charging. See [TESLA_ENERGY_CHARGING.md](./TESLA_ENERGY_CHARGING.md).
+Above 50%, red and yellow hold. Green permits 8 A and white permits full speed, but both require fresh measured solar
+surplus covering the selected rate after removing the car's draw from home load. See
+[TESLA_ENERGY_CHARGING.md](./TESLA_ENERGY_CHARGING.md).
 
 ## State Variables
 

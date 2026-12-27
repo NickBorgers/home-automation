@@ -18,11 +18,14 @@ the energy level controls charging:
 | `white` | Charge at full speed when measured energy supports it |
 | unknown | Leave the car alone |
 
-With local or Fleet Powerwall polling enabled, green or white above the vehicle reserve requires a fresh aggregate Powerwall
-reading with at least 60% house battery charge. A lower charge holds charging even with solar surplus. A missing
-reading or one older than 30 minutes also holds charging. A fresh reading that changes eligibility schedules a
-vehicle recheck even if the forecast stays the same. Green and white use the forecast alone when
-`POWERWALL_PROXY_URLS` is unset and `TESLA_ENERGY_POLL_MINUTES=0`.
+Above the vehicle reserve, green and white require a fresh aggregate Powerwall reading with enough solar surplus for
+the selected current. The policy budgets `240 W` per amp for a nominal 240 V home charger. While the vehicle is
+charging, it estimates the draw from measured charger voltage and actual current and subtracts it from home load
+before comparing the remaining load to solar production. If either reading is missing, it subtracts nothing. This lets
+charging continue when its own draw consumes the surplus that started it. House-battery charge does not authorize or
+block charging. A disabled, missing, or stale Powerwall reading holds charging above reserve; so does an unknown
+maximum current when the plan calls for full speed. When surplus first covers the rate, a stopped vehicle last seen
+plugged in at home can be rechecked even if the forecast stays the same.
 
 The configured polling interval is preserved. If it is 30 minutes or longer, readings can expire between polls
 and hold above-reserve charging until a fresh reading arrives.
@@ -84,7 +87,7 @@ flowchart TD
     Floor -->|No| Plan{Plan from<br/>energy level}
     Plan -->|Hold| Stop[Stop if charging]
     Stop --> Verify[Poll after 15 s and verify stopped]
-    Plan -->|Green or white| Measured{Polling disabled, or fresh reading with<br/>house battery ≥ 60%?}
+    Plan -->|Green or white| Measured{Fresh solar surplus covers planned amps<br/>after removing vehicle draw from load?}
     Measured -->|No| Stop
     Measured -->|Yes| Amps[Set amps if different]
     Amps --> VerifyCharge[Poll after 15 s and verify current]
@@ -124,7 +127,7 @@ sequenceDiagram
     participant Car as Tesla Fleet API
 
     Note over Car: Plugged in at home, charging held at red, car asleep (rule 2)
-    Note over T,Car: Vehicle above reserve, fresh aggregate Powerwall reading shows house battery ≥ 60%
+    Note over T,Car: Vehicle above reserve, fresh solar surplus covers maximum charging current
     EM->>SM: currentEnergyLevel = white
     SM->>T: level changed
     T->>Car: vehicle list (car is asleep)
@@ -167,7 +170,7 @@ Discovery polling costs up to about 288 vehicle-list requests a day while the ca
 | `energyCharging.lastAction` | The last command sent, or that would have been sent in read-only mode |
 | `energyCharging.commandResult` | Whether Tesla accepted or rejected the command; acceptance is not verification |
 | `energyCharging.reconciliationStatus` | Pending or verified result, distinguishing minimum-reserve charging from charging toward the configured limit |
-| `energyCharging.lastVerifiedVehicleState` | Battery, charging state, and current from the latest Fleet API read |
+| `energyCharging.lastVerifiedVehicleState` | Battery, charging state, current, and charger power from the latest Fleet API read |
 | `energyCharging.wakesLast24h` | Wakes spent in the last 24 hours |
 | `energyCharging.manualOverride` | A person took control in the Tesla app. The plugin leaves charging alone until unplug |
 

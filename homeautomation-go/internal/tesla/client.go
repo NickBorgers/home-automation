@@ -24,13 +24,15 @@ func (v VehicleSummary) Online() bool { return v.State == "online" }
 
 // ChargeState is the subset of Tesla's charge_state that the automations use.
 type ChargeState struct {
-	BatteryLevel        int     `json:"battery_level"`
-	ChargeLimitSOC      int     `json:"charge_limit_soc"`
-	ChargingState       string  `json:"charging_state"`
-	ChargePortDoorOpen  bool    `json:"charge_port_door_open"`
-	MinutesToFullCharge int     `json:"minutes_to_full_charge"`
-	ChargerPower        float64 `json:"charger_power"`
-	BatteryRange        float64 `json:"battery_range"`
+	BatteryLevel         int     `json:"battery_level"`
+	ChargeLimitSOC       int     `json:"charge_limit_soc"`
+	ChargingState        string  `json:"charging_state"`
+	ChargePortDoorOpen   bool    `json:"charge_port_door_open"`
+	MinutesToFullCharge  int     `json:"minutes_to_full_charge"`
+	ChargerPower         float64 `json:"charger_power"`
+	ChargerVoltage       int     `json:"charger_voltage"`
+	ChargerActualCurrent int     `json:"charger_actual_current"`
+	BatteryRange         float64 `json:"battery_range"`
 
 	// ChargeCurrentRequest is the charging speed the car is set to, in amps.
 	// ChargeCurrentRequestMax is the most the connected charger allows.
