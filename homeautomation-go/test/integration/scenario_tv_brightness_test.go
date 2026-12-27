@@ -527,6 +527,8 @@ func TestScenario_UserStory_InputsBoostOnlyTVPicture(t *testing.T) {
 		{"Kaleidascape", 30},
 		{"AppleTV", 0},
 		{"Blu-ray", 30},
+		{"AppleTV", 0},
+		{"Blu Ray", 30},
 	} {
 		t.Logf("WHEN: the input changes to %s, THEN only the picture uses the input-specific target", step.input)
 		server.SetState(tv.SyncBoxHDMIInputEntity, step.input, nil)
@@ -534,7 +536,7 @@ func TestScenario_UserStory_InputsBoostOnlyTVPicture(t *testing.T) {
 		require.Eventually(t, func() bool { return fake.brightness() == step.want }, stateWaitTimeout, statePollInterval)
 		require.Zero(t, syncBoxBrightnessWrites(server))
 	}
-	require.Equal(t, []int{0, 30, 0, 30, 0, 30, 0, 30}, fake.writtenValues())
+	require.Equal(t, []int{0, 30, 0, 30, 0, 30, 0, 30, 0, 30}, fake.writtenValues())
 
 	t.Log("WHEN: the room target rises below the cap, THEN the picture adds 30 to the calibrated target")
 	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 30))
