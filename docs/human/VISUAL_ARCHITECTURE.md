@@ -1042,6 +1042,7 @@ graph LR
     end
 
     subgraph "HA Entities (Sensors)"
+        SoundbarAudioFormat[sensor.soundbar_audio_input_format]
         HumiditySensors[sensor.*_humidity]
         WeatherStationHumidity[sensor.weather_station_humidity]
         WeatherStationIlluminance[sensor.weather_station_illuminance]
@@ -1154,6 +1155,7 @@ graph LR
     SleepHygiene -.->|Triggers| Lighting
 
     ResetTV --> TV
+    SoundbarAudioFormat --> TV
     TV --> AppleTVPlaying
     LightingReset --> Lighting
     AudioReset --> Music

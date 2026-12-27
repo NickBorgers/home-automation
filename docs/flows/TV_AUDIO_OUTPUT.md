@@ -32,9 +32,11 @@ flowchart TD
     Source -->|No| Protected[TV playing]
     Source -->|Yes| Active{Player playing or live audio format?}
     Active -->|Yes| Protected
-    Active -->|No| Grace{Already playing and quiet debounce pending?}
-    Grace -->|Yes| Protected
-    Grace -->|No| Released
+    Active -->|No| Quiet{Already playing and last valid format is quiet?}
+    Quiet -->|No| Released
+    Quiet -->|Yes| Grace[Start or continue quiet hold]
+    Grace -->|Before deadline| Protected
+    Grace -->|Deadline reached| Released
 ```
 
 On an already active TV, the six-minute quiet debounce also bridges a source

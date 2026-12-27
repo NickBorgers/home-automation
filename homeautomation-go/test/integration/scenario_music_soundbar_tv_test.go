@@ -256,6 +256,10 @@ func TestScenario_AppleTVAudioKeepsMusicOffSoundbar(t *testing.T) {
 		return tvManager.GetShadowState().Inputs.Current[audioFormatEntity] == "PCM 2.0 no audio"
 	})
 	env.client.WaitForHandlers()
+	playing, err = env.stateManager.GetBool("isTVPlaying")
+	require.NoError(t, err)
+	require.True(t, playing, "brief quiet must not release TV ownership before audio resumes")
+	assert.False(t, tvManager.IsLightSyncOffPending())
 	env.server.SetState(audioFormatEntity, "Unknown audio input format: 42", nil)
 	waitForCondition(t, func() bool {
 		return tvManager.GetShadowState().Inputs.Current[audioFormatEntity] == "Unknown audio input format: 42"
@@ -280,6 +284,14 @@ func TestScenario_AppleTVAudioKeepsMusicOffSoundbar(t *testing.T) {
 
 	t.Log("WHEN: the soundbar stays quiet, the next music zone may use it again")
 	env.server.SetState(audioFormatEntity, "No audio", nil)
+	waitForCondition(t, func() bool {
+		return tvManager.GetShadowState().Inputs.Current[audioFormatEntity] == "No audio"
+	})
+	env.client.WaitForHandlers()
+	playing, err = env.stateManager.GetBool("isTVPlaying")
+	require.NoError(t, err)
+	require.True(t, playing, "resumed audio must give the next quiet period a fresh hold")
+	assert.False(t, tvManager.IsLightSyncOffPending())
 	waitForBoolState(t, env.stateManager, "isTVPlaying", false)
 	snapshot = env.server.ServiceCallCount()
 	env.server.SetState("input_text.day_phase", "winddown", nil)
