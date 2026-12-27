@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,9 +28,7 @@ const (
 	// with Bravia brightness 0. Bravia still emits visible panel light at 0, while Hue at 0% does not.
 	BraviaDarkHueSyncPct = 24.0
 
-	// switchBrightnessBoost adds 30% of the Bravia brightness range for Switch gameplay.
-	switchBrightnessBoost = 0.30
-	nintendoSwitchInput   = "Nintendoswitch"
+	tvInputBrightnessBoost = 30
 
 	// syncBoxMinStep is the smallest sync box change worth a command, in percentage points.
 	syncBoxMinStep = 2
@@ -246,14 +245,20 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 		return
 	}
 	frac := braviaBrightnessFraction(pct)
-	if input, err := m.haClient.GetState(SyncBoxHDMIInputEntity); err == nil && input != nil &&
-		input.State == nintendoSwitchInput {
-		frac = math.Min(1, frac+switchBrightnessBoost)
-	}
+	input, err := m.haClient.GetState(SyncBoxHDMIInputEntity)
 	rec.TargetLux, rec.Fraction = lux, frac
 	rec.Decision = "applied"
 	rec.SyncBox = m.applySyncBoxBrightness()
-	rec.TV = m.applyTVBrightness(frac)
+	rec.TV = m.applyTVBrightness(frac, err == nil && input != nil && boostsTVBrightness(input.State))
+}
+
+func boostsTVBrightness(input string) bool {
+	switch strings.ToLower(input) {
+	case "nintendoswitch", "nintendo switch", "kaleidascape", "kaleidescape", "blu-ray", "bluray", "blu-ray player":
+		return true
+	default:
+		return false
+	}
 }
 
 // braviaBrightnessFraction maps the actual Hue Sync control output to the Bravia range. The
@@ -309,7 +314,7 @@ func syncBoxBrightnessGoal(pct float64) int {
 }
 
 // applyTVBrightness reads the TV's brightness and range, then sets it.
-func (m *Manager) applyTVBrightness(frac float64) shadowstate.DeviceBrightnessState {
+func (m *Manager) applyTVBrightness(frac float64, boosted bool) shadowstate.DeviceBrightnessState {
 	dev := &m.bright.tv
 	out := shadowstate.DeviceBrightnessState{ReadSource: "bravia.getPictureQualitySettings"}
 	if dev.hasObserved {
@@ -334,6 +339,9 @@ func (m *Manager) applyTVBrightness(frac float64) shadowstate.DeviceBrightnessSt
 		return out
 	}
 	out.Goal = s.Min + int(math.Round(frac*float64(s.Max-s.Min)))
+	if boosted {
+		out.Goal = min(s.Max, out.Goal+tvInputBrightnessBoost)
+	}
 	out.Current = s.Current
 	out.Observed = true
 	out.ObservedAt = m.timeNow()
