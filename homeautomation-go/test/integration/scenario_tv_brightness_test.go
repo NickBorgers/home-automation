@@ -518,9 +518,11 @@ func TestScenario_UserStory_InputsBoostOnlyTVPicture(t *testing.T) {
 		input string
 		want  int
 	}{
-		{"Nintendo Switch", 30},
+		{"Nintendoswitch", 30},
 		{"Kaleidascape", 30},
 		{"Blu-ray", 30},
+		{"AppleTV", 0},
+		{"Nintendo Switch", 30},
 		{"AppleTV", 0},
 		{"Kaleidascape", 30},
 		{"AppleTV", 0},
@@ -532,19 +534,26 @@ func TestScenario_UserStory_InputsBoostOnlyTVPicture(t *testing.T) {
 		require.Eventually(t, func() bool { return fake.brightness() == step.want }, stateWaitTimeout, statePollInterval)
 		require.Zero(t, syncBoxBrightnessWrites(server))
 	}
-	require.Equal(t, []int{0, 30, 0, 30, 0, 30}, fake.writtenValues())
+	require.Equal(t, []int{0, 30, 0, 30, 0, 30, 0, 30}, fake.writtenValues())
+
+	t.Log("WHEN: the room target rises below the cap, THEN the picture adds 30 to the calibrated target")
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 30))
+	require.Eventually(t, func() bool {
+		return fake.brightness() == 38 && syncBoxBrightness(server) == 30
+	}, stateWaitTimeout, statePollInterval)
+	require.Equal(t, 1, syncBoxBrightnessWrites(server))
 
 	t.Log("WHEN: the room target rises, THEN the picture caps at maximum and Hue Sync follows the room")
 	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50))
 	require.Eventually(t, func() bool {
 		return fake.brightness() == 50 && syncBoxBrightness(server) == 50
 	}, stateWaitTimeout, statePollInterval)
-	require.Equal(t, 1, syncBoxBrightnessWrites(server))
+	require.Equal(t, 2, syncBoxBrightnessWrites(server))
 
 	t.Log("WHEN: the input switches away, THEN the picture resumes the latest room target")
 	server.SetState(tv.SyncBoxHDMIInputEntity, "AppleTV", nil)
 	require.Eventually(t, func() bool { return fake.brightness() == 26 }, 2*time.Second, 10*time.Millisecond)
-	require.Equal(t, 1, syncBoxBrightnessWrites(server))
+	require.Equal(t, 2, syncBoxBrightnessWrites(server))
 }
 
 // TestScenario_UserStory_SwitchBrightnessRecoversAfterReconnect covers missed input and power events.
