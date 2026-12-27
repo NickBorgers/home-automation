@@ -212,6 +212,60 @@ func TestScenario_UserStory_TVBrightnessRecoversFromAmbiguousStartupMismatch(t *
 	require.Equal(t, 50, syncBoxBrightness(server))
 }
 
+func TestScenario_UserStory_TVBrightnessRespectsRemoteChoiceAfterRestart(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: the controller starts while the TV is already on and applies the room target")
+	server.SetState(tv.TVRemoteEntity, "on", nil)
+	server.SetState(tv.SyncBoxLightSyncEntity, "on", nil)
+	server.SetState(tv.SyncBoxBrightnessEntity, "55", nil)
+	require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 100))
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50))
+	fake := &fakeBraviaTV{current: 30}
+	mgr := tv.NewManager(context.Background(), client, stateManager, testlogger.New(), false, nil)
+	mgr.SetPictureClient(fake)
+	mgr.SetBrightnessPowerOnDelay(10 * time.Millisecond)
+	mgr.SetBrightnessMismatchRecoveryDelay(time.Hour)
+	require.NoError(t, mgr.Start())
+	defer mgr.Stop()
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return brightness != nil && brightness.TV.Decision == "set 26"
+	}, stateWaitTimeout, statePollInterval)
+	require.False(t, mgr.GetShadowState().Outputs.Brightness.PowerSessionVerified)
+
+	t.Log("WHEN: the viewer raises the picture brightness and the next curve update reads it")
+	fake.pressRemote(48)
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 50.1))
+	require.Eventually(t, func() bool {
+		return mgr.GetShadowState().Outputs.Brightness.TV.Current == 48
+	}, stateWaitTimeout, statePollInterval)
+
+	t.Log("THEN: the first mismatch starts a grace period instead of overwriting the picture")
+	require.True(t, mgr.GetShadowState().Outputs.Brightness.TV.Held)
+	require.Equal(t, []int{26, 48}, fake.writtenValues(), "the same-value probe must not change brightness")
+
+	t.Log("WHEN: another curve update arrives during the grace period")
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 46))
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return brightness.TV.Goal == 23 && syncBoxBrightness(server) == 46
+	}, stateWaitTimeout, statePollInterval)
+	require.True(t, mgr.GetShadowState().Outputs.Brightness.TV.Held)
+	require.Equal(t, 48, fake.brightness(), "Hue Sync still follows the curve without affecting the TV hold")
+	require.Equal(t, []int{26, 48}, fake.writtenValues())
+
+	t.Log("THEN: after the grace period, the next curve update restores automatic control")
+	mgr.SetBrightnessMismatchRecoveryDelay(0)
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 43))
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return !brightness.TV.Held && brightness.TV.Decision == "set 20"
+	}, stateWaitTimeout, statePollInterval)
+	require.Equal(t, []int{26, 48, 20}, fake.writtenValues(), "an unattributed mismatch cannot cause a permanent hold")
+}
+
 func syncBoxBrightness(server *MockHAServer) int {
 	st := server.GetState(tv.SyncBoxBrightnessEntity)
 	if st == nil {
@@ -527,6 +581,8 @@ func TestScenario_UserStory_InputsBoostOnlyTVPicture(t *testing.T) {
 		{"Kaleidascape", 30},
 		{"AppleTV", 0},
 		{"Blu-ray", 30},
+		{"AppleTV", 0},
+		{"Blu Ray", 30},
 	} {
 		t.Logf("WHEN: the input changes to %s, THEN only the picture uses the input-specific target", step.input)
 		server.SetState(tv.SyncBoxHDMIInputEntity, step.input, nil)
@@ -534,7 +590,7 @@ func TestScenario_UserStory_InputsBoostOnlyTVPicture(t *testing.T) {
 		require.Eventually(t, func() bool { return fake.brightness() == step.want }, stateWaitTimeout, statePollInterval)
 		require.Zero(t, syncBoxBrightnessWrites(server))
 	}
-	require.Equal(t, []int{0, 30, 0, 30, 0, 30, 0, 30}, fake.writtenValues())
+	require.Equal(t, []int{0, 30, 0, 30, 0, 30, 0, 30, 0, 30}, fake.writtenValues())
 
 	t.Log("WHEN: the room target rises below the cap, THEN the picture adds 30 to the calibrated target")
 	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 30))

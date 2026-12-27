@@ -238,7 +238,7 @@ func TestScenario_UserStory_ZeroDuringDisplayTransitionDoesNotCreateAManualHold(
 // INVARIANTS:
 //   - A writable same-value probe proves only that the display is writable, not who caused a mismatch.
 //   - A stale initial on state does not verify that remembered brightness belongs to the current panel session.
-//   - A real setting change after an observed off-to-on edge is held for that verified session.
+//   - A writable mismatch gets a bounded hold regardless of power-session verification.
 func TestScenario_UserStory_StaleOnZeroHasUnknownCause(t *testing.T) {
 	server, client, stateManager, cleanup := setupTest(t)
 	defer cleanup()
@@ -265,15 +265,14 @@ func TestScenario_UserStory_StaleOnZeroHasUnknownCause(t *testing.T) {
 	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 99))
 	require.Eventually(t, func() bool {
 		brightness := mgr.GetShadowState().Outputs.Brightness
-		return brightness != nil && brightness.TV.HoldEvidence == "brightness mismatch; cause unknown; power session unverified"
+		return brightness != nil && brightness.TV.Held
 	}, stateWaitTimeout, statePollInterval)
 
-	t.Log("THEN: the unknown mismatch is corrected, not labeled or held as a human change")
+	t.Log("THEN: the unknown mismatch gets a recovery hold without attributing it to a person")
 	brightness := mgr.GetShadowState().Outputs.Brightness
 	require.False(t, brightness.PowerSessionVerified)
-	require.False(t, brightness.TV.Held)
-	require.Equal(t, "set 50", brightness.TV.Decision)
-	require.Equal(t, 50, fake.brightness())
+	require.Contains(t, brightness.TV.HoldEvidence, "cause unknown")
+	require.Zero(t, fake.brightness())
 
 	t.Log("WHEN: T+2 an observed standby-to-on edge starts a verified session, then the setting changes")
 	server.SetState(tv.TVRemoteEntity, "standby", nil)

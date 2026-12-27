@@ -272,7 +272,8 @@ func isSteamLinkApp(app *ha.State) bool {
 
 func boostsTVBrightness(input string) bool {
 	switch strings.ToLower(input) {
-	case "nintendoswitch", "nintendo switch", "kaleidascape", "kaleidescape", "blu-ray", "bluray", "blu-ray player":
+	case "nintendoswitch", "nintendo switch", "kaleidascape", "kaleidescape",
+		"blu-ray", "blu ray", "bluray", "blu-ray player":
 		return true
 	default:
 		return false
@@ -401,18 +402,6 @@ func (m *Manager) applyTVBrightness(frac float64, boost int) shadowstate.DeviceB
 			return out
 		}
 		out.HoldEvidence = "brightness mismatch confirmed; cause unknown; writable display"
-		if !m.bright.powerSessionVerified {
-			out.HoldEvidence = "brightness mismatch; cause unknown; power session unverified"
-			dev.last = nil
-			m.tvRemoteMu.RLock()
-			powerState := m.tvRemoteRawState
-			m.tvRemoteMu.RUnlock()
-			m.logger.Info("Brightness mismatch has unknown cause; continuing calculated control",
-				zap.String("device", "TV"), zap.Int("current", s.Current), zap.Int("last_set", lastSet),
-				zap.Uint64("session_generation", m.bright.powerOnGen),
-				zap.Bool("power_session_verified", false), zap.String("power_state", powerState),
-				zap.String("read_source", out.ReadSource))
-		}
 	}
 	return m.decideAndSend(dev, out, s.Current, 0, 1, "TV", func() error {
 		return m.bright.client.SetBrightness(ctx, goal)
