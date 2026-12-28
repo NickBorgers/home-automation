@@ -143,14 +143,7 @@ type Scheduler struct {
 	// tickMu serializes ticks. Everything below it, down to eventsMu, belongs to the tick.
 	tickMu         sync.Mutex
 	taints         []taint
-	plan           *Plan
-	planAt         time.Time
-	lastPlanAt     time.Time
-	pendingKey     string
-	pendingSince   time.Time
-	startFailedAt  time.Time // when the robot last refused a start; zero once a run started
-	loggedWould    string    // key of the plan a passive scheduler "would have started"
-	wouldAt        time.Time // when it would have started
+	gate           planGate
 	run            *run
 	lastRun        *run
 	robotState     *valetudo.State
@@ -166,38 +159,19 @@ type Scheduler struct {
 	observedIdle   bool
 	runStateValue  string
 	// backoff holds the rooms that wait after a run ended without credit for them. See backoff.go.
-	backoff map[string]*roomBackoff
-	// cooldownUntil is when the wait after the last scheduler run ends; cooldownTimer wakes the loop then.
-	// See cooldown.go.
-	cooldownUntil time.Time
-	cooldownTimer *time.Timer
+	backoff  map[string]*roomBackoff
+	cooldown runCooldown
 	// expectOn marks taints the scheduler turned on itself, so their "on" event is not taken as the owner's.
 	expectOn map[string]bool
 
-	// travelFanTried is set once the first tick has asked the robot for its fan presets. It keeps an
-	// unreachable robot from being asked on every poll; startRun asks again while travelFanChecked is false.
-	travelFanTried bool
-	// travelFanChecked is set once the robot answered and travel_fan_speed was checked against its list.
-	travelFanChecked bool
-	// travelFanProblem says why travel_fan_speed is not valid. "" when it is valid or not checked yet.
-	travelFanProblem string
+	travelFan travelFanCheck
 
 	// fence is what the scheduler knows about its virtual walls on the robot (fence.go). fenceVerifyDelay is
 	// the wait between two read-backs of the restrictions.
 	fence            fenceState
 	fenceVerifyDelay time.Duration
-	// strandSince is when the robot was first seen idle or paused away from the dock with no run tracked;
-	// strandHomeAt is when it was last sent home for that. Both are zero otherwise.
-	strandSince  time.Time
-	strandHomeAt time.Time
-
-	// waterErrorNow is true while the error sensor reports the water error. waterFallback holds the out-of-water
-	// state when its helper is missing. dryVacuumed is when each room last got a vacuum-only pass while out of
-	// water; it is kept in memory only. See water.go.
-	waterErrorNow     bool
-	waterFallback     bool
-	freshwaterOKSince time.Time
-	dryVacuumed       map[string]time.Time
+	strand           strandState
+	water            waterState
 
 	// prox is what the proximity model keeps between ticks. See proximity_shadow.go.
 	prox *proximityState
@@ -211,6 +185,19 @@ type Scheduler struct {
 	wg          sync.WaitGroup
 	manualTicks bool
 	unsubOcc    func()
+}
+
+// planGate is the last plan and what it still waits for before it starts. See replan. It belongs to the tick.
+type planGate struct {
+	plan       *Plan
+	plannedAt  time.Time
+	lastPlanAt time.Time // like plannedAt, but zeroed when a run ends, so the next tick plans at once
+	// pendingKey is the key of the plan that waits to start, and pendingSince is since when it waits.
+	pendingKey    string
+	pendingSince  time.Time
+	startFailedAt time.Time // when the robot last refused a start; zero once a run started
+	loggedWould   string    // key of the plan a passive scheduler "would have started"
+	wouldAt       time.Time // when it would have started
 }
 
 // NewScheduler builds a scheduler. houseMap, robot and occ may be nil; the scheduler then reports why it
@@ -255,7 +242,7 @@ func NewScheduler(
 		backoff:        map[string]*roomBackoff{},
 		warnings:       map[string]string{},
 		warnedOnce:     map[string]bool{},
-		dryVacuumed:    map[string]time.Time{},
+		water:          waterState{dryVacuumed: map[string]time.Time{}},
 		wake:           make(chan struct{}, 1),
 		stopCh:         make(chan struct{}),
 	}
@@ -438,8 +425,8 @@ func (s *Scheduler) tick(woke bool) {
 	defer s.forgetClearedWarnings()
 
 	s.processEvents()
-	if !s.travelFanTried {
-		s.travelFanTried = true
+	if !s.travelFan.tried {
+		s.travelFan.tried = true
 		s.checkTravelFan()
 	}
 	st, err := s.robot.State(s.ctx)
@@ -471,12 +458,12 @@ func (s *Scheduler) tick(woke bool) {
 		s.settleFence()
 		s.checkStranded(now, st)
 	} else {
-		s.strandSince, s.strandHomeAt = time.Time{}, time.Time{}
+		s.strand = strandState{}
 	}
 	s.evaluateTaints(now)
 	backoffOver := s.backoffEnded(now)
-	if s.run == nil && (woke || backoffOver || s.proximityDue(now) || s.pendingKey != "" ||
-		now.Sub(s.lastPlanAt) >= s.cfg.ReplanInterval) {
+	if s.run == nil && (woke || backoffOver || s.proximityDue(now) || s.gate.pendingKey != "" ||
+		now.Sub(s.gate.lastPlanAt) >= s.cfg.ReplanInterval) {
 		s.replan(now)
 	}
 	s.fanWarnings()
@@ -519,11 +506,10 @@ func (s *Scheduler) sleeperVars() []string {
 	return out
 }
 
-// sleepers lists the rooms of people asleep now, and maps each room near one of them (SleeperConfig.Near) to
-// that sleeper's rooms. A variable that cannot be read counts as asleep, and a require variable that cannot
-// be read counts as on.
-func (s *Scheduler) sleepers() (rooms []string, near map[string]string) {
-	near = map[string]string{}
+// asleepNow lists the configured sleepers who are asleep now. A variable that cannot be read counts as asleep,
+// and a require variable that cannot be read counts as on.
+func (s *Scheduler) asleepNow() []SleeperConfig {
+	var out []SleeperConfig
 	for _, sl := range s.cfg.Sleepers {
 		asleep, err := s.stateManager.GetBool(sl.State)
 		if err != nil {
@@ -539,11 +525,21 @@ func (s *Scheduler) sleepers() (rooms []string, near map[string]string) {
 			asleep = req
 		}
 		if asleep {
-			rooms = append(rooms, sl.Rooms...)
-			for _, r := range sl.Near {
-				if _, ok := near[r]; !ok {
-					near[r] = strings.Join(sl.Rooms, ", ")
-				}
+			out = append(out, sl)
+		}
+	}
+	return out
+}
+
+// sleepers lists the rooms of people asleep now, and maps each room near one of them (SleeperConfig.Near) to
+// that sleeper's rooms.
+func (s *Scheduler) sleepers() (rooms []string, near map[string]string) {
+	near = map[string]string{}
+	for _, sl := range s.asleepNow() {
+		rooms = append(rooms, sl.Rooms...)
+		for _, r := range sl.Near {
+			if _, ok := near[r]; !ok {
+				near[r] = strings.Join(sl.Rooms, ", ")
 			}
 		}
 	}
@@ -650,7 +646,7 @@ func (s *Scheduler) replan(now time.Time) {
 		in.Items, dry = s.vacuumOnly(now, in.Items)
 		missing = append(missing, dry...)
 	} else {
-		clear(s.dryVacuumed)
+		clear(s.water.dryVacuumed)
 	}
 	p := BuildPlan(in)
 	p.Skipped = append(p.Skipped, missing...)
@@ -672,38 +668,38 @@ func (s *Scheduler) replan(now time.Time) {
 			p.Reason = cooldownBlock
 		}
 	}
-	s.plan, s.planAt, s.lastPlanAt = &p, now, now
+	s.gate.plan, s.gate.plannedAt, s.gate.lastPlanAt = &p, now, now
 
 	if p.Empty() {
-		if s.pendingKey != "" {
+		if s.gate.pendingKey != "" {
 			s.logger.Info("Vacuum plan dropped", zap.String("reason", p.Reason))
 		}
-		s.pendingKey, s.loggedWould, s.wouldAt = "", "", time.Time{}
+		s.gate.pendingKey, s.gate.loggedWould, s.gate.wouldAt = "", "", time.Time{}
 		return
 	}
-	if p.Key() == s.loggedWould {
+	if p.Key() == s.gate.loggedWould {
 		// A passive scheduler already "started" this plan. It stays started until the plan changes.
 		return
 	}
-	s.loggedWould, s.wouldAt = "", time.Time{}
+	s.gate.loggedWould, s.gate.wouldAt = "", time.Time{}
 	if proximity {
 		// Every room of the plan has been eligible for settle, so there is no wait for the plan. Only a start
 		// that failed waits, so a robot that refuses is not asked again on every tick.
-		if p.Key() != s.pendingKey {
-			s.pendingKey, s.pendingSince = p.Key(), now
+		if p.Key() != s.gate.pendingKey {
+			s.gate.pendingKey, s.gate.pendingSince = p.Key(), now
 		}
-		if !s.startFailedAt.IsZero() && now.Sub(s.startFailedAt) < s.cfg.Settle {
+		if !s.gate.startFailedAt.IsZero() && now.Sub(s.gate.startFailedAt) < s.cfg.Settle {
 			return
 		}
 	} else {
-		if p.Key() != s.pendingKey {
-			s.pendingKey, s.pendingSince = p.Key(), now
+		if p.Key() != s.gate.pendingKey {
+			s.gate.pendingKey, s.gate.pendingSince = p.Key(), now
 			s.logger.Info("Vacuum plan pending", zap.String("plan", p.Key()), zap.String("seed", p.Seed),
 				zap.Float64("cost", p.Cost), zap.Float64("budget", p.Budget), zap.Float64("margin", p.Margin),
 				zap.Duration("stable_for", s.cfg.StableFor))
 			return
 		}
-		if now.Sub(s.pendingSince) < s.cfg.StableFor {
+		if now.Sub(s.gate.pendingSince) < s.cfg.StableFor {
 			return
 		}
 	}
@@ -721,7 +717,7 @@ func (s *Scheduler) replan(now time.Time) {
 func (s *Scheduler) startRun(now time.Time, p Plan) {
 	tc := s.cfg.Treatments[p.Treatment]
 	if s.cfg.Mode != ModeActive || s.readOnly {
-		s.loggedWould, s.wouldAt, s.pendingKey = p.Key(), now, ""
+		s.gate.loggedWould, s.gate.wouldAt, s.gate.pendingKey = p.Key(), now, ""
 		fields := []zap.Field{zap.String("mode", s.cfg.Mode),
 			zap.Bool("read_only", s.readOnly), zap.String("treatment", string(p.Treatment)),
 			zap.Strings("rooms", p.Rooms), zap.Strings("segments", p.Segments),
@@ -797,14 +793,14 @@ func (s *Scheduler) startRun(now time.Time, p Plan) {
 	s.run.route, _ = plannedRoute(s.graph, s.dockRoom, p.Rooms)
 	s.run.fenced = fenced
 	s.fence.problem = ""
-	s.pendingKey, s.startFailedAt = "", time.Time{}
+	s.gate.pendingKey, s.gate.startFailedAt = "", time.Time{}
 }
 
 // startFailed restarts the gate, so a robot that refuses is not asked again every tick.
 func (s *Scheduler) startFailed(now time.Time, err error) {
 	s.logger.Error("Vacuum run did not start", zap.Error(err))
 	s.robotErr = err.Error()
-	s.pendingSince, s.startFailedAt = now, now
+	s.gate.pendingSince, s.gate.startFailedAt = now, now
 }
 
 // ---------------------------------------------------------------------------
@@ -864,16 +860,9 @@ type run struct {
 	homeSentAt   time.Time
 	homeAttempts int
 	homeOutcome  string
-	// waitSince is when the robot paused to wait for an occupied area to clear; zero when it is not waiting.
-	// While it waits the run is not aborted: a way that clears in time resumes the run. See routeBlockedWait.
-	waitSince time.Time
-	// blockedReturnAt bounds an occupancy wait. Its reason and outcome are retained for shadow diagnostics.
-	blockedReturnAt      time.Time
-	blockedReturnReason  string
-	blockedReturnOutcome string
-	endedAt              time.Time
-	outcome              string
-	endReason            string
+	endedAt      time.Time
+	outcome      string
+	endReason    string
 
 	// fan is quiet travel for this run; nil when it does not apply. fanSpeed is the fan preset the scheduler
 	// last set.
@@ -885,8 +874,22 @@ type run struct {
 	route  map[string]bool
 	fenced []string
 
-	// ir is the state of the in-run rules of control proximity. See interrupt.go.
-	ir interruptRun
+	// wait is the state of the legacy route check: see checkRouteAvailability. ir is the state of the in-run
+	// rules of control proximity: see interrupt.go.
+	wait routeWait
+	ir   interruptRun
+}
+
+// routeWait is how a run waits for an occupied area to clear, under the legacy route check.
+type routeWait struct {
+	// since is when the robot paused to wait; zero when it is not waiting. While it waits the run is not
+	// aborted: a way that clears in time resumes the run. See SchedulerConfig.RouteBlockedWait.
+	since time.Time
+	// returnAt bounds the wait: the robot then goes home even if the way is blocked. Its reason and outcome
+	// are retained for shadow diagnostics.
+	returnAt      time.Time
+	returnReason  string
+	returnOutcome string
 }
 
 func newRun(origin string, t Treatment, targets []string, now time.Time, st *valetudo.State) *run {
@@ -982,10 +985,10 @@ func (s *Scheduler) trackRun(now time.Time, st *valetudo.State) {
 	if st.Status != valetudo.StatusDocked {
 		r.leftDock = true
 	}
-	if s.waterErrorNow && st.Status == valetudo.StatusError && r.treatment != TreatmentVacuum {
+	if s.water.errorNow && st.Status == valetudo.StatusError && r.treatment != TreatmentVacuum {
 		// The robot cannot mop without water. End at once, so the next run can vacuum.
 		if !s.waterEmpty() {
-			s.freshwaterOKSince = time.Time{}
+			s.water.okSince = time.Time{}
 			s.setWater(true, "the robot still reports the clean water tank is empty")
 		}
 		s.finish(now, outcomeNoWater, "the clean water tank is empty")
@@ -1326,7 +1329,7 @@ func (s *Scheduler) markDone(now time.Time, room, evidence string) {
 		names = append(names, string(t))
 	}
 	if r.treatment == TreatmentVacuum {
-		s.dryVacuumed[room] = now
+		s.water.dryVacuumed[room] = now
 	}
 	r.sampled[room] = r.roomDrop[room]
 	if len(cleared) > 0 && cleared[0] == r.treatment && r.positionSeen && room != r.partialRoom {
@@ -1398,7 +1401,7 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 	}
 	s.noteRunForBackoff(now, r, outcome, why, todo)
 	s.startCooldown(now, r)
-	s.lastPlanAt = time.Time{} // plan again right away
+	s.gate.lastPlanAt = time.Time{} // plan again right away
 }
 
 // finishWithoutPosition records why a completed run cannot confirm any target.
@@ -1508,7 +1511,7 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 	}
 
 	now := s.timeProvider.Now()
-	if !r.waitSince.IsZero() && s.checkBlockedWait(now, st, restr, at) {
+	if !r.wait.since.IsZero() && s.checkBlockedWait(now, st, restr, at) {
 		return
 	}
 
@@ -1526,8 +1529,8 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 				zap.Int("attempt", r.homeAttempts+1), zap.String("status", st.Status))
 			if s.commandHome("return not observed after acknowledged home command") == nil {
 				r.homeSent, r.paused = true, false
-				if !r.blockedReturnAt.IsZero() {
-					r.blockedReturnOutcome = "sent"
+				if !r.wait.returnAt.IsZero() {
+					r.wait.returnOutcome = "sent"
 				}
 			}
 			return
@@ -1542,16 +1545,16 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 		}
 		return
 	}
-	if goingHome && !clear && !r.blockedReturnAt.IsZero() && now.Before(r.blockedReturnAt) {
-		r.blockedReturnOutcome = "waiting"
+	if goingHome && !clear && !r.wait.returnAt.IsZero() && now.Before(r.wait.returnAt) {
+		r.wait.returnOutcome = "waiting"
 	}
-	if goingHome && !clear && !r.blockedReturnAt.IsZero() && !now.Before(r.blockedReturnAt) &&
-		r.blockedReturnOutcome != "sent" && st.Status != valetudo.StatusError && s.routeWaitable(st, at) {
-		r.blockedReturnOutcome = "failed"
+	if goingHome && !clear && !r.wait.returnAt.IsZero() && !now.Before(r.wait.returnAt) &&
+		r.wait.returnOutcome != "sent" && st.Status != valetudo.StatusError && s.routeWaitable(st, at) {
+		r.wait.returnOutcome = "failed"
 		s.logger.Warn("Vacuum occupancy return bound reached; overriding blocked route",
-			zap.String("reason", r.blockedReturnReason), zap.Duration("waited", now.Sub(r.blockedReturnAt.Add(-s.cfg.BlockedReturnAfter))))
-		if s.commandHome("occupancy return bound reached: "+r.blockedReturnReason) == nil {
-			r.homeSent, r.paused, r.blockedReturnOutcome = true, false, "sent"
+			zap.String("reason", r.wait.returnReason), zap.Duration("waited", now.Sub(r.wait.returnAt.Add(-s.cfg.BlockedReturnAfter))))
+		if s.commandHome("occupancy return bound reached: "+r.wait.returnReason) == nil {
+			r.homeSent, r.paused, r.wait.returnOutcome = true, false, "sent"
 		}
 		return
 	}
@@ -1572,33 +1575,33 @@ func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posO
 
 	switch {
 	case clear && (r.paused || (r.aborted && !r.homeSent)) &&
-		(r.homeOutcome != "failed" || !r.blockedReturnAt.IsZero()):
+		(r.homeOutcome != "failed" || !r.wait.returnAt.IsZero()):
 		why := r.abortReason
 		if r.paused {
 			why = "return path is clear again"
 		}
 		if s.commandHome(why) == nil {
 			r.homeSent, r.paused = true, false
-			if !r.blockedReturnAt.IsZero() {
-				r.blockedReturnOutcome = "sent"
+			if !r.wait.returnAt.IsZero() {
+				r.wait.returnOutcome = "sent"
 			}
 		}
-	case !clear && !r.paused && r.blockedReturnOutcome != "sent":
+	case !clear && !r.paused && r.wait.returnOutcome != "sent":
 		why := "return path blocked"
 		if crossed != "" {
 			why += ": " + restr.NoEnter[crossed]
 		}
 		if s.command(valetudo.ActionPause, why) == nil {
 			r.paused, r.homeSent = true, false
-			if (waiting || goingHome) && r.blockedReturnAt.IsZero() && s.routeWaitable(st, at) {
+			if (waiting || goingHome) && r.wait.returnAt.IsZero() && s.routeWaitable(st, at) {
 				if goingHome {
-					r.waitSince = time.Time{}
+					r.wait.since = time.Time{}
 				} else {
-					r.waitSince = now
+					r.wait.since = now
 				}
-				r.blockedReturnAt = now.Add(s.cfg.BlockedReturnAfter)
-				r.blockedReturnReason = why
-				r.blockedReturnOutcome = "waiting"
+				r.wait.returnAt = now.Add(s.cfg.BlockedReturnAfter)
+				r.wait.returnReason = why
+				r.wait.returnOutcome = "waiting"
 			}
 		}
 	}
@@ -1635,25 +1638,25 @@ func (s *Scheduler) checkBlockedWait(now time.Time, st *valetudo.State, restr Re
 	case reason == "":
 		// Start resumes the job the pause left; Valetudo keeps the rooms still to clean.
 		if s.command(valetudo.ActionStart, "route is clear again") != nil {
-			if now.Sub(r.waitSince) < s.cfg.RouteBlockedWait {
+			if now.Sub(r.wait.since) < s.cfg.RouteBlockedWait {
 				return true // try again on the next poll, until the wait runs out
 			}
 			break // start kept failing until the wait ran out: give up the run
 		}
-		s.logger.Info("Vacuum route is available again; resuming the run", zap.Duration("waited", now.Sub(r.waitSince)),
+		s.logger.Info("Vacuum route is available again; resuming the run", zap.Duration("waited", now.Sub(r.wait.since)),
 			zap.Strings("unfinished", r.todo()))
-		r.paused, r.waitSince, r.abortReason = false, time.Time{}, ""
-		r.blockedReturnOutcome = "cleared"
+		r.paused, r.wait.since, r.abortReason = false, time.Time{}, ""
+		r.wait.returnOutcome = "cleared"
 		return true
 	case !s.routeWaitable(st, at):
 		r.abortReason = reason
-	case now.Sub(r.waitSince) < s.cfg.RouteBlockedWait:
+	case now.Sub(r.wait.since) < s.cfg.RouteBlockedWait:
 		r.abortReason = reason
 		return true
 	}
 	s.logger.Warn("Vacuum route stayed blocked; giving up the run", zap.String("reason", r.abortReason),
-		zap.Duration("waited", now.Sub(r.waitSince)), zap.Strings("unfinished", r.todo()))
-	r.aborted, r.waitSince = true, time.Time{}
+		zap.Duration("waited", now.Sub(r.wait.since)), zap.Strings("unfinished", r.todo()))
+	r.aborted, r.wait.since = true, time.Time{}
 	return false
 }
 
@@ -1766,9 +1769,9 @@ func (s *Scheduler) publish(now time.Time) {
 	} else {
 		o.TripCost = s.cfg.Battery.DefaultTripCost
 	}
-	if p := s.plan; p != nil {
+	if p := s.gate.plan; p != nil {
 		vp := &shadowstate.VacuumPlan{
-			PlannedAt: s.planAt, Treatment: string(p.Treatment), Rooms: append([]string{}, p.Rooms...),
+			PlannedAt: s.gate.plannedAt, Treatment: string(p.Treatment), Rooms: append([]string{}, p.Rooms...),
 			Segments: append([]string{}, p.Segments...), Cost: p.Cost, Budget: p.Budget, Reason: p.Reason,
 			NoEnter: append([]string{}, p.NoEnter...), NoClean: append([]string{}, p.NoClean...),
 			Skipped: []shadowstate.VacuumSkip{},
@@ -1782,22 +1785,22 @@ func (s *Scheduler) publish(now time.Time) {
 			vp.Skipped = append(vp.Skipped, shadowstate.VacuumSkip{Room: sk.Room, Treatment: string(sk.Treatment),
 				Reason: sk.Reason})
 		}
-		if s.pendingKey != "" && s.pendingKey == p.Key() {
-			since, starts := s.pendingSince, s.pendingSince.Add(s.cfg.StableFor)
+		if s.gate.pendingKey != "" && s.gate.pendingKey == p.Key() {
+			since, starts := s.gate.pendingSince, s.gate.pendingSince.Add(s.cfg.StableFor)
 			if s.cfg.Control == ControlProximity {
 				// No wait for the plan; only a failed start is waited for.
 				starts = since
-				if !s.startFailedAt.IsZero() {
-					starts = s.startFailedAt.Add(s.cfg.Settle)
+				if !s.gate.startFailedAt.IsZero() {
+					starts = s.gate.startFailedAt.Add(s.cfg.Settle)
 				}
 			}
-			if s.cooldownBlock(now, *p) != "" && starts.Before(s.cooldownUntil) {
-				starts = s.cooldownUntil
+			if s.cooldownBlock(now, *p) != "" && starts.Before(s.cooldown.until) {
+				starts = s.cooldown.until
 			}
 			vp.PendingSince, vp.StartsAt = &since, &starts
 		}
-		if s.loggedWould != "" && s.loggedWould == p.Key() {
-			at := s.wouldAt
+		if s.gate.loggedWould != "" && s.gate.loggedWould == p.Key() {
+			at := s.gate.wouldAt
 			vp.WouldStartAt = &at
 		}
 		o.Plan = vp
@@ -1828,11 +1831,11 @@ func runView(r *run) *shadowstate.VacuumRun {
 		FencedDoors:     append([]string(nil), r.fenced...),
 		OccupancyExempt: r.occupancyExempt(),
 	}
-	if !r.blockedReturnAt.IsZero() {
-		at := r.blockedReturnAt
+	if !r.wait.returnAt.IsZero() {
+		at := r.wait.returnAt
 		v.BlockedReturnAt = &at
-		v.BlockedReturnReason = r.blockedReturnReason
-		v.BlockedReturnOutcome = r.blockedReturnOutcome
+		v.BlockedReturnReason = r.wait.returnReason
+		v.BlockedReturnOutcome = r.wait.returnOutcome
 	}
 	if !r.endedAt.IsZero() && len(r.remaining()) > 0 {
 		v.Uncertain = r.remaining()

@@ -103,6 +103,18 @@ func (m *Manager) startGradualHeatToBand(low float64) {
 	}
 }
 
+// walkColdRooms is for preconditioning. It walks each room that is far below its normal
+// target there first, and reports whether there is such a room.
+func (m *Manager) walkColdRooms(targets map[string]shadowstate.SavedSetpoint) bool {
+	cold := false
+	for _, zone := range thermostatZones {
+		if target, ok := targets[zone.climate]; ok && m.startGradualHeat(zone, target, target) {
+			cold = true
+		}
+	}
+	return cold
+}
+
 // startGradualHeatAfterRelease takes the zones whose hold this app just released to a
 // schedule target far above the room. The target from before shedding can be unknown after a
 // restart, and the schedule can have moved on. The thermostat reports the right target here.

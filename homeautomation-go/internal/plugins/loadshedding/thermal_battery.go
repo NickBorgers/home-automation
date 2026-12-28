@@ -82,29 +82,7 @@ func (m *Manager) activateThermalBattery() {
 		return
 	}
 
-	// Guard: energy must still be white. This is the primary trigger condition. The
-	// deferred-activation timer calls this function later, and the state variable can
-	// change before its handler runs, so check the current value.
-	energyLevel, err := m.stateManager.GetString("currentEnergyLevel")
-	if err != nil || energyLevel != "white" {
-		m.logger.Info("Skipping thermal battery: energy no longer white",
-			zap.String("energy_level", energyLevel))
-		m.shadowTracker.RecordThermalBatterySkipped("energy not white")
-		return
-	}
-
-	// Guard: don't pre-condition if load shedding is active (would conflict)
-	if m.loadSheddingOn {
-		m.logger.Info("Skipping thermal battery: load shedding is active")
-		m.shadowTracker.RecordThermalBatterySkipped("load shedding active")
-		return
-	}
-
-	// Guard: windows-open mode outranks preconditioning. The reconcile pass evaluates
-	// preconditioning again when the last zone has recovered.
-	if reason := m.windowsBlockReason(); reason != "" {
-		m.logger.Info("Skipping thermal battery: " + reason)
-		m.shadowTracker.RecordThermalBatterySkipped(reason)
+	if !m.preconditioningAllowed() {
 		return
 	}
 
@@ -117,6 +95,64 @@ func (m *Manager) activateThermalBattery() {
 		return
 	}
 
+	if !m.someoneHomeAndAwake() {
+		return
+	}
+
+	savedSetpoints, ok := m.readPreconditioningBaseline()
+	if !ok {
+		return
+	}
+
+	direction, basis, ok := m.choosePreconditioningDirection(savedSetpoints)
+	if !ok {
+		return
+	}
+
+	// The reconcile pass evaluates preconditioning again when the rooms are warm enough.
+	if direction == "up" && m.walkColdRooms(savedSetpoints) {
+		m.shadowTracker.RecordThermalBatterySkipped("a room is far below its target")
+		return
+	}
+
+	m.startPreconditioning(savedSetpoints, direction, basis)
+}
+
+// preconditioningAllowed checks the energy level and the controllers that outrank
+// preconditioning. It records the reason when the answer is no.
+func (m *Manager) preconditioningAllowed() bool {
+	// Guard: energy must still be white. This is the primary trigger condition. The
+	// deferred-activation timer calls this function later, and the state variable can
+	// change before its handler runs, so check the current value.
+	energyLevel, err := m.stateManager.GetString("currentEnergyLevel")
+	if err != nil || energyLevel != "white" {
+		m.logger.Info("Skipping thermal battery: energy no longer white",
+			zap.String("energy_level", energyLevel))
+		m.shadowTracker.RecordThermalBatterySkipped("energy not white")
+		return false
+	}
+
+	// Guard: don't pre-condition if load shedding is active (would conflict)
+	if m.loadSheddingOn {
+		m.logger.Info("Skipping thermal battery: load shedding is active")
+		m.shadowTracker.RecordThermalBatterySkipped("load shedding active")
+		return false
+	}
+
+	// Guard: windows-open mode outranks preconditioning. The reconcile pass evaluates
+	// preconditioning again when the last zone has recovered.
+	if reason := m.windowsBlockReason(); reason != "" {
+		m.logger.Info("Skipping thermal battery: " + reason)
+		m.shadowTracker.RecordThermalBatterySkipped(reason)
+		return false
+	}
+
+	return true
+}
+
+// someoneHomeAndAwake checks that preconditioning has someone to serve. It records the
+// reason when the answer is no. A state that cannot be read does not block.
+func (m *Manager) someoneHomeAndAwake() bool {
 	// Guard: no one is home
 	isHome, err := m.stateManager.GetBool("isAnyoneHome")
 	if err != nil {
@@ -124,7 +160,7 @@ func (m *Manager) activateThermalBattery() {
 	} else if !isHome {
 		m.logger.Info("Skipping thermal battery: no one is home")
 		m.shadowTracker.RecordThermalBatterySkipped("no one is home")
-		return
+		return false
 	}
 
 	// Guard: everyone is asleep
@@ -134,10 +170,16 @@ func (m *Manager) activateThermalBattery() {
 	} else if everyoneAsleep {
 		m.logger.Info("Skipping thermal battery: everyone is asleep")
 		m.shadowTracker.RecordThermalBatterySkipped("everyone is asleep")
-		return
+		return false
 	}
 
-	// Read current setpoints from both thermostats
+	return true
+}
+
+// readPreconditioningBaseline reads the current setpoints of every zone. The steps shift
+// them, and the end of the run restores them. ok is false when a zone cannot be
+// preconditioned.
+func (m *Manager) readPreconditioningBaseline() (baseline map[string]shadowstate.SavedSetpoint, ok bool) {
 	savedSetpoints := make(map[string]shadowstate.SavedSetpoint)
 
 	for _, entityID := range m.thermostats.climateEntities() {
@@ -145,7 +187,7 @@ func (m *Manager) activateThermalBattery() {
 		if err != nil {
 			m.logger.Error("Failed to read thermostat state for thermal battery",
 				zap.String("entity", entityID), zap.Error(err))
-			return
+			return nil, false
 		}
 
 		hvacMode := sp.HVACMode // "heat", "cool", "heat_cool", "off", "auto"
@@ -153,7 +195,7 @@ func (m *Manager) activateThermalBattery() {
 			m.logger.Info("Skipping thermal battery: thermostat is off",
 				zap.String("entity", entityID))
 			m.shadowTracker.RecordThermalBatterySkipped("thermostat " + entityID + " is off")
-			return
+			return nil, false
 		}
 
 		switch hvacMode {
@@ -162,186 +204,22 @@ func (m *Manager) activateThermalBattery() {
 			m.logger.Warn("Unknown HVAC mode, skipping thermal battery",
 				zap.String("entity", entityID), zap.String("mode", hvacMode))
 			m.shadowTracker.RecordThermalBatterySkipped("unknown HVAC mode: " + hvacMode)
-			return
+			return nil, false
 		}
 
 		savedSetpoints[entityID] = sp
 	}
 
-	// For heat_cool/auto mode, determine shift direction from weather forecast (or fallback to current outdoor temp)
-	direction := "" // "up" or "down" - used for all modes
-	var outdoorTemp float64
-	hasHeatCool := false
-	usedForecast := false
-	usedHourlyForecast := false
-	var forecastHigh, forecastLow float64
-	var hourlyStressTime time.Time
-	var hourlyStressTemp float64
-	for _, sp := range savedSetpoints {
-		if sp.HVACMode == "heat_cool" || sp.HVACMode == "auto" {
-			hasHeatCool = true
-			break
-		}
-	}
+	return savedSetpoints, true
+}
 
-	if hasHeatCool {
-		// Try hourly forecast first for precise direction + stress detection (issue #1002).
-		// If hourly data is available, use it to determine direction AND check whether
-		// it is time to activate based on the solar production tail. The goal of the
-		// thermal battery is to pre-condition the house using solar, not battery — so
-		// activation is deferred while remainingSolarGeneration still exceeds the
-		// configured tail threshold. This naturally targets the afternoon solar tail.
-		//
-		// Falls back to daily forecast / outdoor temp when hourly is unavailable.
-		hourlyEntries, hasHourly := m.getHourlyForecast()
-		if hasHourly {
-			// Use the first heat_cool thermostat's setpoints for the stress scan
-			for _, sp := range savedSetpoints {
-				if sp.HVACMode != "heat_cool" && sp.HVACMode != "auto" {
-					continue
-				}
-
-				stressTime, stressTemp, stressDir, hasStress := findHourlyStressEvent(
-					hourlyEntries, sp.TargetLow, sp.TargetHigh, thermalBatteryHourlyComfortMargin)
-
-				if !hasStress {
-					// No stress in forecast window — thermal battery not needed
-					m.logger.Info("Skipping thermal battery: no thermal stress in hourly forecast window",
-						zap.Float64("comfort_margin_f", thermalBatteryHourlyComfortMargin))
-					m.shadowTracker.RecordThermalBatterySkipped("no thermal stress in hourly forecast window")
-					return
-				}
-
-				direction = stressDir
-				forecastStress := formatForecastStress(stressDir, stressTemp, stressTime)
-
-				// Solar-tail gate: defer activation until the remaining solar
-				// production drops below the tail threshold.
-				remainingKWh, err := m.stateManager.GetNumber("remainingSolarGeneration")
-				if err != nil {
-					m.logger.Info("remainingSolarGeneration unavailable, activating without solar-tail gate",
-						zap.Error(err))
-				}
-				if err == nil && remainingKWh > m.thermalBatterySolarTailThresholdKWh {
-					deferReason := fmt.Sprintf(
-						"solar tail not yet reached (remaining: %.1f kWh, threshold: %.1f kWh)",
-						remainingKWh, m.thermalBatterySolarTailThresholdKWh)
-
-					m.thermalBatteryDeferred = true
-
-					// Start re-evaluation timer if not already running
-					if m.thermalBatteryDeferCancel == nil {
-						cancelCh := make(chan struct{})
-						m.thermalBatteryDeferCancel = cancelCh
-						go m.runDeferredActivationTimer(cancelCh)
-					}
-
-					m.shadowTracker.RecordThermalBatteryDeferred(
-						deferReason, stressDir, forecastStress,
-						remainingKWh, m.thermalBatterySolarTailThresholdKWh)
-					m.logger.Info("Thermal battery deferred: solar tail not yet reached",
-						zap.Float64("remaining_solar_kwh", remainingKWh),
-						zap.Float64("threshold_kwh", m.thermalBatterySolarTailThresholdKWh),
-						zap.String("stress_direction", stressDir),
-						zap.String("forecast_stress", forecastStress))
-					return
-				}
-
-				// Solar tail reached — proceed to activate.
-				// Clear any deferred state (timer goroutine will see deferred=false and exit).
-				if m.thermalBatteryDeferred {
-					m.stopDeferredActivationTimer()
-					m.thermalBatteryDeferred = false
-				}
-
-				usedHourlyForecast = true
-				hourlyStressTime = stressTime
-				hourlyStressTemp = stressTemp
-
-				m.logger.Info("Thermal battery: solar tail reached, activating now",
-					zap.String("stress_direction", stressDir),
-					zap.String("forecast_stress", forecastStress))
-				break
-			}
-		} else {
-			// Hourly forecast unavailable — fall back to daily forecast / outdoor temp
-			fHigh, fLow, hasForecast := m.getForecastHighLow()
-
-			if hasForecast {
-				usedForecast = true
-				forecastHigh = fHigh
-				forecastLow = fLow
-
-				for _, sp := range savedSetpoints {
-					if sp.HVACMode == "heat_cool" || sp.HVACMode == "auto" {
-						skipLow := sp.TargetLow - thermalBatterySkipMargin
-						skipHigh := sp.TargetHigh + thermalBatterySkipMargin
-
-						if forecastHigh <= skipHigh && forecastLow >= skipLow {
-							m.logger.Info("Skipping thermal battery: forecast within skip zone",
-								zap.Float64("forecast_high", forecastHigh),
-								zap.Float64("forecast_low", forecastLow),
-								zap.Float64("skip_low", skipLow),
-								zap.Float64("skip_high", skipHigh))
-							m.shadowTracker.RecordThermalBatterySkipped(
-								fmt.Sprintf("forecast high %.1f°F/low %.1f°F within skip zone (%.0f-%.0f°F)",
-									forecastHigh, forecastLow, skipLow, skipHigh))
-							return
-						}
-
-						if forecastHigh > skipHigh {
-							direction = "down" // hot day coming, pre-cool
-						} else {
-							direction = "up" // cold night coming, pre-heat
-						}
-						break
-					}
-				}
-			} else {
-				// Fallback: use current outdoor temperature
-				m.logger.Warn("Using current outdoor temp as fallback for thermal battery direction")
-
-				outdoorState, err := m.haClient.GetState(outdoorTempSensor)
-				if err != nil {
-					m.logger.Warn("Skipping thermal battery: outdoor temp sensor unavailable",
-						zap.String("sensor", outdoorTempSensor), zap.Error(err))
-					m.shadowTracker.RecordThermalBatterySkipped("outdoor temp sensor unavailable")
-					return
-				}
-				parsed, err := strconv.ParseFloat(outdoorState.State, 64)
-				if err != nil {
-					m.logger.Warn("Skipping thermal battery: could not parse outdoor temp",
-						zap.String("sensor", outdoorTempSensor), zap.String("value", outdoorState.State), zap.Error(err))
-					m.shadowTracker.RecordThermalBatterySkipped("outdoor temp not parseable")
-					return
-				}
-				outdoorTemp = parsed
-
-				for _, sp := range savedSetpoints {
-					if sp.HVACMode == "heat_cool" || sp.HVACMode == "auto" {
-						skipLow := sp.TargetLow - thermalBatterySkipMargin
-						skipHigh := sp.TargetHigh + thermalBatterySkipMargin
-						if outdoorTemp >= skipLow && outdoorTemp <= skipHigh {
-							m.logger.Info("Skipping thermal battery: outdoor temp within skip zone (fallback)",
-								zap.Float64("outdoor_temp", outdoorTemp),
-								zap.Float64("skip_low", skipLow),
-								zap.Float64("skip_high", skipHigh))
-							m.shadowTracker.RecordThermalBatterySkipped(
-								fmt.Sprintf("outdoor temp %.1f°F within skip zone (%.0f-%.0f°F) (fallback)",
-									outdoorTemp, skipLow, skipHigh))
-							return
-						}
-						if outdoorTemp < skipLow {
-							direction = "up"
-						} else {
-							direction = "down"
-						}
-						break
-					}
-				}
-			}
-		}
-	} else {
+// choosePreconditioningDirection decides whether to shift the setpoints "up" or "down".
+// basis is the weather data behind the decision, as a suffix for the notification text. It
+// is empty when no weather data was used. ok is false when preconditioning must not start now.
+func (m *Manager) choosePreconditioningDirection(
+	savedSetpoints map[string]shadowstate.SavedSetpoint) (direction, basis string, ok bool) {
+	band, hasBand := bandSetpoint(savedSetpoints)
+	if !hasBand {
 		// For single-mode thermostats, determine direction from HVAC mode
 		for _, sp := range savedSetpoints {
 			switch sp.HVACMode {
@@ -352,23 +230,178 @@ func (m *Manager) activateThermalBattery() {
 			}
 			break
 		}
+		return direction, "", true
 	}
 
-	// Do not ask for extra heat while a room is far below its normal target. Walk the room
-	// there first. The reconcile pass evaluates preconditioning again when that is done.
-	if direction == "up" {
-		cold := false
-		for _, zone := range thermostatZones {
-			if sp, ok := savedSetpoints[zone.climate]; ok && m.startGradualHeat(zone, sp, sp) {
-				cold = true
-			}
-		}
-		if cold {
-			m.shadowTracker.RecordThermalBatterySkipped("a room is far below its target")
-			return
+	// Try the hourly forecast first, for precise direction + stress detection (issue #1002).
+	if entries, ok := m.getHourlyForecast(); ok {
+		return m.directionFromHourlyForecast(band, entries)
+	}
+	// Hourly forecast unavailable — fall back to daily forecast / outdoor temp
+	if high, low, ok := m.getForecastHighLow(); ok {
+		return m.directionFromDailyForecast(band, high, low)
+	}
+	return m.directionFromOutdoorTemp(band)
+}
+
+// bandSetpoint returns the setpoint of a zone in heat_cool or auto mode. Such a zone has a
+// low and a high target, so only the weather can tell the direction. With more than one
+// such zone, any of them may be returned.
+func bandSetpoint(savedSetpoints map[string]shadowstate.SavedSetpoint) (shadowstate.SavedSetpoint, bool) {
+	for _, sp := range savedSetpoints {
+		if sp.HVACMode == "heat_cool" || sp.HVACMode == "auto" {
+			return sp, true
 		}
 	}
+	return shadowstate.SavedSetpoint{}, false
+}
 
+// skipZone returns the outdoor temperature range in which preconditioning is not worth it.
+func skipZone(band shadowstate.SavedSetpoint) (low, high float64) {
+	return band.TargetLow - thermalBatterySkipMargin, band.TargetHigh + thermalBatterySkipMargin
+}
+
+// directionFromHourlyForecast uses the first thermal stress event in the hourly forecast.
+// It also checks whether it is time to activate, based on the solar production tail. The
+// goal of the thermal battery is to pre-condition the house using solar, not battery — so
+// activation is deferred while remainingSolarGeneration still exceeds the configured tail
+// threshold. This naturally targets the afternoon solar tail.
+func (m *Manager) directionFromHourlyForecast(
+	band shadowstate.SavedSetpoint, entries []hourlyForecastEntry) (direction, basis string, ok bool) {
+	stressTime, stressTemp, stressDir, hasStress := findHourlyStressEvent(
+		entries, band.TargetLow, band.TargetHigh, thermalBatteryHourlyComfortMargin)
+
+	if !hasStress {
+		// No stress in forecast window — thermal battery not needed
+		m.logger.Info("Skipping thermal battery: no thermal stress in hourly forecast window",
+			zap.Float64("comfort_margin_f", thermalBatteryHourlyComfortMargin))
+		m.shadowTracker.RecordThermalBatterySkipped("no thermal stress in hourly forecast window")
+		return "", "", false
+	}
+
+	forecastStress := formatForecastStress(stressDir, stressTemp, stressTime)
+
+	// Solar-tail gate: defer activation until the remaining solar
+	// production drops below the tail threshold.
+	remainingKWh, err := m.stateManager.GetNumber("remainingSolarGeneration")
+	if err != nil {
+		m.logger.Info("remainingSolarGeneration unavailable, activating without solar-tail gate",
+			zap.Error(err))
+	}
+	if err == nil && remainingKWh > m.thermalBatterySolarTailThresholdKWh {
+		deferReason := fmt.Sprintf(
+			"solar tail not yet reached (remaining: %.1f kWh, threshold: %.1f kWh)",
+			remainingKWh, m.thermalBatterySolarTailThresholdKWh)
+
+		m.thermalBatteryDeferred = true
+
+		// Start re-evaluation timer if not already running
+		if m.thermalBatteryDeferCancel == nil {
+			cancelCh := make(chan struct{})
+			m.thermalBatteryDeferCancel = cancelCh
+			go m.runDeferredActivationTimer(cancelCh)
+		}
+
+		m.shadowTracker.RecordThermalBatteryDeferred(
+			deferReason, stressDir, forecastStress,
+			remainingKWh, m.thermalBatterySolarTailThresholdKWh)
+		m.logger.Info("Thermal battery deferred: solar tail not yet reached",
+			zap.Float64("remaining_solar_kwh", remainingKWh),
+			zap.Float64("threshold_kwh", m.thermalBatterySolarTailThresholdKWh),
+			zap.String("stress_direction", stressDir),
+			zap.String("forecast_stress", forecastStress))
+		return "", "", false
+	}
+
+	// Solar tail reached — proceed to activate.
+	// Clear any deferred state (timer goroutine will see deferred=false and exit).
+	if m.thermalBatteryDeferred {
+		m.stopDeferredActivationTimer()
+		m.thermalBatteryDeferred = false
+	}
+
+	m.logger.Info("Thermal battery: solar tail reached, activating now",
+		zap.String("stress_direction", stressDir),
+		zap.String("forecast_stress", forecastStress))
+
+	tempLabel := "low"
+	if stressDir == "down" {
+		tempLabel = "high"
+	}
+	return stressDir, fmt.Sprintf(", stress at %s, %s %.0f°F",
+		stressTime.Local().Format("3:04 PM"), tempLabel, stressTemp), true
+}
+
+// directionFromDailyForecast compares today's forecast high and low with the skip zone.
+// When the high is above the zone and the low is below it, the hot side wins.
+func (m *Manager) directionFromDailyForecast(
+	band shadowstate.SavedSetpoint, forecastHigh, forecastLow float64) (direction, basis string, ok bool) {
+	skipLow, skipHigh := skipZone(band)
+
+	if forecastHigh <= skipHigh && forecastLow >= skipLow {
+		m.logger.Info("Skipping thermal battery: forecast within skip zone",
+			zap.Float64("forecast_high", forecastHigh),
+			zap.Float64("forecast_low", forecastLow),
+			zap.Float64("skip_low", skipLow),
+			zap.Float64("skip_high", skipHigh))
+		m.shadowTracker.RecordThermalBatterySkipped(
+			fmt.Sprintf("forecast high %.1f°F/low %.1f°F within skip zone (%.0f-%.0f°F)",
+				forecastHigh, forecastLow, skipLow, skipHigh))
+		return "", "", false
+	}
+
+	direction = "up" // cold night coming, pre-heat
+	if forecastHigh > skipHigh {
+		direction = "down" // hot day coming, pre-cool
+	}
+	return direction, fmt.Sprintf(", forecast high: %.0f°F, low: %.0f°F", forecastHigh, forecastLow), true
+}
+
+// directionFromOutdoorTemp compares the current outdoor temperature with the skip zone. It
+// is the fallback when no forecast is available. It checks the cold side first, unlike the
+// daily forecast. The order matters when a zone reports no high target.
+func (m *Manager) directionFromOutdoorTemp(
+	band shadowstate.SavedSetpoint) (direction, basis string, ok bool) {
+	m.logger.Warn("Using current outdoor temp as fallback for thermal battery direction")
+
+	outdoorState, err := m.haClient.GetState(outdoorTempSensor)
+	if err != nil {
+		m.logger.Warn("Skipping thermal battery: outdoor temp sensor unavailable",
+			zap.String("sensor", outdoorTempSensor), zap.Error(err))
+		m.shadowTracker.RecordThermalBatterySkipped("outdoor temp sensor unavailable")
+		return "", "", false
+	}
+	outdoorTemp, err := strconv.ParseFloat(outdoorState.State, 64)
+	if err != nil {
+		m.logger.Warn("Skipping thermal battery: could not parse outdoor temp",
+			zap.String("sensor", outdoorTempSensor), zap.String("value", outdoorState.State), zap.Error(err))
+		m.shadowTracker.RecordThermalBatterySkipped("outdoor temp not parseable")
+		return "", "", false
+	}
+
+	skipLow, skipHigh := skipZone(band)
+	if outdoorTemp >= skipLow && outdoorTemp <= skipHigh {
+		m.logger.Info("Skipping thermal battery: outdoor temp within skip zone (fallback)",
+			zap.Float64("outdoor_temp", outdoorTemp),
+			zap.Float64("skip_low", skipLow),
+			zap.Float64("skip_high", skipHigh))
+		m.shadowTracker.RecordThermalBatterySkipped(
+			fmt.Sprintf("outdoor temp %.1f°F within skip zone (%.0f-%.0f°F) (fallback)",
+				outdoorTemp, skipLow, skipHigh))
+		return "", "", false
+	}
+
+	direction = "down"
+	if outdoorTemp < skipLow {
+		direction = "up"
+	}
+	return direction, fmt.Sprintf(", outdoor: %.1f°F", outdoorTemp), true
+}
+
+// startPreconditioning turns the holds on, applies the first step, records the run and
+// starts the goroutine that applies the remaining steps.
+func (m *Manager) startPreconditioning(
+	savedSetpoints map[string]shadowstate.SavedSetpoint, direction, basis string) {
 	// Enable thermostat hold mode BEFORE shifting setpoints.
 	// Without hold, the thermostat's built-in schedule can immediately override the shifted setpoints.
 	if m.readOnly {
@@ -406,11 +439,9 @@ func (m *Manager) activateThermalBattery() {
 	m.thermalBatteryActive = true
 	m.thermostats.assign(claimPreconditioning)
 
-	directionLabel := ""
+	directionLabel := "DOWN (pre-cool)"
 	if direction == "up" {
 		directionLabel = "UP (pre-heat)"
-	} else {
-		directionLabel = "DOWN (pre-cool)"
 	}
 
 	m.logger.Info("=== THERMAL BATTERY ACTIVATED ===",
@@ -424,38 +455,30 @@ func (m *Manager) activateThermalBattery() {
 	m.shadowTracker.RecordThermalBatteryActivation(thermalBatteryStepSize, savedSetpoints)
 	m.shadowTracker.RecordThermalBatteryStepProgress(1, totalSteps, thermalBatteryStepSize)
 
-	// Send push and TTS notification
-	if m.alerter != nil && directionLabel != "" {
-		body := fmt.Sprintf("Shifting HVAC %s by %.0f°F (step 1/%d)", directionLabel, thermalBatteryOffset, totalSteps)
-		if hasHeatCool && usedHourlyForecast {
-			tempLabel := "low"
-			if direction == "down" {
-				tempLabel = "high"
-			}
-			body = fmt.Sprintf("Shifting HVAC %s by %.0f°F (step 1/%d, stress at %s, %s %.0f°F)",
-				directionLabel, thermalBatteryOffset, totalSteps,
-				hourlyStressTime.Local().Format("3:04 PM"), tempLabel, hourlyStressTemp)
-		} else if hasHeatCool && usedForecast {
-			body = fmt.Sprintf("Shifting HVAC %s by %.0f°F (step 1/%d, forecast high: %.0f°F, low: %.0f°F)", directionLabel, thermalBatteryOffset, totalSteps, forecastHigh, forecastLow)
-		} else if hasHeatCool {
-			body = fmt.Sprintf("Shifting HVAC %s by %.0f°F (step 1/%d, outdoor: %.1f°F)", directionLabel, thermalBatteryOffset, totalSteps, outdoorTemp)
-		}
-		if err := m.alerter.Send(m.ctx, alert.Alert{
-			Title:    "Thermal Battery Activated",
-			Body:     body,
-			Urgency:  notify.UrgencyDeferable,
-			Tags:     []string{"thermometer", "sunny"},
-			Priority: ntfy.PriorityDefault,
-		}); err != nil {
-			m.logger.Error("Failed to send thermal battery notification", zap.Error(err))
-		}
-	}
+	m.notifyPreconditioningStarted(directionLabel, basis, totalSteps)
 
 	// If more steps needed, launch stepping goroutine
 	if totalSteps > 1 {
 		cancelCh := make(chan struct{})
 		m.thermalBatteryStepCancel = cancelCh
 		go m.runThermalBatteryStepping(cancelCh)
+	}
+}
+
+// notifyPreconditioningStarted sends the push and TTS notification.
+func (m *Manager) notifyPreconditioningStarted(directionLabel, basis string, totalSteps int) {
+	if m.alerter == nil {
+		return
+	}
+	if err := m.alerter.Send(m.ctx, alert.Alert{
+		Title: "Thermal Battery Activated",
+		Body: fmt.Sprintf("Shifting HVAC %s by %.0f°F (step 1/%d%s)",
+			directionLabel, thermalBatteryOffset, totalSteps, basis),
+		Urgency:  notify.UrgencyDeferable,
+		Tags:     []string{"thermometer", "sunny"},
+		Priority: ntfy.PriorityDefault,
+	}); err != nil {
+		m.logger.Error("Failed to send thermal battery notification", zap.Error(err))
 	}
 }
 
@@ -669,6 +692,19 @@ func (m *Manager) stopThermalBatteryStepping() {
 	}
 }
 
+// endPreconditioningRun clears the state of the current run and gives the zones back to the
+// schedule. It sends no command and leaves the hysteresis and deferral state alone.
+// Must be called with mu held.
+func (m *Manager) endPreconditioningRun() {
+	m.thermalBatteryActive = false
+	m.savedSetpoints = nil
+	m.thermalBatteryStepsDone = 0
+	m.thermalBatteryTargetSteps = 0
+	m.thermalBatteryDirection = ""
+	m.thermalBatteryStepStart = time.Time{}
+	m.thermostats.assign(claimSchedule)
+}
+
 // deactivateThermalBattery reverts HVAC setpoints to their original values and clears
 // any deferred or hysteresis state. Safe to call when not active (no-op) or when deferred.
 // Used for hard-stop reasons (yellow/red/black drop, presence change) — the hysteresis-
@@ -702,13 +738,7 @@ func (m *Manager) deactivateThermalBattery(reason string) {
 
 	if m.readOnly {
 		m.logger.Info("READ-ONLY: Would revert thermostat setpoints for thermal battery deactivation")
-		m.thermalBatteryActive = false
-		m.savedSetpoints = nil
-		m.thermalBatteryStepsDone = 0
-		m.thermalBatteryTargetSteps = 0
-		m.thermalBatteryDirection = ""
-		m.thermalBatteryStepStart = time.Time{}
-		m.thermostats.assign(claimSchedule)
+		m.endPreconditioningRun()
 		m.shadowTracker.RecordThermalBatteryDeactivation()
 		return
 	}
@@ -743,14 +773,7 @@ func (m *Manager) deactivateThermalBattery(reason string) {
 		// Continue with deactivation anyway - holds can be manually cleared
 	}
 
-	m.thermalBatteryActive = false
-	m.savedSetpoints = nil
-	m.thermalBatteryStepsDone = 0
-	m.thermalBatteryTargetSteps = 0
-	m.thermalBatteryDirection = ""
-	m.thermalBatteryStepStart = time.Time{}
-
-	m.thermostats.assign(claimSchedule)
+	m.endPreconditioningRun()
 
 	m.logger.Info("=== THERMAL BATTERY DEACTIVATED ===",
 		zap.String("reason", reason))
@@ -880,14 +903,7 @@ func (m *Manager) completeHysteresis() {
 	m.thermalBatteryHysteresisCancel = nil
 	m.thermalBatteryHysteresisExpiresAt = time.Time{}
 
-	m.thermalBatteryActive = false
-	m.savedSetpoints = nil
-	m.thermalBatteryStepsDone = 0
-	m.thermalBatteryTargetSteps = 0
-	m.thermalBatteryDirection = ""
-	m.thermalBatteryStepStart = time.Time{}
-
-	m.thermostats.assign(claimSchedule)
+	m.endPreconditioningRun()
 
 	m.logger.Info("=== THERMAL BATTERY DEACTIVATED ===",
 		zap.String("reason", "hysteresis window expired"))

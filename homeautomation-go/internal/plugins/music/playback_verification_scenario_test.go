@@ -161,7 +161,7 @@ func TestScenario_PlaybackVerificationSucceeds_FadeInProceeds(t *testing.T) {
 
 	// Group result should show active speaker
 	assert.NotNil(t, groupResult)
-	assert.Equal(t, 1, groupResult.ActiveCount)
+	assert.True(t, groupResult.Results[0].Active)
 
 	// Verification should have passed on first attempt
 	assert.Equal(t, 1, attempts, "Verification should succeed on first attempt")
@@ -319,7 +319,7 @@ func TestScenario_PlaybackVerificationFails_FadeInStillProceeds(t *testing.T) {
 
 	// Group result should show active speaker
 	assert.NotNil(t, groupResult)
-	assert.Equal(t, 1, groupResult.ActiveCount)
+	assert.True(t, groupResult.Results[0].Active)
 
 	// Verification exhausted all retries
 	assert.Equal(t, 3, attempts, "Verification should have exhausted all 3 retry attempts")
@@ -510,7 +510,8 @@ func TestScenario_MultiSpeaker_VerificationFailureAllSpeakersFadeIn(t *testing.T
 	// With async mode, only lead is reported as definitely active
 	// Followers are processed asynchronously
 	assert.NotNil(t, groupResult)
-	assert.Equal(t, 1, groupResult.ActiveCount, "Only lead speaker is reported active (followers are async)")
+	assert.True(t, groupResult.Results[0].Active, "Lead speaker is reported active")
+	assert.False(t, groupResult.Results[1].Active, "Follower is not reported active yet (followers are async)")
 
 	// Check that fade-in was logged for both speakers
 	// Lead uses "Starting lead speaker fade-in", followers use "Speaker joined (async), starting fade-in"
