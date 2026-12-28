@@ -153,6 +153,7 @@ sequenceDiagram
     participant Music as Music Plugin
     participant Lead as Lead Speaker
     participant Followers as Follower Speakers
+    participant HA as Home Assistant
 
     SM->>Music: musicPlaybackType changed
 
@@ -180,6 +181,8 @@ sequenceDiagram
     else Leave muted
         Music->>Lead: Set target volume (stays muted)
     end
+
+    Music->>HA: Update currentlyPlayingMusicUri<br/>(every zone that plays)
 
     Note over Music,Followers: Step 6.5 — Pre-mute followers whose mute<br/>conditions are already met (synchronous,<br/>before async join — issue #998)
     Music->>Followers: Set target volume + mute (if leave_muted_if matches)
@@ -211,6 +214,27 @@ Followers that fail to join (e.g., speaker offline) are logged but don't block p
 A follower's join can wait minutes for its stagger and retry delays. Before each attempt, the plugin checks that
 the speaker still belongs to a zone led by the same lead speaker. If a later zone resolution moved the speaker, for
 example into the `sex` zone, the plugin drops the join. The old zone cannot pull the speaker back (issue #1477).
+
+## What Plays in Home Assistant History
+
+The plugin writes what plays to `currentlyPlayingMusicUri` (`input_text.currently_playing_music_uri`), so that Home
+Assistant keeps the history. The value names every zone that plays and its playlist, sorted by zone name. These names
+are made-up examples:
+
+```text
+evening: tidal:0a1b2c3d; sleep: example-rain
+```
+
+- A Tidal playlist shows as `tidal:` and its ID. To open it, put the ID after `https://tidal.com/browse/playlist/`.
+- An `.m3u` playlist shows as its file name.
+- Only zones with `playbackStatus: playing` are listed. The value is empty when no zone plays. It is also empty during a
+  manual music hold, because the plugin did not choose that music.
+- The value changes when a zone starts or stops, not on each track, volume or speaker change.
+- The value is at most 200 characters. A longer value is cut and ends in `…`. The helper's `max` must be 200 or more.
+- After a restart, the plugin reads the value to know which Tidal playlist a zone was playing. Sonos reports only the
+  track.
+
+The music shadow state shows the same value as `currentlyPlaying`.
 
 ## Zone Start Retry
 

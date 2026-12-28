@@ -706,6 +706,9 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	// full read/plan/update cycle so each resolution observes the previous result.
 	zm.resolutionMu.Lock()
 	defer zm.resolutionMu.Unlock()
+	// Every stop, hold, seamless transition and startup adoption happens in this function.
+	// A normal start finishes later, in runZoneStart.
+	defer zm.manager.publishCurrentlyPlaying()
 
 	// Set resolving flag to prevent re-entrant calls from handleMusicPlaybackTypeChange.
 	// startZone → setMusicPlaybackType → handleMusicPlaybackTypeChange → ResolveZones
@@ -1576,6 +1579,7 @@ func (zm *ZoneManager) runZoneStart(zone *Zone, playbackOption PlaybackOption, t
 		if err == nil {
 			zm.setZonePlaybackStatus(zone, ZonePlaybackPlaying)
 			zm.manager.refreshZoneShadowState()
+			zm.manager.publishCurrentlyPlaying()
 			if attempt > 1 {
 				zm.logger.Info("Zone playback started after retry",
 					zap.String("zone", zone.Name),

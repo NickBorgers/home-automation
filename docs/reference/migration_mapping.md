@@ -78,7 +78,7 @@ All 54 state variables currently implemented in the Go application, organized by
 | dayPhase | input_text.day_phase | Current day phase (morning, day, sunset, dusk, winddown, night) | - |
 | sunevent | input_text.sun_event | Current sun event | - |
 | musicPlaybackType | input_text.music_playback_type | Current music mode (day, evening, sleep, etc.) | - |
-| currentlyPlayingMusicUri | input_text.currently_playing_music_uri | URI of currently playing music | - |
+| currentlyPlayingMusicUri | input_text.currently_playing_music_uri | Playlist in each music zone that plays, sorted by zone, for Home Assistant history. Empty when no zone plays. See [MUSIC_PLAYBACK.md](../flows/MUSIC_PLAYBACK.md#what-plays-in-home-assistant-history) | - |
 | musicPlaylistRotation | input_text.music_playlist_rotation | Playlist rotation state (JSON) | - |
 | batteryEnergyLevel | input_text.battery_energy_level | Battery level category | ComputedOutput |
 | currentEnergyLevel | input_text.current_energy_level | Overall energy level | ComputedOutput |

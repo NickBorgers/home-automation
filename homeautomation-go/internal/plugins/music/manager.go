@@ -2,7 +2,6 @@ package music
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -68,6 +67,8 @@ type Manager struct {
 	playlistNumbers  map[string]int // Tracks playlist rotation per music type
 	currentlyPlaying *CurrentlyPlayingMusic
 	mu               sync.RWMutex // Protects playback state
+
+	publishMu sync.Mutex // Serializes writes of currentlyPlayingMusicUri
 
 	// Shadow state tracking
 	shadowState *shadowstate.MusicShadowState
@@ -685,12 +686,7 @@ func (m *Manager) stopPlayback() {
 	m.currentlyPlaying = nil
 	m.mu.Unlock()
 
-	// Clear the currently playing music URI in Home Assistant
-	if err := m.stateManager.SetString("currentlyPlayingMusicUri", ""); err != nil {
-		if !errors.Is(err, state.ErrReadOnlyMode) {
-			m.logger.Error("Failed to clear currently playing music URI", zap.Error(err))
-		}
-	}
+	m.publishCurrentlyPlaying()
 
 	if m.readOnly {
 		m.logger.Debug("Skipping playback stop in read-only mode")
