@@ -96,11 +96,11 @@ type Manager struct {
 
 	// fadeMu serializes wake-music activation with bedroom fade volume commands.
 	// fadeGeneration invalidates goroutines left over from an older fade.
-	// activeFades counts the speaker fades of the current generation that are
-	// still running, so isFadeOutInProgress clears only when the last one ends.
-	fadeMu         sync.Mutex
-	fadeGeneration uint64
-	activeFades    int
+	// activeFades counts speakers that have not yet reached zero in the current generation.
+	fadeMu            sync.Mutex
+	fadeGeneration    uint64
+	activeFades       int
+	onSleepFadeSilent func()
 
 	// The bed-off calls go to a slow cloud service, so they run in the background.
 	// bedOffCancel drops the calls that are not sent yet. bedOffWG lets Stop wait
@@ -153,6 +153,11 @@ func (m *Manager) SetSleepFunc(fn SleepFunc) {
 // SetSpeakerClient sets the client used to read and change Sonos volume.
 func (m *Manager) SetSpeakerClient(client speakerClient) {
 	m.speakerClient = client
+}
+
+// SetSleepFadeSilentCallback registers the Music history notification. Call before Start.
+func (m *Manager) SetSleepFadeSilentCallback(callback func()) {
+	m.onSleepFadeSilent = callback
 }
 
 // Start begins monitoring state changes and managing sleep hygiene
@@ -761,7 +766,12 @@ func (m *Manager) fadeOutSpeakerGeneration(speakerEntityID string, fadeGeneratio
 		m.logger.Info("Speaker volume already at 0, skipping fade-out", zap.String("speaker", speakerEntityID))
 		// This speaker's fade-out is effectively complete
 		if !m.readOnly {
-			m.finishFade()
+			m.fadeMu.Lock()
+			lastFade := fadeGeneration == m.fadeGeneration && m.markFadeSilentLocked()
+			m.fadeMu.Unlock()
+			if lastFade {
+				m.finishFade(fadeGeneration)
+			}
 		}
 		// Mark fade-out as inactive in shadow state (consistent with other abort paths)
 		m.shadowTracker.UpdateFadeOutProgress(speakerEntityID, 0)
@@ -772,6 +782,7 @@ func (m *Manager) fadeOutSpeakerGeneration(speakerEntityID string, fadeGeneratio
 		zap.String("speaker", speakerEntityID),
 		zap.Int("volume", currentVolume))
 
+	var lastFade bool
 	for currentVolume > 0 {
 		// Check if fade out was aborted
 		isFadeOut, err := m.stateManager.GetBool("isFadeOutInProgress")
@@ -838,6 +849,9 @@ func (m *Manager) fadeOutSpeakerGeneration(speakerEntityID string, fadeGeneratio
 				zap.Error(err))
 			// Continue anyway - don't abort the fade out for transient errors
 		}
+		if currentVolume == 0 {
+			lastFade = m.markFadeSilentLocked()
+		}
 		m.fadeMu.Unlock()
 
 		// Update currentlyPlayingMusic state
@@ -893,20 +907,30 @@ func (m *Manager) fadeOutSpeakerGeneration(speakerEntityID string, fadeGeneratio
 	m.logger.Info("Fade out complete - speaker volume reached 0",
 		zap.String("speaker", speakerEntityID))
 
-	m.finishFade()
+	if lastFade {
+		m.finishFade(fadeGeneration)
+	}
 }
 
-// finishFade marks one speaker fade as complete. It clears isFadeOutInProgress
-// only when no other speaker fade is still running. Otherwise the first speaker
-// to reach 0 would abort the fade of a louder speaker.
-func (m *Manager) finishFade() {
-	m.fadeMu.Lock()
+// markFadeSilentLocked counts a speaker at zero before its final wait and reports whether it was the last.
+func (m *Manager) markFadeSilentLocked() bool {
 	if m.activeFades > 0 {
 		m.activeFades--
 	}
-	remaining := m.activeFades
-	m.fadeMu.Unlock()
-	if remaining > 0 {
+	if m.activeFades != 0 {
+		return false
+	}
+	if m.onSleepFadeSilent != nil {
+		m.onSleepFadeSilent()
+	}
+	return true
+}
+
+// finishFade clears the flag after the last speaker's final wait, unless wake music took over.
+func (m *Manager) finishFade(fadeGeneration uint64) {
+	m.fadeMu.Lock()
+	defer m.fadeMu.Unlock()
+	if fadeGeneration != m.fadeGeneration {
 		return
 	}
 	if err := m.stateManager.SetBool("isFadeOutInProgress", false); err != nil {

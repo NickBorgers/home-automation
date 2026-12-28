@@ -172,9 +172,9 @@ func isNonMusicURI(uri string) bool {
 //   - tidal: configured value is a https://tidal.com/browse/playlist/... sharelink, but
 //     Sonos reports x-sonos-http:track%2f...?sid=174&sn=9 for the active track. We can't
 //     verify the originating sharelink, so we match coarsely: any Tidal-backed track is
-//     considered a hit if the mode has at least one tidal PlaybackOption. This is
-//     first-option-wins: shadow records the first tidal option's URI regardless of which
-//     tidal playlist was actually playing. Fidelity is limited by what Sonos exposes.
+//     considered a hit if the mode has at least one tidal PlaybackOption. The option is the
+//     one that currentlyPlayingMusicUri still names for the zone from before the restart.
+//     Without such an entry, the playlist URI is empty because its identity is unverified.
 //   - music: configured value is an m3u URL; Sonos reports the active track URL from
 //     inside the playlist. We fetch the m3u (cached) and check membership.
 //   - other (none today): fall back to exact match.
@@ -183,10 +183,16 @@ func (m *Manager) playbackOptionForURI(musicType, uri string) (PlaybackOption, b
 	if !ok {
 		return PlaybackOption{}, false
 	}
+	if strings.HasPrefix(uri, tidalTrackURIPrefix) {
+		if option, ok := m.storedTidalOption(musicType, mode.PlaybackOptions); ok {
+			return option, true
+		}
+	}
 	for _, option := range mode.PlaybackOptions {
 		switch option.MediaType {
 		case "tidal":
 			if strings.HasPrefix(uri, tidalTrackURIPrefix) {
+				option.URI = ""
 				return option, true
 			}
 		case "music":

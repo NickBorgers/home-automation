@@ -1114,6 +1114,7 @@ graph LR
     MasterAsleep --> Music
     DayPhase --> Music
     WakeActive --> Music
+    FadeOut -->|fade completion updates playlist history| Music
     AnyoneHomeAndAwake --> Music
     MusicHold -.->|read at startup| Music
     Music --> MusicHold

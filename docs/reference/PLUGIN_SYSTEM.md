@@ -310,7 +310,7 @@ defer stateTrackingManager.Stop()  // Stops first (registered first)
 
 **State Variables Managed:**
 - `musicPlaybackType` - Current music mode (morning, day, evening, winddown, sleep, etc.)
-- `currentlyPlayingMusicUri` - Currently playing track/playlist
+- `currentlyPlayingMusicUri` - Playlist in each music zone that plays
 
 **Events Subscribed:**
 - `dayPhase`, `isAnyoneHome`, `isAnyoneAsleep`

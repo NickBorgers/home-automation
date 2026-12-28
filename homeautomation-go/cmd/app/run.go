@@ -457,7 +457,14 @@ func Run() {
 
 	// Start all plugins and collect resettable ones
 	var resettablePlugins []reset.PluginWithName
+	var onSleepFadeSilent func()
 	for _, p := range plugins {
+		if musicPlugin, ok := p.(interface{ SleepFadeSilent() }); ok {
+			onSleepFadeSilent = musicPlugin.SleepFadeSilent
+		}
+		if sleepPlugin, ok := p.(interface{ SetSleepFadeSilentCallback(func()) }); ok {
+			sleepPlugin.SetSleepFadeSilentCallback(onSleepFadeSilent)
+		}
 		if err := p.Start(); err != nil {
 			logger.Fatal("Failed to start plugin", zap.String("plugin", p.Name()), zap.Error(err))
 		}

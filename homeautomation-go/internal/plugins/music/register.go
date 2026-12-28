@@ -80,6 +80,10 @@ func (p *pluginAdapter) Stop() {
 	p.manager.Stop()
 }
 
+func (p *pluginAdapter) SleepFadeSilent() {
+	p.manager.SleepFadeSilent()
+}
+
 // Implement plugin.Resettable
 func (p *pluginAdapter) Reset() error {
 	return p.manager.Reset()

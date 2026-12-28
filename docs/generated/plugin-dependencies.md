@@ -98,6 +98,7 @@ graph LR
     isAnyoneHome -.-> loadshedding
     isEveryoneAsleep -.-> loadshedding
     audioReset -.-> music
+    isFadeOutInProgress -.-> music
     musicPlaybackType -.-> music
     reset -.-> reset
     didOwnerJustReturnHome -.-> security

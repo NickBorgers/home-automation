@@ -449,6 +449,7 @@ type MusicOutputs struct {
 	MusicHold            bool                        `json:"musicHold"`
 	CurrentMode          string                      `json:"currentMode,omitempty"` // e.g., "morning", "working", "evening"
 	ActivePlaylist       PlaylistInfo                `json:"activePlaylist,omitempty"`
+	CurrentlyPlaying     string                      `json:"currentlyPlaying"` // Value of currentlyPlayingMusicUri
 	SpeakerGroup         []SpeakerState              `json:"speakerGroup,omitempty"`
 	FadeState            string                      `json:"fadeState"` // "idle", "fading_in", "fading_out"
 	FadeInProgress       map[string]SpeakerFadeIn    `json:"fadeInProgress,omitempty"`

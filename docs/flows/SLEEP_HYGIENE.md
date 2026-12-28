@@ -195,12 +195,14 @@ flowchart TD
     end
 
     getVolume --> reduce
-    reduce --> delay
+    reduce --> checkZero
+    checkZero -->|No| delay
     delay --> checkAbort
     checkAbort -->|Yes| stop["Stop fade-out"]
-    checkAbort -->|No| checkZero
-    checkZero -->|No| reduce
-    checkZero -->|Yes| done["Fade complete"]
+    checkAbort -->|No| reduce
+    checkZero -->|Yes| silent["Count speaker as silent<br/>Notify Music if all are silent"]
+    silent --> finalWait["Wait one final interval"]
+    finalWait --> done["Fade complete"]
 
     formula --> delay
     examples --> formula
@@ -211,7 +213,9 @@ flowchart TD
 
 Sleep hygiene reads and sets the volume through SoCo-CLI using the Sonos names `Primary Bed` and `Primary Bath`; the fade does not use a Home Assistant `media_player` entity.
 If the initial volume read fails or is invalid, that speaker's fade is skipped instead of assuming a high starting volume.
-Each speaker fades on its own. `isFadeOutInProgress` clears only after the last speaker reaches 0, so a quieter speaker that finishes first does not stop a louder one.
+Each speaker fades on its own. The last speaker to reach zero tells Music to clear the sleep playlist from history.
+On natural completion, `isFadeOutInProgress` still clears after the final wait, so a quieter speaker that reaches zero
+first does not stop a louder one's fade.
 
 Wake music takes ownership of the bedroom speaker volume. Before setting
 `musicPlaybackType` to `wakeup`, sleep hygiene invalidates the active fade generation while
