@@ -13,6 +13,115 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestScenario_LuxResetDuringFadeDoesNotHoldRoom(t *testing.T) {
+	const cans = "light.example_group"
+	const helper = "input_boolean.lux_hold_example_room"
+	const occupied = "isFrontOfHousePersonPresent"
+	f := newLuxHoldFixture(t)
+	room := &f.config.Rooms[0]
+	room.HueGroup = "Example Room"
+	room.LuxControl.Cans = cans
+	room.LuxControl.FollowerLights = nil
+	room.LuxControl.PresenceOverride = &lighting.LuxPresenceOverride{
+		Variable: occupied, Phases: []string{"night"}, BrightnessMultiplierPct: 200,
+	}
+	for index := range f.config.LuxCurve.Points {
+		f.config.LuxCurve.Points[index].Lux = 65
+	}
+	members := []string{"light.example_one", "light.example_two", "light.example_three", "light.example_four",
+		"light.example_five", "light.example_six", "light.example_seven"}
+	report := func(entity string, pct float64, ctx *testutil.StateContext) {
+		attrs := map[string]interface{}{"brightness": pct * 255 / 100, "color_temp_kelvin": 3000}
+		if entity == cans {
+			attrs["entity_id"] = members
+		}
+		f.server.SetStateAt(entity, "on", attrs, ctx, f.clock.Now())
+		f.client.WaitForHandlers()
+	}
+	commands := func() []ServiceCall {
+		return filterServiceCalls(f.server.GetServiceCalls(), "light", "turn_on")
+	}
+	checkCommand := func(count, pct, transition int) {
+		t.Helper()
+		require.Eventually(t, func() bool { return len(commands()) == count }, time.Second, 10*time.Millisecond)
+		call := commands()[count-1]
+		require.Equal(t, cans, call.ServiceData["entity_id"])
+		require.EqualValues(t, pct, call.ServiceData["brightness_pct"])
+		require.EqualValues(t, transition, call.ServiceData["transition"])
+	}
+
+	t.Log("GIVEN: occupancy starts a fade from the unoccupied level")
+	require.NoError(t, f.stateManager.SetBool(occupied, false))
+	f.server.SetState(helper, "off", nil)
+	for _, member := range members {
+		report(member, 65, nil)
+	}
+	report(cans, 65, nil)
+	manager := f.start()
+	defer manager.Stop()
+	require.Eventually(t, func() bool {
+		return manager.GetShadowState().Outputs.LuxControl[room.HueGroup].Decision == "no change: below minimum step"
+	}, time.Second, 10*time.Millisecond)
+	require.NoError(t, f.stateManager.SetBool(occupied, true))
+	checkCommand(1, 100, 30)
+
+	t.Log("WHEN: Lighting Reset reissues the target partway through the fade")
+	f.clock.AdvanceAndProcess(14 * time.Second)
+	for _, member := range members {
+		report(member, 94, nil)
+	}
+	report(cans, 94, nil)
+	require.NoError(t, f.stateManager.SetBool("lightingReset", true))
+	require.Eventually(t, func() bool {
+		f.clock.AdvanceAndProcess(100 * time.Millisecond)
+		return len(commands()) >= 2
+	}, time.Second, 10*time.Millisecond)
+	checkCommand(2, 100, 30)
+
+	t.Log("WHEN: two members report earlier levels, mixed with members already at the target")
+	f.clock.AdvanceAndProcess(3 * time.Second)
+	report(members[0], 70, nil)
+	f.clock.AdvanceAndProcess(13 * time.Second)
+	report(members[1], 84, nil)
+	for _, member := range members[2:] {
+		report(member, 100, nil)
+	}
+	report(cans, 93, nil)
+	require.Eventually(t, func() bool {
+		return f.logs.FilterMessageSnippet("reading the cans again before holding").Len() == 1
+	}, time.Second, 10*time.Millisecond)
+	f.clock.AdvanceAndProcess(5 * time.Second)
+	t.Log("THEN: the confirming read must not persist a hold while the original fade explains the reports")
+	require.Equal(t, "off", f.server.GetState(helper).State)
+
+	f.clock.AdvanceAndProcess(10 * time.Second)
+	for _, member := range members[:2] {
+		report(member, 100, nil)
+	}
+	report(cans, 100, nil)
+	f.clock.AdvanceAndProcess(5 * time.Second)
+	t.Log("THEN: when occupancy clears, the lights resume the unoccupied target")
+	require.NoError(t, f.stateManager.SetBool(occupied, false))
+	checkCommand(3, 75, 60)
+	f.clock.AdvanceAndProcess(2 * time.Minute)
+	checkCommand(4, 65, 60)
+	f.clock.AdvanceAndProcess(3 * time.Minute)
+	require.Equal(t, "off", f.server.GetState(helper).State)
+	require.Len(t, commands(), 4)
+
+	t.Log("WHEN: someone sets a level outside the commanded fades, it still persists a hold")
+	manual := &testutil.StateContext{ID: "example-change", UserID: "example-user"}
+	for _, member := range members {
+		report(member, 30, manual)
+	}
+	report(cans, 30, manual)
+	require.Eventually(t, func() bool {
+		return f.logs.FilterMessageSnippet("reading the cans again before holding").Len() == 2
+	}, time.Second, 10*time.Millisecond)
+	f.clock.AdvanceAndProcess(5 * time.Second)
+	require.Equal(t, "on", f.server.GetState(helper).State)
+}
+
 // User story: "The lights fade on their own. I did not touch them, so the system must keep
 // following the curve. When I do change them, it must leave them alone."
 //
