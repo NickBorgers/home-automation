@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/clock"
 	"homeautomation/internal/config"
 	"homeautomation/internal/plugins/music"
 	"homeautomation/internal/plugins/sleephygiene"
@@ -152,6 +153,7 @@ func setupWakeupZoneResolutionTest(t *testing.T) (*wakeupZoneEnv, func()) {
 	})
 
 	// Start plugins in dependency order
+	startComputedState(t, stateManager, clock.NewRealClock())
 	require.NoError(t, env.stateTracking.Start(), "Failed to start state tracking")
 	require.NoError(t, env.sleepHygiene.Start(), "Failed to start sleep hygiene")
 	require.NoError(t, env.music.Start(), "Failed to start music")

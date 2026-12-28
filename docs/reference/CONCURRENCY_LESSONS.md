@@ -1796,9 +1796,9 @@ func (m *Manager) handleSexModeOn() {
 
 **Pattern**: When multiple subscribers derive the same authoritative state, an observer must refresh its diagnostic snapshot even if its attempted write is a no-op.
 
-**Why**: The computed-state registry and State Tracking helper both react to presence and sleep inputs. The registry runs first in production and updates the shared value. State Tracking then sees the expected value already present; returning without its callback leaves shadow state stale while consumers such as Music read the current shared value.
+**Why**: The computed-state registry and State Tracking helper both react to presence and sleep inputs. The registry runs first and updates the shared value. State Tracking then sees the expected value already present; returning without its callback leaves shadow state stale while consumers such as Music read the current shared value.
 
-**Where Applied**: `internal/state/helpers.go` — unchanged derived values still invoke the State Tracking callback so its shadow snapshot stays aligned with the authoritative state (Issue #1265).
+**Where Applied**: `internal/state/helpers.go` — every input change invokes the State Tracking callback, even when no derived value changed, so its shadow snapshot stays aligned with the authoritative state (Issue #1265).
 
 ---
 

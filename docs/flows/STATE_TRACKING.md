@@ -13,6 +13,10 @@ The state tracking plugin provides:
 
 ## Derived State Computation
 
+`ComputedStateRegistry` (`internal/state/computed_providers.go`) computes these states and owns the one
+departure debounce timer. The application starts it before any plugin. The state tracking plugin asks it to
+recompute when an input changes or on a reset, and copies the results into its shadow state.
+
 ```mermaid
 flowchart TD
     subgraph Inputs["Source States"]
@@ -31,7 +35,7 @@ flowchart TD
 
     subgraph Sleep["Sleep Derived States"]
         anyAsleep["isAnyoneAsleep<br/>= Master OR Guest"]
-        everyAsleep["isEveryoneAsleep<br/>= Master AND Guest"]
+        everyAsleep["isEveryoneAsleep<br/>= Master AND (Guest OR no guests)"]
     end
 
     nick --> anyOwner
