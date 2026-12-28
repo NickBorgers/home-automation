@@ -54,8 +54,13 @@ func TestScenario_PowerwallProxyPublishesOnlyCompleteReadings(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		states[entity] = body.State
-		writes++
+		for _, suffix := range []string{"_solar_power", "_home_power", "_battery_power", "_grid_power", "_charge"} {
+			if strings.HasSuffix(entity, suffix) {
+				states[entity] = body.State
+				writes++
+				break
+			}
+		}
 		w.WriteHeader(http.StatusCreated)
 	}))
 	defer server.Close()

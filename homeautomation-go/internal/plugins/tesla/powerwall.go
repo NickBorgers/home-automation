@@ -247,9 +247,19 @@ func (m *Manager) PollPowerwall() {
 		}
 	}
 
+	var localReadings []localPowerwallReading
+	if local && m.detailSamples != nil {
+		localReadings = m.readLocalPowerwalls(readCtx, sites)
+	}
 	readings := make([]teslaapi.SiteLiveStatus, 0, len(sites))
-	for _, site := range sites {
-		status, err := reader.LiveStatus(readCtx, site.ID)
+	for index, site := range sites {
+		var status *teslaapi.SiteLiveStatus
+		var err error
+		if localReadings != nil {
+			status, err = localReadings[index].status, localReadings[index].err
+		} else {
+			status, err = reader.LiveStatus(readCtx, site.ID)
+		}
 		if !local {
 			m.recordUsage()
 		}
@@ -405,11 +415,7 @@ func (m *Manager) powerwallFailed(record shadowstate.TeslaPowerwall, message str
 // retainedPowerwallEntities includes sensors left in Home Assistant by an
 // earlier process, even if a failed proxy cannot report its site name yet.
 func (m *Manager) retainedPowerwallEntities(entities []powerwallEntity) ([]powerwallEntity, error) {
-	reader, ok := m.publisher.(interface{ GetAllStates() ([]*ha.State, error) })
-	if !ok {
-		return entities, nil
-	}
-	states, err := reader.GetAllStates()
+	states, err := m.retainedPowerwallStates()
 	if err != nil {
 		return entities, err
 	}
@@ -418,8 +424,8 @@ func (m *Manager) retainedPowerwallEntities(entities []powerwallEntity) ([]power
 		known[entity.entityID] = true
 	}
 	for _, state := range states {
-		id, ours := strings.CutPrefix(state.EntityID, powerwallEntityPrefix)
-		if !ours || known[state.EntityID] || state.State == "unavailable" {
+		id := strings.TrimPrefix(state.EntityID, powerwallEntityPrefix)
+		if known[state.EntityID] {
 			continue
 		}
 		for _, sensor := range powerwallSensors {
@@ -431,6 +437,24 @@ func (m *Manager) retainedPowerwallEntities(entities []powerwallEntity) ([]power
 		}
 	}
 	return entities, nil
+}
+
+func (m *Manager) retainedPowerwallStates() ([]*ha.State, error) {
+	reader, ok := m.publisher.(interface{ GetAllStates() ([]*ha.State, error) })
+	if !ok {
+		return nil, nil
+	}
+	states, err := reader.GetAllStates()
+	if err != nil {
+		return nil, err
+	}
+	var retained []*ha.State
+	for _, state := range states {
+		if strings.HasPrefix(state.EntityID, powerwallEntityPrefix) && state.State != "unavailable" {
+			retained = append(retained, state)
+		}
+	}
+	return retained, nil
 }
 
 // knownPowerwallSites is the site list without a lookup: the configured
