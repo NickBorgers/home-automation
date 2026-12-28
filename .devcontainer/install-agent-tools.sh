@@ -23,6 +23,13 @@ entries() {
     sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$LIST"
 }
 
+# entries runs in a process substitution, where `set -e` does not see a failure. So check the list first:
+# a list that cannot be read, or that names no tool, must fail both modes.
+if [ ! -r "$LIST" ] || [ -z "$(entries)" ]; then
+    echo "cannot read a tool list from $LIST" >&2
+    exit 1
+fi
+
 download() { # url sha256 destination
     curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused -o "$3" "$1"
     echo "$2  $3" | sha256sum -c -
