@@ -529,12 +529,6 @@ func checkOutageRecovery(t *testing.T, recoveryLevel string, readOnly bool) {
 	if recoveryLevel == "white" {
 		t.Log("WHEN: Energy reaches white before the delayed release")
 		require.NoError(t, stateManager.SetString("currentEnergyLevel", "white"))
-		var release func()
-		select {
-		case release = <-deferred:
-		case <-time.After(3 * time.Second):
-			t.Fatal("expected a deferred release")
-		}
 		f.eventually(func() bool {
 			outputs := f.ls.GetShadowState().Outputs
 			return outputs.Active && outputs.ThermalBattery.SkipReason == "load shedding active"
@@ -545,7 +539,17 @@ func checkOutageRecovery(t *testing.T, recoveryLevel string, readOnly bool) {
 			t.Log("WHEN: The hold switches report off before the climate entities report their schedules")
 			f.sim.setSchedule(0)
 		}
-		release()
+		// The reconciler can see white before the energy handler runs. Both then schedule a
+		// release, and the later one replaces the earlier one. A replaced release does nothing,
+		// so fire the timers until the current one ends shedding.
+		for f.ls.IsLoadSheddingOn() {
+			select {
+			case release := <-deferred:
+				release()
+			case <-time.After(3 * time.Second):
+				t.Fatal("expected a deferred release that ends shedding")
+			}
+		}
 		if !readOnly {
 			t.Log("THEN: No hold or target is reapplied while the outage targets are still visible")
 			f.never(func() bool {
@@ -559,7 +563,8 @@ func checkOutageRecovery(t *testing.T, recoveryLevel string, readOnly bool) {
 			f.sim.changeAtThermostat(func(zone *hvacSimZone) { zone.low = comfortLow })
 			f.eventually(func() bool { return f.ls.GetShadowState().Outputs.ThermalBattery.Active },
 				"the schedule reports must trigger preconditioning")
-			f.requireHeld(comfortLow+1, "preconditioning must raise both heating targets above their schedules")
+			// The room is warm, so the first step lasts only one poll. Wait for the last step, which stays.
+			f.requireHeld(comfortLow+2, "preconditioning must raise both heating targets above their schedules")
 		}
 		require.True(t, f.ls.GetShadowState().Outputs.ThermalBattery.Active,
 			"the deferred release must reevaluate preconditioning")
