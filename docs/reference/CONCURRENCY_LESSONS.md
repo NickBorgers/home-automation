@@ -1800,11 +1800,11 @@ func (m *Manager) handleSexModeOn() {
 
 ## Lesson 27: Observers Must Publish Even When Another Subscriber Updated the Value First
 
-**Pattern**: When multiple subscribers derive the same authoritative state, an observer must refresh its diagnostic snapshot even if its attempted write is a no-op.
+**Pattern**: Give one component ownership of derived values and their timers. An observer can request recalculation, but it must publish its diagnostic snapshot even if recalculation leaves the values unchanged.
 
-**Why**: The computed-state registry and State Tracking helper both react to presence and sleep inputs. The registry runs first in production and updates the shared value. State Tracking then sees the expected value already present; returning without its callback leaves shadow state stale while consumers such as Music read the current shared value.
+**Why**: The computed-state registry starts before State Tracking, calculates derived presence and sleep, and owns the departure debounce timer. By the time State Tracking requests recalculation, the registry may already have updated the shared values. Skipping the shadow callback when nothing changes would leave the shadow snapshot stale even though consumers read the current values.
 
-**Where Applied**: `internal/state/helpers.go` — unchanged derived values still invoke the State Tracking callback so its shadow snapshot stays aligned with the authoritative state (Issue #1265).
+**Where Applied**: `internal/state/helpers.go` — every input change invokes the State Tracking callback, even when no derived value changed, so its shadow snapshot stays aligned with the authoritative state (Issue #1265).
 
 ---
 

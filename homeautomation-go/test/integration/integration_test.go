@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"homeautomation/internal/clock"
 	"homeautomation/internal/ha"
 	"homeautomation/internal/state"
 	"homeautomation/internal/testlogger"
@@ -53,6 +54,15 @@ func setupTest(t *testing.T) (*MockHAServer, *ha.Client, *state.Manager, func())
 	}
 
 	return server, client, manager, cleanup
+}
+
+// startComputedState starts computed state, as the application does before it starts plugins.
+// c drives the isAnyoneHome departure debounce.
+func startComputedState(t *testing.T, manager *state.Manager, c clock.Clock) {
+	t.Helper()
+	manager.GetComputedStateRegistry().SetClock(c)
+	require.NoError(t, manager.SetupComputedStateV2())
+	t.Cleanup(manager.StopComputedState)
 }
 
 // TestBasicConnection tests basic connection and sync

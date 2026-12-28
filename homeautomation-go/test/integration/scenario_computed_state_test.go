@@ -3,7 +3,9 @@ package integration
 import (
 	"fmt"
 	"testing"
+	"time"
 
+	"homeautomation/internal/clock"
 	"homeautomation/internal/ha"
 	"homeautomation/internal/state"
 	"homeautomation/internal/testlogger"
@@ -19,14 +21,14 @@ import (
 // from their dependencies and automatically updated when dependencies change.
 //
 // Computed state variables:
-// - isAnyoneHomeAndAwake = (isAnyOwnerHome && !isEveryoneAsleep) || isAssistantHere
+// - isAnyoneHomeAndAwake = (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere
 //
 // Note: Assistant doesn't have a sleep state tracked, so their presence means someone
 // is home AND awake by definition.
 // ============================================================================
 
 // setupComputedStateTest creates a test environment with computed state initialized
-func setupComputedStateTest(t *testing.T) (*MockHAServer, *ha.Client, *state.Manager, func()) {
+func setupComputedStateTest(t *testing.T) (*MockHAServer, *clock.MockClock, *state.Manager, func()) {
 	logger := testlogger.New()
 
 	// Start mock HA server with dynamic port allocation
@@ -49,9 +51,8 @@ func setupComputedStateTest(t *testing.T) (*MockHAServer, *ha.Client, *state.Man
 	err = manager.SyncFromHA()
 	require.NoError(t, err)
 
-	// Initialize computed state - this is the key addition
-	err = manager.SetupComputedState()
-	require.NoError(t, err)
+	mockClock := clock.NewMockClock(time.Now())
+	startComputedState(t, manager, mockClock)
 
 	// Allow subscriptions to be established
 	waitForProcessing(t, manager)
@@ -61,60 +62,60 @@ func setupComputedStateTest(t *testing.T) (*MockHAServer, *ha.Client, *state.Man
 		server.Stop()
 	}
 
-	return server, client, manager, cleanup
+	return server, mockClock, manager, cleanup
 }
 
 // TestScenario_ComputedState_IsAnyoneHomeAndAwake_InitialComputation validates
 // that isAnyoneHomeAndAwake is correctly computed on startup
-// Formula: (isAnyOwnerHome && !isEveryoneAsleep) || isAssistantHere
+// Formula: (isAnyoneHome && !isEveryoneAsleep) || isAssistantHere
 func TestScenario_ComputedState_IsAnyoneHomeAndAwake_InitialComputation(t *testing.T) {
 	t.Parallel()
 	testCases := []struct {
 		name            string
-		isAnyOwnerHome  string
-		isAnyoneAsleep  string
+		isNickHome      string
+		isMasterAsleep  string
 		isAssistantHere string
 		expected        bool
 	}{
 		{
 			name:            "owner home and awake should be true",
-			isAnyOwnerHome:  "on",
-			isAnyoneAsleep:  "off",
+			isNickHome:      "on",
+			isMasterAsleep:  "off",
 			isAssistantHere: "off",
 			expected:        true,
 		},
 		{
 			name:            "owner home but asleep should be false",
-			isAnyOwnerHome:  "on",
-			isAnyoneAsleep:  "on",
+			isNickHome:      "on",
+			isMasterAsleep:  "on",
 			isAssistantHere: "off",
 			expected:        false,
 		},
 		{
 			name:            "no owner home and awake should be false",
-			isAnyOwnerHome:  "off",
-			isAnyoneAsleep:  "off",
+			isNickHome:      "off",
+			isMasterAsleep:  "off",
 			isAssistantHere: "off",
 			expected:        false,
 		},
 		{
 			name:            "no owner home and asleep should be false",
-			isAnyOwnerHome:  "off",
-			isAnyoneAsleep:  "on",
+			isNickHome:      "off",
+			isMasterAsleep:  "on",
 			isAssistantHere: "off",
 			expected:        false,
 		},
 		{
 			name:            "assistant here alone should be true",
-			isAnyOwnerHome:  "off",
-			isAnyoneAsleep:  "off",
+			isNickHome:      "off",
+			isMasterAsleep:  "off",
 			isAssistantHere: "on",
 			expected:        true,
 		},
 		{
 			name:            "assistant here while owner asleep should be true (BUG FIX)",
-			isAnyOwnerHome:  "on",
-			isAnyoneAsleep:  "on",
+			isNickHome:      "on",
+			isMasterAsleep:  "on",
 			isAssistantHere: "on",
 			expected:        true,
 		},
@@ -129,9 +130,8 @@ func TestScenario_ComputedState_IsAnyoneHomeAndAwake_InitialComputation(t *testi
 			server.InitializeStates()
 
 			// Set the initial states before connecting
-			server.SetState("input_boolean.anyone_home", tc.isAnyOwnerHome, map[string]interface{}{})
-			server.SetState("input_boolean.anyone_asleep", tc.isAnyoneAsleep, map[string]interface{}{})
-			server.SetState("input_boolean.everyone_asleep", tc.isAnyoneAsleep, map[string]interface{}{})
+			server.SetState("input_boolean.nick_home", tc.isNickHome, map[string]interface{}{})
+			server.SetState("input_boolean.master_asleep", tc.isMasterAsleep, map[string]interface{}{})
 			server.SetState("input_boolean.assistant_here", tc.isAssistantHere, map[string]interface{}{})
 			server.SetState("input_boolean.anyone_home_and_awake", "off", map[string]interface{}{})
 
@@ -153,9 +153,7 @@ func TestScenario_ComputedState_IsAnyoneHomeAndAwake_InitialComputation(t *testi
 			err = manager.SyncFromHA()
 			require.NoError(t, err)
 
-			// Initialize computed state
-			err = manager.SetupComputedState()
-			require.NoError(t, err)
+			startComputedState(t, manager, clock.NewRealClock())
 
 			// Allow computed state to be calculated
 			waitForCondition(t, func() bool {
@@ -167,24 +165,23 @@ func TestScenario_ComputedState_IsAnyoneHomeAndAwake_InitialComputation(t *testi
 			value, err := manager.GetBool("isAnyoneHomeAndAwake")
 			require.NoError(t, err)
 			assert.Equal(t, tc.expected, value,
-				"isAnyoneHomeAndAwake should be %v when isAnyOwnerHome=%s, isAnyoneAsleep=%s, isAssistantHere=%s",
-				tc.expected, tc.isAnyOwnerHome, tc.isAnyoneAsleep, tc.isAssistantHere)
+				"isAnyoneHomeAndAwake should be %v when isNickHome=%s, isMasterAsleep=%s, isAssistantHere=%s",
+				tc.expected, tc.isNickHome, tc.isMasterAsleep, tc.isAssistantHere)
 		})
 	}
 }
 
-// TestScenario_ComputedState_ReactsToIsAnyOwnerHomeChange validates that
-// isAnyoneHomeAndAwake updates when isAnyOwnerHome changes
-func TestScenario_ComputedState_ReactsToIsAnyOwnerHomeChange(t *testing.T) {
+// TestScenario_ComputedState_ReactsToPresenceChange validates that
+// isAnyoneHomeAndAwake updates when isNickHome changes
+func TestScenario_ComputedState_ReactsToPresenceChange(t *testing.T) {
 	t.Parallel()
-	server, _, manager, cleanup := setupComputedStateTest(t)
+	server, mockClock, manager, cleanup := setupComputedStateTest(t)
 	defer cleanup()
 
 	// GIVEN: No owner home and nobody is asleep
 	t.Log("GIVEN: No owner home and nobody is asleep")
-	server.SetState("input_boolean.anyone_home", "off", map[string]interface{}{})
-	server.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
-	server.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "off", map[string]interface{}{})
+	server.SetState("input_boolean.master_asleep", "off", map[string]interface{}{})
 	server.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 
 	// Verify initial state
@@ -192,7 +189,7 @@ func TestScenario_ComputedState_ReactsToIsAnyOwnerHomeChange(t *testing.T) {
 
 	// WHEN: Owner comes home (still awake)
 	t.Log("WHEN: Owner comes home")
-	server.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "on", map[string]interface{}{})
 
 	// THEN: isAnyoneHomeAndAwake should become true
 	t.Log("THEN: isAnyoneHomeAndAwake should become true")
@@ -200,7 +197,10 @@ func TestScenario_ComputedState_ReactsToIsAnyOwnerHomeChange(t *testing.T) {
 
 	// WHEN: Owner leaves
 	t.Log("WHEN: Owner leaves")
-	server.SetState("input_boolean.anyone_home", "off", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "off", map[string]interface{}{})
+	waitForBoolState(t, manager, "isNickHome", false, "owner should have left")
+	waitForProcessing(t, manager)
+	mockClock.AdvanceAndProcess(state.AnyoneHomeDepartureDebounceDelay)
 
 	// THEN: isAnyoneHomeAndAwake should become false
 	t.Log("THEN: isAnyoneHomeAndAwake should become false")
@@ -216,9 +216,8 @@ func TestScenario_ComputedState_ReactsToIsEveryoneAsleepChange(t *testing.T) {
 
 	// GIVEN: Owner is home and awake
 	t.Log("GIVEN: Owner is home and awake")
-	server.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
-	server.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
-	server.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "on", map[string]interface{}{})
+	server.SetState("input_boolean.master_asleep", "off", map[string]interface{}{})
 	server.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 
 	// Verify initial state
@@ -226,8 +225,7 @@ func TestScenario_ComputedState_ReactsToIsEveryoneAsleepChange(t *testing.T) {
 
 	// WHEN: Someone falls asleep
 	t.Log("WHEN: Someone falls asleep")
-	server.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
-	server.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
+	server.SetState("input_boolean.master_asleep", "on", map[string]interface{}{})
 
 	// THEN: isAnyoneHomeAndAwake should become false
 	t.Log("THEN: isAnyoneHomeAndAwake should become false")
@@ -235,8 +233,7 @@ func TestScenario_ComputedState_ReactsToIsEveryoneAsleepChange(t *testing.T) {
 
 	// WHEN: Everyone wakes up
 	t.Log("WHEN: Everyone wakes up")
-	server.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
-	server.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
+	server.SetState("input_boolean.master_asleep", "off", map[string]interface{}{})
 
 	// THEN: isAnyoneHomeAndAwake should become true again
 	t.Log("THEN: isAnyoneHomeAndAwake should become true again")
@@ -252,9 +249,8 @@ func TestScenario_ComputedState_SyncsToHomeAssistant(t *testing.T) {
 
 	// GIVEN: No owner is home initially
 	t.Log("GIVEN: No owner is home initially")
-	server.SetState("input_boolean.anyone_home", "off", map[string]interface{}{})
-	server.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
-	server.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "off", map[string]interface{}{})
+	server.SetState("input_boolean.master_asleep", "off", map[string]interface{}{})
 	server.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	// Allow async handlers to process before clearing
 	waitForProcessing(t, manager)
@@ -264,10 +260,10 @@ func TestScenario_ComputedState_SyncsToHomeAssistant(t *testing.T) {
 
 	// WHEN: Owner comes home (triggering computed state change)
 	t.Log("WHEN: Owner comes home")
-	server.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "on", map[string]interface{}{})
 
 	// Wait for sync to HA
-	waitForServiceCallSince(t, server, snapshot, "input_boolean", "turn_on", "computed state should sync to HA")
+	waitForServiceCallWithEntitySince(t, server, snapshot, "input_boolean", "turn_on", "input_boolean.anyone_home_and_awake", "computed state should sync to HA")
 
 	// THEN: A service call should be made to update isAnyoneHomeAndAwake in HA
 	t.Log("THEN: Computed state should be synced to HA")
@@ -302,9 +298,8 @@ func TestScenario_ComputedState_RapidChanges(t *testing.T) {
 
 	// GIVEN: Initial state - owner home and awake
 	t.Log("GIVEN: Initial state - owner home and awake")
-	server.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
-	server.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
-	server.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "on", map[string]interface{}{})
+	server.SetState("input_boolean.master_asleep", "off", map[string]interface{}{})
 	server.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 	// Allow computed state to settle
 	waitForBoolState(t, manager, "isAnyoneHomeAndAwake", true, "computed state should settle to true")
@@ -315,11 +310,9 @@ func TestScenario_ComputedState_RapidChanges(t *testing.T) {
 	// Simulate rapid toggling - use waitForProcessing between changes to ensure
 	// each state change is fully processed before the next one
 	for i := 0; i < 5; i++ {
-		server.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
-		server.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
+		server.SetState("input_boolean.master_asleep", "on", map[string]interface{}{})
 		waitForProcessing(t, manager)
-		server.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
-		server.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
+		server.SetState("input_boolean.master_asleep", "off", map[string]interface{}{})
 		waitForProcessing(t, manager)
 	}
 
@@ -340,25 +333,23 @@ func TestScenario_ComputedState_RapidChanges(t *testing.T) {
 // both dependencies change in quick succession
 func TestScenario_ComputedState_BothDependenciesChange(t *testing.T) {
 	t.Parallel()
-	server, _, manager, cleanup := setupComputedStateTest(t)
+	server, mockClock, manager, cleanup := setupComputedStateTest(t)
 	defer cleanup()
 
 	// GIVEN: No owner home, nobody asleep
 	t.Log("GIVEN: No owner home, nobody asleep")
-	server.SetState("input_boolean.anyone_home", "off", map[string]interface{}{})
-	server.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
-	server.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "off", map[string]interface{}{})
+	server.SetState("input_boolean.master_asleep", "off", map[string]interface{}{})
 	server.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 
 	waitForBoolState(t, manager, "isAnyoneHomeAndAwake", false, "Initial state: should be false")
 
 	// WHEN: Both dependencies change almost simultaneously
 	t.Log("WHEN: Owner comes home AND someone falls asleep almost simultaneously")
-	server.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "on", map[string]interface{}{})
 	// Ensure first change is processed before sending second
 	waitForProcessing(t, manager)
-	server.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
-	server.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
+	server.SetState("input_boolean.master_asleep", "on", map[string]interface{}{})
 
 	// THEN: Final state should be false (owner home but asleep)
 	t.Log("THEN: Should be false (owner home but asleep)")
@@ -366,11 +357,13 @@ func TestScenario_ComputedState_BothDependenciesChange(t *testing.T) {
 
 	// WHEN: Wake up then leave
 	t.Log("WHEN: Everyone wakes up then owner leaves")
-	server.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
-	server.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
+	server.SetState("input_boolean.master_asleep", "off", map[string]interface{}{})
 	// Ensure first change is processed before sending second
 	waitForProcessing(t, manager)
-	server.SetState("input_boolean.anyone_home", "off", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "off", map[string]interface{}{})
+	waitForBoolState(t, manager, "isNickHome", false, "owner should have left")
+	waitForProcessing(t, manager)
+	mockClock.AdvanceAndProcess(state.AnyoneHomeDepartureDebounceDelay)
 
 	// THEN: Final state should be false (no owner home)
 	t.Log("THEN: Should be false (no owner home)")
@@ -386,9 +379,8 @@ func TestScenario_ComputedState_AssistantArrivesWhileOwnerAsleep(t *testing.T) {
 
 	// GIVEN: Owner is home and asleep
 	t.Log("GIVEN: Owner is home and asleep")
-	server.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
-	server.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
-	server.SetState("input_boolean.everyone_asleep", "on", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "on", map[string]interface{}{})
+	server.SetState("input_boolean.master_asleep", "on", map[string]interface{}{})
 	server.SetState("input_boolean.assistant_here", "off", map[string]interface{}{})
 
 	// Verify initial state: should be false (owner asleep)

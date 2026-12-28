@@ -79,10 +79,12 @@ func NewTestEnv(addr, token string) (*TestEnv, error) {
 	}, nil
 }
 
-// StartStateTracking starts the state tracking plugin, which is a common
-// dependency for other plugins that need computed state variables like
-// isAnyoneHome, isEveryoneAsleep, etc.
+// StartStateTracking starts computed state and the state tracking plugin, in production order.
+// Other plugins depend on them for variables like isAnyoneHome and isEveryoneAsleep.
 func (e *TestEnv) StartStateTracking() error {
+	if err := e.internalStateManager.SetupComputedStateV2(); err != nil {
+		return fmt.Errorf("failed to set up computed state: %w", err)
+	}
 	e.stateTracking = statetracking.NewManager(context.Background(), e.internalClient, e.internalStateManager, e.Logger, false, nil, "", &alert.MockAlerter{})
 	return e.stateTracking.Start()
 }
@@ -114,6 +116,9 @@ func (e *TestEnv) InitializeSecurityStates() {
 func (e *TestEnv) Cleanup() {
 	if e.stateTracking != nil {
 		e.stateTracking.Stop()
+	}
+	if e.internalStateManager != nil {
+		e.internalStateManager.StopComputedState()
 	}
 	if e.internalClient != nil {
 		e.internalClient.Disconnect()

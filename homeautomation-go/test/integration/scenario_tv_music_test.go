@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/clock"
 	"homeautomation/internal/plugins/music"
 	"homeautomation/internal/plugins/statetracking"
 	"homeautomation/internal/plugins/tv"
@@ -83,6 +84,7 @@ func setupTVMusicTest(t *testing.T) (*tvMusicEnv, func()) {
 	server.SetState("switch.sync_box_light_sync", "off", map[string]interface{}{})
 
 	// Start plugins in priority order
+	startComputedState(t, manager, clock.NewRealClock())
 	require.NoError(t, env.stateTracking.Start(), "Failed to start state tracking")
 	require.NoError(t, env.tv.Start(), "Failed to start TV")
 	require.NoError(t, env.music.Start(), "Failed to start music")

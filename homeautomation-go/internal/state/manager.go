@@ -72,17 +72,7 @@ type Manager struct {
 	// should not treat it as "initial startup value" after a reconnect has occurred.
 	syncedValues map[string]interface{}
 
-	// wakeSequenceLatch is internal state for computed isAnyoneHomeAndAwake.
-	// When the wake sequence activates (isWakeSequenceActive false->true),
-	// this latch is set to keep isAnyoneHomeAndAwake=true even if someone
-	// is still asleep. The latch clears when isAnyoneAsleep becomes false.
-	// Protected by cacheMu for simplicity (accessed during recomputation).
-	// DEPRECATED: This field is kept for backward compatibility but will be
-	// removed once all computed state logic moves to the ComputedStateRegistry.
-	wakeSequenceLatch bool
-
 	// ComputedStateRegistry manages all computed state providers.
-	// This is the new unified system for computed state management.
 	// Access via GetComputedStateRegistry().
 	computedRegistry *ComputedStateRegistry
 

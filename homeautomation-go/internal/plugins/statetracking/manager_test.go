@@ -13,6 +13,15 @@ import (
 	"go.uber.org/zap"
 )
 
+// startComputedState starts computed state, as the application does before it starts plugins.
+func startComputedState(t *testing.T, stateMgr *state.Manager) {
+	t.Helper()
+	if err := stateMgr.SetupComputedStateV2(); err != nil {
+		t.Fatalf("Failed to set up computed state: %v", err)
+	}
+	t.Cleanup(stateMgr.StopComputedState)
+}
+
 func TestStateTrackingManager_IsAnyOwnerHome(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -60,6 +69,7 @@ func TestStateTrackingManager_IsAnyOwnerHome(t *testing.T) {
 				t.Fatalf("Failed to set isCarolineHome: %v", err)
 			}
 
+			startComputedState(t, stateMgr)
 			manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 			if err := manager.Start(); err != nil {
 				t.Fatalf("Failed to start manager: %v", err)
@@ -147,6 +157,7 @@ func TestStateTrackingManager_IsAnyoneHome(t *testing.T) {
 				t.Fatalf("Failed to set isAssistantHere: %v", err)
 			}
 
+			startComputedState(t, stateMgr)
 			manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 			if err := manager.Start(); err != nil {
 				t.Fatalf("Failed to start manager: %v", err)
@@ -241,6 +252,7 @@ func TestStateTrackingManager_SleepDerivedStates(t *testing.T) {
 				t.Fatalf("Failed to set isGuestAsleep: %v", err)
 			}
 
+			startComputedState(t, stateMgr)
 			manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 			if err := manager.Start(); err != nil {
 				t.Fatalf("Failed to start manager: %v", err)
@@ -290,6 +302,7 @@ func TestStateTrackingManager_DynamicUpdates(t *testing.T) {
 		t.Fatalf("Failed to set isAssistantHere: %v", err)
 	}
 
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -352,6 +365,7 @@ func TestStateTrackingManager_SleepDynamicUpdates(t *testing.T) {
 		t.Fatalf("Failed to set isGuestAsleep: %v", err)
 	}
 
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -412,6 +426,7 @@ func TestStateTrackingManager_StopCleansUpSubscriptions(t *testing.T) {
 	if err := stateMgr.SetBool("isNickHome", false); err != nil {
 		t.Fatalf("Failed to set isNickHome: %v", err)
 	}
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -453,6 +468,7 @@ func TestStateTrackingManager_GuestAsleepClear_NoGuests(t *testing.T) {
 	if err := stateMgr.SetBool("isGuestAsleep", false); err != nil {
 		t.Fatalf("Failed to set isGuestAsleep: %v", err)
 	}
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -497,6 +513,7 @@ func TestStateTrackingManager_GuestAsleepClear_WithGuests(t *testing.T) {
 	if err := stateMgr.SetBool("isGuestAsleep", true); err != nil {
 		t.Fatalf("Failed to set isGuestAsleep: %v", err)
 	}
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -541,6 +558,7 @@ func TestStateTrackingManager_GuestAsleepClear_GuestsLeave(t *testing.T) {
 	if err := stateMgr.SetBool("isGuestAsleep", true); err != nil {
 		t.Fatalf("Failed to set isGuestAsleep: %v", err)
 	}
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -579,6 +597,7 @@ func TestStateTrackingManager_GuestAsleepClear_InitialClear(t *testing.T) {
 	if err := stateMgr.SetBool("isGuestAsleep", true); err != nil {
 		t.Fatalf("Failed to set isGuestAsleep: %v", err)
 	}
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -606,6 +625,7 @@ func TestStateTrackingManager_Reset(t *testing.T) {
 	if err := stateMgr.SetBool("isCarolineHome", false); err != nil {
 		t.Fatalf("Failed to set isCarolineHome: %v", err)
 	}
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -679,6 +699,7 @@ func TestStateTrackingManager_ArrivalAnnouncements(t *testing.T) {
 			tt.setupState(stateMgr)
 
 			mockAlerter := &alert.MockAlerter{}
+			startComputedState(t, stateMgr)
 			manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", mockAlerter)
 			if err := manager.Start(); err != nil {
 				t.Fatalf("Failed to start manager: %v", err)
@@ -759,6 +780,7 @@ func TestStateTrackingManager_NoAnnouncement(t *testing.T) {
 			tt.setupState(stateMgr)
 
 			mockAlerter := &alert.MockAlerter{}
+			startComputedState(t, stateMgr)
 			manager := NewManager(context.Background(), mockHA, stateMgr, logger, tt.readOnly, nil, "", mockAlerter)
 			if err := manager.Start(); err != nil {
 				t.Fatalf("Failed to start manager: %v", err)
@@ -802,6 +824,7 @@ func TestStateTrackingManager_ShadowState_DerivedStatesUpdated(t *testing.T) {
 	}
 
 	// Create and start manager
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -846,6 +869,7 @@ func TestStateTrackingManager_ShadowState_DerivedStatesUpdateOnChange(t *testing
 	}
 
 	// Create and start manager
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -937,6 +961,7 @@ func TestStateTrackingManager_NearHomeDetection(t *testing.T) {
 				t.Fatalf("Failed to set didOwnerJustReturnHome: %v", err)
 			}
 
+			startComputedState(t, stateMgr)
 			manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 			if err := manager.Start(); err != nil {
 				t.Fatalf("Failed to start manager: %v", err)
@@ -1028,6 +1053,7 @@ func TestStateTrackingManager_NearHomeDepartureCooldown(t *testing.T) {
 				t.Fatalf("Failed to set didOwnerJustReturnHome: %v", err)
 			}
 
+			startComputedState(t, stateMgr)
 			manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 			manager.SetClock(mockClock)
 			if err := manager.Start(); err != nil {
@@ -1158,6 +1184,7 @@ func TestStateTrackingManager_ArrivalDebounce(t *testing.T) {
 			}
 
 			mockAlerter := &alert.MockAlerter{}
+			startComputedState(t, stateMgr)
 			manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", mockAlerter)
 			manager.SetClock(mockClock)
 			if err := manager.Start(); err != nil {
@@ -1225,6 +1252,7 @@ func TestStateTrackingManager_ArrivalDebounce_FirstArrivalNotSuppressed(t *testi
 	}
 
 	mockAlerter := &alert.MockAlerter{}
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", mockAlerter)
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -1255,6 +1283,7 @@ func TestAnnounceArrivalDirect_UsesDefaultSpeakers(t *testing.T) {
 	mockHA := ha.NewMockClient()
 	stateMgr := state.NewManager(mockHA, logger, false)
 	mockAlerter := &alert.MockAlerter{}
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", mockAlerter)
 
 	manager.announceArrivalDirect("Nick", "Nick is home")
@@ -1265,5 +1294,52 @@ func TestAnnounceArrivalDirect_UsesDefaultSpeakers(t *testing.T) {
 	}
 	if len(calls[0].Speakers) != 0 {
 		t.Errorf("Expected no speaker override, got %v", calls[0].Speakers)
+	}
+}
+
+// departureClock counts the departure debounce timers that it starts.
+type departureClock struct {
+	*clock.MockClock
+	started int
+}
+
+func (c *departureClock) AfterFunc(d time.Duration, f func()) clock.Timer {
+	if d == state.AnyoneHomeDepartureDebounceDelay {
+		c.started++
+	}
+	return c.MockClock.AfterFunc(d, f)
+}
+
+// One departure starts one debounce timer, and its end reaches the shadow state.
+func TestStateTrackingManager_DepartureTimerRunsOnce(t *testing.T) {
+	t.Parallel()
+	mockHA := ha.NewMockClient()
+	stateMgr := state.NewManager(mockHA, zap.NewNop(), false)
+	if err := stateMgr.SetBool("isNickHome", true); err != nil {
+		t.Fatalf("Failed to set isNickHome: %v", err)
+	}
+	c := &departureClock{MockClock: clock.NewMockClock(time.Now())}
+	stateMgr.GetComputedStateRegistry().SetClock(c)
+	startComputedState(t, stateMgr)
+	manager := NewManager(context.Background(), mockHA, stateMgr, zap.NewNop(), false, nil, "", &alert.MockAlerter{})
+	manager.SetClock(c)
+	if err := manager.Start(); err != nil {
+		t.Fatalf("Failed to start manager: %v", err)
+	}
+	defer manager.Stop()
+
+	if err := stateMgr.SetBool("isNickHome", false); err != nil {
+		t.Fatalf("Failed to update isNickHome: %v", err)
+	}
+	if c.started != 1 {
+		t.Errorf("Expected 1 departure timer, got %d", c.started)
+	}
+	if !manager.GetShadowState().Outputs.DerivedStates.IsAnyoneHome {
+		t.Error("Expected isAnyoneHome=true during the debounce")
+	}
+
+	c.AdvanceAndProcess(state.AnyoneHomeDepartureDebounceDelay)
+	if manager.GetShadowState().Outputs.DerivedStates.IsAnyoneHome {
+		t.Error("Expected shadow isAnyoneHome=false after the debounce")
 	}
 }

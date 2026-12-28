@@ -549,17 +549,15 @@ func TestScenario_WakeCancellation_MorningMusicContinuesInCommonAreas(t *testing
 	server, client, stateManager, baseCleanup := setupTest(t)
 
 	// Set up computed state so the wake latch works
-	err := stateManager.SetupComputedState()
-	require.NoError(t, err, "Failed to set up computed state")
+	startComputedState(t, stateManager, clock.NewRealClock())
 
 	logger := testlogger.New()
 	configLoader := config.NewLoader("../../configs", logger)
 	sleepMgr := sleephygiene.NewManager(context.Background(), client, stateManager, configLoader, logger, false, nil, nil)
-	err = sleepMgr.Start()
+	err := sleepMgr.Start()
 	require.NoError(t, err, "Failed to start sleep hygiene manager")
 	defer func() {
 		sleepMgr.Stop()
-		stateManager.StopComputedState()
 		baseCleanup()
 	}()
 
@@ -567,9 +565,7 @@ func TestScenario_WakeCancellation_MorningMusicContinuesInCommonAreas(t *testing
 	t.Log("GIVEN: Morning phase, master asleep, wake sequence active")
 	server.SetState("input_text.day_phase", "morning", map[string]interface{}{})
 	server.SetState("input_boolean.master_asleep", "on", map[string]interface{}{})
-	server.SetState("input_boolean.any_owner_home", "on", map[string]interface{}{})
-	server.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
-	server.SetState("input_boolean.anyone_asleep", "on", map[string]interface{}{})
+	server.SetState("input_boolean.nick_home", "on", map[string]interface{}{})
 	server.SetState("input_text.music_playback_type", "wakeup", map[string]interface{}{})
 	server.SetState("light.primary_suite", "on", map[string]interface{}{})
 
