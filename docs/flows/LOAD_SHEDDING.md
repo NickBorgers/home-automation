@@ -259,7 +259,7 @@ When energy dips white→green while the thermal battery is active, the plugin e
 - If energy drops to yellow/red, hard deactivation runs immediately (hysteresis timer cancelled, setpoints reverted)
 - If the window expires without recovery, holds are released and the climate schedule resumes (no explicit setpoint revert — the schedule is more correct than a stale saved value)
 
-Any in-progress stepping goroutine and any deferred-activation recheck timer are cancelled on deactivation.
+Any in-progress stepping goroutine and any deferred-activation recheck timer are cancelled on deactivation. The recheck timer also stops when preconditioning starts, whichever forecast source or thermostat mode started it.
 
 ## Yellow State — Hysteresis Carry
 
