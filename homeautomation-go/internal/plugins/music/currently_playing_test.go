@@ -53,7 +53,7 @@ func TestFormatCurrentlyPlaying(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := formatCurrentlyPlaying(tt.zones)
+			got := formatCurrentlyPlaying(tt.zones, "")
 			assert.Equal(t, tt.want, got)
 			assert.LessOrEqual(t, utf8.RuneCountInString(got), maxCurrentlyPlayingLength)
 		})

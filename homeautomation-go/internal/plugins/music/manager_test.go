@@ -220,9 +220,7 @@ func TestMusicManager_StartupReconciliationAdoptsTidalTrack(t *testing.T) {
 	shadow := manager.GetShadowState()
 	assert.Equal(t, "adopt_playback", shadow.Outputs.LastActionType)
 	assert.Equal(t, "day", shadow.Outputs.CurrentMode)
-	// First matching option wins; shadow records the sharelink URI of the matched option,
-	// not the opaque Sonos track URI (which is downstream-meaningless).
-	assert.Equal(t, "https://tidal.com/browse/playlist/day-next", shadow.Outputs.ActivePlaylist.URI)
+	assert.Empty(t, shadow.Outputs.ActivePlaylist.URI, "the Tidal track does not identify its playlist")
 	require.Len(t, shadow.Outputs.SpeakerGroup, 2)
 	assert.Equal(t, "Kitchen", shadow.Outputs.SpeakerGroup[0].PlayerName)
 	assert.True(t, shadow.Outputs.SpeakerGroup[0].Active)
@@ -578,9 +576,8 @@ func TestMusicManager_Stop(t *testing.T) {
 		t.Fatalf("Failed to start manager: %v", err)
 	}
 
-	// Verify subscriptions include the primary sleep state that releases a music hold.
-	if len(manager.subscriptions) != 7 {
-		t.Errorf("Expected 7 subscriptions, got %d", len(manager.subscriptions))
+	if len(manager.subscriptions) != 8 {
+		t.Errorf("Expected 8 subscriptions, got %d", len(manager.subscriptions))
 	}
 
 	// Stop manager

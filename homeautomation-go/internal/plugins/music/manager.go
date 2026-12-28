@@ -256,6 +256,16 @@ func (m *Manager) Start() error {
 	}
 	m.subscriptions = append(m.subscriptions, sub)
 
+	sub, err = m.stateManager.Subscribe("isFadeOutInProgress", func(_ string, _, newValue interface{}) {
+		if newValue == false {
+			m.publishCurrentlyPlaying()
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("failed to subscribe to isFadeOutInProgress: %w", err)
+	}
+	m.subscriptions = append(m.subscriptions, sub)
+
 	// Subscribe to all mute condition variables from participant configs
 	muteConditionVars := m.collectMuteConditionVariables()
 	for _, varName := range muteConditionVars {

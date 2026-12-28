@@ -28,6 +28,9 @@ const (
 // currentlyPlayingEntry describes one zone and its playlist, for example "evening: tidal:<playlist id>"
 // or "evening: example-jazz" for .../example-jazz.m3u.
 func currentlyPlayingEntry(zoneName, playlistURI string) string {
+	if playlistURI == "" {
+		return zoneName + ": unknown"
+	}
 	playlist := strings.TrimRight(playlistURI, "/")
 	playlist = strings.TrimSuffix(playlist[strings.LastIndex(playlist, "/")+1:], ".m3u")
 	if strings.Contains(playlistURI, "tidal.com/") {
@@ -36,15 +39,19 @@ func currentlyPlayingEntry(zoneName, playlistURI string) string {
 	return zoneName + ": " + playlist
 }
 
-// formatCurrentlyPlaying describes every zone that plays, sorted by zone name. A zone that is still
-// starting, or whose start failed, plays nothing yet and is left out. When no zone plays, the value is
-// nothingPlaying.
-func formatCurrentlyPlaying(zones []*Zone) string {
+// formatCurrentlyPlaying describes playing zones and the sleep playlist still fading, sorted by zone name.
+func formatCurrentlyPlaying(zones []*Zone, fadingSleepEntry string) string {
 	entries := make([]string, 0, len(zones))
 	for _, zone := range zones {
 		if zone.PlaybackStatus == ZonePlaybackPlaying {
 			entries = append(entries, currentlyPlayingEntry(zone.Name, zone.PlaylistURI))
+			if zone.Name == "sleep" || zone.Name == "wakeup" {
+				fadingSleepEntry = ""
+			}
 		}
+	}
+	if fadingSleepEntry != "" {
+		entries = append(entries, fadingSleepEntry)
 	}
 	if len(entries) == 0 {
 		return nothingPlaying
@@ -65,9 +72,21 @@ func (m *Manager) publishCurrentlyPlaying() {
 	m.publishMu.Lock()
 	defer m.publishMu.Unlock()
 
-	value := formatCurrentlyPlaying(m.GetActiveZones())
+	zones := m.GetActiveZones()
+	waking, _ := m.stateManager.GetBool("isWakeSequenceActive")
+	fading, _ := m.stateManager.GetBool("isFadeOutInProgress")
 
 	m.shadowMu.Lock()
+	var fadingSleepEntry string
+	if waking && fading && !m.shadowState.Outputs.MusicHold {
+		for entry := range strings.SplitSeq(m.shadowState.Outputs.CurrentlyPlaying, currentlyPlayingSeparator) {
+			if strings.HasPrefix(entry, "sleep: ") {
+				fadingSleepEntry = entry
+				break
+			}
+		}
+	}
+	value := formatCurrentlyPlaying(zones, fadingSleepEntry)
 	m.shadowState.Outputs.CurrentlyPlaying = value
 	m.shadowMu.Unlock()
 

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -37,6 +38,8 @@ zones:
     trigger:
       - variable: isMasterAsleep
         value: true
+      - variable: isWakeSequenceActive
+        value: false
   - name: "evening"
     priority: 40
     trigger:
@@ -50,7 +53,7 @@ music:
         base_volume: 9
     playback_options:
       - uri: "http://example.com/playlists/example-rain.m3u"
-        media_type: playlist
+        media_type: music
         volume_multiplier: 1.0
   evening:
     participants:
@@ -65,11 +68,19 @@ music:
         volume_multiplier: 1.0
 `
 
-func startCurrentlyPlayingMusic(t *testing.T, client ha.HAClient, stateManager *state.Manager) *music.Manager {
+func startCurrentlyPlayingMusic(
+	t *testing.T, client ha.HAClient, stateManager *state.Manager, soco *fakeSoCoServer,
+) *music.Manager {
 	t.Helper()
 	var config music.MusicConfig
 	require.NoError(t, yaml.Unmarshal([]byte(currentlyPlayingMusicConfig), &config))
-	manager := music.NewManager(context.Background(), client, stateManager, &config, testlogger.New(), false, nil, nil)
+	logger := testlogger.New()
+	manager := music.NewManager(context.Background(), client, stateManager, &config, logger, false, nil, nil)
+	if soco != nil {
+		server := httptest.NewServer(soco)
+		t.Cleanup(server.Close)
+		manager.SetSoCoClient(music.NewSoCoClient(server.URL, logger, false))
+	}
 	manager.SetSleepFunc(func(time.Duration) {})
 	require.NoError(t, manager.Start())
 	t.Cleanup(manager.Stop)
@@ -90,7 +101,7 @@ func currentlyPlayingWrites(server *MockHAServer, snapshot int) []string {
 func TestScenario_CurrentlyPlayingHelperShowsEveryZone(t *testing.T) {
 	t.Parallel()
 	server, client, stateManager, cleanup := setupTest(t)
-	defer cleanup()
+	t.Cleanup(cleanup)
 	server.SetState(currentlyPlayingEntity, "", map[string]interface{}{"max": 200.0})
 
 	const (
@@ -104,7 +115,8 @@ func TestScenario_CurrentlyPlayingHelperShowsEveryZone(t *testing.T) {
 	server.SetState("input_boolean.master_asleep", "off", nil)
 	waitForStringState(t, stateManager, "dayPhase", "day")
 	snapshot := server.ServiceCallCount()
-	manager := startCurrentlyPlayingMusic(t, client, stateManager)
+	soco := newFakeSoCoServer()
+	manager := startCurrentlyPlayingMusic(t, client, stateManager, soco)
 	t.Log("THEN: the empty helper settles to none")
 	waitForServerState(t, server, currentlyPlayingEntity, none)
 
@@ -120,6 +132,11 @@ func TestScenario_CurrentlyPlayingHelperShowsEveryZone(t *testing.T) {
 
 	t.Log("WHEN: the evening zone starts too")
 	server.SetState("input_text.day_phase", "evening", nil)
+	waitForCondition(t, func() bool {
+		return soco.isPlaying("Evening Lead", "https://tidal.com/browse/playlist/example-first#track-1")
+	}, "the expected Tidal sharelink must load and its queue must play")
+	require.Equal(t, 1, soco.callCount("Evening Lead", "sharelink"))
+	require.Equal(t, 1, soco.callCount("Evening Lead", "play_from_queue"))
 	t.Log("THEN: the helper shows both zones in a fixed order, not in start order")
 	waitForServerState(t, server, currentlyPlayingEntity, evening+"; "+sleep)
 	assert.Equal(t, evening+"; "+sleep, manager.GetShadowState().Outputs.CurrentlyPlaying)
@@ -139,26 +156,77 @@ func TestScenario_CurrentlyPlayingHelperShowsEveryZone(t *testing.T) {
 		"the helper must change only when what plays changes")
 }
 
-func TestScenario_RestartKeepsCurrentlyPlayingHelper(t *testing.T) {
+func TestScenario_CurrentlyPlayingKeepsSleepThroughWakeFade(t *testing.T) {
 	t.Parallel()
 	server, client, stateManager, cleanup := setupTest(t)
-	defer cleanup()
+	t.Cleanup(cleanup)
 
-	t.Log("GIVEN: the evening zone plays its second Tidal playlist, and Sonos reports only a Tidal track")
-	const playing = "evening: tidal:example-second"
-	server.SetState(currentlyPlayingEntity, playing, map[string]interface{}{"max": 200.0})
-	server.SetState("input_text.day_phase", "evening", nil)
-	server.SetState("input_boolean.master_asleep", "off", nil)
-	setLeadSpeaker(server, "media_player.evening_lead", "playing")
+	t.Log("GIVEN: the sleep playlist is already recorded")
+	const playing = "sleep: example-rain"
+	server.SetState(currentlyPlayingEntity, "", map[string]interface{}{"max": 200.0})
+	server.SetState("input_text.day_phase", "day", nil)
+	server.SetState("input_boolean.master_asleep", "on", nil)
+	server.SetState("input_boolean.wake_sequence_active", "off", nil)
+	server.SetState("input_boolean.fade_out_in_progress", "off", nil)
 	require.NoError(t, stateManager.SyncFromHA())
+	manager := startCurrentlyPlayingMusic(t, client, stateManager, nil)
+	manager.SetDebounceDelay(250 * time.Millisecond)
+	waitForServerState(t, server, currentlyPlayingEntity, playing)
 	snapshot := server.ServiceCallCount()
 
-	t.Log("WHEN: the app restarts and adopts the music that plays")
-	manager := startCurrentlyPlayingMusic(t, client, stateManager)
-	require.Len(t, manager.GetActiveZones(), 1)
+	t.Log("WHEN: scheduled wake begins and Sleep Hygiene takes over the fade")
+	require.NoError(t, stateManager.SetBool("isWakeSequenceActive", true))
+	require.NoError(t, stateManager.SetBool("isFadeOutInProgress", true))
+	waitForCondition(t, func() bool {
+		return len(manager.GetActiveZones()) == 0
+	}, "Music must release the sleep zone during the fade")
 	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
 
-	t.Log("THEN: the helper still names the second playlist, with no write")
-	assert.Empty(t, currentlyPlayingWrites(server, snapshot))
-	assert.Equal(t, "https://tidal.com/browse/playlist/example-second", manager.GetActiveZones()[0].PlaylistURI)
+	t.Log("THEN: the helper keeps the sleep entry until the fade completes")
+	assert.Equal(t, playing, server.GetState(currentlyPlayingEntity).State)
+	require.NoError(t, stateManager.SetBool("isFadeOutInProgress", false))
+	waitForServerState(t, server, currentlyPlayingEntity, "none")
+	assert.Equal(t, []string{"none"}, currentlyPlayingWrites(server, snapshot))
+}
+
+func TestScenario_RestartKeepsCurrentlyPlayingHelper(t *testing.T) {
+	t.Parallel()
+	const (
+		playing = "evening: tidal:example-second"
+		second  = "https://tidal.com/browse/playlist/example-second"
+	)
+	for _, test := range []struct {
+		name, stored, playlist string
+		writes                 []string
+	}{
+		{name: "known playlist", stored: playing, playlist: second, writes: []string{}},
+		{name: "empty helper", writes: []string{"evening: unknown"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, client, stateManager, cleanup := setupTest(t)
+			t.Cleanup(cleanup)
+
+			t.Log("GIVEN: the evening zone plays its second Tidal playlist, and Sonos reports only a Tidal track")
+			server.SetState(currentlyPlayingEntity, test.stored, map[string]interface{}{"max": 200.0})
+			server.SetState("input_text.day_phase", "evening", nil)
+			server.SetState("input_boolean.master_asleep", "off", nil)
+			soco := newFakeSoCoServer()
+			soco.playTidalQueue("Evening Lead", []string{second + "#track-1", second + "#track-2"}, 9)
+			require.NoError(t, stateManager.SyncFromHA())
+			snapshot := server.ServiceCallCount()
+
+			t.Log("WHEN: the app restarts and adopts the music that plays")
+			manager := startCurrentlyPlayingMusic(t, client, stateManager, soco)
+			require.Len(t, manager.GetActiveZones(), 1)
+			waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
+
+			t.Log("THEN: the queue keeps playing and the helper does not assert an unverified identity")
+			assert.True(t, soco.isPlaying("Evening Lead", second+"#track-1"))
+			for _, action := range []string{"clear_queue", "sharelink", "play_from_queue", "play"} {
+				assert.Zero(t, soco.callCount("Evening Lead", action), action)
+			}
+			assert.Equal(t, test.writes, currentlyPlayingWrites(server, snapshot))
+			assert.Equal(t, test.playlist, manager.GetActiveZones()[0].PlaylistURI)
+		})
+	}
 }
