@@ -332,20 +332,43 @@ func TestScenario_MultipleMornings(t *testing.T) {
 }
 
 func TestScenario_Issue526_NoFlickerOnWakeUp(t *testing.T) {
-	// INVARIANT: isAnyoneHomeAndAwake must not dip to false when the master wakes with the latch on.
-	t.Skip("known defect: the latch clears on isAnyoneAsleep before isEveryoneAsleep is recomputed")
+	// INVARIANT: isAnyoneHomeAndAwake must never read false while the master wakes with the latch on.
+	// A dip re-triggers every subscriber, such as the lights in the common areas.
 	t.Parallel()
-	env := newComputedEnv(t, false, "nick_home", "master_asleep")
-	env.set("wake_sequence_active", "on")
+	for _, latchedBy := range []string{"wake_sequence_active", "early_wake_active"} {
+		t.Run(latchedBy, func(t *testing.T) {
+			t.Parallel()
+			// GIVEN: the master sleeps and the latch holds the house awake
+			env := newComputedEnv(t, false, "nick_home", "master_asleep")
+			env.set(latchedBy, "on")
+			env.assertAwake(true, "the latch holds")
 
-	var changes []interface{}
-	sub, err := env.manager.Subscribe("isAnyoneHomeAndAwake", func(_ string, _, newValue interface{}) {
-		changes = append(changes, newValue)
-	})
-	require.NoError(t, err)
-	defer sub.Unsubscribe()
+			var changes []interface{}
+			_, err := env.manager.Subscribe("isAnyoneHomeAndAwake", func(_ string, _, newValue interface{}) {
+				changes = append(changes, newValue)
+			})
+			require.NoError(t, err)
+			for _, key := range []string{"isAnyoneAsleep", "isEveryoneAsleep", "isMasterAsleep"} {
+				_, err := env.manager.Subscribe(key, func(key string, _, _ interface{}) {
+					env.assertAwake(true, "seen by a subscriber of "+key)
+				})
+				require.NoError(t, err)
+			}
+			// The early wake plugin ends early wake as soon as nobody is asleep.
+			_, err = env.manager.Subscribe("isAnyoneAsleep", func(_ string, _, newValue interface{}) {
+				if newValue == false {
+					assert.NoError(t, env.manager.SetBool("isEarlyWakeActive", false))
+				}
+			})
+			require.NoError(t, err)
 
-	env.set("master_asleep", "off")
-	env.assertAwake(true, "owner home and awake")
-	assert.Empty(t, changes, "isAnyoneHomeAndAwake must not change while the owner wakes up")
+			// WHEN: the master wakes
+			env.set("master_asleep", "off")
+
+			// THEN: the house stayed awake throughout, and the latch let go
+			env.assertAwake(true, "owner home and awake")
+			assert.Empty(t, changes, "isAnyoneHomeAndAwake must not change while the owner wakes up")
+			assert.False(t, env.manager.GetWakeSequenceLatch().IsActive(), "the latch must clear")
+		})
+	}
 }

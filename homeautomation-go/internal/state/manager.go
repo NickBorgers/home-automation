@@ -1183,12 +1183,17 @@ func (m *Manager) GetComputedStateRegistry() *ComputedStateRegistry {
 // The latch is created lazily on first access.
 func (m *Manager) GetWakeSequenceLatch() *WakeSequenceLatch {
 	if m.wakeLatch == nil {
-		// Create latch with callback that triggers registry recalculation
+		// The latch clears when isAnyoneAsleep falls. On that same change the registry has not
+		// recomputed isEveryoneAsleep yet, so bring it up to date first. A stale true here makes
+		// isAnyoneHomeAndAwake dip to false and back (issue #526).
 		m.wakeLatch = NewWakeSequenceLatch(m, m.logger, func() {
-			if m.computedRegistry != nil {
-				if err := m.computedRegistry.Recalculate("isAnyoneHomeAndAwake"); err != nil {
-					m.logger.Error("Failed to recalculate isAnyoneHomeAndAwake after latch change",
-						zap.Error(err))
+			if m.computedRegistry == nil {
+				return
+			}
+			for _, name := range []string{"isEveryoneAsleep", "isAnyoneHomeAndAwake"} {
+				if err := m.computedRegistry.Recalculate(name); err != nil {
+					m.logger.Error("Failed to recalculate after latch change",
+						zap.String("key", name), zap.Error(err))
 				}
 			}
 		})
