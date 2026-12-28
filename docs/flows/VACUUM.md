@@ -292,7 +292,8 @@ Set `vacuum.scheduler.rooms.<room>.water_grade` to override the water grade for 
 The scheduler accepts `min`, `low`, `medium`, `high` and `max` for this key. Use a preset the robot supports.
 An unknown name stops the scheduler from loading its config. Vacuum-only runs ignore room overrides.
 A room with no override uses `vacuum.scheduler.treatments.full.water_grade`.
-Set that treatment grade if you want a fixed default. Without it, a batch with no override leaves the robot's grade as is.
+If only some rooms set an override, you must set this treatment grade. Otherwise, the scheduler rejects the config.
+With no overrides and no treatment grade, the scheduler leaves the robot's water grade unchanged.
 
 The robot uses one water grade per batch. Rooms with another grade wait for a later run.
 Each run has its own battery check and trip cost. With no overrides, the scheduler plans the same batches as before.

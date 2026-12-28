@@ -451,6 +451,7 @@ func (c *SchedulerConfig) validate() error {
 		}
 	}
 
+	waterGradeOverrides := 0
 	for _, name := range c.RoomNames() {
 		r := c.Rooms[name]
 		if !roomNamePattern.MatchString(name) {
@@ -468,6 +469,9 @@ func (c *SchedulerConfig) validate() error {
 			return fmt.Errorf("scheduler.rooms.%s.water_grade: unknown grade %q (use min, low, medium, high or max)",
 				name, r.WaterGrade)
 		}
+		if r.WaterGrade != "" {
+			waterGradeOverrides++
+		}
 		if r.FullRaw == "" {
 			return fmt.Errorf("scheduler.rooms.%s: full interval is required", name)
 		}
@@ -478,6 +482,9 @@ func (c *SchedulerConfig) validate() error {
 			return err
 		}
 		c.Rooms[name] = r
+	}
+	if waterGradeOverrides > 0 && waterGradeOverrides < len(c.Rooms) && c.Treatments[TreatmentFull].WaterGrade == "" {
+		return fmt.Errorf("vacuum.scheduler.treatments.full.water_grade: required when only some rooms set water_grade")
 	}
 
 	if err = c.validateProximity(); err != nil {
