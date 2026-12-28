@@ -3,6 +3,8 @@
 #
 #   install-agent-tools.sh install   install the tools (run as root)
 #   install-agent-tools.sh check     fail if a listed command is missing
+# The checksum variables are read indirectly, through ${!sha}.
+# shellcheck disable=SC2034
 set -euo pipefail
 
 LIST="${AGENT_TOOLS_LIST:-$(dirname "$0")/agent-tools.txt}"
