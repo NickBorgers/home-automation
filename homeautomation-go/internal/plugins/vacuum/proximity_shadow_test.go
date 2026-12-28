@@ -56,11 +56,9 @@ func TestProximityShadowVariableListenerWithOffDelay(t *testing.T) {
 	e.start()
 	e.home()
 	e.tick()
-	assert.Equal(t, ControlLegacy, e.proximity().Control)
 	assert.Equal(t, HouseholdAwake, e.proximity().HouseholdState)
 	assert.Empty(t, e.proximity().Listeners)
 	assert.Equal(t, allTestRooms, e.proximity().ProximityWouldAllow)
-	assert.Equal(t, allTestRooms, e.proximity().LegacyWouldAllow)
 	assert.Equal(t, []string{"lounge", "pantry"}, e.proximity().Earshot["lounge"])
 
 	t.Log("the TV plays in the lounge: a trusted listener there hears the lounge and the pantry next door")
@@ -75,10 +73,8 @@ func TestProximityShadowVariableListenerWithOffDelay(t *testing.T) {
 	assert.Equal(t, []string{"lounge", "pantry"}, l.Hears)
 	assert.Equal(t, []string{"bath", "bed", "kitchen", "mud", "office"}, e.proximity().ProximityWouldAllow)
 	assert.Equal(t, "within earshot of variable:isTVPlaying", e.verdict("pantry").Reason)
-	assert.Equal(t, allTestRooms, e.proximity().LegacyWouldAllow, "the legacy rules do not know the listener")
 
-	t.Log("the model is shadow only: the legacy plan still holds the lounge")
-	assert.Equal(t, []string{"lounge"}, e.sched().Plan.Rooms)
+	assert.Equal(t, "within earshot of variable:isTVPlaying", e.skipReason("lounge"))
 
 	t.Log("the TV goes off: the listener stays for the off delay")
 	require.NoError(t, e.sm.SetBool("isTVPlaying", false))
@@ -109,7 +105,6 @@ func TestProximityShadowAwayIgnoresRoomPresence(t *testing.T) {
 	assert.False(t, l.Counts)
 	assert.NotEmpty(t, l.Note)
 	assert.Equal(t, allTestRooms, p.ProximityWouldAllow)
-	assert.Equal(t, []string{"bath", "bed", "lounge", "mud", "office", "pantry"}, p.LegacyWouldAllow)
 
 	t.Log("someone comes home: the token counts, and blocks the kitchen and the pantry next door")
 	e.home()
@@ -153,7 +148,6 @@ func TestProximityShadowSleeperIsOffLimitsAndHeard(t *testing.T) {
 	assert.Equal(t, "off limits: sleeper:isMasterAsleep is asleep there", e.verdict("bed").Reason)
 	assert.Equal(t, "within earshot of sleeper:isMasterAsleep", e.verdict("lounge").Reason)
 	assert.Equal(t, []string{"kitchen", "mud", "office"}, p.ProximityWouldAllow)
-	assert.Equal(t, []string{"kitchen", "mud"}, p.LegacyWouldAllow)
 }
 
 func TestProximityShadowTransitThroughOccupied(t *testing.T) {
@@ -176,25 +170,7 @@ func TestProximityShadowTransitThroughOccupied(t *testing.T) {
 		} else {
 			assert.Equal(t, "way from the dock enters pantry (presence:pantry is there)", v.Reason)
 		}
-		assert.NotContains(t, e.proximity().LegacyWouldAllow, "kitchen")
 	}
-}
-
-func TestProximityShadowConfigProblem(t *testing.T) {
-	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
-		cfg.Household.Asleep.OffLimits = []string{"attic"}
-	})
-	e.start()
-	e.tick()
-
-	o := e.sched()
-	assert.True(t, o.Configured, "a proximity problem does not stop the scheduler")
-	p := e.proximity()
-	assert.Equal(t, `scheduler.household.asleep.off_limits: "attic" is not a room in the house map`, p.Problem)
-	assert.Empty(t, p.Rooms)
-	assert.Empty(t, p.ProximityWouldAllow)
-	assert.Equal(t, allTestRooms, p.LegacyWouldAllow)
-	assert.Contains(t, o.Warnings, "the proximity model is off: "+p.Problem)
 }
 
 func TestProximityShadowAwayIgnoresVariableListener(t *testing.T) {

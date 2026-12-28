@@ -10,7 +10,7 @@ import (
 )
 
 // ============================================================================
-// Vacuum Robot-In-View Scenario Tests (scheduler.control: proximity)
+// Vacuum Robot-In-View Scenario Tests
 //
 // User story:
 //   "In the dark, a camera that has the robot in view sometimes reports a
@@ -66,7 +66,7 @@ func (v *vacuumScenario) blip(id, cam string, zones []string, area string, d tim
 // THEN the robot is not paused and the run is not shortened: the sightings do not add up
 // AND shadow state and the logs show that the sighting is held back
 func TestScenario_Vacuum_RobotView_BurstOfShortSightingsDoesNotPause(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.cleaningHall("hall", "porch")
 
 	t.Log("WHEN: the hall camera reports 30 short sightings in 5 minutes")
@@ -98,9 +98,9 @@ func TestScenario_Vacuum_RobotView_BurstOfShortSightingsDoesNotPause(t *testing.
 // THEN all of them are held back: the robot's space is its room and the rooms joined to it by openings, and
 // a sighting in one part of that space does not make a sighting in another part count
 func TestScenario_Vacuum_RobotView_OpenSpaceIsOneSpace(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.markDirty("kitchen")
-	v.startInterruptRun()
+	v.startRun()
 	v.step("kitchen", 98)
 	require.Equal(t, "kitchen", v.out().Run.Current)
 	v.pass(30 * time.Second)
@@ -127,7 +127,7 @@ func TestScenario_Vacuum_RobotView_OpenSpaceIsOneSpace(t *testing.T) {
 // WHEN a person comes into the hall and the camera keeps seeing them
 // THEN the robot is not paused after 15 seconds, and is paused after 20 seconds
 func TestScenario_Vacuum_RobotView_UnbrokenSightingPausesAfterConfirm(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.cleaningHall("hall", "porch")
 
 	t.Log("WHEN: a person comes into the hall and is seen for 15 seconds")
@@ -155,7 +155,7 @@ func TestScenario_Vacuum_RobotView_UnbrokenSightingPausesAfterConfirm(t *testing
 // WHEN a person comes into the kitchen, one door from the hall and not in the robot's space, and stays
 // THEN the rest of the run is dropped after 15 seconds, as before: the rule does not touch that sighting
 func TestScenario_Vacuum_RobotView_SightingInAnotherSpaceCountsAsBefore(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.cleaningHall("hall", "porch")
 
 	t.Log("WHEN: a person comes into the kitchen and is seen for 15 seconds")
@@ -175,7 +175,7 @@ func TestScenario_Vacuum_RobotView_SightingInAnotherSpaceCountsAsBefore(t *testi
 // THEN the robot is paused after 15 seconds in the hall, as before: the person was seen outside the robot's
 // space on the way
 func TestScenario_Vacuum_RobotView_PersonSeenElsewhereFirstCountsAtOnce(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.cleaningHall("hall")
 	v.pass(30 * time.Second)
 
@@ -201,7 +201,7 @@ func TestScenario_Vacuum_RobotView_PersonSeenElsewhereFirstCountsAtOnce(t *testi
 // WHEN the sleeper in the bedroom, one door from the hall, falls asleep
 // THEN the robot is sent home at once: the rule does not touch a sleeper
 func TestScenario_Vacuum_RobotView_SleeperIsNotHeldBack(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.cleaningHall("hall", "porch")
 	v.blipInHall("blip", 2*time.Second)
 	require.True(t, v.listener("presence:hall").Held)
@@ -222,7 +222,7 @@ func TestScenario_Vacuum_RobotView_SleeperIsNotHeldBack(t *testing.T) {
 // WHEN a person comes into the hall the robot cleans, and stays
 // THEN the robot is paused after 15 seconds, as before the rule
 func TestScenario_Vacuum_RobotView_ZeroTurnsTheRuleOff(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl+"    interrupt: {robot_view_confirm: 0}\n")
+	v := setupInterruptScenario(t, "    interrupt: {robot_view_confirm: 0}\n")
 	v.cleaningHall("hall", "porch")
 
 	t.Log("WHEN: a person comes into the hall and is seen for 15 seconds")
@@ -240,7 +240,7 @@ func TestScenario_Vacuum_RobotView_ZeroTurnsTheRuleOff(t *testing.T) {
 // WHEN a person comes into the hall the robot cleans, and stays
 // THEN the robot is paused after 15 seconds: the rule is off
 func TestScenario_Vacuum_RobotView_OnlyWhenConditionDoesNotHold(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl+
+	v := setupInterruptScenario(t,
 		"    interrupt: {robot_view_only_when: {variable: isTVPlaying, value: true}}\n")
 	v.setTV(false)
 	v.cleaningHall("hall", "porch")
@@ -258,7 +258,7 @@ func TestScenario_Vacuum_RobotView_OnlyWhenConditionDoesNotHold(t *testing.T) {
 // WHEN the hall camera reports short sightings while the robot cleans the hall
 // THEN they are held back
 func TestScenario_Vacuum_RobotView_OnlyWhenConditionHolds(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl+
+	v := setupInterruptScenario(t,
 		"    interrupt: {robot_view_only_when: {variable: isTVPlaying, value: true}}\n")
 	v.setTV(true)
 	v.cleaningHall("hall")
@@ -278,7 +278,7 @@ func TestScenario_Vacuum_RobotView_OnlyWhenConditionHolds(t *testing.T) {
 // WHEN the kitchen camera, in the dock's open space, sees a person once and the kitchen is dirty
 // THEN the kitchen waits for that sighting, as before: the rule only applies while a run is tracked
 func TestScenario_Vacuum_RobotView_DoesNotApplyWithoutRun(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.quiet()
 
 	t.Log("WHEN: the kitchen camera sees a person once, and the kitchen is dirty")

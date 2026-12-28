@@ -1349,17 +1349,13 @@ type VacuumSchedulerOutputs struct {
 	Warnings  []string  `json:"warnings"`
 	UpdatedAt time.Time `json:"updatedAt"`
 
-	// Proximity is what the proximity model decides. With scheduler.control: legacy it is a report only.
+	// Proximity is what the proximity model decides.
 	Proximity *VacuumProximity `json:"proximity,omitempty"`
 }
 
 // VacuumProximity is the proximity model's view of one tick: who would hear the robot, and which rooms the
-// model lets a run clean. The scheduler acts on it when scheduler.control is proximity.
+// model lets a run clean.
 type VacuumProximity struct {
-	// Control is the configured control value, legacy or proximity.
-	Control string `json:"control"`
-	// Problem says why the proximity config does not fit the house map. The other fields are then empty.
-	Problem string `json:"problem,omitempty"`
 	// HouseholdState is away, asleep or awake. CameraTrust is that state's trust in room presence.
 	HouseholdState string `json:"householdState,omitempty"`
 	CameraTrust    string `json:"cameraTrust,omitempty"`
@@ -1372,10 +1368,9 @@ type VacuumProximity struct {
 	Listeners []VacuumListener `json:"listeners"`
 	// Rooms has the model's verdict for every configured room.
 	Rooms []VacuumRoomVerdict `json:"rooms"`
-	// ProximityWouldAllow and LegacyWouldAllow list the configured rooms each set of room rules would let a
-	// run clean now. Neither looks at holds, battery, water or retry waits.
+	// ProximityWouldAllow lists the configured rooms the model allows now, before settle. It does not look at
+	// holds, battery, water or retry waits.
 	ProximityWouldAllow []string `json:"proximityWouldAllow"`
-	LegacyWouldAllow    []string `json:"legacyWouldAllow"`
 	// Earshot maps each house-map area to the rooms a person in that area hears.
 	Earshot map[string][]string `json:"earshot,omitempty"`
 }
@@ -1532,11 +1527,6 @@ type VacuumRun struct {
 	// bounded failure that caused the scheduler to pause the robot.
 	HomeCommandAttempts int    `json:"homeCommandAttempts,omitempty"`
 	HomeCommandOutcome  string `json:"homeCommandOutcome,omitempty"`
-	// BlockedReturnAt is the deadline for overriding an occupancy-blocked return route. Reason describes the
-	// occupancy restriction and Outcome is waiting, cleared, failed, or sent.
-	BlockedReturnAt      *time.Time `json:"blockedReturnAt,omitempty"`
-	BlockedReturnReason  string     `json:"blockedReturnReason,omitempty"`
-	BlockedReturnOutcome string     `json:"blockedReturnOutcome,omitempty"`
 	// QuietTravel is true while the scheduler switches the fan for this run: the travel fan speed between
 	// rooms, the treatment's fan speed in the room being cleaned. It turns false when switching stopped.
 	QuietTravel bool `json:"quietTravel"`
@@ -1545,8 +1535,7 @@ type VacuumRun struct {
 	// FencedDoors lists the house-map doors the scheduler walled off with Valetudo virtual walls before the
 	// run. The walls come off when the run ends.
 	FencedDoors []string `json:"fencedDoors,omitempty"`
-	// Phase is where the run is, under scheduler.control proximity: dock, travelling, cleaning, paused or
-	// returning. Empty under the legacy rules.
+	// Phase is where the run is: dock, travelling, cleaning, paused or returning.
 	Phase string `json:"phase,omitempty"`
 	// Pause is set while the scheduler holds the robot paused because a person came into the space it cleans.
 	Pause *VacuumRunPause `json:"pause,omitempty"`

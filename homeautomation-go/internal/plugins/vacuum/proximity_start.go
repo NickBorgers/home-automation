@@ -6,12 +6,9 @@ import (
 	"time"
 )
 
-// This file is the proximity model at work. With scheduler.control: proximity, the model decides which rooms a
-// run may start for, where the robot may drive, and where its virtual walls go. With control: legacy the same
-// view is only reported in shadow state (proximity_shadow.go).
-//
-// A run that is going is watched by the in-run rules in interrupt.go, which read the same view. The virtual
-// walls and the stranded-robot check read the model's rooms through restrictions.
+// This file is the proximity model at work. It decides which rooms a run may start for, where the robot may
+// drive, and where its virtual walls go. A run that is going is watched by the in-run rules in interrupt.go,
+// which read the same view.
 
 // proximityView is what the proximity model finds on one tick.
 type proximityView struct {
@@ -26,19 +23,10 @@ type proximityView struct {
 	nearSleeperUntil time.Time
 }
 
-// proximityActive reports whether the proximity model decides: control is proximity and the model's config
-// fits the house map. The caller holds tickMu.
-func (s *Scheduler) proximityActive() bool {
-	return s.cfg.Control == ControlProximity && s.proximity().problem == ""
-}
-
-// proximityNow runs the proximity model once per tick and keeps the answer until the tick publishes. It
-// returns nil when the model's config does not fit the house map. The caller holds tickMu.
+// proximityNow runs the proximity model once per tick and keeps the answer until the tick publishes. The
+// caller holds tickMu.
 func (s *Scheduler) proximityNow(now time.Time) *proximityView {
-	p := s.proximity()
-	if p.problem != "" {
-		return nil
-	}
+	p := s.prox
 	if p.view != nil {
 		return p.view
 	}
@@ -109,13 +97,9 @@ func (s *Scheduler) proximityNow(now time.Time) *proximityView {
 
 // setProximityWake remembers the next moment the model's answer changes with no input change, and wakes the
 // loop then. A look at or after the moment that was remembered marks the model as due: the answer may have
-// changed, so the tick plans again. Only proximity control acts on the model, so only it needs this.
-// The caller holds tickMu.
+// changed, so the tick plans again. The caller holds tickMu.
 func (s *Scheduler) setProximityWake(now, at time.Time) {
 	p := s.prox
-	if s.cfg.Control != ControlProximity {
-		return
-	}
 	if !p.wakeAt.IsZero() && !now.Before(p.wakeAt) {
 		p.due = true
 	}
@@ -134,9 +118,6 @@ func (s *Scheduler) setProximityWake(now, at time.Time) {
 // plans again. The wake timer brings the tick on time; this also works when a tick comes late or is run by
 // hand. replan clears it.
 func (s *Scheduler) proximityDue(now time.Time) bool {
-	if s.cfg.Control != ControlProximity {
-		return false
-	}
 	s.proximityNow(now)
 	return s.prox.due
 }
@@ -155,7 +136,7 @@ func (s *Scheduler) stopProximityWake() {
 // is off, the rooms a listener is in. The rooms it must not clean are every room the start rule refuses, and
 // every room that has not been eligible for settle yet.
 func (s *Scheduler) proximityStartRestrictions(now time.Time, v *proximityView) Restrictions {
-	r := Restrictions{NoEnter: s.proximityNoEnter(v, true), NoClean: map[string]string{}}
+	r := Restrictions{NoEnter: s.proximityNoEnter(v), NoClean: map[string]string{}}
 	for _, rv := range v.verdicts {
 		switch since := s.prox.eligibleSince[rv.Room]; {
 		case !rv.Eligible:
@@ -168,9 +149,9 @@ func (s *Scheduler) proximityStartRestrictions(now time.Time, v *proximityView) 
 	return r
 }
 
-// proximityNoEnter maps the rooms the robot must not drive into to the reason. withPresence false leaves out
-// what room presence says, and keeps the off-limits rooms and the trusted listeners.
-func (s *Scheduler) proximityNoEnter(v *proximityView, withPresence bool) map[string]string {
+// proximityNoEnter maps the rooms the robot must not drive into to the reason: the off-limits rooms and,
+// when transit through occupied rooms is off, the rooms a listener who counts is in.
+func (s *Scheduler) proximityNoEnter(v *proximityView) map[string]string {
 	out := map[string]string{}
 	for r, why := range v.offLimits {
 		out[r] = why
@@ -179,7 +160,7 @@ func (s *Scheduler) proximityNoEnter(v *proximityView, withPresence bool) map[st
 		return out
 	}
 	for _, l := range v.listeners {
-		if !l.Counts || (!withPresence && l.Confidence != ConfTrusted) {
+		if !l.Counts {
 			continue
 		}
 		for _, r := range l.Rooms {
@@ -189,29 +170,4 @@ func (s *Scheduler) proximityNoEnter(v *proximityView, withPresence bool) map[st
 		}
 	}
 	return out
-}
-
-// proximityRunRestrictions turns the model's view into the planner's terms for a robot that is out: the
-// virtual walls and the stranded-robot check read it. A run that is going is not judged by it: see
-// interrupt.go. The robot must not enter
-// what proximityNoEnter lists. A room must not be cleaned while a listener who counts hears it. The rules
-// that only matter at a start are left out: a listener in the dock room, the way from the dock, and settle.
-func (s *Scheduler) proximityRunRestrictions(v *proximityView, withPresence bool) Restrictions {
-	r := Restrictions{NoEnter: s.proximityNoEnter(v, withPresence), NoClean: map[string]string{}}
-	e := s.prox.earshot
-	for _, room := range s.cfg.RoomNames() {
-		for _, l := range v.listeners {
-			if !l.Counts || (!withPresence && l.Confidence != ConfTrusted) {
-				continue
-			}
-			if e.heardBy(l, room) {
-				r.NoClean[room] = "within earshot of " + l.Source
-				break
-			}
-		}
-	}
-	for room, why := range r.NoEnter {
-		r.NoClean[room] = why
-	}
-	return r
 }

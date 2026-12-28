@@ -8,12 +8,11 @@ import (
 )
 
 // The run cooldown is the least time between the end of a run the scheduler started and the start of its next
-// one (scheduler.run_cooldown). Without it the next settled plan starts stable_for, or with control: proximity
-// settle, after the robot docks, so the robot can run with hardly a break for as long as rooms are dirty.
+// one (scheduler.run_cooldown). Without it the next settled plan starts as soon as
+// the robot docks, so the robot can run with hardly a break for as long as rooms are dirty.
 //
 // The cooldown is a start gate, not a room rule: the scheduler plans as always, and a plan that would start
-// waits. So stable_for and settle run at the same time as the cooldown, and are not added to it. The end time
-// is kept in memory only: a restart forgets it.
+// waits. So settle runs at the same time as the cooldown, and is not added to it. The end time is kept in memory only: a restart forgets it.
 
 // runCooldown is the wait after the last scheduler run. until is when it ends; timer wakes the loop then.
 type runCooldown struct {

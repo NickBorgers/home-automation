@@ -120,3 +120,44 @@ func TestScenario_Vacuum_RestartMidRunCreditsRemainingRoom(t *testing.T) {
 	t.Log("AND: the new scheduler sent the robot no new job")
 	assert.Empty(t, v.segmentCleans())
 }
+
+// misfitConfig names a room the example house does not have, so the config does not fit the house map.
+const misfitConfig = `    household:
+      asleep: {off_limits: [attic]}
+`
+
+// GIVEN the robot cleans the hall
+// WHEN the app restarts with a config that does not fit the house map
+// THEN the scheduler does not run and says why, and the robot is sent home: nothing would watch it
+func TestScenario_Vacuum_RestartWithMisfitConfigSendsRobotHome(t *testing.T) {
+	v := setupVacuumScenario(t, nil, nil)
+
+	t.Log("GIVEN: the robot is in the middle of a job in the hall")
+	v.setRobotCleaning("hall", 90, "4", "6")
+	v.robot.ClearCommands()
+
+	t.Log("WHEN: the app restarts with an off_limits room that is not in the house map")
+	v.restartScheduler(misfitConfig)
+
+	t.Log("THEN: the scheduler does not run, and says which key is wrong")
+	assert.False(t, v.out().Configured)
+	assert.Contains(t, v.out().Reason, `scheduler.household.asleep.off_limits: "attic" is not a room in the house map`)
+	assert.Equal(t, 1, v.logs.FilterLevelExact(zap.ErrorLevel).FilterMessage("Vacuum scheduler not running").Len())
+
+	t.Log("AND: the robot is sent home, once")
+	assert.Equal(t, []string{"home"}, v.basicActions())
+	assert.Empty(t, v.segmentCleans())
+}
+
+// GIVEN the robot is on the dock
+// WHEN the app restarts with a config that does not fit the house map
+// THEN the robot gets no command
+func TestScenario_Vacuum_RestartWithMisfitConfigLeavesDockedRobotAlone(t *testing.T) {
+	v := setupVacuumScenario(t, nil, nil)
+	v.robot.ClearCommands()
+
+	v.restartScheduler(misfitConfig)
+
+	assert.False(t, v.out().Configured)
+	assert.Empty(t, v.robot.Commands())
+}

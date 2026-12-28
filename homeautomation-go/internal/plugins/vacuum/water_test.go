@@ -2,6 +2,7 @@ package vacuum
 
 import (
 	"testing"
+	"time"
 
 	"homeautomation/internal/housemap"
 
@@ -91,6 +92,7 @@ func TestWaterVacuumOnlyPlan(t *testing.T) {
 	e.setError("Mop Dock Clean Water Tank empty")
 	e.markDirty("kitchen", "pantry")
 	e.s.TickForTest(true)
+	e.advance(2 * time.Minute)
 
 	p := e.sched().Plan
 	require.NotNil(t, p)

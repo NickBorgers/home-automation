@@ -56,14 +56,14 @@ func (s *Scheduler) checkStranded(now time.Time, st *valetudo.State) {
 			"not sent home", st.Status, shortDuration(stood)))
 		return
 	}
-	restr := s.restrictions(s.blockedAreas())
-	crossed, ok := LegCrosses(s.graph, at, s.dockRoom, restr.NoEnter)
+	noEnter := s.proximityNoEnter(s.proximityNow(s.timeProvider.Now()))
+	crossed, ok := LegCrosses(s.graph, at, s.dockRoom, noEnter)
 	if !ok || crossed != "" {
 		msg := fmt.Sprintf("robot is %s in %s for %s with no run; ", st.Status, at, shortDuration(stood))
 		if !ok {
 			msg += "there is no way home"
 		} else {
-			msg += "its way home enters " + crossed + " (" + restr.NoEnter[crossed] + "); waiting"
+			msg += "its way home enters " + crossed + " (" + noEnter[crossed] + "); waiting"
 		}
 		s.warn("stranded", msg)
 		return

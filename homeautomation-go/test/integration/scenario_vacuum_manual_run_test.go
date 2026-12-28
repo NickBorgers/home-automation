@@ -18,8 +18,7 @@ import (
 //   - Missing or conflicting ownership evidence stays uncertain.
 //   - Restart retains the evidence already observed for the same run.
 //   - A run the owner started by hand (origin external) is the owner's decision. No person, listener, sleeper
-//     or off-limits room pauses it, shortens it or sends it home, with control legacy and with control
-//     proximity. This holds for a zone run and for a whole-room (segment) run, and after a restart that
+//     or off-limits room pauses it, shortens it or sends it home. This holds for a zone run and for a whole-room (segment) run, and after a restart that
 //     restores the origin from the durable record.
 //   - Such a run keeps the rules that are not about people: the battery floor, stall and error handling,
 //     accounting and the end-of-run rules. A whole-room run that completes credits its rooms. A zone run stays
@@ -159,7 +158,6 @@ func (v *vacuumScenario) assertRobotLeftAlone(why string) {
 	assert.Empty(v.t, run.AbortReason, why)
 	assert.Nil(v.t, run.Pause, why)
 	assert.Empty(v.t, run.RestDropped, why)
-	assert.Nil(v.t, run.BlockedReturnAt, why)
 	assert.Empty(v.t, run.FencedDoors, why)
 }
 
@@ -175,14 +173,12 @@ func (v *vacuumScenario) finishManualRun(via string, battery int) {
 	require.Nil(v.t, v.out().Run)
 }
 
-const manualRunWaits = "    route_blocked_wait: 1m\n    blocked_return_after: 2m\n"
-
-// GIVEN the owner started a zone job in the robot's own UI (control legacy)
+// GIVEN the owner started a zone job in the robot's own UI
 // WHEN the robot cleans in a room a person walks into, and the person stays
 // THEN the robot is not paused and not sent home, and the job completes
 // AND a zone run stays uncertain: the visit is recorded, no room is credited
-func TestScenario_Vacuum_ManualZoneRunIgnoresOccupancy_Legacy(t *testing.T) {
-	v := setupVacuumScenarioWith(t, nil, nil, manualRunWaits, nil)
+func TestScenario_Vacuum_ManualZoneRunCompletesWithPersonPresent(t *testing.T) {
+	v := setupVacuumScenario(t, nil, nil)
 	v.markDirty("kitchen")
 
 	t.Log("GIVEN: a zone job started by hand is cleaning")
@@ -192,9 +188,7 @@ func TestScenario_Vacuum_ManualZoneRunIgnoresOccupancy_Legacy(t *testing.T) {
 	t.Log("WHEN: it enters the kitchen, a person walks in there and stays for five minutes")
 	v.walkIntoKitchen()
 	v.step("kitchen", 89)
-	for i := 0; i < 10; i++ {
-		v.step("kitchen", 89)
-	}
+	v.stayInKitchen(5 * time.Minute)
 
 	t.Log("THEN: the scheduler sent the robot nothing")
 	v.assertRobotLeftAlone("a manual run is not stopped for a person")
@@ -213,12 +207,12 @@ func TestScenario_Vacuum_ManualZoneRunIgnoresOccupancy_Legacy(t *testing.T) {
 	assert.Empty(t, v.basicActions())
 }
 
-// GIVEN the owner started a whole-room job of the kitchen and the hall in the robot's own UI (control legacy)
+// GIVEN the owner started a whole-room job of the kitchen and the hall in the robot's own UI
 // WHEN a person walks into the kitchen, where the robot cleans, and stays
 // THEN the robot is not paused and not sent home
 // AND the job completes and both rooms are credited, although a person was in one of them
-func TestScenario_Vacuum_ManualRoomRunIgnoresOccupancy_Legacy(t *testing.T) {
-	v := setupVacuumScenarioWith(t, nil, nil, manualRunWaits, nil)
+func TestScenario_Vacuum_ManualRoomRunIsCreditedWithPersonPresent(t *testing.T) {
+	v := setupVacuumScenario(t, nil, nil)
 	v.markDirty("kitchen", "hall")
 
 	t.Log("GIVEN: a whole-room job of the kitchen and the hall, started by hand")
@@ -228,9 +222,7 @@ func TestScenario_Vacuum_ManualRoomRunIgnoresOccupancy_Legacy(t *testing.T) {
 
 	t.Log("WHEN: a person walks into the kitchen and stays for five minutes")
 	v.walkIntoKitchen()
-	for i := 0; i < 10; i++ {
-		v.step("kitchen", 89)
-	}
+	v.stayInKitchen(5 * time.Minute)
 
 	t.Log("THEN: the scheduler sent the robot nothing")
 	v.assertRobotLeftAlone("a manual run is not stopped for a person")
@@ -254,28 +246,12 @@ func TestScenario_Vacuum_ManualRoomRunIgnoresOccupancy_Legacy(t *testing.T) {
 	assert.Empty(t, v.basicActions())
 }
 
-// GIVEN the owner started a whole-room job of the hall (control legacy)
-// WHEN the sleeper in the bedroom, one door from the hall, falls asleep
-// THEN the robot is not sent home
-func TestScenario_Vacuum_ManualRunIgnoresSleeper_Legacy(t *testing.T) {
-	v := setupVacuumScenario(t, nil, nil)
-	v.startManualRun("hall", 90, "4")
-
-	t.Log("WHEN: master falls asleep in the bedroom")
-	v.setHomeBool("input_boolean.master_asleep", "isMasterAsleep", true)
-	v.tick()
-	v.step("hall", 89)
-
-	t.Log("THEN: the scheduler sent the robot nothing")
-	v.assertRobotLeftAlone("a sleeper next door does not send a manual run home")
-}
-
-// GIVEN the owner started a whole-room job of the hall and the porch (control proximity)
+// GIVEN the owner started a whole-room job of the hall and the porch
 // WHEN a person comes into the hall, where the robot cleans, and stays longer than pause_wait
 // THEN the robot is not paused and not sent home, and the rest of the job is not dropped
 // AND the job completes and both rooms are credited
-func TestScenario_Vacuum_ManualRoomRunIgnoresListener_Proximity(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+func TestScenario_Vacuum_ManualRoomRunIgnoresListener(t *testing.T) {
+	v := setupInterruptScenario(t, "")
 	v.markDirty("hall", "porch")
 
 	t.Log("GIVEN: a whole-room job of the hall and the porch, started by hand")
@@ -318,12 +294,12 @@ func TestScenario_Vacuum_ManualRoomRunIgnoresListener_Proximity(t *testing.T) {
 	assert.Empty(t, v.basicActions())
 }
 
-// GIVEN the owner started a zone job in the robot's own UI (control proximity)
+// GIVEN the owner started a zone job in the robot's own UI
 // WHEN the robot cleans in the hall, and a person comes into the hall and stays longer than pause_wait
 // THEN the robot is not paused and not sent home
 // AND a zone run stays uncertain: no room is credited
-func TestScenario_Vacuum_ManualZoneRunIgnoresListener_Proximity(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+func TestScenario_Vacuum_ManualZoneRunIgnoresListener(t *testing.T) {
+	v := setupInterruptScenario(t, "")
 	v.markDirty("hall")
 
 	t.Log("GIVEN: a zone job started by hand is cleaning in the hall")
@@ -359,11 +335,11 @@ func TestScenario_Vacuum_ManualZoneRunIgnoresListener_Proximity(t *testing.T) {
 	assert.Empty(t, v.basicActions())
 }
 
-// GIVEN the owner started a whole-room job of the hall and the porch (control proximity), and the config
+// GIVEN the owner started a whole-room job of the hall and the porch, and the config
 // makes the porch off limits at night
 // WHEN the sleeper next to the hall falls asleep, and later everyone is asleep while the robot is in the porch
 // THEN the robot is not sent home, and the scheduler puts no virtual wall on the robot
-func TestScenario_Vacuum_ManualRunIgnoresSleeperAndOffLimits_Proximity(t *testing.T) {
+func TestScenario_Vacuum_ManualRunIgnoresSleeperAndOffLimits(t *testing.T) {
 	v := setupProximityScenario(t, proximityNightConfig, nil)
 	v.server.SetState("input_text.vacuum_fence_saved", "", map[string]interface{}{"max": float64(255)})
 	v.waitClient("input_text.vacuum_fence_saved", "")
@@ -399,121 +375,77 @@ func TestScenario_Vacuum_ManualRunIgnoresSleeperAndOffLimits_Proximity(t *testin
 // WHEN the service restarts during the run and finds its durable record
 // THEN the run is external again, and it is still not stopped for the person
 func TestScenario_Vacuum_RestartKeepsManualRunExemption(t *testing.T) {
-	for _, control := range []string{"legacy", "proximity"} {
-		t.Run(control, func(t *testing.T) {
-			extra := "    control: " + control + "\n"
-			v := setupProximityScenario(t, extra, nil)
-			v.startManualRun("hall", 90, "4", "6")
-			require.Contains(t, v.server.GetState("input_text.vacuum_run_state").State, `"o":"external"`)
+	v := setupProximityScenario(t, "", nil)
+	v.startManualRun("hall", 90, "4", "6")
+	require.Contains(t, v.server.GetState("input_text.vacuum_run_state").State, `"o":"external"`)
 
-			t.Log("WHEN: the service restarts during the run")
-			v.restartScheduler(extra)
-			v.tick()
-			require.NotNil(t, v.out().Run)
-			require.Equal(t, "external", v.out().Run.Origin, "the durable record restores the origin")
-			v.robot.ClearCommands()
+	t.Log("WHEN: the service restarts during the run")
+	v.restartScheduler()
+	v.tick()
+	require.NotNil(t, v.out().Run)
+	require.Equal(t, "external", v.out().Run.Origin, "the durable record restores the origin")
+	v.robot.ClearCommands()
 
-			t.Log("AND: a person comes into the hall and stays for four minutes")
-			v.enterHall()
-			v.stayInHall(4 * time.Minute)
+	t.Log("AND: a person comes into the hall and stays for four minutes")
+	v.enterHall()
+	v.stayInHall(4 * time.Minute)
 
-			t.Log("THEN: the scheduler sent the robot nothing")
-			v.assertRobotLeftAlone("the exemption survives a restart")
-			assert.Contains(t, manualRunJSON(t, v), `"occupancyExempt":true`)
-			assert.Equal(t, 1, v.logs.FilterMessageSnippet("occupancy rules do not apply").Len())
-		})
-	}
+	t.Log("THEN: the scheduler sent the robot nothing")
+	v.assertRobotLeftAlone("the exemption survives a restart")
+	assert.Contains(t, manualRunJSON(t, v), `"occupancyExempt":true`)
+	assert.Equal(t, 1, v.logs.FilterMessageSnippet("occupancy rules do not apply").Len())
 }
 
 // GIVEN a job is found in progress at startup with no durable record: nobody knows who started it
-// WHEN a person walks into its next room (legacy), or stays in the room it cleans (proximity)
-// THEN the occupancy rules still apply: the robot is sent home, or paused
+// WHEN a person stays in the room it cleans
+// THEN the occupancy rules still apply: the robot is paused
 func TestScenario_Vacuum_AdoptedRunStillFollowsOccupancyRules(t *testing.T) {
-	t.Run("legacy", func(t *testing.T) {
-		v := setupVacuumScenario(t, nil, nil)
-		v.setRobotCleaning("kitchen", 90, "2", "4")
-		v.restartScheduler()
-		v.tick()
-		require.Equal(t, "adopted", v.out().Run.Origin)
-		v.robot.ClearCommands()
+	v := setupInterruptScenario(t, "")
+	v.setRobotCleaning("hall", 90, "4", "6")
+	v.restartScheduler()
+	v.tick()
+	require.Equal(t, "adopted", v.out().Run.Origin)
+	v.robot.ClearCommands()
 
-		t.Log("WHEN: a person walks into the hall, the next room")
-		v.walkIntoHall()
-		v.tick()
+	t.Log("WHEN: a person comes into the hall and stays")
+	v.enterHall()
+	v.stayInHall(30 * time.Second)
 
-		t.Log("THEN: the robot is sent home")
-		assert.Equal(t, []string{"home"}, v.basicActions())
-		assert.True(t, v.out().Run.Aborted)
-		assert.NotContains(t, manualRunJSON(t, v), "occupancyExempt")
-	})
-	t.Run("proximity", func(t *testing.T) {
-		v := setupInterruptScenario(t, proximityControl)
-		v.setRobotCleaning("hall", 90, "4", "6")
-		v.restartScheduler(proximityControl)
-		v.tick()
-		require.Equal(t, "adopted", v.out().Run.Origin)
-		v.robot.ClearCommands()
-
-		t.Log("WHEN: a person comes into the hall and stays")
-		v.enterHall()
-		v.stayInHall(30 * time.Second)
-
-		t.Log("THEN: the robot is paused")
-		assert.Equal(t, []string{"pause"}, v.basicActions())
-		require.NotNil(t, v.out().Run.Pause)
-		assert.NotContains(t, manualRunJSON(t, v), "occupancyExempt")
-		assert.Zero(t, v.logs.FilterMessageSnippet("occupancy rules do not apply").Len())
-	})
+	t.Log("THEN: the robot is paused")
+	assert.Equal(t, []string{"pause"}, v.basicActions())
+	require.NotNil(t, v.out().Run.Pause)
+	assert.NotContains(t, manualRunJSON(t, v), "occupancyExempt")
+	assert.Zero(t, v.logs.FilterMessageSnippet("occupancy rules do not apply").Len())
 }
 
 // GIVEN the scheduler's own run
-// WHEN a person walks into its next room (legacy), or stays in the room it cleans (proximity)
+// WHEN a person stays in the room it cleans
 // THEN the occupancy rules apply as before
 func TestScenario_Vacuum_SchedulerRunStillFollowsOccupancyRules(t *testing.T) {
-	t.Run("legacy", func(t *testing.T) {
-		v := setupVacuumScenario(t, nil, nil)
-		v.markDirty("kitchen", "hall")
-		v.startRun()
-		v.step("kitchen", 97)
-		v.robot.ClearCommands()
+	v := setupInterruptScenario(t, "")
+	v.cleaningHall("hall", "porch")
 
-		v.walkIntoHall()
-		v.tick()
+	v.enterHall()
+	v.stayInHall(30 * time.Second)
 
-		assert.Equal(t, []string{"home"}, v.basicActions())
-		assert.True(t, v.out().Run.Aborted)
-		assert.NotContains(t, manualRunJSON(t, v), "occupancyExempt")
-	})
-	t.Run("proximity", func(t *testing.T) {
-		v := setupInterruptScenario(t, proximityControl)
-		v.cleaningHall("hall", "porch")
-
-		v.enterHall()
-		v.stayInHall(30 * time.Second)
-
-		assert.Equal(t, []string{"pause"}, v.basicActions())
-		require.NotNil(t, v.out().Run.Pause)
-		assert.NotContains(t, manualRunJSON(t, v), "occupancyExempt")
-	})
+	assert.Equal(t, []string{"pause"}, v.basicActions())
+	require.NotNil(t, v.out().Run.Pause)
+	assert.NotContains(t, manualRunJSON(t, v), "occupancyExempt")
 }
 
 // GIVEN a manual run
 // WHEN the battery reaches its floor
 // THEN the robot is sent home: that rule is not about people, so it stays
 func TestScenario_Vacuum_ManualRunKeepsBatteryFloor(t *testing.T) {
-	for _, control := range []string{"legacy", "proximity"} {
-		t.Run(control, func(t *testing.T) {
-			v := setupProximityScenario(t, "    control: "+control+"\n", nil)
-			v.startManualRun("hall", 60, "4")
+	v := setupProximityScenario(t, "", nil)
+	v.startManualRun("hall", 60, "4")
 
-			t.Log("WHEN: the battery reaches the floor")
-			v.step("hall", 30)
+	t.Log("WHEN: the battery reaches the floor")
+	v.step("hall", 30)
 
-			t.Log("THEN: the robot is sent home")
-			assert.Equal(t, []string{"home"}, v.basicActions())
-			assert.Contains(t, v.out().Run.AbortReason, "battery 30% reached the floor")
-		})
-	}
+	t.Log("THEN: the robot is sent home")
+	assert.Equal(t, []string{"home"}, v.basicActions())
+	assert.Contains(t, v.out().Run.AbortReason, "battery 30% reached the floor")
 }
 
 // GIVEN a manual run
@@ -539,20 +471,16 @@ func TestScenario_Vacuum_ManualRunKeepsStallDetection(t *testing.T) {
 // WHEN the start gate's wait passes
 // THEN the scheduler starts no run of its own
 func TestScenario_Vacuum_SchedulerStartsNothingDuringManualRun(t *testing.T) {
-	for _, control := range []string{"legacy", "proximity"} {
-		t.Run(control, func(t *testing.T) {
-			v := setupProximityScenario(t, "    control: "+control+"\n", nil)
-			v.startManualRun("hall", 90, "4")
-			v.markDirty("study")
-			v.tick()
-			for i := 0; i < 30; i++ {
-				v.step("hall", 90)
-			}
-			assert.Empty(t, v.segmentCleans(), "no run starts while a manual run is going")
-			require.NotNil(t, v.out().Run)
-			assert.Equal(t, "external", v.out().Run.Origin)
-		})
+	v := setupProximityScenario(t, "", nil)
+	v.startManualRun("hall", 90, "4")
+	v.markDirty("study")
+	v.tick()
+	for i := 0; i < 30; i++ {
+		v.step("hall", 90)
 	}
+	assert.Empty(t, v.segmentCleans(), "no run starts while a manual run is going")
+	require.NotNil(t, v.out().Run)
+	assert.Equal(t, "external", v.out().Run.Origin)
 }
 
 // closedSchedulerRun starts the scheduler's run of the kitchen and the hall, and lets it end as error: the
@@ -574,7 +502,7 @@ func (v *vacuumScenario) closedSchedulerRun() {
 
 // GIVEN the scheduler's run of the kitchen and the hall ended as error after stall_timeout
 // WHEN someone frees the robot and it goes on with the same job
-// THEN that is not a run started by hand: it is adopted, and a person in its next room sends it home
+// THEN that is not a run started by hand: it is adopted, and a person who stays in the room it cleans pauses it
 func TestScenario_Vacuum_ContinuedSchedulerJobIsNotExempt(t *testing.T) {
 	t.Run("after a stall", func(t *testing.T) {
 		v := setupVacuumScenario(t, nil, nil)
@@ -590,11 +518,10 @@ func TestScenario_Vacuum_ContinuedSchedulerJobIsNotExempt(t *testing.T) {
 		assert.NotContains(t, manualRunJSON(t, v), "occupancyExempt")
 		assert.Zero(t, v.logs.FilterMessageSnippet("occupancy rules do not apply").Len())
 
-		t.Log("AND: a person in the hall, its next room, sends it home")
-		v.walkIntoHall()
-		v.tick()
-		assert.Equal(t, []string{"home"}, v.basicActions())
-		assert.True(t, v.out().Run.Aborted)
+		t.Log("AND: a person who stays in the kitchen pauses it")
+		v.enterKitchen()
+		v.stayInKitchen(30 * time.Second)
+		assert.Equal(t, []string{"pause"}, v.basicActions())
 	})
 	t.Run("after it left the dock late", func(t *testing.T) {
 		v := setupVacuumScenario(t, nil, nil)
@@ -612,12 +539,12 @@ func TestScenario_Vacuum_ContinuedSchedulerJobIsNotExempt(t *testing.T) {
 		v.robot.SetStatus("cleaning", "segment")
 		v.step("kitchen", 96)
 
-		t.Log("THEN: the run is adopted, and a person in the hall sends it home")
+		t.Log("THEN: the run is adopted, and a person who stays in the kitchen pauses it")
 		require.NotNil(t, v.out().Run)
 		assert.Equal(t, "adopted", v.out().Run.Origin)
-		v.walkIntoHall()
-		v.tick()
-		assert.Equal(t, []string{"home"}, v.basicActions())
+		v.enterKitchen()
+		v.stayInKitchen(30 * time.Second)
+		assert.Equal(t, []string{"pause"}, v.basicActions())
 	})
 }
 

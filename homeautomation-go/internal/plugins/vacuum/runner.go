@@ -297,17 +297,23 @@ func (s *Scheduler) configure() string {
 			}
 		}
 	}
+	if problem := s.cfg.checkProximity(s.graph); problem != "" {
+		return problem
+	}
+	s.prox = newProximityState(s.graph, s.quietFor(), s.cfg.ignoreFor())
 	for _, k := range s.cfg.itemKeys() {
 		s.dirtyKeys[dirtyEntity(k)] = k
 	}
 	return ""
 }
 
-// Start subscribes to inputs and starts the tick loop. A scheduler that cannot run only publishes why.
+// Start subscribes to inputs and starts the tick loop. A scheduler that cannot run publishes why, and sends
+// home a robot that is cleaning: see sendUnwatchedHome.
 func (s *Scheduler) Start() error {
 	if s.reason != "" {
 		if s.cfg.Mode != ModeOff || s.cfg.Err != nil {
-			s.logger.Warn("Vacuum scheduler not running", zap.String("reason", s.reason))
+			s.logger.Error("Vacuum scheduler not running", zap.String("reason", s.reason))
+			s.sendUnwatchedHome()
 		}
 		s.publish(s.timeProvider.Now())
 		return nil
@@ -357,6 +363,27 @@ func (s *Scheduler) Start() error {
 		go s.loop()
 	}
 	return nil
+}
+
+// sendUnwatchedHome sends the robot home when it is cleaning while the scheduler cannot run, such as after a
+// restart with a config that does not fit the house map. Nothing would pause that run for a person or stop it
+// for a sleeper. It asks once. Without a valid scheduler section there is no robot to ask.
+func (s *Scheduler) sendUnwatchedHome() {
+	if s.robot == nil {
+		return
+	}
+	var st *valetudo.State
+	if err := s.withCommandTimeout(func(ctx context.Context) error {
+		var err error
+		st, err = s.robot.State(ctx)
+		return err
+	}); err != nil {
+		s.logger.Error("Cannot read the robot; if it is cleaning, nothing watches it", zap.Error(err))
+		return
+	}
+	if st.Status == valetudo.StatusCleaning {
+		_ = s.command(valetudo.ActionHome, "the scheduler cannot run, so nothing watches this run: "+s.reason)
+	}
 }
 
 // Stop ends the loop and the subscriptions.
@@ -434,9 +461,9 @@ func (s *Scheduler) tick(woke bool) {
 		s.robotErr = err.Error()
 		s.warn("robot", "cannot read the robot: "+err.Error())
 		if s.run != nil && s.robotState != nil {
-			// The robot cannot be read, but it may still take commands. Keep occupancy-aware routing working with
-			// what was last seen: the last state and the last room.
-			s.checkRouteAvailability(s.robotState, "", false)
+			// The robot cannot be read, but it may still take commands. Keep the in-run rules working with what
+			// was last seen: the last state and the last room.
+			s.checkInterrupt(s.timeProvider.Now(), s.robotState, "", false)
 		}
 		s.evaluateTaints(now)
 		s.fanWarnings()
@@ -474,23 +501,6 @@ func (s *Scheduler) tick(woke bool) {
 // ---------------------------------------------------------------------------
 // Planning and the start gate
 // ---------------------------------------------------------------------------
-
-// blockedAreas lists areas that are occupied or not known. Without a hub every area is blocked.
-func (s *Scheduler) blockedAreas() map[string]bool {
-	out := map[string]bool{}
-	for _, room := range s.graph.Rooms() {
-		a := s.graph.Area(room)
-		if s.occupancy == nil {
-			out[a] = true
-			continue
-		}
-		occ, known := s.occupancy.Occupied(a)
-		if occ || !known {
-			out[a] = true
-		}
-	}
-	return out
-}
 
 func (s *Scheduler) sleeperVars() []string {
 	seen := map[string]bool{}
@@ -531,45 +541,6 @@ func (s *Scheduler) asleepNow() []SleeperConfig {
 	return out
 }
 
-// sleepers lists the rooms of people asleep now, and maps each room near one of them (SleeperConfig.Near) to
-// that sleeper's rooms.
-func (s *Scheduler) sleepers() (rooms []string, near map[string]string) {
-	near = map[string]string{}
-	for _, sl := range s.asleepNow() {
-		rooms = append(rooms, sl.Rooms...)
-		for _, r := range sl.Near {
-			if _, ok := near[r]; !ok {
-				near[r] = strings.Join(sl.Rooms, ", ")
-			}
-		}
-	}
-	return rooms, near
-}
-
-// restrictions says which rooms the robot must not enter and must not clean now. The virtual walls and the
-// stranded-robot check read it, and so does the legacy check of a run that is going. With control: proximity
-// a run that is going follows interrupt.go instead. blockedAreas nil asks for the rooms that stay
-// restricted when room presence is left out.
-//
-// With control: legacy these are the planner's room rules for the current sleepers and quiet_for rooms, with
-// the given areas blocked. With control: proximity they come from the proximity model: see
-// proximityRunRestrictions.
-func (s *Scheduler) restrictions(blockedAreas map[string]bool) Restrictions {
-	if s.proximityActive() {
-		if v := s.proximityNow(s.timeProvider.Now()); v != nil {
-			return s.proximityRunRestrictions(v, blockedAreas != nil)
-		}
-	}
-	return s.legacyRestrictions(blockedAreas)
-}
-
-// legacyRestrictions applies the legacy room rules to the current sleepers and quiet_for rooms, with the
-// given areas blocked.
-func (s *Scheduler) legacyRestrictions(blockedAreas map[string]bool) Restrictions {
-	rooms, near := s.sleepers()
-	return ComputeRestrictions(s.graph, blockedAreas, rooms, near, s.quietFor())
-}
-
 func (s *Scheduler) segments() map[string]string {
 	out := make(map[string]string, len(s.cfg.Rooms))
 	for name, r := range s.cfg.Rooms {
@@ -591,21 +562,17 @@ func (s *Scheduler) quietFor() map[string][]string {
 
 // replan builds a plan and runs the start gate.
 //
-// With control: legacy the room rules are the legacy ones, and the same plan must hold for StableFor before
-// it starts. With control: proximity the proximity model says which rooms may start; each room must have been
-// eligible for settle, so a plan starts as soon as there is one. Under both, a plan that would start waits for
-// the run cooldown: see cooldown.go.
+// The proximity model says which rooms may start. Each room must have been eligible for settle, so a plan
+// starts as soon as there is one. A plan that would start waits for the run cooldown: see cooldown.go.
 func (s *Scheduler) replan(now time.Time) {
 	st := s.robotState
-	sleeperRooms, sleeperNear := s.sleepers()
+	view := s.proximityNow(now)
+	s.prox.due = false
 	in := PlanInput{
 		Graph:        s.graph,
 		DockRoom:     s.dockRoom,
 		Segments:     s.segments(),
-		BlockedAreas: s.blockedAreas(),
-		SleeperRooms: sleeperRooms,
-		SleeperNear:  sleeperNear,
-		QuietFor:     s.quietFor(),
+		Restrictions: s.proximityStartRestrictions(now, view),
 		Hold:         s.holdReason(),
 		Battery:      st.Battery,
 		HasBattery:   st.HasBattery,
@@ -617,17 +584,6 @@ func (s *Scheduler) replan(now time.Time) {
 		MaxRooms:     s.cfg.Batch.Rooms(),
 		MaxCost:      s.cfg.Batch.Cost(),
 		Margin:       s.cfg.Battery.Margin(),
-	}
-	// With control: proximity the model's rooms take the place of the legacy room rules above.
-	proximity := s.cfg.Control == ControlProximity
-	view := s.proximityNow(now)
-	s.prox.due = false
-	switch {
-	case proximity && view != nil:
-		restr := s.proximityStartRestrictions(now, view)
-		in.Restrictions = &restr
-	case proximity && in.Hold == "":
-		in.Hold = "the proximity model is off: " + s.prox.problem
 	}
 	var missing []Skip
 	for _, t := range s.taints {
@@ -659,8 +615,7 @@ func (s *Scheduler) replan(now time.Time) {
 			p.Reason = fenceBlock
 		}
 	}
-	// The same goes for the cooldown after the last run. The plan stays pending, so stable_for is counted
-	// while it waits.
+	// The same goes for the cooldown after the last run. The plan stays pending while it waits.
 	cooldownBlock := ""
 	if !p.Empty() {
 		cooldownBlock = s.cooldownBlock(now, p)
@@ -682,26 +637,13 @@ func (s *Scheduler) replan(now time.Time) {
 		return
 	}
 	s.gate.loggedWould, s.gate.wouldAt = "", time.Time{}
-	if proximity {
-		// Every room of the plan has been eligible for settle, so there is no wait for the plan. Only a start
-		// that failed waits, so a robot that refuses is not asked again on every tick.
-		if p.Key() != s.gate.pendingKey {
-			s.gate.pendingKey, s.gate.pendingSince = p.Key(), now
-		}
-		if !s.gate.startFailedAt.IsZero() && now.Sub(s.gate.startFailedAt) < s.cfg.Settle {
-			return
-		}
-	} else {
-		if p.Key() != s.gate.pendingKey {
-			s.gate.pendingKey, s.gate.pendingSince = p.Key(), now
-			s.logger.Info("Vacuum plan pending", zap.String("plan", p.Key()), zap.String("seed", p.Seed),
-				zap.Float64("cost", p.Cost), zap.Float64("budget", p.Budget), zap.Float64("margin", p.Margin),
-				zap.Duration("stable_for", s.cfg.StableFor))
-			return
-		}
-		if now.Sub(s.gate.pendingSince) < s.cfg.StableFor {
-			return
-		}
+	// Every room of the plan has been eligible for settle, so there is no wait for the plan. Only a start that
+	// failed waits, so a robot that refuses is not asked again on every tick.
+	if p.Key() != s.gate.pendingKey {
+		s.gate.pendingKey, s.gate.pendingSince = p.Key(), now
+	}
+	if !s.gate.startFailedAt.IsZero() && now.Sub(s.gate.startFailedAt) < s.cfg.Settle {
+		return
 	}
 	if fenceBlock != "" || cooldownBlock != "" {
 		return // the plan's reason says why; the next tick asks again
@@ -874,22 +816,8 @@ type run struct {
 	route  map[string]bool
 	fenced []string
 
-	// wait is the state of the legacy route check: see checkRouteAvailability. ir is the state of the in-run
-	// rules of control proximity: see interrupt.go.
-	wait routeWait
-	ir   interruptRun
-}
-
-// routeWait is how a run waits for an occupied area to clear, under the legacy route check.
-type routeWait struct {
-	// since is when the robot paused to wait; zero when it is not waiting. While it waits the run is not
-	// aborted: a way that clears in time resumes the run. See SchedulerConfig.RouteBlockedWait.
-	since time.Time
-	// returnAt bounds the wait: the robot then goes home even if the way is blocked. Its reason and outcome
-	// are retained for shadow diagnostics.
-	returnAt      time.Time
-	returnReason  string
-	returnOutcome string
+	// ir is the state of the in-run rules: see interrupt.go.
+	ir interruptRun
 }
 
 func newRun(origin string, t Treatment, targets []string, now time.Time, st *valetudo.State) *run {
@@ -1001,7 +929,7 @@ func (s *Scheduler) trackRun(now time.Time, st *valetudo.State) {
 	// example to wash its mop or to recharge. A dock that is washing also means the job may go on. Only a
 	// docked or idle robot with neither counts as the end, and only after endConfirmPolls polls in a row.
 	// Until then the room being cleaned is not finished: the robot may come back to it.
-	// A robot the live occupancy-routing rules paused is ours until it is home, whatever it reports: a Dreame reports
+	// A robot the in-run rules paused is ours until it is home, whatever it reports: a Dreame reports
 	// idle after a pause, with or without the flag.
 	midJob := st.Flag == valetudo.FlagResumable || st.DockStatus == valetudo.DockStatusCleaning
 	ended := (st.Status == valetudo.StatusDocked || (st.Status == valetudo.StatusIdle && !r.paused)) && !midJob
@@ -1032,7 +960,7 @@ func (s *Scheduler) trackRun(now time.Time, st *valetudo.State) {
 			return
 		}
 	}
-	s.checkRouteAvailability(st, room, posOK)
+	s.checkInterrupt(now, st, room, posOK)
 	s.steerFan(r, st, room, posOK)
 }
 
@@ -1105,9 +1033,9 @@ func (s *Scheduler) activeSegments() map[string]bool {
 // stallPoll reports whether a poll shows the run making no progress. The rule:
 //
 //   - error always counts.
-//   - idle and paused count, except while the dock washes the mop, and except after a pause the occupancy-routing
-//     rules sent: the scheduler is waiting for the way home to clear and still owns that run. A Dreame
-//     reports idle, not paused, after a pause, so both count as that pause.
+//   - idle and paused count, except while the dock washes the mop, and except after a pause the in-run
+//     rules sent: the scheduler still owns that run. A Dreame reports idle, not paused, after a pause, so
+//     both count as that pause.
 //   - docked counts only when the stall began with an error. A robot that goes back to the dock to recharge
 //     keeps the flag "resumable" and may stay docked for hours before it goes on, so a plain docked robot is
 //     not stalled. A docked robot that is neither washing nor resumable ends the run by the end rule anyway.
@@ -1383,10 +1311,7 @@ func (s *Scheduler) finish(now time.Time, outcome, reason string) {
 			}
 		}
 	}
-	todo := r.todo() // before the room in progress is forgotten
-	if s.cfg.Control == ControlProximity {
-		todo = r.ir.backoffRooms(todo)
-	}
+	todo := r.ir.backoffRooms(r.todo()) // before the room in progress is forgotten
 	r.current, r.pending = "", ""
 	r.ir.phase, r.ir.pause = "", nil
 	r.endedAt, r.outcome, r.endReason = now, outcome, reason
@@ -1476,136 +1401,8 @@ func (s *Scheduler) logRoomChange(r *run, st *valetudo.State, room string) {
 }
 
 // ---------------------------------------------------------------------------
-// Live occupancy-aware routing
+// Commands
 // ---------------------------------------------------------------------------
-
-// checkRouteAvailability re-checks the run against current room access constraints. When the rest of the
-// tour becomes unavailable, the robot goes home if its return path is clear, and pauses where it is if not.
-// A paused robot goes home once the path clears. The caller holds tickMu.
-//
-// The way home is checked for as long as the robot is on its way home: after an abort, after a pause, and
-// while it returns at the end of the run.
-//
-// A run the owner started by hand is checked against no room rule at all, with either control: see
-// run.occupancyExempt. Only the battery floor can still send it home.
-func (s *Scheduler) checkRouteAvailability(st *valetudo.State, room string, posOK bool) {
-	r := s.run
-	exempt := r.occupancyExempt()
-	if !exempt && s.cfg.Control == ControlProximity && s.checkInterrupt(s.timeProvider.Now(), st, room, posOK) {
-		return // the in-run rules of the proximity model decide; see interrupt.go
-	}
-	var restr Restrictions // no room rule for an exempt run
-	if !exempt {
-		restr = s.restrictions(s.blockedAreas())
-	} else if s.cfg.Control == ControlProximity {
-		r.ir.phase = runPhase(r, st, workRoom(r, st, room, posOK))
-	}
-
-	// Where the robot is. Without a trusted position, assume the last room seen, else the dock.
-	at := room
-	if !posOK || at == "" || !s.graph.Has(at) {
-		at = r.lastKnownRoom
-	}
-	if !s.graph.Has(at) {
-		at = s.dockRoom
-	}
-
-	now := s.timeProvider.Now()
-	if !r.wait.since.IsZero() && s.checkBlockedWait(now, st, restr, at) {
-		return
-	}
-
-	crossed, ok := LegCrosses(s.graph, at, s.dockRoom, restr.NoEnter)
-	clear := ok && crossed == ""
-
-	goingHome := r.aborted || r.paused || st.Status == valetudo.StatusReturning
-	if r.homeAttempts > 0 && (st.Status == valetudo.StatusReturning || st.Status == valetudo.StatusDocked) {
-		r.homeOutcome = "observed"
-	}
-	if r.aborted && clear && r.homeOutcome == "acknowledged" && st.Status != valetudo.StatusError &&
-		!now.Before(r.homeSentAt.Add(homeObserveAfter)) {
-		if r.homeAttempts < homeMaxAttempts {
-			s.logger.Warn("Vacuum home command was acknowledged but return was not observed; retrying",
-				zap.Int("attempt", r.homeAttempts+1), zap.String("status", st.Status))
-			if s.commandHome("return not observed after acknowledged home command") == nil {
-				r.homeSent, r.paused = true, false
-				if !r.wait.returnAt.IsZero() {
-					r.wait.returnOutcome = "sent"
-				}
-			}
-			return
-		}
-		r.homeOutcome = "failed"
-		if !r.paused {
-			s.logger.Error("Vacuum home command was acknowledged but return was not observed; pausing",
-				zap.Int("attempts", r.homeAttempts), zap.String("status", st.Status))
-			if s.command(valetudo.ActionPause, "home command acknowledged but return not observed") == nil {
-				r.paused = true
-			}
-		}
-		return
-	}
-	if goingHome && !clear && !r.wait.returnAt.IsZero() && now.Before(r.wait.returnAt) {
-		r.wait.returnOutcome = "waiting"
-	}
-	if goingHome && !clear && !r.wait.returnAt.IsZero() && !now.Before(r.wait.returnAt) &&
-		r.wait.returnOutcome != "sent" && st.Status != valetudo.StatusError && s.routeWaitable(st, at) {
-		r.wait.returnOutcome = "failed"
-		s.logger.Warn("Vacuum occupancy return bound reached; overriding blocked route",
-			zap.String("reason", r.wait.returnReason), zap.Duration("waited", now.Sub(r.wait.returnAt.Add(-s.cfg.BlockedReturnAfter))))
-		if s.commandHome("occupancy return bound reached: "+r.wait.returnReason) == nil {
-			r.homeSent, r.paused, r.wait.returnOutcome = true, false, "sent"
-		}
-		return
-	}
-	var waiting bool
-	if !goingHome {
-		reason := s.routeUnavailableReason(st, restr, at)
-		if reason == "" {
-			return
-		}
-		r.abortReason = reason
-		s.logger.Warn("Vacuum route is no longer available", zap.String("reason", reason), zap.String("robot_room", at),
-			zap.Strings("unfinished", r.todo()))
-		// An occupied area often clears in seconds. When the way home is blocked too, the robot pauses in place
-		// and the run waits for it before it gives up.
-		waiting = s.routeWaitable(st, at) && !clear
-		r.aborted = !waiting
-	}
-
-	switch {
-	case clear && (r.paused || (r.aborted && !r.homeSent)) &&
-		(r.homeOutcome != "failed" || !r.wait.returnAt.IsZero()):
-		why := r.abortReason
-		if r.paused {
-			why = "return path is clear again"
-		}
-		if s.commandHome(why) == nil {
-			r.homeSent, r.paused = true, false
-			if !r.wait.returnAt.IsZero() {
-				r.wait.returnOutcome = "sent"
-			}
-		}
-	case !clear && !r.paused && r.wait.returnOutcome != "sent":
-		why := "return path blocked"
-		if crossed != "" {
-			why += ": " + restr.NoEnter[crossed]
-		}
-		if s.command(valetudo.ActionPause, why) == nil {
-			r.paused, r.homeSent = true, false
-			if (waiting || goingHome) && r.wait.returnAt.IsZero() && s.routeWaitable(st, at) {
-				if goingHome {
-					r.wait.since = time.Time{}
-				} else {
-					r.wait.since = now
-				}
-				r.wait.returnAt = now.Add(s.cfg.BlockedReturnAfter)
-				r.wait.returnReason = why
-				r.wait.returnOutcome = "waiting"
-			}
-		}
-	}
-}
 
 func (s *Scheduler) commandHome(why string) error {
 	err := s.command(valetudo.ActionHome, why)
@@ -1616,76 +1413,6 @@ func (s *Scheduler) commandHome(why string) error {
 		r.homeOutcome = "acknowledged"
 	}
 	return err
-}
-
-// routeWaitable says whether a route that is unavailable may be waited for. It may when only occupied areas
-// make it unavailable, because a person moves on: the same check with no area occupied finds nothing wrong.
-// A room within earshot (quiet_for) of an occupied area is kept from cleaning by that area, so it may be
-// waited for too. A sleeper's room, a battery at its floor, or a robot in a room it must not enter for
-// another reason cannot be waited for.
-func (s *Scheduler) routeWaitable(st *valetudo.State, at string) bool {
-	free := s.restrictions(nil)
-	return s.routeUnavailableReason(st, free, at) == ""
-}
-
-// checkBlockedWait handles a robot paused to wait for an occupied area. It resumes the robot when the route is
-// available again. When the wait is over, or the route became unavailable for a reason that cannot be waited
-// for, it turns the wait into an abort. It returns true when nothing more is to be done on this poll.
-func (s *Scheduler) checkBlockedWait(now time.Time, st *valetudo.State, restr Restrictions, at string) bool {
-	r := s.run
-	reason := s.routeUnavailableReason(st, restr, at)
-	switch {
-	case reason == "":
-		// Start resumes the job the pause left; Valetudo keeps the rooms still to clean.
-		if s.command(valetudo.ActionStart, "route is clear again") != nil {
-			if now.Sub(r.wait.since) < s.cfg.RouteBlockedWait {
-				return true // try again on the next poll, until the wait runs out
-			}
-			break // start kept failing until the wait ran out: give up the run
-		}
-		s.logger.Info("Vacuum route is available again; resuming the run", zap.Duration("waited", now.Sub(r.wait.since)),
-			zap.Strings("unfinished", r.todo()))
-		r.paused, r.wait.since, r.abortReason = false, time.Time{}, ""
-		r.wait.returnOutcome = "cleared"
-		return true
-	case !s.routeWaitable(st, at):
-		r.abortReason = reason
-	case now.Sub(r.wait.since) < s.cfg.RouteBlockedWait:
-		r.abortReason = reason
-		return true
-	}
-	s.logger.Warn("Vacuum route stayed blocked; giving up the run", zap.String("reason", r.abortReason),
-		zap.Duration("waited", now.Sub(r.wait.since)), zap.Strings("unfinished", r.todo()))
-	r.aborted, r.wait.since = true, time.Time{}
-	return false
-}
-
-// routeUnavailableReason says why room access constraints make the rest of the route unavailable, or "". The
-// rest of the route is the room in progress, the rooms still to do and the way home. Rooms the robot finished
-// and the legs it already drove do not count.
-func (s *Scheduler) routeUnavailableReason(st *valetudo.State, restr Restrictions, at string) string {
-	if why, bad := restr.NoEnter[at]; bad {
-		// The robot is in a room it must not enter, whether its own path planner went off the planned route
-		// or someone walked in. It leaves at once.
-		return "robot is in " + at + ", which it must not enter (" + why + ")"
-	}
-	if st.HasBattery && float64(st.Battery) <= s.cfg.Battery.FloorPercent() {
-		return fmt.Sprintf("battery %d%% reached the floor %g%%", st.Battery, s.cfg.Battery.FloorPercent())
-	}
-	prev := at
-	for _, room := range s.run.todo() {
-		if why, bad := restr.NoClean[room]; bad {
-			return "room " + room + ": " + why
-		}
-		if crossed, ok := LegCrosses(s.graph, prev, room, restr.NoEnter); !ok || crossed != "" {
-			return legReason(prev, room, crossed, restr.NoEnter[crossed], ok)
-		}
-		prev = room
-	}
-	if crossed, ok := LegCrosses(s.graph, prev, s.dockRoom, restr.NoEnter); !ok || crossed != "" {
-		return legReason(prev, s.dockRoom, crossed, restr.NoEnter[crossed], ok)
-	}
-	return ""
 }
 
 // command sends a basic control action. Only an active, writable scheduler sends anything.
@@ -1786,13 +1513,10 @@ func (s *Scheduler) publish(now time.Time) {
 				Reason: sk.Reason})
 		}
 		if s.gate.pendingKey != "" && s.gate.pendingKey == p.Key() {
-			since, starts := s.gate.pendingSince, s.gate.pendingSince.Add(s.cfg.StableFor)
-			if s.cfg.Control == ControlProximity {
-				// No wait for the plan; only a failed start is waited for.
-				starts = since
-				if !s.gate.startFailedAt.IsZero() {
-					starts = s.gate.startFailedAt.Add(s.cfg.Settle)
-				}
+			// No wait for the plan; only a failed start is waited for.
+			since, starts := s.gate.pendingSince, s.gate.pendingSince
+			if !s.gate.startFailedAt.IsZero() {
+				starts = s.gate.startFailedAt.Add(s.cfg.Settle)
 			}
 			if s.cooldownBlock(now, *p) != "" && starts.Before(s.cooldown.until) {
 				starts = s.cooldown.until
@@ -1830,12 +1554,6 @@ func runView(r *run) *shadowstate.VacuumRun {
 		QuietTravel: r.fan != nil && !r.fan.gaveUp, FanSpeed: r.fanSpeed,
 		FencedDoors:     append([]string(nil), r.fenced...),
 		OccupancyExempt: r.occupancyExempt(),
-	}
-	if !r.wait.returnAt.IsZero() {
-		at := r.wait.returnAt
-		v.BlockedReturnAt = &at
-		v.BlockedReturnReason = r.wait.returnReason
-		v.BlockedReturnOutcome = r.wait.returnOutcome
 	}
 	if !r.endedAt.IsZero() && len(r.remaining()) > 0 {
 		v.Uncertain = r.remaining()

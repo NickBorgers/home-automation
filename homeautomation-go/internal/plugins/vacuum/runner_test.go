@@ -204,14 +204,18 @@ func (e *schedEnv) startRun(rooms ...string) {
 	e.t.Helper()
 	e.markDirty(rooms...)
 	e.tick()
+	// Let the rooms settle, but hold the start as after a refused one, to look at the plan first.
+	e.clk.Advance(2 * time.Minute)
+	e.s.gate.startFailedAt = e.clk.Now()
+	e.tick()
 	require.NotNil(e.t, e.sched().Plan)
 	require.NotNil(e.t, e.sched().Plan.PendingSince, "plan is pending: %+v", e.sched().Plan)
 	if len(e.sched().Plan.Rooms) == len(rooms) {
-		e.advance(10 * time.Minute)
+		e.advance(8 * time.Minute)
 		require.NotNil(e.t, e.sched().Run, "run started")
 		return
 	}
-	e.clk.Advance(10 * time.Minute)
+	e.clk.Advance(8 * time.Minute)
 	now := e.clk.Now()
 	var items []PlanItem
 	for _, r := range rooms {
@@ -248,6 +252,9 @@ func TestSchedulerUnconfiguredReasons(t *testing.T) {
 		{"sleeper room", func(cfg *SchedulerConfig, _ *housemap.Map) {
 			cfg.Sleepers = []SleeperConfig{{State: "isMasterAsleep", Rooms: []string{"attic"}}}
 		}, "sleeper room \"attic\""},
+		{"off-limits room", func(cfg *SchedulerConfig, _ *housemap.Map) {
+			cfg.Household.Asleep.OffLimits = []string{"attic"}
+		}, `scheduler.household.asleep.off_limits: "attic" is not a room in the house map`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -297,6 +304,7 @@ func TestSchedulerReadOnlyWritesNothingButStillPlans(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.s.readOnly = true
 	e.start()
+	e.tick()
 	e.advance(13 * time.Hour)
 	assert.Empty(t, haWrites(e.ha), "read-only writes no helper")
 	require.NotNil(t, e.sched().Plan)
@@ -332,25 +340,10 @@ func TestSchedulerStartGate(t *testing.T) {
 	e.start()
 	e.markDirty("kitchen", "pantry")
 	e.tick()
-	p := e.sched().Plan
-	require.NotNil(t, p)
-	assert.Equal(t, []string{"pantry", "kitchen"}, p.Rooms)
-	require.NotNil(t, p.StartsAt)
-	assert.Equal(t, schedT0.Add(10*time.Minute), *p.StartsAt)
+	e.advance(119 * time.Second)
+	assert.Empty(t, e.robot.Commands(), "the rooms have not been eligible for settle yet")
 
-	e.advance(9 * time.Minute)
-	assert.Empty(t, e.robot.Commands(), "the plan has not held for 10 minutes yet")
-
-	// The plan changes: someone walks into the kitchen. The gate starts again.
-	clearAreas(e.hub, "kitchen")
-	e.s.TickForTest(true)
-	assert.Equal(t, []string{"pantry"}, e.sched().Plan.Rooms)
-	clearAreas(e.hub)
-	e.s.TickForTest(true)
-	e.advance(9 * time.Minute)
-	assert.Empty(t, e.robot.Commands(), "a changed plan restarts the gate")
-
-	e.advance(time.Minute)
+	e.advance(time.Second)
 	assert.Equal(t, []string{
 		"/api/v2/robot/capabilities/OperationModeControlCapability/preset map[name:vacuum_and_mop]",
 		"/api/v2/robot/capabilities/FanSpeedControlCapability/preset map[name:medium]",
@@ -380,13 +373,13 @@ func TestSchedulerLogOnlyLogsButNeverCommands(t *testing.T) {
 	require.NotNil(t, p.WouldStartAt)
 	assert.Equal(t, schedT0.Add(10*time.Minute), *p.WouldStartAt)
 
-	// A new plan goes through the gate again.
+	// A new plan would start at once: its rooms have settled.
 	e.markDirty("pantry")
 	e.s.TickForTest(true)
 	p = e.sched().Plan
-	assert.Nil(t, p.WouldStartAt)
-	require.NotNil(t, p.StartsAt)
-	assert.True(t, p.StartsAt.After(e.clk.Now()), "the new plan starts in the future")
+	assert.Equal(t, []string{"pantry", "kitchen"}, p.Rooms)
+	require.NotNil(t, p.WouldStartAt)
+	assert.Equal(t, e.clk.Now(), *p.WouldStartAt)
 }
 
 func TestSchedulerVacuumTreatmentPresets(t *testing.T) {
@@ -491,87 +484,35 @@ func TestSchedulerPassingThroughALaterTargetDoesNotFinishIt(t *testing.T) {
 	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_kitchen"))
 }
 
-func TestSchedulerAbortsWhenNextRoomBecomesOccupied(t *testing.T) {
-	e := newSchedEnv(t, ModeActive)
-	e.start()
-	e.startRun("kitchen", "lounge")
-	e.moveTo("lounge", 97)
-	e.advance(30 * time.Second)
-	e.robot.ClearCommands()
-
-	// Someone walks into the kitchen, the next target. The way home from the lounge is clear.
-	clearAreas(e.hub, "kitchen")
-	e.s.TickForTest(true)
-	assert.Equal(t, []string{"/api/v2/robot/capabilities/BasicControlCapability map[action:home]"},
-		e.commandPaths())
-	run := e.sched().Run
-	require.NotNil(t, run)
-	assert.True(t, run.Aborted)
-	assert.Contains(t, run.AbortReason, "kitchen")
-
-	// The lounge is not finished: the robot was sent home from it.
-	e.moveTo("pantry", 95)
-	e.advance(30 * time.Second)
-	e.moveTo("mud", 94)
-	e.robot.SetStatus("docked", "none")
-	e.advance(30 * time.Second)
-	e.advance(30 * time.Second)
-	assert.Equal(t, "aborted", e.sched().LastRun.Outcome)
-	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_lounge"), "unfinished rooms stay dirty")
-	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_kitchen"))
-	assert.Len(t, e.robot.Commands(), 1, "home is sent once")
-}
-
-func TestSchedulerPausesWhenWayHomeIsBlocked(t *testing.T) {
-	e := newSchedEnv(t, ModeActive)
-	e.start()
-	e.startRun("kitchen", "lounge")
-	e.moveTo("lounge", 97)
-	e.advance(30 * time.Second)
-	e.robot.ClearCommands()
-
-	// Someone stands in the pantry: the way to the kitchen and the way home both cross it.
-	clearAreas(e.hub, "pantry")
-	e.s.TickForTest(true)
-	assert.Equal(t, []string{"/api/v2/robot/capabilities/BasicControlCapability map[action:pause]"},
-		e.commandPaths())
-	assert.True(t, e.sched().Run.Paused)
-
-	e.advance(time.Minute)
-	assert.Len(t, e.robot.Commands(), 1, "still blocked: no new command")
-
-	clearAreas(e.hub)
-	e.s.TickForTest(true)
-	assert.Equal(t, cmdStart, e.commandPaths()[1], "the way cleared within the wait: resume, do not go home")
-	assert.False(t, e.sched().Run.Paused)
-}
-
 func TestSchedulerUnknownAreaCountsAsOccupied(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.start()
 	areas := map[string]occupancy.Status{}
-	for _, a := range []string{"mud", "pantry", "office", "suite", "lounge"} {
+	for _, a := range e.hub.Areas() {
 		areas[a] = occupancy.Status{}
 	}
 	areas["kitchen"] = occupancy.Status{Unknown: true}
 	e.hub.Publish(areas)
+	e.home()
 	e.markDirty("kitchen")
 	e.tick()
+	e.advance(10 * time.Minute)
 	assert.Empty(t, e.sched().Plan.Rooms)
-	assert.Contains(t, e.sched().Plan.NoEnter, "kitchen")
+	assert.Equal(t, "within earshot of presence:kitchen", e.skipReason("kitchen"))
 
 	e.hub.Clear()
 	e.s.TickForTest(true)
-	assert.Contains(t, e.sched().Plan.Reason, "dock room mud", "nothing known: not even the dock room is clear")
+	assert.Subset(t, e.sched().Plan.NoClean, allTestRooms, "nothing known: no room is clear")
 }
 
 func TestSchedulerSleeperRules(t *testing.T) {
-	e := newSchedEnv(t, ModeActive)
+	e := newSchedEnv(t, ModeLogOnly)
 	e.start()
 	e.markDirty("kitchen", "pantry", "office", "bath")
 
 	require.NoError(t, e.sm.SetBool("isMasterAsleep", true))
 	e.s.TickForTest(true)
+	e.advance(2 * time.Minute)
 	p := e.sched().Plan
 	assert.Equal(t, []string{"kitchen"}, p.Rooms, "bed's neighbours are skipped; the pantry is driven through")
 	assert.Equal(t, []string{"bath", "bed", "office", "pantry"}, p.NoClean)
@@ -579,7 +520,8 @@ func TestSchedulerSleeperRules(t *testing.T) {
 	require.NoError(t, e.sm.SetBool("isMasterAsleep", false))
 	require.NoError(t, e.sm.SetBool("isGuestAsleep", true))
 	e.s.TickForTest(true)
-	assert.Contains(t, e.sched().Plan.Rooms, "bath", "a guest asleep without guests over protects nothing")
+	e.advance(2 * time.Minute)
+	assert.NotContains(t, e.sched().Plan.NoClean, "bath", "a guest asleep without guests over protects nothing")
 
 	require.NoError(t, e.sm.SetBool("isHaveGuests", true))
 	e.s.TickForTest(true)
@@ -598,7 +540,7 @@ func TestSchedulerAbortsWhenSomeoneFallsAsleep(t *testing.T) {
 	e.s.TickForTest(true)
 	assert.Equal(t, []string{"/api/v2/robot/capabilities/BasicControlCapability map[action:home]"},
 		e.commandPaths())
-	assert.Contains(t, e.sched().Run.AbortReason, "next to sleeper room bed")
+	assert.Contains(t, e.sched().Run.AbortReason, "sleeper:isMasterAsleep hears room office")
 }
 
 func TestSchedulerReturnsAtBatteryFloor(t *testing.T) {
@@ -816,6 +758,7 @@ func TestSchedulerShadowState(t *testing.T) {
 	e.start()
 	e.markDirty("kitchen")
 	e.tick()
+	e.advance(2 * time.Minute)
 	o := e.sched()
 	assert.True(t, o.Configured)
 	assert.Equal(t, "log_only", o.Mode)

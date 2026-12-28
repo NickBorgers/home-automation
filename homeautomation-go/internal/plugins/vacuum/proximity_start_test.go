@@ -15,8 +15,6 @@ import (
 // The test house: the dock is in the mud room. The pantry is one door from the mud room; the kitchen, the bed
 // room and the lounge are each one door from the pantry. The office is one door from the mud room.
 
-func proximityControl(cfg *SchedulerConfig, _ *housemap.Map) { cfg.Control = ControlProximity }
-
 func (e *schedEnv) skipReason(room string) string {
 	for _, sk := range e.sched().Plan.Skipped {
 		if sk.Room == room {
@@ -37,12 +35,11 @@ func (e *schedEnv) presetRequests() int {
 	return n
 }
 
-func TestProximityStartUsesTheModelNotTheLegacyRules(t *testing.T) {
-	e := newSchedEnv(t, ModeActive, proximityControl)
+func TestProximityStartRoomsSettle(t *testing.T) {
+	e := newSchedEnv(t, ModeActive)
 	e.start()
 	e.home()
-	// A person in the lounge hears the lounge and the pantry. The legacy rules keep the robot out of nothing
-	// else either, but they would wait stable_for for the plan.
+	// A person in the lounge hears the lounge and the pantry.
 	clearAreas(e.hub, "lounge")
 	e.markDirty("pantry", "office")
 	e.tick()
@@ -59,22 +56,8 @@ func TestProximityStartUsesTheModelNotTheLegacyRules(t *testing.T) {
 	assert.Equal(t, []string{"office"}, e.sched().Run.Targets)
 }
 
-func TestProximityStartLegacyControlKeepsTheStartGate(t *testing.T) {
-	e := newSchedEnv(t, ModeActive)
-	e.start()
-	e.home()
-	e.markDirty("office")
-	e.tick()
-	e.advance(2 * time.Minute)
-	assert.Nil(t, e.sched().Run, "settle is not used with control: legacy")
-	require.NotNil(t, e.sched().Plan.StartsAt)
-	assert.Equal(t, schedT0.Add(10*time.Minute), *e.sched().Plan.StartsAt)
-	e.advance(8 * time.Minute)
-	assert.NotNil(t, e.sched().Run)
-}
-
 func TestProximityStartRefusedStartWaitsSettle(t *testing.T) {
-	e := newSchedEnv(t, ModeActive, proximityControl)
+	e := newSchedEnv(t, ModeActive)
 	e.start()
 	e.home()
 	e.robot.Fail("/api/v2/robot/capabilities/OperationModeControlCapability/preset", http.StatusBadRequest)
@@ -94,23 +77,8 @@ func TestProximityStartRefusedStartWaitsSettle(t *testing.T) {
 	assert.Greater(t, e.presetRequests(), tried, "it is tried again after settle")
 }
 
-func TestProximityStartConfigProblemStartsNothing(t *testing.T) {
-	e := newSchedEnv(t, ModeActive, proximityControl, func(cfg *SchedulerConfig, _ *housemap.Map) {
-		cfg.Household.Asleep.OffLimits = []string{"attic"}
-	})
-	e.start()
-	e.home()
-	e.markDirty("kitchen")
-	e.tick()
-	e.advance(15 * time.Minute)
-	assert.Nil(t, e.sched().Run, "the legacy rules do not take over when the model cannot run")
-	assert.Zero(t, e.segmentCleans())
-	assert.Equal(t, `the proximity model is off: scheduler.household.asleep.off_limits: "attic" is not a room in `+
-		`the house map`, e.sched().Plan.Reason)
-}
-
 func TestProximityStartOffLimitsRoomIsNotDrivenThrough(t *testing.T) {
-	e := newSchedEnv(t, ModeActive, proximityControl, func(cfg *SchedulerConfig, _ *housemap.Map) {
+	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
 		cfg.Household.Awake.OffLimits = []string{"pantry"}
 	})
 	e.start()
@@ -127,7 +95,7 @@ func TestProximityStartOffLimitsRoomIsNotDrivenThrough(t *testing.T) {
 }
 
 func TestProximityStartHoldWhileStillHolds(t *testing.T) {
-	e := newSchedEnv(t, ModeActive, proximityControl, func(cfg *SchedulerConfig, _ *housemap.Map) {
+	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
 		cfg.HoldWhile = []HoldCondition{{Variable: "isTVPlaying", Value: true}}
 	})
 	e.start()
@@ -141,7 +109,7 @@ func TestProximityStartHoldWhileStillHolds(t *testing.T) {
 }
 
 func TestProximityWakeTimerBringsTheTickOnTime(t *testing.T) {
-	e := newSchedEnv(t, ModeActive, proximityControl, func(cfg *SchedulerConfig, _ *housemap.Map) {
+	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
 		cfg.Settle = 50 * time.Millisecond
 	})
 	e.home()

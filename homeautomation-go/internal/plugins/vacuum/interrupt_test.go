@@ -16,11 +16,17 @@ import (
 
 const basicControlPath = "/api/v2/robot/capabilities/BasicControlCapability"
 
-// newInterruptEnv is an active scheduler under control proximity, with someone home, and every area seen by
+// newInterruptEnv is an active scheduler, with someone home, and every area seen by
 // a camera and empty.
+const (
+	cmdHome  = "/api/v2/robot/capabilities/BasicControlCapability map[action:home]"
+	cmdPause = "/api/v2/robot/capabilities/BasicControlCapability map[action:pause]"
+	cmdStart = "/api/v2/robot/capabilities/BasicControlCapability map[action:start]"
+)
+
 func newInterruptEnv(t *testing.T, opts ...func(cfg *SchedulerConfig, m *housemap.Map)) *schedEnv {
 	t.Helper()
-	e := newSchedEnv(t, ModeActive, append([]func(*SchedulerConfig, *housemap.Map){proximityControl}, opts...)...)
+	e := newSchedEnv(t, ModeActive, opts...)
 	e.start()
 	e.home()
 	e.areas(nil)
@@ -56,7 +62,7 @@ func (e *schedEnv) personStays(area string) {
 	}
 }
 
-// startSettled makes rooms dirty and lets them settle, so that a run starts for them under control proximity.
+// startSettled makes rooms dirty and lets them settle, so that a run starts for them.
 func (e *schedEnv) startSettled(rooms ...string) {
 	e.t.Helper()
 	e.markDirty(rooms...)
@@ -91,7 +97,7 @@ func (e *schedEnv) dockAndEnd() {
 	e.moveTo("mud", 90)
 	e.tick()
 	e.tick()
-	// The next run may start on the same tick: under control proximity a settled room is not waited for.
+	// The next run may start on the same tick: a settled room is not waited for.
 	require.NotNil(e.t, e.sched().LastRun)
 	require.NotEmpty(e.t, e.sched().LastRun.Outcome)
 }
@@ -344,6 +350,29 @@ func TestInterruptHomeNotObservedTwicePausesTheRobot(t *testing.T) {
 	assert.Equal(t, []string{cmdHome, cmdHome, cmdPause}, e.commandPaths(), "nothing is sent again and again")
 }
 
+func TestInterruptLateReturningStateConfirmsHomeCommand(t *testing.T) {
+	e := newInterruptEnv(t)
+	e.cleaning("pantry")
+	require.NoError(t, e.sm.SetBool("isMasterAsleep", true))
+	e.tick()
+	e.robot.SetStatus("returning", "none")
+	e.advance(homeObserveAfter)
+
+	assert.Equal(t, []string{cmdHome}, e.commandPaths())
+	assert.Equal(t, "observed", e.sched().Run.HomeCommandOutcome)
+}
+
+// While the robot cleans and nobody is near, the scheduler sends nothing.
+func TestInterruptQuietWhileNobodyIsNear(t *testing.T) {
+	e := newInterruptEnv(t)
+	e.startRun("kitchen", "lounge")
+	e.robot.ClearCommands()
+	for _, room := range []string{"pantry", "lounge", "lounge", "pantry", "kitchen"} {
+		e.step(room, 90)
+	}
+	assert.Empty(t, e.robot.Commands())
+}
+
 // Someone sends the paused robot home by hand. The room it was cleaning is not finished: no credit.
 func TestInterruptPausedRobotSentHomeByHand(t *testing.T) {
 	e := newInterruptEnv(t)
@@ -408,56 +437,6 @@ func TestInterruptSleeperHearsTheRoomAhead(t *testing.T) {
 	e.tick()
 	assert.Equal(t, []string{cmdHome}, e.commandPaths())
 	assert.Equal(t, "sleeper:isMasterAsleep hears room pantry", e.sched().Run.AbortReason)
-}
-
-// When the proximity keys do not fit the house map, the model is off and the legacy route check decides.
-func TestInterruptModelOffFallsBackToLegacyRouteCheck(t *testing.T) {
-	e := newInterruptEnv(t, func(cfg *SchedulerConfig, _ *housemap.Map) {
-		cfg.Household.Asleep.OffLimits = []string{"attic"}
-	})
-	t.Log("no run starts while the model is off; this one is found as at startup, so nobody knows who started it")
-	e.markDirty("pantry")
-	e.tick()
-	e.advance(10 * time.Minute)
-	require.Nil(t, e.sched().Run)
-	e.s.observedIdle = false // as after a restart: the robot was never seen idle
-	e.robot.SetActiveSegments("2")
-	e.robot.SetStatus("cleaning", "segment")
-	e.step("pantry", 97)
-	require.NotNil(t, e.sched().Run)
-	require.Equal(t, originAdopted, e.sched().Run.Origin)
-	assert.Empty(t, e.sched().Run.Phase)
-	e.robot.ClearCommands()
-
-	e.areas(map[string]occupancy.Status{"pantry": e.seenNow()})
-	e.tick()
-	assert.Equal(t, []string{cmdHome}, e.commandPaths(), "the legacy rules send the robot home at once")
-	assert.Contains(t, e.sched().Run.AbortReason, "robot is in pantry, which it must not enter")
-}
-
-// With control legacy the in-run rules of the proximity model do nothing.
-func TestInterruptLegacyControlKeepsTheLegacyRouteCheck(t *testing.T) {
-	e := newSchedEnv(t, ModeActive)
-	e.start()
-	e.home()
-	e.areas(nil)
-	e.startRun("pantry", "kitchen")
-	e.step("pantry", 97)
-	e.robot.ClearCommands()
-
-	e.areas(map[string]occupancy.Status{"lounge": e.seenNow()})
-	e.tick()
-	run := e.sched().Run
-	assert.Empty(t, run.Phase)
-	assert.Empty(t, run.RestDropped)
-	assert.Empty(t, e.commandPaths(), "the lounge is not on the route: the legacy rules carry on")
-
-	e.areas(map[string]occupancy.Status{"kitchen": e.seenNow()})
-	e.tick()
-	assert.Equal(t, []string{cmdHome}, e.commandPaths())
-	assert.Contains(t, e.sched().Run.AbortReason, "occupied or unknown")
-	e.dockAndEnd()
-	assert.Equal(t, []string{"kitchen", "pantry"}, e.backoffRooms())
 }
 
 func TestRobotViewConfigDefaultsAndValidation(t *testing.T) {
@@ -566,8 +545,8 @@ func TestRobotViewSightingElsewhere(t *testing.T) {
 	assert.True(t, l.Counts)
 }
 
-// The rule is for a run under control proximity. With no run, and with control legacy, nothing is held back.
-func TestRobotViewNeedsARunAndProximityControl(t *testing.T) {
+// The rule is for a run. With no run nothing is held back.
+func TestRobotViewNeedsARun(t *testing.T) {
 	e := newInterruptEnv(t)
 	e.areas(map[string]occupancy.Status{"mud": e.seenSince(e.clk.Now())})
 	e.tick()
@@ -575,18 +554,6 @@ func TestRobotViewNeedsARunAndProximityControl(t *testing.T) {
 	require.NotNil(t, l)
 	assert.False(t, l.Held, "no run")
 	assert.True(t, l.Counts)
-
-	legacy := newSchedEnv(t, ModeActive)
-	legacy.start()
-	legacy.home()
-	legacy.areas(nil)
-	legacy.startRun("kitchen")
-	legacy.step("pantry", 97)
-	legacy.areas(map[string]occupancy.Status{"pantry": legacy.seenSince(legacy.clk.Now())})
-	legacy.tick()
-	l = legacy.listener("presence:pantry")
-	require.NotNil(t, l)
-	assert.False(t, l.Held, "control legacy")
 }
 
 // A condition variable that cannot be read turns the rule off: the sighting counts, and a warning says so.

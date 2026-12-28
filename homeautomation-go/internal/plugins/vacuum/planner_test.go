@@ -32,8 +32,16 @@ func vac(room string, score, cost float64) PlanItem {
 func baseInput(g RoomGraph, items ...PlanItem) PlanInput {
 	return PlanInput{
 		Graph: g, DockRoom: "mud", Items: items, Segments: testSegments,
-		BlockedAreas: map[string]bool{}, Battery: 100, HasBattery: true, Docked: true,
+		Restrictions: Restrictions{NoEnter: map[string]string{}, NoClean: map[string]string{}},
+		Battery:      100, HasBattery: true, Docked: true,
 		TripCost: 5, StartMin: 70, Floor: 30,
+	}
+}
+
+// keepOut makes rooms ones the robot must not enter or clean.
+func keepOut(in *PlanInput, rooms ...string) {
+	for _, r := range rooms {
+		in.Restrictions.NoEnter[r], in.Restrictions.NoClean[r] = "someone is there", "someone is there"
 	}
 }
 
@@ -91,8 +99,8 @@ func TestBuildPlan(t *testing.T) {
 		{
 			name:   "rule 1: dock room occupied",
 			items:  []PlanItem{full("kitchen", 2, 5)},
-			mutate: func(in *PlanInput) { in.BlockedAreas["mud"] = true },
-			reason: "dock room mud: area mud is occupied or unknown",
+			mutate: func(in *PlanInput) { keepOut(in, "mud") },
+			reason: "dock room mud: someone is there",
 		},
 		{
 			name:   "dock room not in map",
@@ -188,15 +196,15 @@ func TestBuildPlan(t *testing.T) {
 		{
 			name:   "rule 1: occupied room is not cleaned",
 			items:  []PlanItem{full("kitchen", 3, 5), full("office", 2, 5)},
-			mutate: func(in *PlanInput) { in.BlockedAreas["kitchen"] = true },
+			mutate: func(in *PlanInput) { keepOut(in, "kitchen") },
 			rooms:  []string{"office"},
 			treat:  TreatmentFull,
-			skips:  map[string]string{"kitchen/full": "area kitchen is occupied or unknown"},
+			skips:  map[string]string{"kitchen/full": "someone is there"},
 		},
 		{
 			name:   "rule 1: person in the pantry blocks every room behind it",
 			items:  []PlanItem{full("kitchen", 3, 5), full("lounge", 2, 5), full("bath", 2, 5), full("office", 1, 5)},
-			mutate: func(in *PlanInput) { in.BlockedAreas["pantry"] = true },
+			mutate: func(in *PlanInput) { keepOut(in, "pantry") },
 			rooms:  []string{"office"},
 			treat:  TreatmentFull,
 			skips: map[string]string{
@@ -209,46 +217,28 @@ func TestBuildPlan(t *testing.T) {
 			// The bed can be reached through the office, but the robot's shortest way is through the pantry.
 			name:   "rule 1: the shortest way counts, not any alternate way",
 			items:  []PlanItem{full("bed", 3, 5)},
-			mutate: func(in *PlanInput) { in.BlockedAreas["pantry"] = true },
+			mutate: func(in *PlanInput) { keepOut(in, "pantry") },
 			reason: "no dirty room may be cleaned now",
 			skips:  map[string]string{"bed/full": "way from the dock enters pantry"},
 		},
 		{
-			name: "rule 2: sleeper room and its neighbours are not cleaned, but the pantry is driven through",
+			name: "rule 2: a room that must not be cleaned may still be driven through",
 			items: []PlanItem{full("bed", 5, 5), full("pantry", 4, 5), full("bath", 4, 5), full("office", 4, 5),
 				full("kitchen", 1, 5)},
-			mutate: func(in *PlanInput) { in.SleeperRooms = []string{"bed"} },
-			rooms:  []string{"kitchen"},
-			treat:  TreatmentFull,
-			skips: map[string]string{
-				"bed/full":    "sleeper room",
-				"pantry/full": "next to sleeper room bed",
-				"bath/full":   "next to sleeper room bed",
-				"office/full": "next to sleeper room bed",
+			mutate: func(in *PlanInput) {
+				keepOut(in, "bed")
+				for _, r := range []string{"pantry", "bath", "office"} {
+					in.Restrictions.NoClean[r] = "a sleeper hears it"
+				}
 			},
-		},
-		{
-			// The pantry's area is clear, but someone sleeps there. The bath is two doors from the pantry, so
-			// it may be cleaned, but its shortest way crosses the pantry.
-			name:   "rule 1: the shortest way may not cross a sleeper's room, even when its area is clear",
-			items:  []PlanItem{full("bath", 3, 5), full("office", 1, 5)},
-			mutate: func(in *PlanInput) { in.SleeperRooms = []string{"pantry"} },
-			rooms:  []string{"office"},
-			treat:  TreatmentFull,
-			skips:  map[string]string{"bath/full": "way from the dock enters pantry (sleeper room)"},
-		},
-		{
-			name:   "rule 1: no run when someone sleeps in the dock room",
-			items:  []PlanItem{full("kitchen", 2, 5)},
-			mutate: func(in *PlanInput) { in.SleeperRooms = []string{"mud"} },
-			reason: "dock room mud: sleeper room",
-		},
-		{
-			name:   "occupied wins over sleeper neighbour as reason",
-			items:  []PlanItem{full("pantry", 2, 5)},
-			mutate: func(in *PlanInput) { in.SleeperRooms = []string{"bed"}; in.BlockedAreas["pantry"] = true },
-			reason: "no dirty room may be cleaned now",
-			skips:  map[string]string{"pantry/full": "area pantry is occupied or unknown"},
+			rooms: []string{"kitchen"},
+			treat: TreatmentFull,
+			skips: map[string]string{
+				"bed/full":    "someone is there",
+				"pantry/full": "a sleeper hears it",
+				"bath/full":   "a sleeper hears it",
+				"office/full": "a sleeper hears it",
+			},
 		},
 		{
 			// Budget 80-30 = 50. Trip 5. kitchen 20 -> 25, pantry 20 -> 45, lounge 10 does not fit, mud 5 fits.
@@ -303,13 +293,6 @@ func TestBuildPlan(t *testing.T) {
 			reason: "no dirty room may be cleaned now",
 			skips:  map[string]string{"attic/full": "not in the house map"},
 		},
-		{
-			name:   "unknown area counts as blocked (caller passes it in BlockedAreas)",
-			items:  []PlanItem{full("office", 2, 5)},
-			mutate: func(in *PlanInput) { in.BlockedAreas["office"] = true },
-			reason: "no dirty room may be cleaned now",
-			skips:  map[string]string{"office/full": "occupied or unknown"},
-		},
 	}
 
 	for _, tt := range tests {
@@ -359,7 +342,8 @@ func TestBuildPlan(t *testing.T) {
 func TestBuildPlanResultDetails(t *testing.T) {
 	g := loadTestMap(t).Graph()
 	in := baseInput(g, full("kitchen", 5, 10), vac("kitchen", 4, 3), full("pantry", 2, 8))
-	in.SleeperRooms = []string{"bath"}
+	keepOut(&in, "bath")
+	in.Restrictions.NoClean["bed"] = "a sleeper hears it"
 	in.Margin = 2
 	p := BuildPlan(in)
 
@@ -372,7 +356,7 @@ func TestBuildPlanResultDetails(t *testing.T) {
 	assert.InDelta(t, 2.0, p.Margin, 1e-9)
 	assert.InDelta(t, 70.0, p.Budget, 1e-9)
 	assert.Equal(t, []string{"bath", "bed"}, p.NoClean)
-	assert.Equal(t, []string{"bath"}, p.NoEnter, "a sleeper's room is not entered")
+	assert.Equal(t, []string{"bath"}, p.NoEnter, "bed is not cleaned, but may be entered")
 	require.Len(t, p.Items, 3)
 	assert.Equal(t, PlanItem{Room: "kitchen", Treatment: TreatmentVacuum, Score: 4, Cost: 0}, p.Items[2])
 }
@@ -451,7 +435,7 @@ func TestOrderTourDropsRoomWhoseLegIsBlocked(t *testing.T) {
 	in := PlanInput{
 		Graph: g, DockRoom: "dock", Segments: map[string]string{"a": "1", "b": "2"},
 		Items:        []PlanItem{full("a", 2, 1), full("b", 1, 1)},
-		BlockedAreas: map[string]bool{"x": true}, Battery: 100, HasBattery: true, Docked: true,
+		Restrictions: Restrictions{NoEnter: map[string]string{"x": "someone is there"}}, Battery: 100, HasBattery: true, Docked: true,
 		StartMin: 70, Floor: 30,
 	}
 	p := BuildPlan(in)
@@ -470,122 +454,13 @@ func TestOrderTourDropsRoomWithBlockedWayHome(t *testing.T) {
 	in := PlanInput{
 		Graph: g, DockRoom: "dock", Segments: map[string]string{"a": "1"},
 		Items:        []PlanItem{full("a", 2, 1)},
-		BlockedAreas: map[string]bool{"x": true}, Battery: 100, HasBattery: true, Docked: true,
+		Restrictions: Restrictions{NoEnter: map[string]string{"x": "someone is there"}}, Battery: 100, HasBattery: true, Docked: true,
 		StartMin: 70, Floor: 30,
 	}
 	p := BuildPlan(in)
 	assert.True(t, p.Empty())
 	assert.Equal(t, "no dirty room fits an available tour", p.Reason)
 	assert.Contains(t, skipReason(p, "a", TreatmentFull), "way from a to dock enters x")
-}
-
-func TestComputeRestrictions(t *testing.T) {
-	g := loadTestMap(t).Graph()
-	r := ComputeRestrictions(g, map[string]bool{"suite": true}, []string{"office"}, nil, nil)
-	assert.Equal(t, map[string]string{
-		"bed":    "area suite is occupied or unknown",
-		"bath":   "area suite is occupied or unknown",
-		"office": "sleeper room",
-	}, r.NoEnter, "a sleeper's room is not entered, even when its area is clear")
-	assert.Equal(t, "sleeper room", r.NoClean["office"])
-	_, neighbourBlocked := r.NoEnter["mud"]
-	assert.False(t, neighbourBlocked, "a sleeper's neighbour may be driven through")
-	assert.Equal(t, "next to sleeper room office", r.NoClean["mud"])
-	assert.Equal(t, "area suite is occupied or unknown", r.NoClean["bed"], "occupied is the stronger reason")
-	_, ok := r.NoClean["kitchen"]
-	assert.False(t, ok)
-}
-
-// Rooms joined by openings are one room to a person. In the test house family, strip and den are joined by
-// openings; the kitchen and the study are behind doors.
-func TestComputeRestrictionsOpenRegion(t *testing.T) {
-	g := loadTestMap(t).Graph()
-
-	t.Run("a person in the strip blocks both rooms it opens onto", func(t *testing.T) {
-		r := ComputeRestrictions(g, map[string]bool{"strip": true}, nil, nil, nil)
-		want := map[string]string{
-			"strip":  "area strip is occupied or unknown",
-			"family": "open to strip: area strip is occupied or unknown",
-			"den":    "open to strip: area strip is occupied or unknown",
-		}
-		assert.Equal(t, want, r.NoEnter)
-		assert.Equal(t, want, r.NoClean)
-	})
-
-	t.Run("the block spreads along a chain of openings", func(t *testing.T) {
-		r := ComputeRestrictions(g, map[string]bool{"family": true}, nil, nil, nil)
-		assert.Equal(t, "open to family: area family is occupied or unknown", r.NoEnter["den"],
-			"den is two openings from the family")
-		assert.Equal(t, "open to family: area family is occupied or unknown", r.NoClean["den"])
-		assert.Contains(t, r.NoEnter, "strip")
-	})
-
-	t.Run("doors do not spread the block", func(t *testing.T) {
-		r := ComputeRestrictions(g, map[string]bool{"family": true}, nil, nil, nil)
-		for _, room := range []string{"kitchen", "study", "pantry", "mud"} {
-			assert.NotContains(t, r.NoEnter, room, room)
-			assert.NotContains(t, r.NoClean, room, room)
-		}
-		r = ComputeRestrictions(g, map[string]bool{"kitchen": true, "study": true}, nil, nil, nil)
-		for _, room := range []string{"family", "strip", "den"} {
-			assert.NotContains(t, r.NoEnter, room, "a person behind a door does not block %s", room)
-			assert.NotContains(t, r.NoClean, room, room)
-		}
-	})
-
-	t.Run("a room's own blocked area wins as the reason", func(t *testing.T) {
-		r := ComputeRestrictions(g, map[string]bool{"family": true, "den": true}, nil, nil, nil)
-		assert.Equal(t, "area family is occupied or unknown", r.NoEnter["family"])
-		assert.Equal(t, "area den is occupied or unknown", r.NoEnter["den"])
-		assert.Equal(t, "open to den: area den is occupied or unknown", r.NoEnter["strip"],
-			"two blocked rooms in a region: the first by name is named")
-	})
-
-	t.Run("the sleeper rule does not spread over openings", func(t *testing.T) {
-		r := ComputeRestrictions(g, nil, []string{"study"}, nil, nil)
-		assert.Equal(t, map[string]string{"study": "sleeper room"}, r.NoEnter)
-		assert.Equal(t, "next to sleeper room study", r.NoClean["den"])
-		assert.NotContains(t, r.NoClean, "strip")
-		assert.NotContains(t, r.NoClean, "family")
-	})
-}
-
-func TestBuildPlanOpenRegion(t *testing.T) {
-	g := loadTestMap(t).Graph()
-	segments := map[string]string{"kitchen": "3", "family": "8", "strip": "9", "den": "10", "study": "11"}
-	input := func(blocked ...string) PlanInput {
-		in := baseInput(g, full("family", 4, 5), full("den", 3, 5), full("study", 2, 5), full("kitchen", 1, 5))
-		in.Segments = segments
-		for _, a := range blocked {
-			in.BlockedAreas[a] = true
-		}
-		return in
-	}
-
-	t.Run("a person in the strip: rooms open to it are skipped, and so is the room behind them", func(t *testing.T) {
-		p := BuildPlan(input("strip"))
-		assert.Equal(t, []string{"kitchen"}, p.Rooms)
-		assert.Equal(t, "open to strip: area strip is occupied or unknown", skipReason(p, "family", TreatmentFull))
-		assert.Equal(t, "open to strip: area strip is occupied or unknown", skipReason(p, "den", TreatmentFull))
-		assert.Equal(t, "way from the dock enters family (open to strip: area strip is occupied or unknown)",
-			skipReason(p, "study", TreatmentFull), "the only way to the study crosses the open region")
-		assert.Equal(t, []string{"den", "family", "strip"}, p.NoEnter)
-		assert.Equal(t, []string{"den", "family", "strip"}, p.NoClean)
-	})
-
-	t.Run("a person at one end of a chain blocks the other end", func(t *testing.T) {
-		p := BuildPlan(input("den"))
-		assert.Equal(t, []string{"kitchen"}, p.Rooms)
-		assert.Equal(t, "open to den: area den is occupied or unknown", skipReason(p, "family", TreatmentFull))
-		assert.Equal(t, "area den is occupied or unknown", skipReason(p, "den", TreatmentFull))
-	})
-
-	t.Run("a person behind a door blocks only their own room", func(t *testing.T) {
-		p := BuildPlan(input("study"))
-		assert.Equal(t, []string{"kitchen", "family", "den"}, p.Rooms)
-		assert.Equal(t, "area study is occupied or unknown", skipReason(p, "study", TreatmentFull))
-		assert.Equal(t, []string{"study"}, p.NoEnter)
-	})
 }
 
 func TestLegCrosses(t *testing.T) {
@@ -599,30 +474,4 @@ func TestLegCrosses(t *testing.T) {
 	assert.Equal(t, "", crossed, "the start room is exempt")
 	_, ok = LegCrosses(g, "mud", "attic", noEnter)
 	assert.False(t, ok)
-}
-
-// Restrictions given to the planner take the place of the legacy room rules: the blocked areas and the
-// sleepers are not looked at.
-func TestBuildPlanWithGivenRestrictions(t *testing.T) {
-	g := loadTestMap(t).Graph()
-	in := baseInput(g, full("kitchen", 3, 5), full("office", 2, 5), full("bed", 1, 5), full("lounge", 1, 5))
-	in.BlockedAreas = map[string]bool{"office": true}
-	in.SleeperRooms = []string{"lounge"}
-	in.Restrictions = &Restrictions{
-		NoEnter: map[string]string{"bed": "off limits"},
-		NoClean: map[string]string{"bed": "off limits", "kitchen": "within earshot of a listener"},
-	}
-
-	p := BuildPlan(in)
-	assert.Equal(t, "office", p.Seed, "the legacy rules would keep the robot out of the occupied office")
-	assert.Equal(t, []string{"bed"}, p.NoEnter)
-	assert.Equal(t, []string{"bed", "kitchen"}, p.NoClean)
-	assert.Equal(t, "within earshot of a listener", skipReason(p, "kitchen", TreatmentFull))
-	assert.Equal(t, "off limits", skipReason(p, "bed", TreatmentFull))
-	assert.NotContains(t, skipReason(p, "lounge", TreatmentFull), "sleeper")
-
-	in.Restrictions.NoEnter["mud"] = "off limits"
-	p = BuildPlan(in)
-	assert.True(t, p.Empty())
-	assert.Equal(t, "dock room mud: off limits", p.Reason)
 }

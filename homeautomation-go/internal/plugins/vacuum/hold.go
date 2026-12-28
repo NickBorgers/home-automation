@@ -4,8 +4,8 @@ import "fmt"
 
 // hold_while is a start gate: while any of its conditions holds, the planner starts no new run, so a run does
 // not start while, for example, the TV is on. It never stops a run that is going. The conditions are read
-// through the state manager, like the sleeper variables, and a change wakes the scheduler. A held plan is
-// empty, so when the hold ends the plan must hold for stable_for again before it starts.
+// through the state manager, like the sleeper variables, and a change wakes the scheduler. Rooms
+// settle while a hold is on, so a run may start as soon as it ends.
 
 // holdVars lists the hold_while state variables, each once, in config order.
 func (s *Scheduler) holdVars() []string {

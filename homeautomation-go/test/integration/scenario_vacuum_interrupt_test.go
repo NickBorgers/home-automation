@@ -9,7 +9,7 @@ import (
 )
 
 // ============================================================================
-// Vacuum In-Run Interrupt Scenario Tests (scheduler.control: proximity)
+// Vacuum In-Run Interrupt Scenario Tests
 //
 // User story:
 //   "Only people close to the robot should stop it. If someone comes into the
@@ -42,7 +42,6 @@ import (
 //     held back for a person.
 //   - Rooms the robot finished keep their credit. Only the room in progress
 //     backs off.
-//   - With scheduler.control legacy, nothing of this applies.
 // ============================================================================
 
 // The zones a person standing in the hall, or in the kitchen, has entered.
@@ -54,18 +53,6 @@ var (
 func setupInterruptScenario(t *testing.T, extraConfig string) *vacuumScenario {
 	t.Helper()
 	return setupProximityScenario(t, extraConfig, nil)
-}
-
-// startInterruptRun lets a run start for the dirty rooms: after settle with control proximity, after
-// stable_for with control legacy.
-func (v *vacuumScenario) startInterruptRun() {
-	v.t.Helper()
-	v.tick()
-	v.advance(2 * time.Minute)
-	if v.out().Run == nil {
-		v.advance(8 * time.Minute)
-	}
-	require.NotNil(v.t, v.out().Run, "the run started: %+v", v.out().Plan)
 }
 
 // pass lets time pass in 5 second polls, with nobody seen by a camera.
@@ -117,7 +104,7 @@ func (v *vacuumScenario) enterKitchen() {
 func (v *vacuumScenario) cleaningHall(rooms ...string) {
 	v.t.Helper()
 	v.markDirty(rooms...)
-	v.startInterruptRun()
+	v.startRun()
 	require.Equal(v.t, rooms, v.out().Run.Targets)
 	v.step("kitchen", 98)
 	v.step("hall", 97)
@@ -132,7 +119,7 @@ func (v *vacuumScenario) dockAndEnd() {
 	v.moveTo("lounge", 90)
 	v.tick()
 	v.tick()
-	// The next run may start on the same tick: with control proximity a settled room is not waited for.
+	// The next run may start on the same tick: a settled room is not waited for.
 	require.NotNil(v.t, v.out().LastRun, "the run ended")
 	require.NotEmpty(v.t, v.out().LastRun.Outcome)
 }
@@ -149,7 +136,7 @@ func (v *vacuumScenario) backoffRooms() []string {
 // WHEN a person walks through the hall in 10 seconds and goes on into the kitchen
 // THEN the robot is not paused and not sent home; the run cleans both rooms
 func TestScenario_Vacuum_Interrupt_PasserByDoesNotPause(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.cleaningHall("hall", "porch")
 	assert.Equal(t, "cleaning", v.out().Run.Phase)
 
@@ -199,9 +186,9 @@ func TestScenario_Vacuum_Interrupt_PasserByDoesNotPause(t *testing.T) {
 // view of that camera: interrupt.robot_view_confirm), waits 3 minutes, and then goes home; the kitchen keeps
 // its credit and only the hall backs off
 func TestScenario_Vacuum_Interrupt_PersonStaysPausesThenHome(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.markDirty("kitchen", "hall")
-	v.startInterruptRun()
+	v.startRun()
 	require.Equal(t, []string{"kitchen", "hall"}, v.out().Run.Targets)
 	v.step("kitchen", 97)
 	v.step("kitchen", 93)
@@ -259,7 +246,7 @@ func TestScenario_Vacuum_Interrupt_PersonStaysPausesThenHome(t *testing.T) {
 // WHEN the person leaves, and no camera sees a person in the hall any more
 // THEN the robot resumes the same job, and the run completes
 func TestScenario_Vacuum_Interrupt_PersonLeavesResumes(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.cleaningHall("hall", "porch")
 
 	t.Log("GIVEN: a person came into the hall, stayed, and the robot is paused")
@@ -309,9 +296,9 @@ func TestScenario_Vacuum_Interrupt_PersonLeavesResumes(t *testing.T) {
 // WHEN a person comes into the kitchen and stays there
 // THEN nothing happens to the run: it completes, and the robot drives home past the person
 func TestScenario_Vacuum_Interrupt_FarPersonIgnored(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.markDirty("bedroom")
-	v.startInterruptRun()
+	v.startRun()
 	require.Equal(t, []string{"bedroom"}, v.out().Run.Targets)
 	v.step("kitchen", 98)
 	assert.Equal(t, "travelling", v.out().Run.Phase)
@@ -356,7 +343,7 @@ func TestScenario_Vacuum_Interrupt_FarPersonIgnored(t *testing.T) {
 // WHEN the sleeper in the bedroom, one door from the hall, falls asleep
 // THEN the robot is sent home at once, without a pause; only the hall backs off
 func TestScenario_Vacuum_Interrupt_SleeperOnSendsHomeAtOnce(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.cleaningHall("hall", "porch")
 
 	t.Log("WHEN: master falls asleep in the bedroom")
@@ -383,9 +370,9 @@ func TestScenario_Vacuum_Interrupt_SleeperOnSendsHomeAtOnce(t *testing.T) {
 // THEN the robot is sent home at once: it is not paused to wait for the person
 // AND WHEN the robot does not react, the home command is sent again
 func TestScenario_Vacuum_Interrupt_HomeNeverBlocked(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.markDirty("bedroom")
-	v.startInterruptRun()
+	v.startRun()
 	v.step("kitchen", 60)
 	v.step("hall", 55)
 	v.step("bedroom", 50)
@@ -429,7 +416,7 @@ func TestScenario_Vacuum_Interrupt_HomeNeverBlocked(t *testing.T) {
 // AND when it has left the hall for the porch, it is sent home: the hall is credited, the porch stays dirty,
 // and no room backs off
 func TestScenario_Vacuum_Interrupt_ListenerOneDoorAwayFinishesRoomAndDropsBatch(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.cleaningHall("hall", "porch")
 
 	t.Log("WHEN: a person comes into the kitchen and stays")
@@ -468,7 +455,7 @@ func TestScenario_Vacuum_Interrupt_ListenerOneDoorAwayFinishesRoomAndDropsBatch(
 // WHEN the person comes into the room a third time
 // THEN the robot is not paused again: it goes home at once
 func TestScenario_Vacuum_Interrupt_ThirdPauseGoesHome(t *testing.T) {
-	v := setupInterruptScenario(t, proximityControl)
+	v := setupInterruptScenario(t, "")
 	v.cleaningHall("hall")
 
 	v.enterHall()
@@ -496,32 +483,4 @@ func TestScenario_Vacuum_Interrupt_ThirdPauseGoesHome(t *testing.T) {
 	v.dockAndEnd()
 	assert.Equal(t, "aborted", v.out().LastRun.Outcome)
 	assert.Equal(t, []string{"hall"}, v.backoffRooms())
-}
-
-// GIVEN scheduler.control is legacy, the default
-// WHEN a person comes into the hall while the robot cleans it, and stays
-// THEN the legacy rules decide, as before: the robot is sent home as soon as the hall is occupied, with no
-// pause, and shadow state has no phase
-func TestScenario_Vacuum_Interrupt_LegacyControlUnchanged(t *testing.T) {
-	v := setupInterruptScenario(t, "")
-	v.cleaningHall("hall", "porch")
-	assert.Empty(t, v.out().Run.Phase)
-
-	t.Log("WHEN: a person comes into the hall")
-	v.enterHall()
-
-	t.Log("THEN: the robot is sent home at once by the legacy route check")
-	assert.Equal(t, []string{"home"}, v.basicActions())
-	run := v.out().Run
-	assert.True(t, run.Aborted)
-	assert.Contains(t, run.AbortReason, "robot is in hall, which it must not enter")
-	assert.Empty(t, run.Phase)
-	assert.Nil(t, run.Pause)
-
-	t.Log("AND: the run ends aborted, and both rooms back off, as the legacy rules do for a run that finished nothing")
-	v.stayInHall(20 * time.Second)
-	v.dockAndEnd()
-	assert.Equal(t, "aborted", v.out().LastRun.Outcome)
-	assert.Equal(t, []string{"hall", "porch"}, v.backoffRooms())
-	assert.Equal(t, []string{"home"}, v.basicActions())
 }
