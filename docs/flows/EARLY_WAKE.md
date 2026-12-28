@@ -88,6 +88,9 @@ an alarm wake sequence in progress: while `isWakeSequenceActive` is true the wak
 latch, and the latch stays until `isAnyoneAsleep` falls. An idle timeout back to sleep is planned
 for later.
 
+When the latch changes, `isEveryoneAsleep` is recomputed before `isAnyoneHomeAndAwake`. So the house
+stays awake without a gap when the last sleeper wakes (issue #526).
+
 ```mermaid
 sequenceDiagram
     participant P as Person
