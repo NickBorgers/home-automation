@@ -1426,7 +1426,7 @@ class ReviewGateWiringTest(unittest.TestCase):
             with self.subTest(line):
                 self.assertIn(line, rules)
 
-    def test_downstream_config_hand_off_is_wired(self):
+    def test_downstream_config_policy_names_merge_note_and_pr_section(self):
         rules = (ROOT / ".github/ci/repo-rules.md").read_text()
         self.assertIn("is a merge note, not a blocker and not an alignment or scope FAIL", rules)
         for path in (ROOT / ".github/ci/repo-rules.md", PROMPTS / "resolve-issue.md"):

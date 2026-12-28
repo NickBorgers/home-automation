@@ -116,10 +116,13 @@ Deployment config lives in a private downstream repository, so a PR here cannot 
 1. The public PR adds an opt-in feature that is inert without the config. Its body has a `Downstream config:`
    section that names the keys and what each controls, with no values. `.github/ci/repo-rules.md` states when
    reviewers treat the missing config as a merge note.
-2. The PR merges. `notify-pr-merged.yml` notifies the private repository.
+2. A same-repository PR merges. `notify-pr-merged.yml` notifies the private repository.
 3. The private repository's sync review files an `[Upstream Sync]` issue.
 4. Its issue agent opens the private config PR. It takes values only from private sources, and asks the owner
    when a value is missing.
+
+Fork PR merges do not send the notification. When merging a fork PR with a `Downstream config:` section,
+the maintainer must open a private config request manually and link the public PR.
 
 **The feature is merged but off until the private PR merges and is deployed.** A local session with private
 access may open the private PR itself. It links the public PR, so the sync review files no second request.
