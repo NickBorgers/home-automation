@@ -643,8 +643,15 @@ func (s *Scheduler) replan(now time.Time) {
 			continue
 		}
 		if t.Dirty {
+			var waterGrade string
+			if t.Key.Treatment == TreatmentFull {
+				waterGrade = s.cfg.Rooms[t.Key.Room].WaterGrade
+				if waterGrade == "" {
+					waterGrade = s.cfg.Treatments[TreatmentFull].WaterGrade
+				}
+			}
 			in.Items = append(in.Items, PlanItem{Room: t.Key.Room, Treatment: t.Key.Treatment, Score: t.Score,
-				Manual: t.Manual, Cost: t.Cost})
+				Manual: t.Manual, Cost: t.Cost, WaterGrade: waterGrade})
 		}
 	}
 	if s.waterEmpty() {
@@ -708,6 +715,9 @@ func (s *Scheduler) replan(now time.Time) {
 // fails, the run starts at the treatment's fan speed as before.
 func (s *Scheduler) startRun(now time.Time, p Plan) {
 	tc := s.cfg.Treatments[p.Treatment]
+	if p.WaterGrade != "" {
+		tc.WaterGrade = p.WaterGrade
+	}
 	if s.cfg.Mode != ModeActive || s.readOnly {
 		s.gate.loggedWould, s.gate.wouldAt, s.gate.pendingKey = p.Key(), now, ""
 		fields := []zap.Field{zap.String("mode", s.cfg.Mode),

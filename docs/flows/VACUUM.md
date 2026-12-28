@@ -148,7 +148,7 @@ flowchart TD
     E --> F[Drop items whose shortest way from the dock enters no_enter]
     F --> F2[Drop items whose room waits in a backoff]
     F2 --> G[Seed: best score that fits the battery alone<br/>tie: farther from the dock<br/>the seed sets the treatment]
-    G --> G2[Batch: add items of the same treatment, by score,<br/>that are next to the batch]
+    G --> G2[Batch: add nearby items of the same treatment<br/>and water grade, by score]
     G2 --> G3{max_rooms reached,<br/>or nothing more fits<br/>max_cost and the battery?}
     G3 -- no --> G2
     G3 -- yes --> I[Order as nearest-neighbour tour from the dock]
@@ -162,9 +162,9 @@ flowchart TD
   clean divided by the item's interval, so the seed is the room that has waited longest for its interval. When
   two scores are equal, the room farther from the dock wins. The seed sets the run's treatment. A full run
   also clears the vacuum taint of its rooms.
-- **Batch.** Other eligible dirty items of the same treatment join the seed in score order. A room may join
-  when it is in the seed's open region or room presence area, or when it is one door or opening from a room
-  already in the batch. So the batch grows outward from the seed, one neighbour at a time.
+- **Batch.** Eligible dirty items join the seed in score order if they use the same treatment and water grade.
+  A room may join from the seed's open region or room presence area. It may also join through a door or opening
+  from a room already in the batch. So the batch grows outward from the seed, one neighbour at a time.
 - **Caps.** The batch stops at `batch.max_rooms` rooms (default 3), the seed included. A room that would take
   the rooms' cost past `batch.max_cost` (default 10 battery percent, without the trip) is left out, and so is
   a room that would not fit the battery. The planner then tries the next room. A seed that costs more than
@@ -283,9 +283,19 @@ loud, so a deployment can hold runs while the TV plays.
 - It works the same in `log_only`: the plan shows the hold, and no `wouldStartAt`.
 - Without `hold_while`, nothing holds.
 
-On start, the scheduler sets the treatment's presets (operation mode, fan speed, water grade) and then sends
-one segment clean with `customOrder: true`. If a preset fails, nothing starts and the wait begins again. With
-quiet travel on, the fan is set to `travel_fan_speed` instead (see [Quiet travel](#quiet-travel)).
+On start, the scheduler sets the operation mode, fan speed and water grade for the batch.
+It then sends one segment clean with `customOrder: true`.
+If a preset fails, nothing starts and the wait begins again. With quiet travel on, the fan is set to
+`travel_fan_speed` instead (see [Quiet travel](#quiet-travel)).
+
+Set `vacuum.scheduler.rooms.<room>.water_grade` to override the water grade for a full clean of that room.
+The scheduler accepts `min`, `low`, `medium`, `high` and `max` for this key. Use a preset the robot supports.
+An unknown name stops the scheduler from loading its config. Vacuum-only runs ignore room overrides.
+A room with no override uses `vacuum.scheduler.treatments.full.water_grade`.
+Set that treatment grade if you want a fixed default. Without it, a batch with no override leaves the robot's grade as is.
+
+The robot uses one water grade per batch. Rooms with another grade wait for a later run.
+Each run has its own battery check and trip cost. With no overrides, the scheduler plans the same batches as before.
 
 In `log_only` mode, or when the app is read-only, it logs the run it would start and sends nothing. The plan
 then shows `wouldStartAt` in shadow state until the plan changes.

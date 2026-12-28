@@ -87,6 +87,8 @@ func TestSchedulerConfigProblemsDoNotFailLoad(t *testing.T) {
 		{"bad rate", base + room + "    battery: {learning_rate: 2}\n", "learning_rate"},
 		{"negative trip", base + room + "    battery: {default_trip_cost: -1}\n", "default_trip_cost"},
 		{"unknown treatment", base + room + "    treatments: {mop: {}}\n", "unknown treatment"},
+		{"unknown room water grade", base + "    rooms: {studio: {segment_id: '3', full: 48h, water_grade: flood}}\n",
+			`scheduler.rooms.studio.water_grade: unknown grade "flood"`},
 		{"bad duration", base + "    track_interval: soon\n" + room, "track_interval"},
 		{"margin below 1", base + room + "    battery: {cost_margin: 0.5}\n", "cost_margin"},
 		{"no rooms per batch", base + room + "    batch: {max_rooms: 0}\n", "max_rooms"},

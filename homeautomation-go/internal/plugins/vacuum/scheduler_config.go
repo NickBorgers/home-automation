@@ -235,6 +235,8 @@ type HoldCondition struct {
 type RoomConfig struct {
 	// SegmentID is the room's Valetudo segment id.
 	SegmentID string `yaml:"segment_id"`
+	// WaterGrade overrides the full treatment's water grade when set.
+	WaterGrade string `yaml:"water_grade"`
 	// FullRaw is how long after a full clean the room is dirty again. Required.
 	FullRaw string `yaml:"full"`
 	// VacuumRaw, when set, adds a vacuum-only taint with its own interval.
@@ -459,6 +461,12 @@ func (c *SchedulerConfig) validate() error {
 		}
 		if strings.TrimSpace(r.SegmentID) == "" {
 			return fmt.Errorf("scheduler.rooms.%s: segment_id is required", name)
+		}
+		switch r.WaterGrade {
+		case "", "min", "low", "medium", "high", "max":
+		default:
+			return fmt.Errorf("scheduler.rooms.%s.water_grade: unknown grade %q (use min, low, medium, high or max)",
+				name, r.WaterGrade)
 		}
 		if r.FullRaw == "" {
 			return fmt.Errorf("scheduler.rooms.%s: full interval is required", name)
