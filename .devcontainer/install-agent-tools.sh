@@ -23,6 +23,11 @@ entries() {
     sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$LIST"
 }
 
+if [ ! -r "$LIST" ] || ! tool_entries="$(entries)" || [ -z "$tool_entries" ]; then
+    echo "cannot read a tool list from $LIST" >&2
+    exit 1
+fi
+
 download() { # url sha256 destination
     curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused -o "$3" "$1"
     echo "$2  $3" | sha256sum -c -
@@ -30,7 +35,7 @@ download() { # url sha256 destination
 
 install_tools() {
     local arch tmp sha packages
-    mapfile -t packages < <(entries | awk '$1 != "-" { print $1 }')
+    mapfile -t packages < <(awk '$1 != "-" { print $1 }' <<< "$tool_entries")
     apt-get update
     apt-get install -y --no-install-recommends "${packages[@]}"
     rm -rf /var/lib/apt/lists/*
@@ -66,7 +71,7 @@ check_tools() {
             echo "missing: $name (package: $package)" >&2
             missing=1
         done
-    done < <(entries)
+    done <<< "$tool_entries"
     [ "$missing" -eq 0 ] || return 1
     echo "All tools in $(basename "$LIST") are present."
 }
