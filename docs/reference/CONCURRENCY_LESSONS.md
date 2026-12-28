@@ -1776,9 +1776,10 @@ func (m *Manager) handleSexModeOn() {
 **Where Applied**:
 
 - `internal/plugins/music/zone_manager.go` — `resolutionMu` serializes `ResolveZonesWithContext` while the existing `mu` continues to protect individual zone-state accesses. The companion `resolving` flag prevents synchronous same-goroutine re-entry from deadlocking on `resolutionMu`.
+- Asynchronous playback startup is outside `resolutionMu`. Each attempt checks that the zone is still current and copies it under `mu` before issuing speaker commands. The participant slice can be shared with the snapshot because membership updates replace it rather than editing its backing array. A retry takes a fresh snapshot.
 - `internal/plugins/dayphase/manager.go` — `updateMu` prevents a periodic recalculation from publishing a stale phase after a newer explicit reset.
 
-**References**: Issues #1171, #1564
+**References**: Issues #1171, #1564, #1755
 
 ## Lesson 25: A Local State Cache Is Only Valid While Subscribed and Seeded
 
