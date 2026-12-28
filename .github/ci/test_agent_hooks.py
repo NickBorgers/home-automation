@@ -216,6 +216,20 @@ class InstallScript(unittest.TestCase):
             for name in ("pre-commit", "pre-push"):
                 self.assertTrue(os.path.exists(os.path.join(tmp, f"{name}.log")), name)
 
+    def test_worktree_runs_its_own_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, tree = os.path.join(tmp, "repo"), os.path.join(tmp, "tree")
+            shutil.copytree(os.path.join(ROOT, ".githooks"), os.path.join(repo, ".githooks"))
+            self.git(tmp, "init", "-q", repo)
+            self.git(repo, "add", ".")
+            self.git(repo, "commit", "-q", "-m", "x")
+            self.git(repo, "worktree", "add", "-q", tree)
+            with open(os.path.join(tree, ".githooks", "pre-commit"), "w") as f:
+                f.write(f'#!/bin/bash\necho ran >> "{tmp}/worktree.log"\n')
+            subprocess.run(["bash", ".githooks/install-hooks.sh"], cwd=tree, check=True, capture_output=True)
+            self.git(tree, "commit", "-q", "--allow-empty", "-m", "y")
+            self.assertTrue(os.path.exists(os.path.join(tmp, "worktree.log")))
+
 
 if __name__ == "__main__":
     sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

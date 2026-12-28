@@ -18,8 +18,7 @@
 #
 # Installation: This hook is automatically installed by the devcontainer
 # postCreateCommand. To manually install, run:
-#   chmod +x .githooks/pre-push
-#   ln -sf ../../.githooks/pre-push .git/hooks/pre-push
+#   bash .githooks/install-hooks.sh
 #
 
 set -e  # Exit on any error
@@ -66,7 +65,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     fi
 
     # If diff fails (e.g., shallow clone, missing objects), run full suite to be safe
-    ref_files=$(git diff --name-only "$remote_sha" "$local_sha" 2>/dev/null) || {
+    # --no-renames lists both sides of a rename. Otherwise code moved into docs/ looks like a docs change.
+    ref_files=$(git diff --no-renames --name-only "$remote_sha" "$local_sha" 2>/dev/null) || {
         undetermined=true
         break
     }

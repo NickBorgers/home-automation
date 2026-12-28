@@ -10,8 +10,7 @@
 #
 # Installation: This hook is automatically installed by the devcontainer
 # postCreateCommand. To manually install, run:
-#   chmod +x .githooks/pre-commit
-#   ln -sf ../../.githooks/pre-commit .git/hooks/pre-commit
+#   bash .githooks/install-hooks.sh
 #
 
 set -e  # Exit on any error
