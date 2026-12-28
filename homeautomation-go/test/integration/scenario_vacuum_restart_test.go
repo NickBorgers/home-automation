@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
@@ -161,8 +162,18 @@ func TestScenario_Vacuum_RestartWithMisfitConfigSendsRobotHome(t *testing.T) {
 	require.Never(t, func() bool { return v.robot.Restrictions() != fenced }, 100*time.Millisecond, 10*time.Millisecond)
 	assert.Equal(t, saved, v.server.GetState("input_text.vacuum_fence_saved").State)
 
-	t.Log("WHEN: the robot docks, the owner's exact restrictions return and no new job starts")
+	t.Log("WHEN: the robot docks but the first attempt to read its restrictions fails")
+	v.robot.Fail(vacuumRestrictionsPath, http.StatusServiceUnavailable)
 	v.robot.SetStatus("docked", "none")
+	const restoreFailed = "Vacuum could not restore the owner's virtual restrictions; will try again"
+	require.Eventually(t, func() bool {
+		return v.logs.FilterMessage(restoreFailed).Len() > 0
+	}, 2*time.Second, 10*time.Millisecond, "the first docked restore attempt fails")
+	assert.Equal(t, fenced, v.robot.Restrictions())
+	assert.Equal(t, saved, v.server.GetState("input_text.vacuum_fence_saved").State)
+
+	t.Log("THEN: a later poll restores the owner's exact restrictions and no new job starts")
+	v.robot.Fail(vacuumRestrictionsPath, 0)
 	assert.Eventually(t, func() bool {
 		return v.server.GetState("input_text.vacuum_fence_saved").State == ""
 	}, 2*time.Second, 10*time.Millisecond, "the saved fence is cleared after restoration")

@@ -401,30 +401,38 @@ func (s *Scheduler) recoverFenceAtDock(st *valetudo.State) {
 	defer cancel()
 	ticker := time.NewTicker(s.cfg.TrackInterval)
 	defer ticker.Stop()
-	for st == nil || st.Status != valetudo.StatusDocked || st.Flag == valetudo.FlagResumable ||
-		st.DockStatus == valetudo.DockStatusCleaning {
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ctx.Done():
+			return
+		default:
+		}
+		if st != nil && st.Status == valetudo.StatusDocked && st.Flag != valetudo.FlagResumable &&
+			st.DockStatus != valetudo.DockStatusCleaning {
+			s.tickMu.Lock()
+			s.settleFence()
+			settled := s.fence.checked && !s.fence.pending
+			s.tickMu.Unlock()
+			if settled {
+				return
+			}
+		}
 		select {
 		case <-s.stopCh:
 			return
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pollCtx, cancelPoll := context.WithTimeout(ctx, commandTimeout)
-			var err error
-			st, err = s.robot.State(pollCtx)
-			cancelPoll()
-			if err != nil {
-				s.logger.Debug("Cannot check for docking to recover the vacuum fence", zap.Error(err))
-			}
 		}
-	}
-	select {
-	case <-s.stopCh:
-	case <-ctx.Done():
-	default:
-		s.tickMu.Lock()
-		defer s.tickMu.Unlock()
-		s.settleFence()
+		pollCtx, cancelPoll := context.WithTimeout(ctx, commandTimeout)
+		var err error
+		st, err = s.robot.State(pollCtx)
+		cancelPoll()
+		if err != nil {
+			s.logger.Debug("Cannot check for docking to recover the vacuum fence", zap.Error(err))
+		}
 	}
 }
 

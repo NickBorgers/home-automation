@@ -703,9 +703,10 @@ target, by contrast, is logged and skipped; the remaining targets are still sche
 
 Nothing then watches a run that was already going, so nothing would pause it for a person or stop it for a
 sleeper. So an active, writable scheduler sends a cleaning robot home once at startup. It does not retry that
-command or start any jobs, but it checks for safe docking for up to `stall_timeout` so it can restore the owner's
-restrictions. It can also restore them if the robot is already docked with no job in progress. A robot at the
-dock for a mid-job visit, such as for a mop wash, is not sent home or treated as done.
+command or start any jobs, but for up to `stall_timeout` it checks for safe docking and retries unresolved
+fence restoration while safely docked. It can also restore the owner's restrictions if the robot is already
+docked with no job in progress. A robot at the dock for a mid-job visit, such as for a mop wash, is not sent
+home or treated as done.
 
 An invalid value in the `scheduler:` section itself, such as a bad duration, also stops the scheduler. The
 robot is then not contacted at all, because its address comes from the same section.
