@@ -21,6 +21,7 @@ flowchart TD
         fleet["Tesla Fleet API"]
         battery["Battery %<br/>(Powerwall)"]
         proxy -->|"Proxy URLs configured"| battery
+        proxy -->|"Separate reads"| detail["Powerwall detail<br/>(Home Assistant history)"]
         fleet -->|"Proxy URLs unset"| battery
         thisHourSolar["This Hour Solar<br/>(kW)"]
         remainingSolar["Remaining Solar<br/>(kWh today)"]
@@ -258,6 +259,13 @@ keep referencing the old IDs and new per-site readings start separate histories.
 
 Local charge uses the scaled state of energy and each site's full pack capacity. Every system must
 report a complete reading within the 30-minute freshness window before the plugin publishes any
-values. After three consecutive failed polls the sensors become
+core power or charge values. After three consecutive failed core polls those sensors become
 `unavailable`. The [Tesla agent guide](../agents/TESLA.md#simulator) shows how to run the simulator and
 exercise these failures locally.
+
+Local detail is for history and diagnosis. It does not feed the energy level or control charging.
+The Tesla plugin reads power quality and leader solar strings separately for each proxy.
+The fast interval defaults to 10 seconds. A short voltage sag can occur between reads and leave no trace.
+The slower path publishes grid status, alerts, temperatures and cumulative energy.
+A detail read failure does not stop the charge sensor or the energy calculation.
+See the [local detail sensors](../agents/TESLA.md#local-powerwall-detail) for units and limits.

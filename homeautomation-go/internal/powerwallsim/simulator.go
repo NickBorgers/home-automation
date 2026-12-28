@@ -33,7 +33,7 @@ func New(name string) *Site {
 // SetFault selects a failure mode, or restores normal responses with "clear".
 func (s *Site) SetFault(fault string) error {
 	switch fault {
-	case "clear", "gateway_lost", "stale", "missing_value", "slow":
+	case "clear", "gateway_lost", "stale", "missing_value", "slow", "grid_sag", "string_open":
 		s.mu.Lock()
 		s.fault = fault
 		s.faultSince = time.Now()
@@ -97,17 +97,24 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/aggregates":
 			grid, load, solar, battery := 10.0, 873.25, 2548.0, -1684.75
 			if s.Curve {
-				hour := float64(now.Hour()) + float64(now.Minute())/60 + float64(now.Second())/3600
-				solar = 3700 * math.Max(0, math.Sin((hour-6)*math.Pi/12))
+				solar = 3700 * sunlight(now)
 				battery = load - grid - solar
 			}
 			stamp := now.Format(time.RFC3339)
+			const disclaimer = "Simulated energy from gateway local API"
 			value = map[string]meter{
-				"site":    {stamp, grid, 6100000, 14200000, 250.5, 1, 60, "Simulated data"},
-				"battery": {stamp, battery, 7900000, 8050000, 250.8, 1, 60, "Simulated data"},
-				"load":    {stamp, load, 0, 27300000, 250.5, 1, 60, "Simulated data"},
-				"solar":   {stamp, solar, 19400000, 0, 250.5, 1, 60, "Simulated data"},
+				"site":    {stamp, grid, 6100000, 14200000, 250.5, 1, 60, disclaimer},
+				"battery": {stamp, battery, 7900000, 8050000, 250.8, 1, 60, disclaimer},
+				"load":    {stamp, load, 0, 27300000, 250.5, 1, 60, disclaimer},
+				"solar":   {stamp, solar, 19400000, 0, 250.5, 1, 60, disclaimer},
 			}
+		case "/vitals":
+			vitals, err := s.vitals(now, fault)
+			if err != nil {
+				http.Error(w, "could not load simulator vitals", http.StatusInternalServerError)
+				return
+			}
+			value = vitals
 		case "/api/system_status/soe":
 			charge := s.Charge
 			if s.Curve {

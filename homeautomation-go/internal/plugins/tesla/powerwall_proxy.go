@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	teslaapi "homeautomation/internal/tesla"
@@ -25,12 +26,13 @@ const (
 	proxyName       = "/api/site_info/site_name"
 )
 
-// proxyPowerwall is accessed under the manager's powerwallMu.
 type proxyPowerwall struct {
-	urls     []string
-	sites    []teslaapi.EnergySite
-	interval time.Duration
-	client   *http.Client
+	urls           []string
+	sites          []teslaapi.EnergySite
+	nameMu         sync.RWMutex
+	interval       time.Duration
+	detailInterval time.Duration
+	client         *http.Client
 }
 
 func proxyPowerwallFromEnv() (*proxyPowerwall, error) {
@@ -39,7 +41,8 @@ func proxyPowerwallFromEnv() (*proxyPowerwall, error) {
 		return nil, nil
 	}
 	p := &proxyPowerwall{
-		interval: time.Minute,
+		interval:       time.Minute,
+		detailInterval: 10 * time.Second,
 		client: &http.Client{
 			Timeout:       10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -51,6 +54,13 @@ func proxyPowerwallFromEnv() (*proxyPowerwall, error) {
 			return nil, fmt.Errorf("POWERWALL_PROXY_POLL_SECONDS must be a whole number of seconds of at least 10")
 		}
 		p.interval = time.Duration(seconds) * time.Second
+	}
+	if raw := strings.TrimSpace(os.Getenv("POWERWALL_DETAIL_POLL_SECONDS")); raw != "" {
+		seconds, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || seconds != 0 && seconds < 5 || seconds > (1<<63-1)/int64(time.Second) {
+			return nil, fmt.Errorf("POWERWALL_DETAIL_POLL_SECONDS must be 0 or a whole number of seconds of at least 5")
+		}
+		p.detailInterval = time.Duration(seconds) * time.Second
 	}
 	for i, part := range strings.Split(raw, ",") {
 		base, err := url.Parse(strings.TrimSpace(part))
@@ -93,11 +103,19 @@ func (p *proxyPowerwall) lookupNames(ctx context.Context, logger *zap.Logger) (c
 			}
 		}
 		if !conflict {
+			p.nameMu.Lock()
 			site.Name = name.Name
+			p.nameMu.Unlock()
 			changed = true
 		}
 	}
 	return changed, err
+}
+
+func (p *proxyPowerwall) siteName(siteID int64) string {
+	p.nameMu.RLock()
+	defer p.nameMu.RUnlock()
+	return p.sites[siteID-1].Name
 }
 
 func (p *proxyPowerwall) get(ctx context.Context, siteID int64, path string, value any) error {
@@ -129,12 +147,20 @@ func (p *proxyPowerwall) get(ctx context.Context, siteID int64, path string, val
 }
 
 type proxyMeter struct {
-	Power     *float64 `json:"instant_power"`
-	Timestamp string   `json:"last_communication_time"`
+	Power      *float64        `json:"instant_power"`
+	Timestamp  string          `json:"last_communication_time"`
+	Imported   json.RawMessage `json:"energy_imported"`
+	Exported   json.RawMessage `json:"energy_exported"`
+	Disclaimer json.RawMessage `json:"disclaimer"`
 }
 
 // LiveStatus reads the four live-status endpoints for one proxy.
 func (p *proxyPowerwall) LiveStatus(ctx context.Context, siteID int64) (*teslaapi.SiteLiveStatus, error) {
+	return p.liveStatus(ctx, siteID, nil, time.Time{})
+}
+
+func (p *proxyPowerwall) liveStatus(ctx context.Context, siteID int64, detail map[string]detailValue,
+	now time.Time) (*teslaapi.SiteLiveStatus, error) {
 	var meters struct {
 		Site    proxyMeter `json:"site"`
 		Battery proxyMeter `json:"battery"`
@@ -147,11 +173,26 @@ func (p *proxyPowerwall) LiveStatus(ctx context.Context, siteID int64) (*teslaap
 	var capacity struct {
 		Wh *float64 `json:"nominal_full_pack_energy"`
 	}
-	var grid struct {
-		Status string `json:"grid_status"`
+	var gridRead bool
+	if detail != nil {
+		defer func() {
+			if !gridRead {
+				if status, err := p.gridStatus(ctx, siteID); err == nil {
+					detail["grid_status"] = detailValue{state: status}
+				}
+			}
+		}()
 	}
 	if err := p.get(ctx, siteID, proxyAggregates, &meters); err != nil {
 		return nil, err
+	}
+	if detail != nil {
+		if age, ok := readingAge(meters.Site.Timestamp, now); ok && age <= powerwallMaxReadingAge {
+			meters.Site.energy(detail, "grid_energy_imported", "grid_energy_exported")
+			meters.Solar.energy(detail, "", "solar_energy")
+			meters.Battery.energy(detail, "battery_energy_charged", "battery_energy_discharged")
+			meters.Load.energy(detail, "home_energy", "")
+		}
 	}
 	if meters.Site.Power == nil || meters.Battery.Power == nil || meters.Load.Power == nil || meters.Solar.Power == nil {
 		return nil, fmt.Errorf("read proxy %s: missing meter power", proxyAggregates)
@@ -171,16 +212,13 @@ func (p *proxyPowerwall) LiveStatus(ctx context.Context, siteID int64) (*teslaap
 	if capacity.Wh == nil {
 		return nil, fmt.Errorf("read proxy %s: missing capacity", proxyCapacity)
 	}
-	if err := p.get(ctx, siteID, proxyGrid, &grid); err != nil {
+	gridRead = true
+	grid, err := p.gridStatus(ctx, siteID)
+	if err != nil {
 		return nil, err
 	}
-	switch grid.Status {
-	case "":
-		return nil, fmt.Errorf("read proxy %s: missing grid status", proxyGrid)
-	case "SystemGridConnected":
-		grid.Status = "Active"
-	case "SystemIslandedActive", "SystemIslandedReady":
-		grid.Status = "Inactive"
+	if detail != nil {
+		detail["grid_status"] = detailValue{state: grid}
 	}
 	return &teslaapi.SiteLiveStatus{
 		SolarPower:        *meters.Solar.Power,
@@ -191,7 +229,94 @@ func (p *proxyPowerwall) LiveStatus(ctx context.Context, siteID int64) (*teslaap
 		TotalPackEnergy:   *capacity.Wh,
 		EnergyLeft:        *charge.Percentage / 100 * *capacity.Wh,
 		HasEnergyLeft:     true,
-		GridStatus:        grid.Status,
+		GridStatus:        grid,
 		Timestamp:         meters.Site.Timestamp,
 	}, nil
+}
+
+func (p *proxyPowerwall) gridStatus(ctx context.Context, siteID int64) (string, error) {
+	var grid struct {
+		Status string `json:"grid_status"`
+	}
+	if err := p.get(ctx, siteID, proxyGrid, &grid); err != nil {
+		return "", err
+	}
+	switch grid.Status {
+	case "":
+		return "", fmt.Errorf("read proxy %s: missing grid status", proxyGrid)
+	case "SystemGridConnected":
+		return "Active", nil
+	case "SystemIslandedActive", "SystemIslandedReady":
+		return "Inactive", nil
+	default:
+		return grid.Status, nil
+	}
+}
+
+func (meter proxyMeter) energy(values map[string]detailValue, imported, exported string) {
+	disclaimer := jsonField[string](meter.Disclaimer)
+	if disclaimer == nil || !strings.Contains(*disclaimer, "energy from gateway local API") {
+		return
+	}
+	if number := jsonField[float64](meter.Imported); imported != "" && number != nil {
+		values[imported] = numericDetail(imported, *number/1000)
+	}
+	if number := jsonField[float64](meter.Exported); exported != "" && number != nil {
+		values[exported] = numericDetail(exported, *number/1000)
+	}
+}
+
+type localPowerwallReading struct {
+	status *teslaapi.SiteLiveStatus
+	err    error
+	detail map[string]detailValue
+}
+
+func (m *Manager) readLocalPowerwalls(ctx context.Context, sites []teslaapi.EnergySite) []localPowerwallReading {
+	results := make([]localPowerwallReading, len(sites))
+	var reads sync.WaitGroup
+	for index, site := range sites {
+		reads.Add(1)
+		go func() {
+			defer reads.Done()
+			detail := make(map[string]detailValue)
+			status, err := m.proxyPowerwall.liveStatus(ctx, site.ID, detail, m.clock())
+			results[index] = localPowerwallReading{status, err, detail}
+			m.offerDetail(detailSample{site.ID, detailSlowCore, m.clock(), detail})
+		}()
+	}
+	reads.Wait()
+	if len(results) > 1 {
+		m.offerDetail(detailSample{0, detailSlowCore, m.clock(), sumLocalDetail(results)})
+	}
+	return results
+}
+
+func sumLocalDetail(results []localPowerwallReading) map[string]detailValue {
+	total := make(map[string]detailValue)
+	for _, suffix := range powerwallEnergySuffixes {
+		var sum float64
+		count := 0
+		for _, result := range results {
+			if value, ok := result.detail[suffix]; ok {
+				sum += value.number
+				count++
+			}
+		}
+		if count == len(results) {
+			total[suffix] = numericDetail(suffix, sum)
+		}
+	}
+	grid := "Active"
+	for _, result := range results {
+		value, ok := result.detail["grid_status"]
+		if !ok {
+			return total
+		}
+		if grid == "Active" {
+			grid = value.state
+		}
+	}
+	total["grid_status"] = detailValue{state: grid}
+	return total
 }

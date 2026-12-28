@@ -65,6 +65,7 @@ type Manager struct {
 	powerwall        powerwallReader
 	proxyPowerwall   *proxyPowerwall
 	proxyConfigErr   error
+	detailSamples    chan detailSample
 	publisher        statePublisher
 	powerwallMu      sync.Mutex
 	powerwallSites   []teslaapi.EnergySite
@@ -318,6 +319,9 @@ func (m *Manager) Start() error {
 		ctx, cancel := context.WithTimeout(m.ctx, powerwallTimeout)
 		m.powerwallMu.Lock()
 		_, err := m.proxyPowerwall.lookupNames(ctx, m.logger)
+		if err == nil {
+			m.detailSamples = make(chan detailSample, 4*len(m.proxyPowerwall.urls)+1)
+		}
 		m.powerwallMu.Unlock()
 		cancel()
 		if err != nil {
@@ -353,6 +357,9 @@ func (m *Manager) Start() error {
 
 	if m.enabled {
 		go m.pollLoop(stop, pollChanged)
+	}
+	if m.proxyPowerwall != nil {
+		go m.powerwallDetailLoop(stop)
 	}
 	if powerwallInterval > 0 && (m.powerwall != nil || m.proxyPowerwall != nil) {
 		go m.powerwallLoop(stop, powerwallInterval)

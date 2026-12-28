@@ -111,6 +111,66 @@ Duplicate names or names with the same entity slug are startup errors. A collisi
 after startup counts as a failed poll. The existing entity IDs, units and
 statistics carry over when the Fleet entities use the same site names.
 
+### Local Powerwall detail
+
+Each proxy has its own GET worker for `/vitals`. The power and charge poll does not wait for it.
+`POWERWALL_DETAIL_POLL_SECONDS` defaults to 10 seconds and accepts values of at least 5 seconds.
+Set it to `0` to stop fast reads. The worker still reads alerts and temperatures at the core poll interval.
+Without proxy URLs, the plugin does not read or publish local detail.
+
+For one site, add the suffix below to `sensor.tesla_fleet_powerwall_`.
+For multiple sites, add the site slug and an underscore before the suffix.
+Only grid status and energy counters also have whole-property entities.
+An energy total needs that counter from every site in the same poll.
+
+| Fast suffixes | Unit | Device class | Meaning |
+|---|---|---|---|
+| `grid_voltage_l1`, `grid_voltage_l2` | V | `voltage` | Grid side of the backup switch |
+| `home_voltage_l1`, `home_voltage_l2` | V | `voltage` | Home side of the backup switch |
+| `meter_voltage_l1`, `meter_voltage_l2` | V | `voltage` | Meter voltage. On a Powerwall 3 it can be leg to ground. |
+| `inverter_voltage_l1`, `inverter_voltage_l2`, `inverter_voltage` | V | `voltage` | Leader inverter leg and output voltages |
+| `grid_frequency`, `home_frequency`, `inverter_frequency` | Hz | `frequency` | Grid, home and leader inverter frequencies |
+| `meter_current_l1`, `meter_current_l2` | A | `current` | Current magnitude per leg |
+| `meter_real_power_l1`, `meter_real_power_l2` | W | `power` | Signed real power per leg |
+| `meter_reactive_power_l1`, `meter_reactive_power_l2` | var | `reactive_power` | Signed reactive power per leg |
+| `grid_state`, `grid_connection`, `inverter_state` | — | — | State text without the proxy prefix |
+| `string_<x>_voltage`, `string_<x>_current`, `string_<x>_power` | V, A, W | `voltage`, `current`, `power` | Leader string readings for `a` to `f` |
+| `string_<x>_state`, `string_<x>_connected` | — | — | State text without `Pv_` and the proxy's `true` or `false` flag |
+
+| Slow suffixes | Unit | Device class | Meaning |
+|---|---|---|---|
+| `grid_status` | — | — | The total uses the first non-`Active` status. |
+| `alerts` | — | — | Count of distinct alerts. The `alerts` attribute lists the sorted names. |
+| `ambient_temperature`, `heatsink_temperature` | °C | `temperature` | Leader inverter temperatures |
+| `pack_temperature_min`, `pack_temperature_max` | °C | `temperature` | Leader pack temperatures |
+| `grid_energy_imported`, `grid_energy_exported` | kWh | `energy` | Cumulative grid import and export |
+| `solar_energy`, `home_energy` | kWh | `energy` | Cumulative production and consumption |
+| `battery_energy_discharged`, `battery_energy_charged` | kWh | `energy` | Cumulative battery discharge and charge |
+
+Slow sensors follow the core poll interval, which defaults to 60 seconds.
+Fast sensors omit `last_reading` so an unchanged value does not add history.
+Measurements use `state_class: measurement`. Voltage and current use two decimals. Frequency uses three.
+Real and reactive power use whole units. State text and alert counts have no unit or state class.
+The plugin publishes energy only when the meter section identifies it as gateway data.
+It converts Wh to kWh with three decimals and sets `state_class: total_increasing`.
+The plugin skips drops under 1 kWh in `home_energy`. It treats drops of 1 kWh or more as resets.
+
+A missing or null value does not publish zero. If a string's state is absent, null or `Unknown`, the plugin skips the whole string.
+When the state is known, the proxy can send zero for an absent signal. The plugin cannot tell that zero from a measured zero.
+An unused input can report active and connected. Neither flag shows that an input is in use.
+Parallel strings stay separate. Check production in daylight on inputs you expect to produce.
+The string entities cover only the leader. Their powers need not add up to `solar_power`, which can include followers.
+A failed follower string does not appear in these entities.
+
+Fast readings become `unavailable` after 60 seconds without a good value. Slow readings check that age after a missed sample.
+The proxy can replay its last good response for 30 seconds. A lost gateway can take about 90 seconds to show as unavailable.
+The plugin does not treat the proxy's reply timestamp as the gateway's measurement time.
+It logs changes in grid status, grid state, grid connection, inverter state and alert names with the latest leg voltages.
+
+The default fast poll samples about every 7 to 10 seconds. It can miss a sag shorter than one interval.
+The proxy reports no minimum, maximum or waveform. A flat chart does not prove that the voltage never sagged.
+`READ_ONLY=true` suppresses all Home Assistant writes.
+
 ### Simulator
 
 From `homeautomation-go/`, run this example with two made-up site names.
@@ -120,7 +180,7 @@ go run ./cmd/powerwall-sim -site "Garage - East=:18675" -site "Garage - West=:18
 export POWERWALL_PROXY_URLS=http://localhost:18675,http://localhost:18676
 ```
 
-Start the plugin with that environment. Add `-curve` to vary solar power and charge through the day.
+Start the plugin with that environment. Add `-curve` to vary solar power, string production and charge through the day.
 Tests use the same simulator in-process. To change the fault for a running site, send JSON to its simulator port.
 
 ```bash
@@ -129,9 +189,13 @@ curl -X POST http://localhost:18676/_sim/fault -H 'Content-Type: application/jso
 ```
 
 Use `stale`, `missing_value`, `slow` or `gateway_lost` to test a failed read and `clear` to recover.
+Use `grid_sag` to lower both leg voltages without disconnecting from the grid.
+Use `string_open` to set one string's voltage, current and power to zero without changing the others.
+These faults simulate symptoms. They do not identify the cause of a real incident.
 The `refused` fault closes the site's listener. Restart the simulator to reopen that port.
 From the repository root, run `scripts/powerwall-contract-check.sh <base-url>` on a machine that can reach a
 real proxy to compare response keys against the sample fixtures. The samples are trimmed, so extra keys are expected.
+The script shows only device types in `/vitals` paths. It does not show device identifiers or values.
 
 ## Checking the logs
 
