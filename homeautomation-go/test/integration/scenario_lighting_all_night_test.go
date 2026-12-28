@@ -58,6 +58,10 @@ rooms:
     hass_area_id: example_hall
     conditions:
       - {action: "off", variable: isAnyoneHomeAndAwake, value: false}
+  - hue_group: Example Porch
+    hass_area_id: example_porch
+    conditions:
+      - {action: "off", variable: isAnyoneHomeAndAwake, value: false}
 `
 	configPath := filepath.Join(t.TempDir(), "hue_config.yaml")
 	require.NoError(t, os.WriteFile(configPath, []byte(fixture), 0o600))
@@ -91,7 +95,8 @@ rooms:
 				continue
 			}
 			if call.Service == "turn_off" {
-				require.Nil(t, call.ServiceData["area_id"], "area turn-offs must exclude night lights")
+				require.NotContains(t, []interface{}{"example_room", "example_hall"}, call.ServiceData["area_id"],
+					"area turn-offs must exclude night lights")
 			}
 			for entity, minimum := range minima {
 				if slices.Contains(serviceEntities(call), entity) {
@@ -138,6 +143,9 @@ rooms:
 	waitForServiceCallSince(t, server, snapshot, "light", "turn_off", "other room lights turn off at bedtime")
 	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
 	checkNightLights(snapshot, false)
+	t.Log("AND: a room whose area lists no light entities still turns off by area")
+	require.True(t, slices.ContainsFunc(filterServiceCalls(server.GetServiceCallsSince(snapshot), "light", "turn_off"),
+		func(call ServiceCall) bool { return call.ServiceData["area_id"] == "example_porch" }))
 	require.NoError(t, stateManager.SetBool("isBrightMode", false))
 
 	t.Log("WHEN: three minutes later, nobody is home and lighting re-evaluates")

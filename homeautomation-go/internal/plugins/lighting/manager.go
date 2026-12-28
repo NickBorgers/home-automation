@@ -1606,7 +1606,9 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 			m.logger.Info("Keeping held lights on", zap.String("room", room.HueGroup), zap.Any("held_lights", kept))
 			reason = fmt.Sprintf("Turned off room while keeping held lights on: %v", kept)
 		}
-		if len(remaining) == 0 {
+		// An area that resolves to no light entities has nothing held in it, so it keeps its area call.
+		// All-night lights make "held" non-empty every night, so this matters for every such room.
+		if len(remaining) == 0 && (len(kept) > 0 || err != nil) {
 			if len(nightLights) > 0 && !m.readOnly {
 				reason += m.turnOnAwayNightLight(ctx, room)
 			}
