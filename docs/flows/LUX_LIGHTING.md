@@ -132,7 +132,8 @@ flowchart TD
     Bri --> Delta{Change large<br/>enough?}
     Delta -->|No| Skip[No command]
     Delta -->|Yes| Send[light.turn_on<br/>brightness_pct, color_temp_kelvin,<br/>transition 30 s up, 60 s down]
-    Send -.-> Confirm[Use reported member starts<br/>to check late fade reports]
+    Send -.-> Confirm[Check late reports against fade history<br/>and reported member starts]
+    Reset[Lighting Reset] -.->|Keep unexpired fades| Confirm
 ```
 
 ### Daylight estimate
@@ -178,6 +179,8 @@ The plugin records each command, for the cans and for each follower light, befor
   reliably from integration-specific transitional data.
 - A report more than 1.5% brightness or 50 K behind that path is manual. A fade never moves backward, so a move against its direction is a person. Example: during a fade down, any turn up.
 - A report more than about 5% brightness or 150 K past the commanded value is manual.
+- Lighting Reset starts a fresh fade from the reported level. Earlier fades still count during hold
+  confirmation until their own late-report windows expire: resetting does not stop reports already in flight.
 - A brightness or color report off the path is confirmed before the room is held. The rule: a reading that the plugin's own fade could explain is never evidence of a person. A bridge can deliver a light's reports minutes late and out of order, during a fade and after it, so a late report can show any level the fade passed through. Its arrival time does not tell how old its level is: a report that arrives two minutes after the fade can show the level from the first second of the fade. So the plugin reads the light again 5 s later and decides:
   - Back on the path: no hold.
   - Off the path in a way the fade cannot explain: a person, so the room is held. That is a light that reads off, a level or color outside the range the fades pass through (from each fade's start to its target, give or take 5% or 150 K), or a report that arrived more than 3 min after the fade ended (the late-report window). A big jump during a fade and any change made after the window hold on the first read. The range covers every fade whose own late-report window is still open, not just the latest. A slew-limited dimming sends a new fade each tick, so a late report can show a level from any earlier step.
@@ -212,7 +215,7 @@ The room enters **held** state. While held:
 | The room turns off and then on again, by any cause | A new "session" in the room. |
 | `isEveryoneAsleep` becomes true | The day is over. |
 | `isAnyoneHome` becomes false | The house is empty. |
-| `reset` runs | Reset acts as if every room's lights went off and on again. The last command is forgotten, so the next tick starts from the cans' reported state and fades to fresh values. |
+| `reset` runs | The next command starts from the cans' reported state and fades to fresh values. Recent fades are retained only to check delayed reports. |
 | Someone turns the room's hold helper off in Home Assistant | A person released the hold by hand. |
 
 A day phase change does **not** clear the hold. This replaces today's behavior, where every phase change re-fires every room.

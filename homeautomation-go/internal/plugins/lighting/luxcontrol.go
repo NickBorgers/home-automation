@@ -1922,9 +1922,13 @@ func (m *Manager) clearLuxHold(room *RoomConfig, reason string) {
 		st.handoffTimer = nil
 	}
 	st.skippedReport = nil
+	if reason != "reset" {
+		st.earlier = nil
+	} else if st.cmd != nil && st.cmd.transition > 0 && m.clock.Now().Before(luxLateReportEnd(st.cmd)) {
+		st.earlier = append([]*luxCommand{st.cmd}, st.earlier...)
+	}
 	st.cmd = nil
 	st.previous = nil
-	st.earlier = nil
 	st.followers = map[string]*luxCommand{}
 	st.previousFollowers = map[string]*luxCommand{}
 	m.luxMu.Unlock()
