@@ -52,7 +52,7 @@ STARTS = (r"(?:^|[{;])\s*go\s+\w|\bchan\b|<-|\bselect\s*\{|\b(?:atomic|errgroup)
 # methods. A false match only costs a full review. In tests these are routine.
 STRUCTURE = (r"|\bgo\s+\w|\bcontext\.(?:With\w+|Cancel\w+)|\b(?:time|[cC]lock)\.After\(|\bSleep\("
              r"|\btime\.(?:Timer|Ticker)\b|\bclose\(|\b(?:Start|Stop|Shutdown|Close)\(|[oO]nce\w*\.Do\(|[wW][gG]\.Add\("
-             r"|\.(?:Wait|Done|Reset|Swap|CompareAndSwap|LoadOrStore|LoadAndDelete|Broadcast|Signal|Go|TryR?Lock)\("
+             r"|\.(?:Wait|Done|Reset|Load|Store|Swap|CompareAndSwap|LoadOrStore|LoadAndDelete|Broadcast|Signal|Go|TryR?Lock)\("
              r"|(?i:cancel)\w*\(")
 CONCURRENCY = {"test": re.compile(STARTS), "production": re.compile(STARTS + STRUCTURE)}
 # Calls that the script compares between the removed and the added lines of a file.

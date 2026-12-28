@@ -449,6 +449,7 @@ A round is `small` when all of these hold:
 - **No change of concurrent structure.** Each added or removed Go line in production code is searched. These give `full`:
   - a goroutine, a channel, a channel operation or a `select`;
   - a `sync` type, an `atomic.` type or call, a compare-and-swap, or a wait;
+  - a `.Load(` or `.Store(` call, even if the receiver is not atomic;
   - a timer, a ticker or a sleep, and context cancellation;
   - a lifecycle line: `Start(`, `Stop(`, `Shutdown(`, `Close(`, `close(`, `Reset(` or a `cancel` call;
   - a subscription that is added or removed. A changed handler in an existing subscription does not count;

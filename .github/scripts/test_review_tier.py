@@ -56,7 +56,7 @@ class ReviewTierTest(unittest.TestCase):
                        ['m.subHelper.SubscribeToState("a", func(_ string, _, new any) {']),),
             "ordinary calls that resemble concurrency": (
                 change(PLUGIN, ["if a.LastChanged.After(b.LastChanged) {", "m.StartPlayback(ctx)",
-                                "f(context.Background())", "cfg := loader.Load()", "m.running.Store(true)"]),),
+                                "f(context.Background())"]),),
         }
         for name, changes in cases.items():
             with self.subTest(name):
@@ -152,6 +152,15 @@ class ReviewTierTest(unittest.TestCase):
             with self.subTest(line):
                 self.check("full", change(PLUGIN, [line]))
                 self.check("full", change(PLUGIN, ["x := 1"], [line]))
+
+    def test_edits_to_existing_atomic_accesses_are_full(self):
+        lighting = "homeautomation-go/internal/plugins/lighting/luxcontrol.go"
+        for old, new in (
+                ("if m.luxSensorOffline.Load() {", "if !m.luxSensorOffline.Load() {"),
+                ("m.luxSensorOffline.Store(false)", "m.luxSensorOffline.Store(true)")):
+            for fix_round in (False, True):
+                with self.subTest(line=new, fix_round=fix_round):
+                    self.check("full", change(lighting, [new], [old]), fix_round=fix_round)
 
     def test_new_concurrent_work_in_a_test_is_full(self):
         for line in ("go func() {", "var wg sync.WaitGroup", "done := make(chan struct{})"):
