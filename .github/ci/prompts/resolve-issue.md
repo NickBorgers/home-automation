@@ -17,7 +17,7 @@ YOUR TASK:
 3. Explore the codebase to find the code path that produced that event. Then do the DESIGN STEP below.
 4. Implement the fix or feature. For a bug, the scenario test replays the logged sequence.
 5. Run `make unit-tests` to verify your changes work
-6. Create a branch, commit your changes, and open a PR
+6. Create a branch, commit your changes, do the PRE-REVIEW below, and open a PR
 
 RULES:
 - Use `make unit-tests` and `make integration-tests`, and `make pre-commit` for linting and formatting
@@ -92,6 +92,18 @@ BEFORE CREATING THE PR — SELF-REVIEW:
 9. For any new test helpers with shared state: verify mutex protection.
 10. Verify new tests exercise the CURRENT production code path, not a legacy path.
 
+PRE-REVIEW (after your last commit, before `git push` and `gh pr create`):
+11. Run `bash .git/ci-pipeline/.github/scripts/pre_review.sh` on your branch. It skips a small change by itself.
+    For a large change, another model reviews the diff once. This can take 15 minutes. Wait for it.
+    If it exits with code 2, do what the message says and run it again.
+12. Check each finding against the code. Fix the ones that meet the blocking bar and commit. For each other finding,
+    write one line that says why you decline it, for example "the base branch has it".
+13. Do not run the script again after a review, a skip or "did not run". The CI reviewers check your fixes.
+14. Fill in `## Pre-review` in the PR body. Copy the first line of the output exactly. It starts with `Pre-review:`,
+    and the workflow looks for it. Then write how many findings you fixed, and one line for each that you declined.
+    Leave out evidence values that a finding quotes. If the script printed no such line, write
+    "Pre-review: did not run" and the reason. A review that did not run never stops the PR.
+
 GIT HOOKS ARE ACTIVE IN THIS CONTAINER:
 `git commit` runs the pre-commit hook and `git push` runs the pre-push hook. The pre-push hook tests the
 working tree, not the commit alone. So:
@@ -112,6 +124,9 @@ gh pr create --title 'Fix #${ISSUE_NUMBER}: <brief description>' \
 
 ## Design
 <the design note and its review, or "Design step: skipped (small change)">
+
+## Pre-review
+<the `Pre-review:` line that the script printed; then fixed and declined findings>
 
 ## Test Plan
 <how to verify the fix>
