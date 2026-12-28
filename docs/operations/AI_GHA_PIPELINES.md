@@ -429,6 +429,8 @@ A PR is `small` when all of these hold:
   lock line changed. The combined reviewer is told to look for these.
 - **No critical path.** No file is under a prefix in the repository's `.github/ci/critical-paths.txt`. The file has
   one prefix per line and is read from the default branch. Without the file there are no critical paths.
+  Each repository needs its own list. A downstream repository without one gets no protection for its private
+  plugins: a short change to a security plugin there can be `small`.
 - **No merge commit** since the last reviewed commit. Such a commit is a conflict resolution, or hides one. In
   round 1 nothing was reviewed yet, so any merge commit in the PR gives `full`.
 

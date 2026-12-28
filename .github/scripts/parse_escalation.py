@@ -27,6 +27,8 @@ ENTRY = re.compile(rf"{MARKUP}([a-z]+){MARKUP}\s*=(?!=)\s*(.*\w.*)", re.IGNORECA
 # Elsewhere it is part of a concern.
 SEPARATOR = re.compile(
     rf"\|\|\s*(?={MARKUP}\w+{MARKUP}\s*=(?!=)|{MARKUP}(?:{'|'.join(FACETS)}){MARKUP}\s*(?:\|\||$)|$)", re.IGNORECASE)
+# A second entry behind a wrong separator, such as `code = a, tests = b`. It would vanish in the concern.
+ABSORBED = re.compile(rf"[,;|]\s*{MARKUP}(?:{'|'.join(FACETS)}){MARKUP}\s*[=:]", re.IGNORECASE)
 
 
 def parse(body):
@@ -46,6 +48,8 @@ def parse(body):
         facet = match[1].lower() if match else ""
         if facet not in FACETS:
             raise ValueError("an entry of the ESCALATE line is not `<facet> = <concern>` with a known facet")
+        if ABSORBED.search(match[2]):
+            raise ValueError("a concern on the ESCALATE line contains another entry; separate entries with ` || `")
         concerns[facet] = f"{concerns[facet]} | {match[2]}" if facet in concerns else match[2]
     return {facet: concerns[facet][:MAX_CONCERN] for facet in FACETS if facet in concerns}
 

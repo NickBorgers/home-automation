@@ -37,7 +37,7 @@ STARTS = (r"(?:^|[{;])\s*go\s+\w|\bchan\b|<-|\bselect\s*\{|\b(?:atomic|errgroup)
 # purpose: a false match only costs a full review. In tests these are routine: every scenario test
 # passes context.Background() and locks its mock.
 GUARDS = (r"|\bgo\s+\w|\.(?:Try)?R?(?:Lock|Unlock)\(|\bcontext\.|\"context\"|\b(?:After|Sleep)\(|\btime\.(?:Timer|Ticker)\b"
-          r"|\bclose\(|\.(?:Wait|Done|Do|Stop|Reset|Store|Load|Swap|CompareAndSwap)\(|[wW][gG]\.Add\("
+          r"|\bclose\(|\.(?:Wait|Done|Do|Stop|Reset|Store|Load|Swap|CompareAndSwap|LoadOrStore|LoadAndDelete|Broadcast|Signal|Go)\(|[wW][gG]\.Add\("
           r"|(?i:cancel)\w*\(|(?i:subscribe)\w*\(")
 CONCURRENCY = {"test": re.compile(STARTS), "production": re.compile(STARTS + GUARDS)}
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")

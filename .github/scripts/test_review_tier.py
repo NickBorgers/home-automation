@@ -82,7 +82,8 @@ class ReviewTierTest(unittest.TestCase):
                      "m.timer.Stop()", "m.timer.Reset(d)", "timer *time.Timer", "tick *time.Ticker", "m.cancel()",
                      "cancelPending()", "m.cancelHold(x)", "go handlers[i]()", "if x { go run() }",
                      "m.subHelper.SubscribeToState(\"dayPhase\", m.onPhase)", "m.sub.Unsubscribe()",
-                     "m.mu.TryLock()"):
+                     "m.mu.TryLock()", "g.Go(run)", "v, ok := m.seen.LoadOrStore(k, 1)", "m.seen.LoadAndDelete(k)",
+                     "m.cond.Broadcast()", "m.cond.Signal()"):
             with self.subTest(line):
                 self.check("full", change(PLUGIN, [line]))
                 self.check("full", change(PLUGIN, ["x := 1"], [line]))
