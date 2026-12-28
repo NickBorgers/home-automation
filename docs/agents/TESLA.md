@@ -137,7 +137,10 @@ non-`Active` status when every site reports. Other readings are per site only.
 | `grid_energy_imported`, `grid_energy_exported`, `solar_energy`, `battery_energy_discharged`, `battery_energy_charged`, `home_energy` | Cumulative meter counters | kWh | Slow |
 
 Set `POWERWALL_DETAIL_POLL_SECONDS` to change the fast `/vitals` sampling interval (default 10,
-minimum 5, `0` disables the fast entities). Slow detail uses the existing local interval (default 60 seconds).
+minimum 5, `0` disables the fast entities). Invalid values log a warning and use the default.
+Fast detail polls at most 40 seconds apart. Slow detail follows `POWERWALL_PROXY_POLL_SECONDS`
+(minimum 10 seconds), also capped at 40 seconds so healthy readings refresh before they expire.
+Neither cap changes the configured core power and charge interval.
 Fast entities have no changing `last_reading` attribute. Missing values are skipped individually and old
 detail values become unavailable after 60 seconds without a good read. A failed `/vitals` read does not affect
 the core power, charge or charging logic. Grid/inverter transitions and alert changes are logged with voltage context.

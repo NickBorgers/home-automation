@@ -9,9 +9,14 @@ import (
 	"homeautomation/pkg/ha"
 
 	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
 )
 
-const detailStaleAfter = 60 * time.Second
+const (
+	detailStaleAfter      = 60 * time.Second
+	detailMaxPollInterval = 40 * time.Second
+	detailPublishLimit    = 8
+)
 
 var energySuffixes = [...]string{
 	"grid_energy_imported", "grid_energy_exported", "solar_energy",
@@ -106,6 +111,8 @@ func (m *Manager) powerwallDetailLoop(stop <-chan struct{}) {
 			}
 			if prefix != "" && m.canPublish() {
 				publishCtx, done := context.WithTimeout(ctx, 5*time.Second)
+				var writes errgroup.Group
+				writes.SetLimit(detailPublishLimit)
 				now := m.clock()
 				for suffix, value := range sample.values {
 					entityID := prefix + suffix
@@ -114,8 +121,12 @@ func (m *Manager) powerwallDetailLoop(stop <-chan struct{}) {
 						attributes["alerts"] = value.alerts
 					}
 					entities[entityID] = detailEntity{attrs: attributes, lastGood: now}
-					m.publishPowerwallDetail(publishCtx, entityID, value.state, attributes)
+					writes.Go(func() error {
+						m.publishPowerwallDetail(publishCtx, entityID, value.state, attributes)
+						return nil
+					})
 				}
+				_ = writes.Wait()
 				done()
 			}
 		case <-ticker.C:
@@ -204,6 +215,8 @@ func (m *Manager) logPowerwallDetail(site string, sample detailSample, latest de
 
 func (m *Manager) pollPowerwallVitals(ctx context.Context, out chan<- detailSample, id int64) {
 	proxy := m.proxyPowerwall
+	fastInterval := min(proxy.detailInterval, detailMaxPollInterval)
+	slowInterval := min(proxy.interval, detailMaxPollInterval)
 	nextFast := time.Now()
 	nextSlow := nextFast
 	wake := time.NewTimer(0)
@@ -215,13 +228,13 @@ func (m *Manager) pollPowerwallVitals(ctx context.Context, out chan<- detailSamp
 		case <-wake.C:
 		}
 		now := time.Now()
-		fast := proxy.detailInterval > 0 && !now.Before(nextFast)
+		fast := fastInterval > 0 && !now.Before(nextFast)
 		slow := !now.Before(nextSlow)
 		if fast {
-			nextFast = now.Add(proxy.detailInterval - now.Sub(nextFast)%proxy.detailInterval)
+			nextFast = now.Add(fastInterval - now.Sub(nextFast)%fastInterval)
 		}
 		if slow {
-			nextSlow = now.Add(proxy.interval - now.Sub(nextSlow)%proxy.interval)
+			nextSlow = now.Add(slowInterval - now.Sub(nextSlow)%slowInterval)
 		}
 		readCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		values, err := proxy.vitals(readCtx, id, fast, slow)
@@ -246,7 +259,7 @@ func (m *Manager) pollPowerwallVitals(ctx context.Context, out chan<- detailSamp
 			m.logger.Debug("Powerwall /vitals read failed", zap.Int64("siteId", id))
 		}
 		next := nextSlow
-		if proxy.detailInterval > 0 && nextFast.Before(next) {
+		if fastInterval > 0 && nextFast.Before(next) {
 			next = nextFast
 		}
 		wake.Reset(time.Until(next))
@@ -261,7 +274,7 @@ type proxyEnergyMeter struct {
 
 func (m *Manager) pollPowerwallCounters(ctx context.Context, out chan<- detailSample) {
 	proxy := m.proxyPowerwall
-	ticker := time.NewTicker(proxy.interval)
+	ticker := time.NewTicker(min(proxy.interval, detailMaxPollInterval))
 	defer ticker.Stop()
 	count := len(proxy.urls)
 	type counters struct {

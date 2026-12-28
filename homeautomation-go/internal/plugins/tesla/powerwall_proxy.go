@@ -37,7 +37,7 @@ type proxyPowerwall struct {
 	namesMu        sync.RWMutex
 }
 
-func proxyPowerwallFromEnv() (*proxyPowerwall, error) {
+func proxyPowerwallFromEnv(logger *zap.Logger) (*proxyPowerwall, error) {
 	raw := strings.TrimSpace(os.Getenv("POWERWALL_PROXY_URLS"))
 	if raw == "" {
 		return nil, nil
@@ -60,9 +60,11 @@ func proxyPowerwallFromEnv() (*proxyPowerwall, error) {
 	if raw := strings.TrimSpace(os.Getenv("POWERWALL_DETAIL_POLL_SECONDS")); raw != "" {
 		seconds, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || (seconds != 0 && seconds < 5) || seconds > (1<<63-1)/int64(time.Second) {
-			return nil, fmt.Errorf("POWERWALL_DETAIL_POLL_SECONDS must be 0 or a whole number of seconds of at least 5")
+			logger.Warn("Invalid POWERWALL_DETAIL_POLL_SECONDS; using the default fast detail interval",
+				zap.Duration("detailPollInterval", p.detailInterval))
+		} else {
+			p.detailInterval = time.Duration(seconds) * time.Second
 		}
-		p.detailInterval = time.Duration(seconds) * time.Second
 	}
 	for i, part := range strings.Split(raw, ",") {
 		base, err := url.Parse(strings.TrimSpace(part))

@@ -970,6 +970,8 @@ func (m *Manager) buildSpeakerGroupAsync(participants []ParticipantWithVolume, l
 
 **Where Applied**:
 - `internal/plugins/music/fadein.go` - Async speaker group building with concurrency limit
+- `internal/plugins/tesla/powerwall_detail.go` - Bounded parallel REST writes within each telemetry batch;
+  the loop waits for each batch before processing another sample or expiring entities.
 
 **Where WaitGroup is Still Appropriate**:
 - `internal/plugins/energy/manager.go` - Startup synchronization for long-running goroutines that signal initial work completion but continue running

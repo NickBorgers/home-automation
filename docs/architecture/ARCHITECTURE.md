@@ -619,7 +619,7 @@ scheduler also reads `house_map.yaml`.
   unread interval ends with charging at least five percentage points below the verified
   hold SOC, the session is ambiguous and normal charging policy resumes. See
   [TESLA_ENERGY_CHARGING.md](../flows/TESLA_ENERGY_CHARGING.md)
-- **Powerwall Live Status**: The plugin publishes solar, home, battery and grid power
+- **Core Powerwall Live Status**: The plugin publishes solar, home, battery and grid power
   and battery charge as `sensor.tesla_fleet_powerwall_*`. With `POWERWALL_PROXY_URLS`
   set, it reads local pypowerwall proxies without authenticating to them, every
   `POWERWALL_PROXY_POLL_SECONDS` (default 60 seconds). With proxy URLs unset,
@@ -628,10 +628,10 @@ scheduler also reads `house_map.yaml`.
   With several sites the four power readings are summed. Aggregate charge is total
   remaining energy divided by total capacity when every site reports remaining energy
   and positive capacity. Otherwise, it is the arithmetic mean of the site percentages.
-  A failed read publishes no number. A reading that is missing a value, or
+  A failed core read publishes no number. A core reading that is missing a value, or
   dated more than 30 minutes ago, counts as a failed read. After
-  three failed reads in a row the sensors become `unavailable`. A failure at
-  any site suppresses the readings for that poll. Fleet discovery checks again after
+  three failed core reads in a row the core sensors become `unavailable`. A core failure at
+  any site suppresses the core readings for that poll. Fleet discovery checks again after
   24 hours if it finds no battery site. `TESLA_ENERGY_SITE_ID` lists Fleet sites and skips discovery
 - **Other Commands On Request Only**: Apart from energy-level charging, the
   plugin issues no commands by itself. Charge limit, wake, and flash-lights are
@@ -641,7 +641,7 @@ scheduler also reads `house_map.yaml`.
 directly. It reads one state variable, `currentEnergyLevel`, for energy-level
 charging.
 
-**Entities Published:** `sensor.tesla_fleet_powerwall_solar_power`, `sensor.tesla_fleet_powerwall_home_power`,
+**Core Entities Published:** `sensor.tesla_fleet_powerwall_solar_power`, `sensor.tesla_fleet_powerwall_home_power`,
 `sensor.tesla_fleet_powerwall_battery_power`, `sensor.tesla_fleet_powerwall_grid_power`, and
 `sensor.tesla_fleet_powerwall_charge`, through the Home Assistant REST API. These five entities show aggregate readings.
 With multiple sites, each site also gets `sensor.tesla_fleet_powerwall_<site_slug>_<metric>` for
@@ -649,6 +649,12 @@ With multiple sites, each site also gets `sensor.tesla_fleet_powerwall_<site_slu
 without usable names use `site_<id>` as the slug. Colliding Fleet names get a site ID suffix.
 The local path publishes per-site entities only after it learns a usable site name.
 Publishing is disabled in `READ_ONLY` mode.
+
+**Local Detail Entities:** Local proxies independently publish fast per-site electrical and PV-string
+telemetry and slow grid status, leader temperatures, alerts, and energy counters. Only grid status and
+energy counters with a reading from every site also aggregate across sites. Missing detail expires per
+entity, independently of core poll failures. See [Local electrical detail](../agents/TESLA.md#local-electrical-detail)
+for entity suffixes and polling cadence.
 
 **Endpoints:** `/api/tesla/login` starts authorization, `/api/tesla/callback`
 completes it, `/api/shadow/tesla` shows what the plugin knows, and

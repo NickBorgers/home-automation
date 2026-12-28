@@ -48,7 +48,7 @@ func TestPowerwallProxyContract(t *testing.T) {
 			}))
 			defer server.Close()
 			t.Setenv("POWERWALL_PROXY_URLS", server.URL)
-			proxy, err := proxyPowerwallFromEnv()
+			proxy, err := proxyPowerwallFromEnv(testlogger.New())
 			require.NoError(t, err)
 			_, err = proxy.lookupNames(context.Background(), testlogger.New())
 			require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestPowerwallSimulatorFixtureFields(t *testing.T) {
 	server := httptest.NewServer(powerwallsim.New("Garage - East"))
 	defer server.Close()
 	t.Setenv("POWERWALL_PROXY_URLS", server.URL)
-	proxy, err := proxyPowerwallFromEnv()
+	proxy, err := proxyPowerwallFromEnv(testlogger.New())
 	require.NoError(t, err)
 	for path, file := range map[string]string{
 		proxyAggregates: "aggregates", proxyCharge: "charge", proxyCapacity: "capacity",
@@ -120,7 +120,7 @@ func TestPowerwallProxyGridState(t *testing.T) {
 			server := httptest.NewServer(sim)
 			defer server.Close()
 			t.Setenv("POWERWALL_PROXY_URLS", server.URL)
-			proxy, err := proxyPowerwallFromEnv()
+			proxy, err := proxyPowerwallFromEnv(testlogger.New())
 			require.NoError(t, err)
 			status, err := proxy.LiveStatus(context.Background(), 1)
 			require.NoError(t, err)
@@ -223,9 +223,11 @@ func TestPowerwallProxyStartup(t *testing.T) {
 	require.ErrorContains(t, m.Start(), "POWERWALL_PROXY_POLL_SECONDS")
 
 	t.Setenv("POWERWALL_PROXY_POLL_SECONDS", "60")
+	t.Setenv("POWERWALL_PROXY_URLS", first.URL)
 	t.Setenv("POWERWALL_DETAIL_POLL_SECONDS", "4")
 	m = NewManager(context.Background(), testlogger.New(), false, nil, nil, 0, 0)
-	require.ErrorContains(t, m.Start(), "POWERWALL_DETAIL_POLL_SECONDS")
+	require.NoError(t, m.proxyConfigErr)
+	require.Equal(t, 10*time.Second, m.proxyPowerwall.detailInterval)
 }
 
 func TestPowerwallProxyKeepsFleetCapabilitiesAndReadOnly(t *testing.T) {

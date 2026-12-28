@@ -130,7 +130,7 @@ func NewManager(
 	log := logger.Named("tesla")
 
 	tracker := shadowstate.NewTeslaTracker()
-	proxy, proxyErr := proxyPowerwallFromEnv()
+	proxy, proxyErr := proxyPowerwallFromEnv(log)
 	idle := &Manager{
 		ctx: ctx, logger: log, readOnly: readOnly, shadowTracker: tracker,
 		proxyPowerwall: proxy, proxyConfigErr: proxyErr,

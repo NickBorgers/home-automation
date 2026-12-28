@@ -265,12 +265,14 @@ flowchart LR
     Proxy[Local Powerwall proxies] --> Core[Core poll: power and charge]
     Core --> Energy[Energy state and charging]
     Core --> HA[Home Assistant sensors]
-    Proxy --> Fast[Fast poll: voltage, frequency, states and PV strings]
+    Proxy --> Fast[Fast detail: voltage, frequency, states and PV strings]
     Proxy --> Slow[Slow detail: grid status, temperatures, alerts and energy]
-    Fast --> HA
-    Slow --> HA
+    Fast --> Detail[Bounded parallel detail writes]
+    Slow --> Detail
+    Detail --> HA
 ```
 
-Detail failures stay separate from core polling. The fast path samples at 10 seconds by default and can
-miss brief sags; there are no minimum, maximum or waveform readings to recover missed events. The
+Detail failures stay separate from core polling. Fast and slow detail intervals are capped at 40 seconds
+without changing the core interval. The fast path samples at 10 seconds by default and can miss brief
+sags; there are no minimum, maximum or waveform readings to recover missed events. The
 [Tesla agent guide](../agents/TESLA.md#local-electrical-detail) lists the entities and simulator faults.
