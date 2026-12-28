@@ -1,21 +1,22 @@
 # State Tracking Flow
 
-This document describes the state tracking automation flow, which computes derived presence and sleep states from individual sensor inputs.
+This document describes how the computed-state registry and State Tracking work together.
 
 ## Overview
 
-The state tracking plugin provides:
-1. Derived presence states (isAnyoneHome, isAnyOwnerHome)
-2. Derived sleep states (isAnyoneAsleep, isEveryoneAsleep)
-3. Automatic sleep detection from primary-suite lights
-4. Arrival announcements via TTS
-5. Owner return detection for garage automation
+The registry calculates derived presence (`isAnyoneHome`, `isAnyOwnerHome`) and sleep
+(`isAnyoneAsleep`, `isEveryoneAsleep`). State Tracking requests recalculation and publishes shadow
+snapshots even when those values do not change. The plugin also provides automatic sleep detection
+from primary-suite lights, arrival announcements via TTS, and owner return detection for garage automation.
 
 ## Derived State Computation
 
-`ComputedStateRegistry` (`internal/state/computed_providers.go`) computes these states and owns the one
-departure debounce timer. The application starts it before any plugin. The state tracking plugin asks it to
-recompute when an input changes or on a reset, and copies the results into its shadow state.
+The providers in [`computed_providers.go`](../../homeautomation-go/internal/state/computed_providers.go)
+calculate these values, and [`ComputedStateRegistry`](../../homeautomation-go/internal/state/computed_registry.go)
+owns the departure debounce timer. The application calls `SetupComputedStateV2WithEnergy` before starting any
+plugin. State Tracking's [`DerivedStateHelper`](../../homeautomation-go/internal/state/helpers.go) requests
+recalculation at startup, on relevant input changes, and on reset. It also publishes a shadow snapshot when
+the timer changes `isAnyoneHome` without a new input event.
 
 ```mermaid
 flowchart TD

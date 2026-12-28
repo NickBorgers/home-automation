@@ -281,14 +281,14 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 
 **Responsibilities:**
 - Track presence (Nick, Caroline, Assistant home/away)
-- Determine derived states (any owner home, anyone home)
-- Track sleep states (master asleep, guest asleep, everyone asleep)
+- Detect master and guest sleep
+- Request derived presence and sleep recalculation from the registry and publish shadow snapshots even when the values are unchanged
 - Monitor door states (guest bedroom door, office occupancy)
 - Announce arrivals/departures via TTS
 
 **Key Automations:**
 - **Presence Detection**: Listen to HA presence triggers → Update presence booleans
-- **Derived Presence**: Calculate `isAnyOwnerHome`, `isAnyoneHome` from individual states
+- **Derived Presence**: `ComputedStateRegistry` calculates `isAnyOwnerHome` and `isAnyoneHome` and owns the departure debounce timer. Initialize the registry before starting State Tracking.
 - **Sleep Detection**: Monitor bedroom lights → Update sleep states
 - **Arrival Notifications**: On owner arrival → Announce via TTS
 

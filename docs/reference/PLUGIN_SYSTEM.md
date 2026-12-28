@@ -189,7 +189,7 @@ type ShadowStateProvider interface {
 
 ### Startup Sequence
 
-Plugins are started in a specific order in `cmd/main.go`:
+Plugins are started in a specific order in `cmd/app/run.go`, which `cmd/main.go` calls:
 
 ```
 1. State Tracking Plugin (first - sleep detection and guest sleep state used by others)
@@ -209,9 +209,16 @@ Plugins are started in a specific order in `cmd/main.go`:
 ### Startup Example
 
 ```go
-// In cmd/main.go
+// Startup sequence from cmd/app/run.go
 func main() {
-    // ... initialization ...
+    // ... initialize the client, state manager, logger, readOnly, and energyStates ...
+
+    // Register and initialize computed providers before starting any plugin.
+    if err := stateManager.SetupComputedStateV2WithEnergy(energyStates, nil); err != nil {
+        logger.Fatal("Failed to setup computed state", zap.Error(err))
+    }
+
+    shadowTracker := shadowstate.NewTracker()
 
     // Start plugins in order
     stateTrackingManager := statetracking.NewManager(client, stateManager, logger, readOnly)
