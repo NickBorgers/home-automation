@@ -1,7 +1,11 @@
 package energy
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
@@ -96,6 +100,53 @@ type EnergyConfig struct {
 		IndicatorLights IndicatorLightsConfig `yaml:"indicator_lights"`
 		EnergyStates    []EnergyState         `yaml:"energy_states"`
 	} `yaml:"energy"`
+
+	// Grid comes from its own file (see LoadGridConfig), so a deployment can replace it alone.
+	Grid GridConfig `yaml:"-"`
+}
+
+// GridConfigFileName is the file in the config directory that names the grid sensors.
+const GridConfigFileName = "grid_config.yaml"
+
+// GridConfig lists the sensors that report whether the utility grid is up.
+// With no sensors, isGridAvailable follows only its Home Assistant helper.
+type GridConfig struct {
+	Sensors []GridSensor `yaml:"sensors"`
+}
+
+// GridSensor is one Home Assistant entity that reports the grid state. Any state other
+// than the two named here says nothing about the grid.
+type GridSensor struct {
+	EntityID     string `yaml:"entity_id"`
+	OnGridState  string `yaml:"on_grid_state"`
+	OffGridState string `yaml:"off_grid_state"`
+}
+
+// LoadGridConfig reads the grid block from GridConfigFileName in configDir.
+// A missing file or a missing block gives a config with no sensors.
+func LoadGridConfig(configDir string) (GridConfig, error) {
+	path := filepath.Join(configDir, GridConfigFileName)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return GridConfig{}, nil
+	}
+	if err != nil {
+		return GridConfig{}, fmt.Errorf("read %s: %w", path, err)
+	}
+
+	var file struct {
+		Grid GridConfig `yaml:"grid"`
+	}
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		return GridConfig{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	for i, s := range file.Grid.Sensors {
+		if s.EntityID == "" || s.OnGridState == "" || s.OffGridState == "" || s.OnGridState == s.OffGridState {
+			return GridConfig{}, fmt.Errorf(
+				"%s: grid.sensors[%d] needs entity_id and two different states in on_grid_state and off_grid_state", path, i)
+		}
+	}
+	return file.Grid, nil
 }
 
 // LoadConfig loads the energy configuration from a YAML file

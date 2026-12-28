@@ -97,6 +97,7 @@ graph LR
     currentEnergyLevel -.-> loadshedding
     isAnyoneHome -.-> loadshedding
     isEveryoneAsleep -.-> loadshedding
+    isGridAvailable -.-> loadshedding
     audioReset -.-> music
     musicPlaybackType -.-> music
     reset -.-> reset
@@ -120,6 +121,7 @@ graph LR
     earlywake --> isEarlyWakeActive
     energy --> batteryEnergyLevel
     energy --> isFreeEnergyAvailable
+    energy --> isGridAvailable
     energy --> remainingSolarGeneration
     energy --> thisHourSolarGeneration
     lighting --> isBrightMode

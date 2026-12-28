@@ -1185,6 +1185,7 @@ graph LR
     SexModePlugin -.->|Controls| EightSleep[Eight Sleep]
 
     CurrentEnergy --> LoadShedding
+    GridAvailable --> LoadShedding
     AnyoneHome --> LoadShedding
     EveryoneAsleep --> LoadShedding
     RemainingSolar --> LoadShedding

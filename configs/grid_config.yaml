@@ -1,0 +1,21 @@
+---
+# Sensors that report whether the utility grid is up, read by the energy plugin.
+#
+# With no `grid` block (or an empty `sensors` list), nothing measures the grid.
+# `isGridAvailable` then follows only `input_boolean.grid_available`, which someone must set.
+#
+# When configured:
+# - The grid is down when any sensor reports its `off_grid_state`.
+# - The grid is up when at least one sensor reports its `on_grid_state` and none reports it down.
+# - A sensor in any other state (such as `unavailable`) has no vote. If no sensor has a vote,
+#   `isGridAvailable` keeps its value.
+# - Load shedding uses the lower outage band at yellow and red while the grid is down.
+#
+# Use sensors that still report without internet access, such as a local panel or battery gateway.
+# Every key is required. The entity IDs and states below are made-up examples.
+#
+# grid:
+#   sensors:
+#     - entity_id: sensor.example_panel_grid_state
+#       on_grid_state: example_on_grid
+#       off_grid_state: example_off_grid

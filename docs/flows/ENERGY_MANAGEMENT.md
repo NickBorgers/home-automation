@@ -56,6 +56,16 @@ Energy states are ordered from lowest to highest availability:
 | `green` | Green | 60% | 1.0 kW / 5 kWh remaining | Good - energy available |
 | `white` | White | 80% | 4.0 kW / 20 kWh remaining | Abundant solar / stored energy |
 
+### Grid Availability
+
+`isGridAvailable` does not change the energy level. It changes what load shedding does at yellow and red (see
+[LOAD_SHEDDING.md](./LOAD_SHEDDING.md#grid-outage--freeze-protection-band)).
+
+The optional file `configs/grid_config.yaml` lists the sensors that report the grid state. The grid is down when any
+sensor reports it down. A sensor without a usable state has no vote, and when no sensor has a vote the value
+stays as it is. The energy plugin copies the result to `input_boolean.grid_available`. Without configured sensors,
+someone or something else must set that helper.
+
 ### Overall Level Algorithm
 
 ```mermaid

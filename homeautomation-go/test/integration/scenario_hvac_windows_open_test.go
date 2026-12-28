@@ -81,6 +81,8 @@ type hvacSim struct {
 	// dropWhileOff makes the simulator ignore a target that arrives while the zone is off.
 	dropWhileOff   bool
 	rejectCombined bool
+	// rejectAll makes the simulator fail every target command.
+	rejectAll bool
 	// ignoreCombined makes the simulator accept a combined mode and target command
 	// without applying it.
 	ignoreCombined bool
@@ -133,6 +135,10 @@ func newHVACSim(server *MockHAServer, mode string) *hvacSim {
 		mode, _ := call.ServiceData["hvac_mode"].(string)
 		var modeErr error
 		sim.forZones(call, func(zone *hvacSimZone) {
+			if sim.rejectAll {
+				modeErr = fmt.Errorf("thermostat service is not reachable")
+				return
+			}
 			if mode != "" && (sim.rejectCombined || !slices.Contains(zone.modes, mode)) {
 				modeErr = fmt.Errorf("unsupported combined command in mode %s", mode)
 				return
@@ -226,6 +232,13 @@ func (zone *hvacSimZone) setMode(mode string) {
 		zone.enableHeatGap = zone.heatTarget() - zone.room
 	}
 	zone.mode = mode
+}
+
+// rejectTargets makes every target command fail, or work again.
+func (sim *hvacSim) rejectTargets(reject bool) {
+	sim.mu.Lock()
+	defer sim.mu.Unlock()
+	sim.rejectAll = reject
 }
 
 // setRoom moves the room temperature of every zone.

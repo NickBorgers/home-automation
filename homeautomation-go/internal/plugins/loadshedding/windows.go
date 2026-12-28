@@ -86,7 +86,7 @@ func (m *Manager) handleWindowsInput(entity string, _, reported *ha.State) {
 
 // runWindowsReconciler runs a reconcile pass after each wake-up and on every poll interval.
 // The timer covers what no event announces: the settle time after a resume, a step that
-// waited too long, and a command that failed.
+// waited too long, and a command that failed. That includes a load shedding command.
 func (m *Manager) runWindowsReconciler(stop <-chan struct{}, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -107,6 +107,7 @@ func (m *Manager) runWindowsReconciler(stop <-chan struct{}, interval time.Durat
 			return
 		default:
 		}
+		m.retryShedding()
 		m.reconcileWindows()
 		m.mu.Unlock()
 	}
@@ -483,7 +484,7 @@ func (m *Manager) recoveryGoal(comfort shadowstate.SavedSetpoint) (shadowstate.S
 	switch comfort.HVACMode {
 	case "heat":
 		if m.loadSheddingOn {
-			goal.TargetTemp = tempLowRestricted
+			goal.TargetTemp = m.shedLow
 		}
 		return goal, goal.TargetTemp != 0
 	case "cool":
@@ -493,7 +494,7 @@ func (m *Manager) recoveryGoal(comfort shadowstate.SavedSetpoint) (shadowstate.S
 		return goal, goal.TargetTemp != 0
 	case "heat_cool", "auto":
 		if m.loadSheddingOn {
-			goal.TargetLow, goal.TargetHigh = tempLowRestricted, tempHighRestricted
+			goal.TargetLow, goal.TargetHigh = m.shedLow, tempHighRestricted
 		}
 		return goal, goal.TargetLow != 0 && goal.TargetHigh > goal.TargetLow
 	}

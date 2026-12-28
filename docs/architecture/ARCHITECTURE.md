@@ -387,6 +387,7 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 - Adjust thermostat settings based on energy state
 - Widen temperature ranges when energy is scarce
 - Restore comfort settings when energy is plentiful
+- Without the grid, shed at yellow too, with a lower heating target that protects the pipes
 - Turn the optional EV charger off at red and back on when energy recovers (skipped when `ev_charger_config.yaml`
   configures no EV charger)
 - **Thermal battery**: Pre-condition house by shifting HVAC setpoints when energy is abundant (white level)
@@ -843,6 +844,7 @@ The system reuses existing YAML configuration files:
 | `schedule_config.yaml` | Time-based schedules, wakeup times |
 | `energy_config.yaml` | Energy level thresholds |
 | `sensor_config.yaml` | Zigbee sensor thresholds and alert settings |
+| `grid_config.yaml` | Optional sensors that report whether the grid is up (energy plugin) |
 | `ev_charger_config.yaml` | Optional EV charger switch and safety sensors (evcharger and loadshedding plugins) |
 
 ---

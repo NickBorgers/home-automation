@@ -373,12 +373,12 @@ var pluginRegistry = []PluginMetadata{
 		Name:        "energy",
 		Description: "Monitors battery and solar production",
 		Reads:       []string{"isGridAvailable", "batteryEnergyLevel", "solarProductionEnergyLevel"},
-		Writes:      []string{"batteryEnergyLevel", "thisHourSolarGeneration", "remainingSolarGeneration", "solarProductionEnergyLevel", "currentEnergyLevel", "isFreeEnergyAvailable"},
+		Writes:      []string{"batteryEnergyLevel", "thisHourSolarGeneration", "remainingSolarGeneration", "solarProductionEnergyLevel", "currentEnergyLevel", "isFreeEnergyAvailable", "isGridAvailable"},
 	},
 	{
 		Name:        "loadshedding",
 		Description: "Controls thermostat based on available energy",
-		Reads:       []string{"currentEnergyLevel"},
+		Reads:       []string{"currentEnergyLevel", "isGridAvailable"},
 		Writes:      []string{},
 	},
 	{

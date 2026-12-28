@@ -5,7 +5,7 @@ This document describes the load shedding automation flow, which manages HVAC th
 ## Overview
 
 The load shedding plugin controls thermostats, the EV charger, and the dehumidifier based on energy levels to:
-1. Restrict HVAC, disable EV charger, and disable dehumidifier when battery is low (red, <15%)
+1. Restrict HVAC, disable EV charger, and disable dehumidifier when battery is low (red, <15%), or already at yellow when the grid is down
 2. Return HVAC and the EV charger to their existing policy when energy is available (green/white)
 3. **Thermal battery**: Pre-condition the house by shifting HVAC setpoints when energy is abundant (white)
 4. Run the dehumidifier only at white, independently of both EV charging policies
@@ -25,16 +25,19 @@ flowchart TD
         checkLevel{"Energy level?"}
         enableLS["Enable load shedding"]
         disableLS["Disable load shedding"]
-        maintain["Maintain current state<br/>(hysteresis)"]
     end
 
     currentLevel --> checkLevel
     checkLevel -->|red| enableLS
     checkLevel -->|green| greenAction["Turn off dehumidifier<br/>Disable load shedding<br/>+ Thermal battery: enter hysteresis if active"]
     checkLevel -->|white| thermalBattery["Restore dehumidifier<br/>Disable load shedding<br/>+ Activate thermal battery"]
-    checkLevel -->|yellow| maintain["Turn off dehumidifier<br/>Maintain HVAC and EV charger state<br/>(hysteresis carry)<br/>Deactivate thermal battery"]
+    checkLevel -->|yellow| gridCheck{"Grid up?"}
+    gridCheck -->|No| outageLS["Turn off dehumidifier<br/>Enable load shedding<br/>at the outage band<br/>Deactivate thermal battery"]
+    gridCheck -->|Yes| maintain
+    maintain["Turn off dehumidifier<br/>Maintain HVAC and EV charger state<br/>(hysteresis carry)<br/>Deactivate thermal battery"]
 
     style enableLS fill:#e74c3c,color:#fff
+    style outageLS fill:#e74c3c,color:#fff
     style greenAction fill:#27ae60,color:#fff
     style thermalBattery fill:#3498db,color:#fff
     style shedPartial fill:#f39c12,color:#fff
@@ -48,24 +51,27 @@ flowchart TD
 flowchart TD
     subgraph Check["Pre-Action Checks"]
         alreadyOn{"Load shedding<br/>already enabled?"}
+        outage{"Grid down?"}
         checkHold{"Thermostat holds<br/>already on?"}
         rateLimit{"Rate limit<br/>(< 1 hour)?"}
     end
 
     subgraph Skip["Skip Actions"]
-        skipOn["Skip<br/>(already enabled)"]
+        skipOn["Change the band if the grid<br/>state changed, else skip"]
         skipHold["Skip<br/>(holds already on)"]
         skipRate["Skip<br/>(rate limited)"]
     end
 
     subgraph Actions["Enable Actions"]
         turnOnHold["Turn on thermostat hold<br/>(both zones)"]
-        setTemp["Set temperature range<br/>65°F - 80°F"]
+        setTemp["Set temperature range<br/>65°F - 80°F (grid up)<br/>55°F - 80°F (grid down)"]
         turnOffEV["Turn off EV charger<br/>(if configured)"]
     end
 
     alreadyOn -->|Yes| skipOn
-    alreadyOn -->|No| checkHold
+    alreadyOn -->|No| outage
+    outage -->|Yes: skip the other checks| turnOnHold
+    outage -->|No| checkHold
     checkHold -->|Yes| skipHold
     checkHold -->|No| rateLimit
     rateLimit -->|Yes| skipRate
@@ -261,9 +267,37 @@ When energy dips white→green while the thermal battery is active, the plugin e
 
 Any in-progress stepping goroutine and any deferred-activation recheck timer are cancelled on deactivation.
 
+## Grid Outage — Freeze Protection Band
+
+While the grid is down (`isGridAvailable` is false), the battery and solar are the only energy sources. Load
+shedding then starts at **yellow** instead of red, and it uses the **outage band, 55-80°F**. The goal is to make
+the battery last while the pipes stay safe. Comfort is not a goal.
+
+| Energy level | Grid up | Grid down |
+|--------------|---------|-----------|
+| white, green | Schedule | Schedule |
+| yellow | Schedule, or 65-80°F if red started shedding | 55-80°F, EV charger off |
+| red | 65-80°F, EV charger off | 55-80°F, EV charger off |
+
+- **Why 55°F.** It is the lowest target that the controlled thermostats accept (`min_temp`). Home Assistant
+  rejects a lower one. The thermostat enforces its own target, so heating continues if this app stops. The plugin
+  does not turn the heat off and on to reach a lower temperature, because a stopped app could then freeze the house.
+- **No delay at the start.** The outage band ignores the one-hour rate limit. The rate limit still applies to the
+  return to the schedule, so a grid that flaps does not cycle the equipment.
+- **When the grid returns at yellow,** shedding that only the outage started ends. Shedding that red started
+  continues at 65-80°F until green.
+- **Failed commands.** An outage can interrupt the network path to the thermostats. The plugin repeats a failed
+  shedding command every 2 minutes. No command can arrive while that path is down, so the thermostats
+  keep their last targets until it works again.
+- **A person has the last word.** After the band is applied, the plugin does not overwrite a manual target change
+  until the energy level or the grid state changes the policy.
+
+`configs/grid_config.yaml` names the sensors that set `isGridAvailable`. With no sensors configured, only the helper
+`input_boolean.grid_available` sets it. See [ENERGY_MANAGEMENT.md](./ENERGY_MANAGEMENT.md#grid-availability).
+
 ## Yellow State — Hysteresis Carry
 
-The yellow (15-59%) energy state is the wide hysteresis band that covers normal nightly arbitrage operation. It does **not** shed HVAC or the EV charger — it carries whatever state red (engage) or green (release) last set. The dehumidifier runs only at white and remains off at yellow.
+This section describes yellow with the grid up. The yellow (15-59%) energy state is the wide hysteresis band that covers normal nightly arbitrage operation. It does **not** shed HVAC or the EV charger — it carries whatever state red (engage) or green (release) last set. The dehumidifier runs only at white and remains off at yellow.
 
 **Yellow actions:**
 - Deactivate thermal battery (energy is declining, stop pre-conditioning)
@@ -344,7 +378,7 @@ flowchart LR
 |-------|------------------|------------------------|
 | `windows_open` | The windows-open helper is on | Mode off |
 | `windows_recovery` | The windows closed and the zone is on its way back | Hold on, targets paced to the restricted band (shedding engaged) or to the comfort target |
-| `load_shedding` | Load shedding is engaged (from red until green or white) | Hold on, restricted band |
+| `load_shedding` | Load shedding is engaged (from red until green or white, and at yellow while the grid is down) | Hold on, restricted band or outage band |
 | `preconditioning` | The thermal battery shifts the setpoints | Hold on, setpoints shifted in steps |
 | `preconditioning_coast` | The thermal battery is in hysteresis after a green dip | Hold on; widen the band in `heat_cool`/`auto` or restore the saved target in `heat`/`cool` |
 | `schedule` | No controller has a recorded claim | Hold off, the thermostat follows its own schedule |
@@ -473,8 +507,8 @@ failed command is corrected by a later pass.
 
 ### Known limits
 
-- After a restart, load shedding is engaged only at red, as before this mode existed. If the app restarts at
-  yellow while shedding was engaged, a recovery goes to the comfort target and not to the restricted band.
+- After a restart, load shedding is engaged only at red, or at yellow while the grid is down. If the app restarts at
+  yellow with the grid up while shedding was engaged, a recovery goes to the comfort target and not to the restricted band.
 - If the app restarted while load shedding was engaged, and the windows open during the same shedding period, the
   comfort target is not known. When shedding ends, the zone is turned on and released without paced steps.
 - If the windows open, or load shedding engages, within a few seconds after another controller changed the
@@ -505,6 +539,7 @@ failed command is corrected by a later pass.
 |------|-----|------|-------------|
 | Normal | (schedule) | (schedule) | Follow programmed schedule |
 | Load Shedding | 65°F | 80°F | Wider range = less HVAC runtime |
+| Load Shedding, grid down | 55°F | 80°F | Protect the pipes and make the battery last |
 
 The 65-80°F range allows:
 - Winter: Let home cool to 65°F before heating
@@ -512,7 +547,7 @@ The 65-80°F range allows:
 
 ## Rate Limiting
 
-A 1-hour minimum interval between actions prevents:
+A 1-hour minimum interval between actions (except the start of the outage band) prevents:
 - Rapid toggling from energy level fluctuations
 - Excessive wear on HVAC equipment
 - User frustration from constant changes

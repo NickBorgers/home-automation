@@ -75,6 +75,11 @@ type Manager struct {
 	lastCalibrationTime map[string]time.Time
 	// Maps light entity ID -> current calibration state
 	calibrationState map[string]CalibrationState
+
+	// gridMu protects gridReports, the last usable report of each configured grid sensor
+	// (true: grid up). A sensor without a usable state has no entry.
+	gridMu      sync.Mutex
+	gridReports map[string]bool
 }
 
 // NewManager creates a new Energy State manager
@@ -105,6 +110,7 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 		baselineLuxValues:    make(map[string]float64),
 		lastCalibrationTime:  make(map[string]time.Time),
 		calibrationState:     make(map[string]CalibrationState),
+		gridReports:          make(map[string]bool),
 	}
 
 	return m
@@ -143,6 +149,9 @@ func (m *Manager) Start() error {
 	// Subscribe to grid availability changes
 	if err := m.subHelper.SubscribeToState("isGridAvailable", m.handleGridAvailabilityChange); err != nil {
 		return fmt.Errorf("failed to subscribe to grid availability: %w", err)
+	}
+	if err := m.subscribeGridSensors(); err != nil {
+		return err
 	}
 
 	// Subscribe to computed energy level changes for shadow state and indicator light updates
@@ -343,6 +352,56 @@ func (m *Manager) handleRemainingSolarChange(kwh float64) {
 				zap.Float64("kwh", kwh))
 		} else {
 			m.logger.Error("Failed to set remainingSolarGeneration", zap.Error(err))
+		}
+	}
+}
+
+// subscribeGridSensors follows every configured grid sensor and applies its current state.
+func (m *Manager) subscribeGridSensors() error {
+	for _, sensor := range m.config.Grid.Sensors {
+		handler := func(_ string, _, newState *ha.State) { m.handleGridSensorChange(sensor, newState) }
+		if err := m.subHelper.SubscribeToEntity(sensor.EntityID, handler); err != nil {
+			return fmt.Errorf("failed to subscribe to grid sensor: %w", err)
+		}
+		current, err := m.haClient.GetState(sensor.EntityID)
+		if err != nil {
+			m.logger.Warn("Failed to read grid sensor", zap.String("entity", sensor.EntityID), zap.Error(err))
+			continue
+		}
+		m.handleGridSensorChange(sensor, current)
+	}
+	return nil
+}
+
+// handleGridSensorChange sets isGridAvailable from the grid sensors. The grid is down when
+// any sensor reports it down. A sensor without a usable state has no vote. When no sensor
+// has a usable state, isGridAvailable keeps its value.
+func (m *Manager) handleGridSensorChange(sensor GridSensor, newState *ha.State) {
+	m.gridMu.Lock()
+	defer m.gridMu.Unlock()
+
+	switch {
+	case newState != nil && newState.State == sensor.OnGridState:
+		m.gridReports[sensor.EntityID] = true
+	case newState != nil && newState.State == sensor.OffGridState:
+		m.gridReports[sensor.EntityID] = false
+	default:
+		delete(m.gridReports, sensor.EntityID)
+		m.logger.Warn("Grid sensor has no usable state", zap.String("entity", sensor.EntityID))
+	}
+	if len(m.gridReports) == 0 {
+		return
+	}
+
+	available := true
+	for _, up := range m.gridReports {
+		available = available && up
+	}
+	if err := m.stateManager.SetBool("isGridAvailable", available); err != nil {
+		if errors.Is(err, state.ErrReadOnlyMode) {
+			m.logger.Debug("Skipping isGridAvailable update in read-only mode", zap.Bool("available", available))
+		} else {
+			m.logger.Error("Failed to set isGridAvailable", zap.Error(err))
 		}
 	}
 }

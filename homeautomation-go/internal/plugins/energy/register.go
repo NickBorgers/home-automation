@@ -39,6 +39,10 @@ func createPlugin(ctx *plugin.Context) (plugin.Plugin, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to load energy config: %w", err)
 	}
+	config.Grid, err = LoadGridConfig(ctx.ConfigDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load grid config: %w", err)
+	}
 
 	manager := NewManager(ctx.ShutdownCtx, haClient, stateManager, config, ctx.Logger, ctx.ReadOnly, ctx.Timezone, ctx.Registry)
 	return &pluginAdapter{manager: manager}, nil
