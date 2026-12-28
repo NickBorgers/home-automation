@@ -432,8 +432,11 @@ flowchart TD
   equipment run. Targets are whole degrees, rounded toward the room, and they follow the room until they reach
   the goal. Heating and cooling are paced independently, so a room already between the two targets gets its
   comfort targets at once. To change the limit, change `windowsRecoveryMaxGap` in `windows.go`.
-- **Mode change.** If someone picks another mode during the recovery, for example cool instead of heat, the pass
-  sends no more targets. It releases the zone in the chosen mode, or keeps the hold until load shedding ends.
+- **Mode change.** After the zone resumes, switching to a different setpoint mode kind, such as `heat` to `cool`,
+  stops further paced target writes. Recovery releases the zone in the chosen mode once it settles, no pause is
+  pending, and load shedding is off. `auto` and `heat_cool` count as the same kind: switching between them does
+  not stop paced recovery, which can overwrite a manually selected target until it hands the zone back or a
+  different setpoint mode kind is selected.
 - **End.** At the goal the hold is released, and the thermostat follows its own schedule again.
 
 ### Priority (default, can be changed)
