@@ -29,14 +29,18 @@ ARG GOIMPORTS_VERSION
 # Intentionally missing from the devcontainer list: zsh, fonts-noto-color-emoji,
 # oh-my-zsh — all IDE/interactive affordances we don't need headless.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl git bash gnupg jq sudo gettext-base \
-        bc ripgrep fzf tmux yamllint python3-yaml \
+        ca-certificates curl git bash gnupg sudo \
         libglib2.0-0 libnss3 libnspr4 libdbus-1-3 libatk1.0-0 \
         libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libatspi2.0-0 \
         libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 \
         fonts-liberation \
         libcairo2 libpango-1.0-0 \
     && rm -rf /var/lib/apt/lists/*
+
+# Command-line utilities for agents and scripts. The devcontainer image
+# installs the same list, so add a tool in agent-tools.txt and not here.
+COPY .devcontainer/agent-tools.txt .devcontainer/install-agent-tools.sh /opt/agent-tools/
+RUN bash /opt/agent-tools/install-agent-tools.sh install
 
 # GitHub CLI — pull from GitHub's own apt repo (latest stable).
 RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
@@ -150,6 +154,9 @@ USER root
 RUN rm -f /etc/sudoers.d/ci \
     && chmod -R a+rwX /home/ci
 USER ci
+
+# Fail the build if a tool in agent-tools.txt is missing for the agent user.
+RUN bash /opt/agent-tools/install-agent-tools.sh check
 
 # Default entrypoint is bash — callers pass `-c '…'` (or `-lc '…'` if they
 # want a login shell; either works because /etc/profile.d/ci-path.sh

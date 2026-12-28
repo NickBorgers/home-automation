@@ -1,0 +1,60 @@
+# Command-line tools that agents and scripts expect in both container images.
+# .devcontainer/Dockerfile and .github/ci/Dockerfile both read this file.
+#
+# One line per entry: <apt package> <command>...
+# The package is installed. The build then fails if a command is missing.
+# Use "-" as the package for a command that the Dockerfile installs another way.
+# A python:<name> entry checks that `python3` can import <name>.
+
+# Linting
+shellcheck          shellcheck
+shfmt               shfmt
+yamllint            yamllint
+-                   actionlint
+
+# Text, data and search
+jq                  jq
+-                   yq
+ripgrep             rg
+fd-find             fd
+tree                tree
+file                file
+less                less
+bc                  bc
+patch               patch
+diffutils           diff
+xxd                 xxd
+gettext-base        envsubst
+moreutils           sponge ts
+
+# Archives and transfer
+unzip               unzip
+zip                 zip
+curl                curl
+wget                wget
+rsync               rsync
+openssl             openssl
+ca-certificates
+
+# Processes and network
+procps              ps pkill
+psmisc              killall pstree
+lsof                lsof
+iproute2            ss ip
+netcat-openbsd      nc
+bind9-dnsutils      dig
+iputils-ping        ping
+tmux                tmux
+fzf                 fzf
+
+# Data and scripting
+sqlite3             sqlite3
+python3             python3
+python3-venv        python:venv python:ensurepip
+python3-yaml        python:yaml
+python3-requests    python:requests
+python3-websocket   python:websocket
+python3-websockets  python:websockets
+
+# Provided by the base image or another Dockerfile step
+-                   git make gh
