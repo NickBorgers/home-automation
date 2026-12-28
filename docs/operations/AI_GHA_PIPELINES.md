@@ -254,11 +254,26 @@ Automatically resolves newly opened issues and re-runs on explicit retry request
 2. Waits 5 minutes (on `opened` events only) so the issue author can refine the description, then labels the issue with `ai-started`
 3. Analyzes the issue title, body, and **all comments** on the issue (including any PR review feedback from a previous attempt)
 4. Explores the codebase to understand context
-5. Implements fixes or features
-6. Creates a branch (`issue_branch_prefix` plus the number, here `ai/issue-{number}`)
-7. Opens a PR with the solution
+5. Runs the design step if the change is large (see below)
+6. Implements fixes or features
+7. Creates a branch (`issue_branch_prefix` plus the number, here `ai/issue-{number}`)
+8. Opens a PR with the solution
 
 > **Note:** The 5-minute delay (step 2) only fires when `action == opened`. Retries triggered via `assigned` or by removing the `ai-started` label skip the wait entirely.
+
+**Design step.** `resolve-issue.md` lists what makes a change large. For a small change the agent skips the step and
+says so in the PR body. For a large change it writes a short design note before any code, and stops with a comment on
+the issue if it cannot verify an external signal. It then runs `.github/scripts/review_design_note.sh`, which has
+another model review the note. The agent fixes or rebuts each finding, with at most two reviews. The note, the
+reviewer's name and the answers go under `## Design` in the PR body, where `design-review` compares the code with them.
+
+- `DESIGN_REVIEW_TOOL` and `DESIGN_REVIEW_MODEL` in the job's `env` choose the reviewer. The tool is `claude` or
+  `codex`. Both use the job's `AI_API_KEY`, because the gateway serves both. No extra secret is needed.
+- If the reviewer fails or is not set, the script starts a fresh run of the implementer's own tool and model. The
+  `Reviewer:` line says so. To use one model for both roles on purpose, set the implementer's values or leave them empty.
+- The implementer waits for the reviewer, so only one model runs at a time.
+- Each attempt stops after 10 minutes and counts against the job's 90-minute agent deadline.
+- The reviewer works in a temporary worktree without `GH_TOKEN`. This prevents accidents. It is not a security boundary.
 
 **`ai-started` is sticky.** Once added, the workflow never automatically removes it. Its only consumer is the retry trigger itself: if you want the AI to try again on the same issue, hand-remove the label and a new `resolve-issue` run fires.
 
@@ -616,6 +631,7 @@ Design validation and critical design review specialist. Runs in parallel with o
 - Does the PR solve the stated problem?
 - Are there gaps between requirements and implementation?
 - **Alignment check**: Does the PR implement the same algorithm/data sources the linked issue proposed, or does it solve an adjacent/simpler problem? FAIL is blocking. Both `Alignment check:` and `Scope check:` verdicts always appear at the top of every review comment.
+- **Design note**: If the PR body has one (see [resolve-issue](#14-resolve-issue)), does the code follow it? An unexplained difference fails the alignment check. A large issue PR without a note is mentioned, not blocked.
 - **Scope check** (scope creep): Does the diff match the PR title/issue scope? Flags >300 lines of non-test code beyond what the title implies as BLOCKING scope creep.
 - **Production resilience**: New external integrations must have retry logic, appropriate timeouts, and graceful degradation
 - **Cross-PR context**: Considers whether the PR contradicts or undermines recently merged changes
@@ -1181,6 +1197,7 @@ The model for each path is overridable per-workflow via env vars passed into the
 | Pipeline/Job | Tool | Model | Rationale |
 |-------------|------|-------|-----------|
 | `agent-assistant.yml` resolve-issue | codex | `gpt-6.2-sol` | Issue resolution is open-ended |
+| `agent-assistant.yml` resolve-issue, design note review | claude | `claude-opus-5-5` | A model other than the implementer |
 | `agent-code-review.yml` review, fix and merge jobs | codex | `gpt-6.2-sol` | Consistent review quality across the pipeline |
 | Both conflict resolvers | codex | `gpt-6.1-terra` | A conflict is a bounded, focused task |
 | `ai-diagnose-workflow-failure.yml` | claude | `claude-sonnet-4-6` | Failure triage and classification |

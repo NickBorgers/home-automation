@@ -382,6 +382,9 @@ jobs:
             BRANCH_PREFIX=${{ inputs.issue_branch_prefix }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
+            # Reviews the design note of a large change. Use a model other than the implementer's.
+            DESIGN_REVIEW_TOOL=claude
+            DESIGN_REVIEW_MODEL=claude-opus-5-5
           # Fetch the issue body and comments inside the container (gh is available there
           # with GH_TOKEN already injected via --env-file). The prompt can use every
           # variable that this script exports.
