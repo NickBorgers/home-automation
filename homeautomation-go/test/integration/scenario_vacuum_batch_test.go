@@ -48,18 +48,14 @@ var vacuumEvenCosts = map[string]float64{
 // loadVacuumSchedulerConfig.
 const vacuumDefaultBatch = "    batch: {max_rooms: 3, max_cost: 10}\n"
 
-// abortBeforeFirstRoom starts the pending run and ends it while the robot still drives to its first room:
-// the given area becomes occupied, the robot goes home, and the area clears again.
-func (v *vacuumScenario) abortBeforeFirstRoom(area string) {
+// abortBeforeFirstRoom starts a run and ends it while the robot still drives to its first room.
+func (v *vacuumScenario) abortBeforeFirstRoom() {
 	v.t.Helper()
 	v.startRun()
 	v.step("lounge", 100)
-	v.occupy(area)
-	v.tick()
-	require.True(v.t, v.out().Run.Aborted)
+	v.abortRun()
 	v.dockAfterAbort()
 	require.Empty(v.t, v.out().LastRun.Done)
-	v.clearOccupancy()
 	v.tick()
 }
 
@@ -104,7 +100,7 @@ func TestScenario_Vacuum_SeedTieGoesToFarthestRoom(t *testing.T) {
 	v := setupVacuumScenarioWith(t, nil, vacuumEvenCosts, "", nil)
 	v.markDirty(vacuumRooms...)
 
-	v.tick()
+	v.startRun()
 
 	plan := v.out().Plan
 	require.NotNil(t, plan.Batch)
@@ -182,13 +178,10 @@ func TestScenario_Vacuum_InterruptedRoomBacksOffOthersProceed(t *testing.T) {
 	require.Equal(t, []string{"hall"}, v.out().Run.Inferred)
 	require.Equal(t, "porch", v.out().Run.Current)
 
-	t.Log("WHEN: someone steps onto the porch, the run aborts and the robot goes home")
-	v.occupy("porch")
-	v.tick()
-	require.True(t, v.out().Run.Aborted)
+	t.Log("WHEN: the run aborts and the robot goes home")
+	v.abortRun()
 	v.dockAfterAbort()
 	interruptedAt := v.clk.Now()
-	v.clearOccupancy()
 	v.waitClient("input_boolean.vacuum_dirty_hall", "off")
 	v.tick()
 
@@ -201,23 +194,21 @@ func TestScenario_Vacuum_InterruptedRoomBacksOffOthersProceed(t *testing.T) {
 	assert.Len(t, v.out().Backoff, 1)
 	assert.Contains(t, v.skipReason("porch"), "backoff until")
 
-	t.Log("AND: the study is planned at once and starts while the porch still waits")
-	require.Equal(t, []string{"study"}, v.out().Plan.Rooms)
-	v.advance(10 * time.Minute)
+	t.Log("AND: the study starts at once, while the porch still waits")
 	require.NotNil(t, v.out().Run)
 	assert.Equal(t, []string{"study"}, v.out().Run.Targets)
 	v.finishRunAt("study")
 	assert.Equal(t, "completed", v.out().LastRun.Outcome)
 
-	t.Log("AND: after its wait the porch is planned again")
+	t.Log("AND: after its wait the porch is cleaned again")
 	v.moveTo("lounge", 100)
 	v.waitClient("input_boolean.vacuum_dirty_study", "off")
-	v.advance(5 * time.Minute)
-	require.Equal(t, []string{"porch"}, v.out().Plan.Rooms)
+	v.advance(until.Sub(v.clk.Now()))
+	require.Equal(t, []string{"porch"}, v.out().Run.Targets)
 	assert.Empty(t, v.out().Backoff)
 
 	t.Log("AND: a second interruption doubles the porch's wait")
-	v.abortBeforeFirstRoom("porch")
+	v.abortBeforeFirstRoom()
 	attempts, until, ok = v.backoffOf("porch")
 	require.True(t, ok)
 	assert.Equal(t, 2, attempts)
@@ -244,7 +235,7 @@ func TestScenario_Vacuum_LongPlanNeverExceedsBatch(t *testing.T) {
 	for ; runs < 6; runs++ {
 		v.moveTo("lounge", 100)
 		v.tick()
-		if len(v.out().Plan.Rooms) == 0 {
+		if v.out().Plan.Reason == "nothing is dirty" {
 			break
 		}
 		v.startRun()
@@ -276,7 +267,7 @@ func TestScenario_Vacuum_ManualTaintBypassesBackoff(t *testing.T) {
 	v.markDirty("hall")
 
 	t.Log("GIVEN: a run of the hall was interrupted, so the hall waits")
-	v.abortBeforeFirstRoom("hall")
+	v.abortBeforeFirstRoom()
 	_, _, ok := v.backoffOf("hall")
 	require.True(t, ok, "the hall is in a backoff")
 	require.Empty(t, v.out().Plan.Rooms)
@@ -291,12 +282,9 @@ func TestScenario_Vacuum_ManualTaintBypassesBackoff(t *testing.T) {
 	v.markDirty("hall")
 	v.tick()
 
-	t.Log("THEN: the hall is in no backoff and is planned at once")
+	t.Log("THEN: the hall is in no backoff and its run starts at once: the hall has long settled")
 	assert.Empty(t, v.out().Backoff)
-	require.Equal(t, []string{"hall"}, v.out().Plan.Rooms)
-	require.NotNil(t, v.out().Plan.PendingSince)
-	v.advance(10 * time.Minute)
-	require.NotNil(t, v.out().Run, "the run starts after the normal gate, long before the backoff would end")
+	require.NotNil(t, v.out().Run, "the run starts long before the backoff would end")
 	assert.Equal(t, []string{"hall"}, v.out().Run.Targets)
 }
 
@@ -314,13 +302,13 @@ func TestScenario_Vacuum_SchedulerTaintDoesNotBypassBackoff(t *testing.T) {
 `, nil)
 	v.server.SetState("input_boolean.vacuum_dirty_hall_vacuum", "off", map[string]interface{}{})
 	v.server.SetState("input_datetime.vacuum_cleaned_hall_vacuum", "", map[string]interface{}{
-		"timestamp": float64(vacuumT0.Add(-11*time.Hour - 40*time.Minute).Unix())})
+		"timestamp": float64(vacuumT0.Add(-11*time.Hour - 50*time.Minute).Unix())})
 	v.server.SetState("input_number.vacuum_cost_hall_vacuum", "2.0", map[string]interface{}{})
 	v.waitClient("input_number.vacuum_cost_hall_vacuum", "2.0")
 	v.markDirty("hall")
 
 	t.Log("GIVEN: a full run of the hall is interrupted, so the hall waits")
-	v.abortBeforeFirstRoom("hall")
+	v.abortBeforeFirstRoom()
 	_, _, ok := v.backoffOf("hall")
 	require.True(t, ok, "the hall is in a backoff")
 
@@ -369,8 +357,11 @@ func TestScenario_Vacuum_StalledRoomWaitsOthersProceed(t *testing.T) {
 	assert.Equal(t, []string{"study"}, v.out().Plan.Rooms)
 	assert.Contains(t, v.skipReason("kitchen"), "robot in error")
 
-	t.Log("AND: when the wait is over, the kitchen is planned again: it is the seed, being farther from the dock")
+	t.Log("AND: when the wait is over, the kitchen is cleaned again")
+	require.Equal(t, []string{"study"}, v.out().Run.Targets)
+	v.finishRunAt("study")
+	v.moveTo("lounge", 100)
 	v.advance(until.Sub(v.clk.Now()))
 	assert.Empty(t, v.out().Backoff)
-	assert.Equal(t, []string{"kitchen"}, v.out().Plan.Rooms)
+	assert.Equal(t, []string{"kitchen"}, v.out().Run.Targets)
 }

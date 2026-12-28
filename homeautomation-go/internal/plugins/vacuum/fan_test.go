@@ -467,7 +467,6 @@ func (e *schedEnv) startRunAfterTick(rooms ...string) {
 	e.t.Helper()
 	e.markDirty(rooms...)
 	e.s.TickForTest(true)
-	require.NotNil(e.t, e.sched().Plan.PendingSince, "plan is pending: %+v", e.sched().Plan)
 	e.advance(10 * time.Minute)
 	require.NotNil(e.t, e.sched().Run, "run started")
 }

@@ -14,7 +14,7 @@ import (
 // Vacuum Proximity Start Scenario Tests
 //
 // User story:
-//   "With scheduler.control: proximity, start a room when nobody would hear
+//   "Start a room when nobody would hear
 //    the robot there. A person on the other side of the house must not stop a
 //    far room. A camera that saw someone once on the robot's way must not
 //    block the rooms behind it for hours. The robot may drive past a person
@@ -30,7 +30,7 @@ import (
 //   lounge| kitchen |              Cameras see the lounge, the kitchen and
 //         (porch north of hall)    the hall.
 //
-// INVARIANTS (control: proximity):
+// INVARIANTS:
 //   - A room starts only when it is not off limits, no listener who counts
 //     hears it, and no such listener is in the dock room.
 //   - The way from the dock may cross a room a person is in, unless
@@ -42,14 +42,10 @@ import (
 //     listener's off delay, settle) is acted on without an input change.
 //   - A variable listener does not count while nobody is home.
 //   - Virtual walls go across the doors into off-limits rooms.
-//   - With control: legacy nothing of this applies. See
-//     scenario_vacuum_proximity_shadow_test.go and the other vacuum scenarios.
 // ============================================================================
 
-const proximityControl = "    control: proximity\n"
-
-// proximityStudyDock is control: proximity with the dock in the study, behind a door from the open space.
-const proximityStudyDock = "    dock_room: study\n" + proximityControl
+// proximityStudyDock puts the dock in the study, behind a door from the open space.
+const proximityStudyDock = "    dock_room: study\n"
 
 // dockInStudy puts the fake robot and its charger in the study.
 func dockInStudy(robot *valetudotest.Robot) {
@@ -86,7 +82,7 @@ func (v *vacuumScenario) personStaysInKitchen() {
 // AND the run for the porch then starts by itself, although the token is still on the robot's way
 // AND the robot drives through the hall without being stopped
 func TestScenario_Vacuum_ProximityStart_SingleSightingOnRouteDoesNotBlockFarRoom(t *testing.T) {
-	v := setupProximityScenario(t, proximityControl, nil)
+	v := setupProximityScenario(t, "", nil)
 	v.quiet()
 
 	t.Log("WHEN: the hall camera sees a person once, and the porch is dirty")
@@ -119,16 +115,15 @@ func TestScenario_Vacuum_ProximityStart_SingleSightingOnRouteDoesNotBlockFarRoom
 	assert.Equal(t, []string{"porch"}, v.out().Run.Targets)
 	assert.Equal(t, []string{"[6]"}, v.segmentCleans())
 
-	t.Log("AND: the token is still in the hall, and the legacy rules would still keep the robot out")
+	t.Log("AND: the token is still in the hall")
 	occ, known := v.hub.Occupied("hall")
 	require.True(t, occ && known, "room presence still has the token")
-	assert.NotContains(t, v.proximity().LegacyWouldAllow, "porch")
 
 	t.Log("AND: the robot drives through the kitchen and the hall to the porch and is not stopped")
 	v.step("kitchen", 99)
 	v.step("hall", 98)
 	v.step("porch", 97)
-	assert.Empty(t, v.basicCommands(), "no pause and no home command")
+	assert.Empty(t, v.basicActions(), "no pause and no home command")
 	require.NotNil(t, v.out().Run)
 	assert.False(t, v.out().Run.Aborted)
 	assert.False(t, v.out().Run.Paused)
@@ -153,14 +148,13 @@ func TestScenario_Vacuum_ProximityStart_PersonInOpenSpaceBlocksNextDoorRoomNotFa
 	assert.Equal(t, []string{"bedroom"}, v.out().Run.Targets)
 	assert.Equal(t, []string{"[5]"}, v.segmentCleans())
 	assert.Equal(t, "within earshot of presence:kitchen", v.skipReason("hall"))
-	assert.Equal(t, []string{"study"}, v.proximity().LegacyWouldAllow, "the legacy rules allow only the dock room")
 
 	t.Log("AND: the robot crosses the open space where the person is, and is not stopped")
 	v.step("lounge", 99)
 	v.step("kitchen", 98)
 	v.step("hall", 97)
 	v.step("bedroom", 96)
-	assert.Empty(t, v.basicCommands(), "no pause and no home command")
+	assert.Empty(t, v.basicActions(), "no pause and no home command")
 	require.NotNil(t, v.out().Run)
 	assert.False(t, v.out().Run.Aborted)
 	assert.False(t, v.out().Run.Paused)
@@ -185,7 +179,7 @@ func TestScenario_Vacuum_ProximityStart_NoTransitThroughOccupiedWhenTurnedOff(t 
 	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_bedroom").State)
 }
 
-const proximityNightConfig = proximityControl + `    household:
+const proximityNightConfig = `    household:
       asleep: {off_limits: [porch]}
 `
 
@@ -316,7 +310,7 @@ func TestScenario_Vacuum_ProximityStart_VariableListenerIgnoredWhenAway(t *testi
 // WHEN nobody is near
 // THEN the study starts after settle (2 minutes), not after stable_for (10 minutes)
 func TestScenario_Vacuum_ProximityStart_RoomStartsAfterSettleNotStableFor(t *testing.T) {
-	v := setupProximityScenario(t, proximityControl, nil)
+	v := setupProximityScenario(t, "", nil)
 
 	t.Log("GIVEN: the study is dirty at the scheduler's first look")
 	v.markDirty("study")
@@ -339,7 +333,7 @@ func TestScenario_Vacuum_ProximityStart_RoomStartsAfterSettleNotStableFor(t *tes
 // THEN the study starts at once: settle is counted for each room, and a change to one room does not make the
 // others wait again
 func TestScenario_Vacuum_ProximityStart_SettleIsPerRoom(t *testing.T) {
-	v := setupProximityScenario(t, proximityControl, nil)
+	v := setupProximityScenario(t, "", nil)
 	v.quiet()
 
 	t.Log("WHEN: the hall camera sees a person, and the study and the porch are dirty")

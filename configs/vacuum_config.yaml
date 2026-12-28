@@ -61,16 +61,15 @@ vacuum:
     # house map.
     dock_room: ""
 
-    # Plan every replan_interval and on any input change. The same plan must
-    # hold for stable_for before a run starts. track_interval is how often the
-    # robot is polled. min_dwell is how long the robot must stay in a room it
+    # Plan every replan_interval and on any input change. A room must stay
+    # eligible for settle (below) before a run starts for it. track_interval
+    # is how often the robot is polled. min_dwell is how long the robot must stay in a room it
     # was not expected in before that room counts as being cleaned.
     # next_room_dwell is how long the robot must stay in the next room of the
     # tour, without cleaning the current room again, before the move counts
     # and the current room is done. It keeps a brief blip over an open
     # boundary from ending a room early. It must not be longer than min_dwell.
     replan_interval: "5m"
-    stable_for: "10m"
     # A room waits retry_backoff after a run that ended without credit for
     # it: the room the robot was in when the run was interrupted, and also
     # the rooms it did not reach when the run finished no room at all. Every
@@ -81,8 +80,8 @@ vacuum:
     retry_backoff: "15m"
     retry_backoff_max: "4h"
     # After a run the scheduler started has ended, with any outcome, it
-    # starts no run until run_cooldown has passed. stable_for and settle are
-    # counted during the cooldown, not after it. A plan with a room whose
+    # starts no run until run_cooldown has passed. settle is counted
+    # during the cooldown, not after it. A plan with a room whose
     # taint was turned on by hand does not wait. "0" turns the cooldown off.
     run_cooldown: "15m"
 
@@ -148,20 +147,9 @@ vacuum:
     # this long is sent home once its way home is clear.
     stranded_after: "5m"
 
-    # When an occupied area blocks the run's route and the way home, the robot
-    # pauses and waits this long for it to clear. If it clears in time, the
-    # robot resumes cleaning the unfinished rooms. If not, the run aborts.
-    route_blocked_wait: "5m"
-
-    # Bound the total occupancy wait from the first pause. At this deadline an
-    # aborted robot makes one best-effort home attempt despite occupied or
-    # unknown route state. It retries only after command failure. Must be at
-    # least route_blocked_wait. Default 10m.
-    blocked_return_after: "10m"
-
     # Start no new run while any of these boolean state variables has the
     # given value, for example while the TV plays. A run that is going goes
-    # on. When the hold ends, the plan must hold for stable_for again.
+    # on. Rooms settle during a hold, so a run may start as soon as it ends.
     # hold_while:
     #   - variable: "isTVPlaying"
     #     value: true
@@ -213,22 +201,14 @@ vacuum:
     # It asks of each room: would a person hear the robot there? See
     # "Proximity model" in docs/flows/VACUUM.md.
     #
-    # control says which rules decide the rooms a run may start for, and what
-    # stops a run that is going.
-    #   legacy:    the rules above. The model only reports what it would
-    #              decide, in shadow state under scheduler.proximity.
-    #   proximity: the model. Each room must be eligible for settle; there is
-    #              no wait for stable_for. Virtual walls go across the doors
-    #              into off-limits rooms. hold_while still holds every run. A run
-    #              that is going stops only for a person close to the
-    #              robot: see interrupt below.
-    control: "legacy"
-    # With control: proximity, how long a room must stay eligible before a
-    # run may start for it.
+    # Virtual walls go across the doors into off-limits rooms. hold_while still
+    # holds every run. A run that is going stops only for a person close to
+    # the robot: see interrupt below.
+    #
+    # How long a room must stay eligible before a run may start for it.
     settle: "2m"
 
-    # Only with control: proximity. A person in the space of the room the
-    # robot cleans pauses it. It waits pause_wait, then goes home. When the
+    # A person in the space of the room the robot cleans pauses it. It waits pause_wait, then goes home. When the
     # space has been clear for clear_after, it resumes. One run pauses at most
     # max_pauses times; the next time the robot goes home at once.
     #
@@ -297,8 +277,8 @@ vacuum:
     # name not in the house map is a config error. For example:
     #   pantry: {segment_id: "6", full: "72h", quiet_for: ["lounge"]}
     #
-    # ignore_for (proximity model only) lists areas whose people do not hear
-    # the room although it is one door away, such as behind a thick wall:
+    # ignore_for lists areas whose people do not hear the room although it is
+    # one door away, such as behind a thick wall:
     #   study: {segment_id: "7", full: "72h", ignore_for: ["bedroom"]}
     rooms:
       kitchen: {segment_id: "1", full: "48h", vacuum: "12h"}

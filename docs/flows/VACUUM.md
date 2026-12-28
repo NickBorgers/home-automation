@@ -34,30 +34,26 @@ before an empty-water alert is considered resolved. Future conditions use the sa
 
 ## Rules
 
-Every rule must hold.
+These rules apply when planning and launching a scheduled run.
 
-1. The robot never drives through a room where a person is. A room whose area room presence cannot see
-   (cameras offline, or not published) counts as occupied. A sleeper's room counts as occupied too, whatever
-   room presence says. Rooms joined by open passages (house map doors of kind `opening`) count as one room:
-   when any room of such an open-plan region is occupied or unknown, the robot neither enters nor cleans any
-   room of the region. The block spreads from opening to opening, so it covers the whole region. Doors do not
-   spread it, and neither do exterior openings.
-2. The robot never cleans a sleeper's room or a room one door away from it. It may drive through a room next
-   to a sleeper.
-
-   Some rooms are close enough to wake a sleeper but are more than one door away, for example a room across
-   a hall. A sleeper lists those rooms in `near`. The robot does not clean them while the sleeper is asleep,
-   but it may drive through them. The skip reason reads "near sleeper room guest_room". A `near` room that
-   is not in the house map stops the scheduler with a config error.
-
-   The robot also never cleans a room while an area within its earshot is occupied or unknown. A room lists those
-   areas in `quiet_for`, by house-map area name, for example a pantry behind a door from the living area. The
-   robot may drive through such a room, so rooms beyond it are still cleaned. The skip reason reads
-   "within earshot of area living, which is occupied or unknown". An area name that is not in the house map
-   stops the scheduler with a config error.
+1. The scheduler does not plan to clean a room a listener would hear. A person hears their own open space,
+   every room one door from it, and every room that lists their area in `quiet_for`, minus `ignore_for`.
+   A sleeper also hears the rooms in its `near` list, for example a room across a hall. See
+   [Proximity model](#proximity-model).
+2. The planner excludes off-limits rooms (sleepers' rooms and the household state's `off_limits` rooms) from
+   cleaning and transit. When `presence.transit_through_occupied` is false, it also excludes occupied rooms
+   from transit. [Fencing](#fencing) applies those transit restrictions at launch. Setting that option to
+   false does not install live walls or prohibit passage when someone enters a transit room after launch.
 3. A run starts only at or above `battery.start_min` (70 % in the example), and only when battery minus
    `battery.floor` (30 %) is at least `battery.cost_margin` (2) times trip plus room costs. Costs are learned
    from real runs.
+
+An unmatched `scheduler.rooms` target is logged and skipped. Invalid map references such as
+`household.*.off_limits` can [stop the scheduler at startup](#a-scheduler-that-cannot-run). To stop all
+scheduling, set `mode: off` under `scheduler`; an unmatched target does not stop the remaining targets.
+
+See the [in-run rules](#in-run-rules) for how a running job reacts to changes and the
+[manual-run exemption](#manual-runs-and-runs-found-in-progress) for jobs started by hand.
 
 ## Inputs and outputs
 
@@ -66,7 +62,7 @@ Every rule must hold.
 | Area occupancy | Room presence, through the occupancy hub (`pkg/occupancy`) |
 | Sleepers | Boolean state variables named in `scheduler.sleepers` (for example `isMasterAsleep`) |
 | Holds | Boolean state variables named in `scheduler.hold_while` (for example `isTVPlaying`) |
-| Household state and listeners, for the proximity model | Boolean state variables named in `scheduler.household` (defaults `isAnyoneHome`, `isEveryoneAsleep`) and `scheduler.listeners` |
+| Household state and listeners | Boolean state variables named in `scheduler.household` (defaults `isAnyoneHome`, `isEveryoneAsleep`) and `scheduler.listeners` |
 | Rooms, doors, frame | `house_map.yaml` (`internal/housemap`) |
 | Battery, status, presets, position | Valetudo REST API (`internal/valetudo`) |
 | Taints, last clean, costs | Home Assistant helpers, one set per room and treatment |
@@ -147,7 +143,7 @@ flowchart TD
     B -- no --> X[No run, reason recorded]
     B -- yes --> C{Dock room clear?}
     C -- no --> X
-    C -- yes --> D[no_enter: rooms in occupied or unknown areas + rooms open to them + sleeper rooms<br/>no_clean: no_enter + sleeper neighbours + sleeper near rooms<br/>+ rooms whose quiet_for area is occupied or unknown]
+    C -- yes --> D[no_enter: off-limits rooms + occupied rooms if transit is disabled<br/>no_clean: rooms the proximity model refuses<br/>+ rooms not yet eligible for settle]
     D --> E[Drop items in no_clean]
     E --> F[Drop items whose shortest way from the dock enters no_enter]
     F --> F2[Drop items whose room waits in a backoff]
@@ -190,14 +186,8 @@ flowchart TD
 
 ## Start gate
 
-The same plan must hold for `stable_for` (10 minutes) before it starts. Any change restarts the wait. The
-plan's `startsAt` in shadow state shows when it will start.
-
-The gate is the same after every run, also after a run that was interrupted. There is no shorter gate for a
-retry. After a run, the [run cooldown](#run-cooldown) must be over too.
-
-With `control: proximity` there is no wait for the whole plan. Each room waits for `settle` by itself. See
-[Starts with control: proximity](#starts-with-control-proximity).
+Each room must have been eligible for `settle` before a run starts for it. There is no wait for the whole plan.
+See [Starts](#starts). After a run, the [run cooldown](#run-cooldown) must be over too.
 
 ### Room backoff
 
@@ -244,13 +234,13 @@ Shadow state lists the waiting rooms in `backoff`: `room`, `attempts`, `backoffU
 ### Run cooldown
 
 After a run the scheduler started has ended, the scheduler starts no run until `run_cooldown` (default
-15 minutes) has passed. Without it the next plan starts `stable_for` or `settle` after the robot docks, so the
+15 minutes) has passed. Without it the next plan can start as soon as the robot docks, so the
 robot runs with hardly a break for as long as rooms are dirty.
 
 ```mermaid
 flowchart TD
     A[A run the scheduler started ends,<br/>with any outcome] --> B[Cooldown until: end of the run + run_cooldown]
-    B --> C[The scheduler plans as usual.<br/>stable_for and settle are counted]
+    B --> C[The scheduler plans as usual.<br/>settle is counted]
     C --> D{A plan would start}
     D --> E{A taint in the plan was<br/>turned on by hand?}
     E -- yes --> S[Start]
@@ -263,9 +253,8 @@ flowchart TD
 
 - Every outcome starts the cooldown: `completed`, `aborted`, `shortened`, `stopped`, `stalled`, `error` and
   `no_water`. A run that ends as `shortened` backs off no room, so the cooldown is the only wait after it.
-- It is a start gate, not a room rule. The plan keeps its rooms and stays pending. `stable_for` and `settle`
-  are counted while the cooldown runs, and are not added to it: when the cooldown is over, a plan that has
-  waited long enough starts at once.
+- It is a start gate, not a room rule. The plan keeps its rooms and stays pending. `settle` is counted while
+  the cooldown runs, and is not added to it: when the cooldown is over, the plan starts at once.
 - The plan's `reason` is `cooldown until <time> after the last run`, and its `startsAt` is not before that
   time. Shadow state has the time in `cooldownUntil`.
 - **Manual override.** A plan with a room whose taint the owner turned on by hand does not wait. To clean a
@@ -287,8 +276,8 @@ loud, so a deployment can hold runs while the TV plays.
 - The plan has no rooms. Its reason, and every skipped item, says which variable holds, such as
   `held: isTVPlaying is true`.
 - It is a start gate only. A run that is going goes on when a condition starts to hold.
-- A change of a listed variable wakes the scheduler, so the plan updates at once. When the hold ends, the plan
-  must hold for `stable_for` again before it starts.
+- A change of a listed variable wakes the scheduler, so the plan updates at once. Rooms settle during a
+  hold, so a run may start as soon as it ends.
 - A variable that cannot be read, such as a name that is not a state variable or not a boolean, does not hold.
   `warnings` shows it.
 - It works the same in `log_only`: the plan shows the hold, and no `wouldStartAt`.
@@ -304,12 +293,11 @@ then shows `wouldStartAt` in shadow state until the plan changes.
 ## Fencing
 
 The robot plans its own route. It may leave the planner's way, for example to get around a dog lying in a
-doorway, and drive into a room a person is in. A Valetudo virtual wall is the one thing its path planner obeys.
+doorway, and drive into a sleeper's room. A Valetudo virtual wall is the one thing its path planner obeys.
 So before a run starts, the scheduler puts a virtual wall across every door from a room the robot can reach into a
 `no_enter` room. Fencing is on by default (`fence_no_enter: true`). Set `fence_no_enter: false` to turn it off.
 
-With `control: proximity` the walls go across the doors into the off-limits rooms instead: the household
-state's `off_limits` rooms and the rooms of a sleeper who is asleep. A room a person is in gets no wall while
+The `no_enter` rooms are the off-limits rooms: the household state's `off_limits` rooms and the rooms of a sleeper who is asleep. A room a person is in gets no wall while
 `presence.transit_through_occupied` is true, because the robot may drive through it. With `false` it gets one.
 
 ```mermaid
@@ -358,7 +346,7 @@ sequenceDiagram
 - Walls are set only before a run. Valetudo itself lets restrictions change at any time: its Dreame code sends
   the firmware a `map_edit` action, and only the firmware's answer decides. What the firmware does with a change
   in the middle of a job is not known, so the scheduler never changes them then. People who move during the run
-  are handled by [Live occupancy-aware routing](#live-occupancy-aware-routing).
+  are handled by the [in-run rules](#in-run-rules).
 - Valetudo answers a read from the map it polled last, and polls again after a change. So a change can show a
   few seconds late. The scheduler reads back up to ten times, one second apart.
 
@@ -366,6 +354,7 @@ sequenceDiagram
 
 - The saved set survives a restart in the helper. At startup, once no run is tracked, a saved set is put back.
   If the robot is on a job, such as the run from before the restart, its walls stay until that job ends.
+  An [active scheduler that cannot run](#a-scheduler-that-cannot-run) waits for safe docking before restoring.
 - If the helper is empty at startup, every wall that matches a wall the scheduler would draw across a house-map
   door, to the centimetre, is taken away. Every other wall and every zone stays. So a lost save still leaves no
   scheduler wall behind. An owner's wall drawn exactly on a scheduler wall would be taken away too.
@@ -408,7 +397,7 @@ sequenceDiagram
     R-->>S: position in kitchen
     R-->>S: in hall for next_room_dwell
     S->>S: kitchen cleaning inferred, hall in progress
-    Note over S: porch becomes unavailable
+    Note over S: the run is cut short
     S->>R: home
     R-->>S: status docked
     S->>H: kitchen: taint off, last clean time, cost sample
@@ -492,7 +481,7 @@ What counts as no progress:
 
 - Status `error` always counts.
 - Status `idle` or `paused` counts, even with the flag `resumable`. It does not count while the dock washes
-  the mop, or after the live occupancy-routing rules paused the robot, while it waits for its return path to clear. A Dreame
+  the mop, or after the in-run rules paused the robot for a person. A Dreame
   reports `idle`, not `paused`, after a pause, with the flag `resumable` or none. Both count as that pause.
 - Status `docked` does not count, even with the flag `resumable`. A robot that goes back to recharge in the
   middle of a job stays docked with `resumable` until it has enough charge to go on, which can take hours. A
@@ -568,10 +557,10 @@ the same stall detection, water, accounting and end-of-run rules.
 
 **A run started by hand is not stopped for people.** An `external` run is one the owner started in the
 robot's own UI: a zone job or a whole-room job. The owner decided to clean now. So no rule about people
-applies to it, with `control: legacy` and with `control: proximity`:
+applies to it:
 
 - No person, listener, sleeper or off-limits room pauses it, shortens it or sends it home. The scheduler
-  drops no room of it and does not wait for a way to clear.
+  drops no room of it.
 - The scheduler sets no virtual wall and no fan speed for it. It never did: walls and quiet travel belong to
   runs the scheduler starts.
 - The battery floor still sends it home. Stall and error handling, the water rule, tracking and the
@@ -605,9 +594,7 @@ flowchart TD
     B -- external --> C{Battery at floor?}
     C -- yes --> D[Return to dock]
     C -- no --> E[Carry on: no rule<br/>about people applies]
-    B -- scheduler or adopted --> F{control?}
-    F -- legacy --> G[Live occupancy-aware routing]
-    F -- proximity --> H[In-run rules with<br/>control: proximity]
+    B -- scheduler or adopted --> F[In-run rules]
 ```
 
 ```mermaid
@@ -675,7 +662,7 @@ stateDiagram-v2
   does not change the fan, and a robot back in the current room keeps cleaning at the treatment's level. A
   later room of the tour, or any other room, keeps the fan low while the robot drives through. A room the
   robot stays in for `min_dwell` counts as being cleaned, as in tracking, so its fan goes up too.
-- The fan is low while the robot is not cleaning: leaving the dock, a mop wash, after the live occupancy-routing rules
+- The fan is low while the robot is not cleaning: leaving the dock, a mop wash, after the in-run rules
   sent it home or paused it, and the trip home at the end. After the run, no other fan level is restored. The
   next run sets its own.
 - A fan command is sent only when the wanted level changes.
@@ -696,91 +683,40 @@ stateDiagram-v2
 - A treatment without `fan_speed`, or with the same one as `travel_fan_speed`, does not switch.
 - An empty `travel_fan_speed` turns quiet travel off. The run keeps the treatment's fan speed throughout.
 
-## Live occupancy-aware routing
-
-On every poll and on every occupancy or sleep change, the scheduler re-checks its own run. A run found at
-startup with no matching durable record (`adopted`) is checked the same way. A run the owner started by hand
-(`external`) is not: only the battery floor sends it home. See
-[Manual runs and runs found in progress](#manual-runs-and-runs-found-in-progress).
-
-```mermaid
-flowchart TD
-    A[Poll or input change] --> B{Battery at floor, a room still to do<br/>now in no_clean, or a leg still to drive<br/>enters no_enter?}
-    B -- no --> Z[Carry on]
-    B -- yes --> C{Shortest way home clear?}
-    C -- yes --> D[Return to dock]
-    C -- no --> E[Pause in place]
-    E --> W{Only occupied areas<br/>block the route?}
-    W -- no --> F[Abort: go home when the way is clear]
-    W -- yes --> G[Wait, re-check on each poll]
-    G --> H{Route available again?}
-    H -- yes --> R[Resume: start]
-    H -- no, normal wait over --> F
-    H -- no, within wait --> G
-    F --> Q{Way home clear or<br/>blocked_return_after reached?}
-    Q -- yes --> C
-    Q -- no --> F
-    D --> I[Aborted run ends: finished rooms<br/>credited, unfinished rooms dirty]
-    I --> J[Room in progress backs off]
-    J --> K[Other dirty rooms: next plan,<br/>normal start gate]
-```
-
-- The check covers the rest of the route only: the room in progress, the rooms still to do, the legs between
-  them from where the robot is, and the way home. A room the robot finished and left, and a leg it already
-  drove, do not count. A person who walks into a finished room does not end the run, unless that room is on a
-  leg still to drive or makes another room unavailable.
-- When the way home is clear, an unavailable route aborts the run at once and sends the robot home. An HTTP
-  acknowledgement is recorded separately from an observed `returning` or `docked` state. If the robot keeps
-  cleaning, the scheduler makes one timed retry and then pauses it; shadow state exposes the attempt count and
-  whether the command was `acknowledged`, `observed`, or `failed`.
-- When the way home is blocked too, the robot pauses and the run waits. The cause must be an occupied area
-  only: a sleeper's room or the battery floor aborts at once. A room kept from cleaning because an area in its
-  `quiet_for` is occupied counts as an occupied area, so the run waits for it too. A person who crosses the way
-  for a few seconds costs a short pause, not the run.
-  - If the whole route is available again within `route_blocked_wait` (default 5 minutes), the scheduler
-    sends `start`. Valetudo resumes the job it paused and cleans the rooms that are left. The run goes on as
-    one run and is not aborted.
-  - If the route stays blocked past `route_blocked_wait`, the run aborts with the reason it had. A paused
-    robot goes home when its way clears. If occupancy remains blocked or unknown until `blocked_return_after`
-    (default 10 minutes from the pause), it makes a best-effort home attempt anyway. A failed command is retried;
-    an acknowledged command is not repeated once return is observed. Battery-floor and other non-occupancy
-    constraints are not overridden.
-    The unfinished rooms stay dirty.
-  - After the aborted run ends, the room in progress waits for its [backoff](#room-backoff). The other dirty
-    rooms are planned again and pass the normal start gate.
-  - A failed `start` is tried again on each poll until the wait is over. Then the run aborts.
-- A robot already aborted or returning can encounter a newly blocked way home. The scheduler pauses it and starts
-  the same occupancy return bound at that point. It goes home once the way clears or the bound expires and does not
-  resume the run. Shadow state exposes the deadline, reason, and `waiting`, `cleared`, `failed`, or `sent` outcome.
-- A room still to do enters `no_clean` when a sleeper falls asleep next door or lists it in `near`, or when an
-  area in its `quiet_for` fills. Either one makes the route unavailable, even while the robot is cleaning that room.
-- A robot the scheduler paused is waiting for its way home, whether it reports `paused` or `idle`. That run never
-  ends by stall, and an `idle` robot does not end it either. Only `error` still ends it after `stall_timeout`.
-- A robot in a `no_enter` room has no available onward route at once, whether it went off the planned way or
-  someone walked in.
-- Every room change during a tracked run is logged ("Vacuum moved to another room"), with `on_route` for our own
-  runs. A room that is neither on the planned way nor a target logs "Vacuum is off its planned route".
-- From the dock to the first target, the robot is polled every `travel_track_interval` (5 seconds), so a robot
-  that leaves the planned way is seen soon. A map read is about 75 KB.
-
 ### Stranded robot
 
 With no run tracked, a robot that stands `idle` or `paused` away from the dock for `stranded_after` (5 minutes)
-is sent home, if its shortest way home enters no `no_enter` room. Its room comes from the map, else from the last
-run. A robot whose room is not known stays where it is, with a warning. If it still stands there
+is sent home if its shortest way home enters no `no_enter` room and the dock room is not reported occupied.
+Permission to cross occupied rooms does not let it return to an occupied dock room. Its room comes from the map,
+else from the last run. A robot whose room is not known stays where it is, with a warning. If it still stands there
 `stranded_after` later, it is sent home again. `error`, `docked`, `returning` and a washing dock are left alone.
 Only `active` mode sends anything. This covers a run that ended while the robot was stopped, and a job someone
 stopped by hand.
-- Unfinished rooms stay dirty.
-- Without a trusted position, the robot is assumed to be in the last room seen, or at the dock.
 
-## In-run rules with `control: proximity`
+### A scheduler that cannot run
 
-With `scheduler.control: proximity`, the section [Live occupancy-aware routing](#live-occupancy-aware-routing)
-does not apply. A run that is going follows the rules below (`interrupt.go`). They use the listeners of the
-[proximity model](#proximity-model). With `control: legacy`, the default, nothing in this section
-applies. The rules cover the scheduler's own runs and `adopted` runs, as the legacy check does. A run the
-owner started by hand (`external`) follows none of them, except the battery floor: see
+The config is checked against the house map when the service starts. An invalid reference such as a
+`household.*.off_limits` room that is not in the map stops the scheduler: `configured` is false, `reason` says
+which key is wrong, and the log has the error "Vacuum scheduler not running". An unmatched `scheduler.rooms`
+target, by contrast, is logged and skipped; the remaining targets are still scheduled. Set `mode: off` under
+`scheduler` to stop all scheduling.
+
+Nothing then watches a run that was already going, so nothing would pause it for a person or stop it for a
+sleeper. So an active, writable scheduler sends a cleaning robot home once at startup. It does not retry that
+command or start any jobs, but for up to `stall_timeout` it checks for safe docking and retries unresolved
+fence restoration while safely docked. It can also restore the owner's restrictions if the robot is already
+docked with no job in progress. A robot at the dock for a mid-job visit, such as for a mop wash, is not sent
+home or treated as done.
+
+An invalid value in the `scheduler:` section itself, such as a bad duration, also stops the scheduler. The
+robot is then not contacted at all, because its address comes from the same section.
+
+## In-run rules
+
+On every poll and on every occupancy or sleep change, the scheduler checks the run that is going
+(`interrupt.go`). It uses the listeners of the [proximity model](#proximity-model). The rules cover the
+scheduler's own runs and `adopted` runs. A run the owner started by hand (`external`) follows none of them,
+except the battery floor: see
 [Manual runs and runs found in progress](#manual-runs-and-runs-found-in-progress). Its `run.phase` is still
 shown.
 
@@ -888,7 +824,7 @@ More rules:
 
 - **No pause in transit.** A robot that drives through a room is not paused for the people in it.
 - **Going home is never held back.** A person on the way home, or in the dock room, does not pause the
-  robot. The `home` command is checked as under the legacy rules: an acknowledged command that does not
+  robot. The `home` command is checked: an acknowledged command that does not
   lead to `returning` or `docked` within 30 seconds is sent once more. If that does not help, the robot is
   paused, so that it is quiet.
 - A robot on its way home at the end of its job is left alone.
@@ -896,30 +832,29 @@ More rules:
   change a run. A `listeners` variable does not count while the household is away.
 - While a `sighted` listener is in the room's space, and while the robot is paused, the robot is polled every
   `travel_track_interval`. The pause and the resume then come soon after the listener changes.
-- The water rule and the stall rule are the same as under the legacy rules.
-- If the proximity keys do not fit the house map (`proximity.problem`), the model is off. No new run starts
-  (see [Starts with control: proximity](#starts-with-control-proximity)). An `adopted` run that is already
-  going is watched by the legacy check, so that it is not left without any rule.
+- A robot the scheduler paused is waiting for a person to leave, whether it reports `paused` or `idle`. That
+  run does not end by stall, and an `idle` robot does not end it either. Only `error` still ends it after
+  `stall_timeout`.
+- Without a trusted position, the robot is assumed to be in the last room it was cleaning.
+- Every room change during a tracked run is logged ("Vacuum moved to another room"), with `on_route` for our own
+  runs. A room that is neither on the planned way nor a target logs "Vacuum is off its planned route".
+- From the dock to the first target, the robot is polled every `travel_track_interval` (5 seconds), so a robot
+  that leaves the planned way is seen soon. A map read is about 75 KB.
 
 `run.pause` shows a pause that is going: `since`, `room`, `listener`, `count`, `deadline`, and `clearSince`
 once the space is clear. `run.pauseCount` counts the pauses of the run.
 
 ## Proximity model
 
-The rules above ask where people are and keep the robot out of every room on its way. The proximity model
-asks a different question about each room: **would a person hear the robot there?** A person at the other
-end of the house then no longer stops a far room from being cleaned.
+The model asks one question about each room: **would a person hear the robot there?** A person at the other end
+of the house does not stop a far room from being cleaned.
 
-`scheduler.control` says which rules decide:
+Every tick the model works out who would hear the robot and which rooms it allows. It decides which rooms a run
+may start for (see [Starts](#starts)) and what stops a run that is going (see [In-run rules](#in-run-rules)).
+`plan.noEnter`, `plan.noClean` and the skip reasons come from it.
 
-| `control` | Which rooms a run may start for | A run that is going | What shadow state shows |
-|---|---|---|---|
-| `legacy` (default) | The legacy rules 1 and 2 above. The model decides nothing | [Live occupancy-aware routing](#live-occupancy-aware-routing) | The model's view under `proximity`, next to what the legacy rules allow |
-| `proximity` | The model. See [Starts with control: proximity](#starts-with-control-proximity) | The model. See [In-run rules with `control: proximity`](#in-run-rules-with-control-proximity) | The same view. `plan.noEnter`, `plan.noClean` and the skip reasons come from the model. `run.phase` and `run.pause` show the run |
-
-Every tick the model works out who would hear the robot and which rooms it would allow, with either value.
-Compare the two lists in shadow state for a while before you set `control: proximity`. To go back, set
-`control: legacy`.
+The key `scheduler.control` chose between this model and an older set of rules. The proximity rules replaced the
+older ones, so the key is not needed any more. `proximity` is still accepted. Any other value is a config error.
 
 The room and area names in this section are made-up examples.
 
@@ -956,7 +891,7 @@ Room presence shares, for each area, whether a camera sees it and when a camera 
 when each open space became occupied. The time between that moment and the last sighting is the **span**.
 Room presence also shares when the unbroken sighting began that the last sighting ends. The span grows over
 many short sightings while the token stays. The unbroken sighting does not. Only the
-[robot-in-view rule](#in-run-rules-with-control-proximity) reads it.
+[robot-in-view rule](#in-run-rules) reads it.
 
 - `sighted`: the span is shorter than `presence.confirm_span` (15 s). This can be a person who walks
   through, or a false detection. It counts for `presence.single_sighting_ttl` (60 s) after the last sighting.
@@ -965,7 +900,7 @@ many short sightings while the token stays. The unbroken sighting does not. Only
   occupied when the scheduler starts counts as confirmed.
 - `fresh`: a confirmed listener that a camera saw within `presence.fresh_for` (45 s). Only a fresh listener
   interrupts a run that is going. See
-  [In-run rules with `control: proximity`](#in-run-rules-with-control-proximity).
+  [In-run rules](#in-run-rules).
 
 A sleeper variable that cannot be read counts as asleep. A `listeners` variable that cannot be read does not
 count, like `hold_while`. `warnings` shows both.
@@ -1046,16 +981,16 @@ flowchart TD
     H -- no --> G
 ```
 
-### Starts with control: proximity
+### Starts
 
-With `control: proximity` the planner takes its room rules from the model (`proximity_start.go`):
+The planner takes its room rules from the model (`proximity_start.go`):
 
 - A room may be in a run only when the model says it is eligible, and has said so for `settle` (default
   2 minutes) without a break. Until then its skip reason is `eligible for ...; a room starts after settle 2m`.
 - `settle` is counted for each room. A change that makes one room wait does not make the others wait again.
   A room that has not settled is left out like any other room that may not be cleaned, so the seed and every
   room of the batch have settled.
-- There is no wait for the whole plan. `stable_for` is not used. A plan starts on the tick that finds it.
+- There is no wait for the whole plan. A plan starts on the tick that finds it.
   After a start the robot refused, the scheduler waits `settle` before it asks again.
 - The way between the rooms of a run, and back to the dock, must not enter an off-limits room. With
   `presence.transit_through_occupied: false` it must not enter a room a listener who counts is in either.
@@ -1063,8 +998,6 @@ With `control: proximity` the planner takes its room rules from the model (`prox
   `hold_while` work as before. If a
   variable is in `listeners`, take it out of `hold_while`, or it still holds every run.
 - Virtual walls go across the doors into the off-limits rooms. See [Fencing](#fencing).
-- If the proximity keys do not fit the house map (`proximity.problem`), no run starts. The legacy rules do
-  not take over.
 
 Some changes come with time and not with an input: a single sighting expires, a listener's `off_delay` ends,
 a strict listener is no longer fresh, `near_sleeper_delay` ends, or a room has been eligible for `settle`. The scheduler works out the
@@ -1089,11 +1022,10 @@ flowchart TD
 #### A run that is going
 
 A run that is going follows the model too, by its own rules: only a person close to the robot stops it. See
-[In-run rules with `control: proximity`](#in-run-rules-with-control-proximity). The legacy route check does
-not run.
+[In-run rules](#in-run-rules).
 
 The virtual walls and the [stranded-robot](#stranded-robot) check still ask which rooms the robot must not
-enter. With `control: proximity` these are the off-limits rooms, and with `transit_through_occupied: false`
+enter. These are the off-limits rooms, and with `transit_through_occupied: false`
 the rooms a listener who counts is in.
 
 ### Shadow fields
@@ -1102,19 +1034,15 @@ the rooms a listener who counts is in.
 
 | Field | Meaning |
 |---|---|
-| `control` | The configured `scheduler.control` |
-| `problem` | Why the proximity keys do not fit the house map, for example an `off_limits` room that is not in the map. The model is then off. With `control: legacy` the scheduler goes on. With `control: proximity` no run starts |
 | `householdState`, `cameraTrust` | The state now and its trust in room presence |
 | `nearSleeperDelayUntil` | When `household.asleep.near_sleeper_delay` ends. Until then `ignore_for` takes nothing away from a sleeper. Not there when the household is not asleep or the delay is over |
 | `offLimits` | Rooms the robot must not clean or drive through now |
 | `listeners` | Each listener: `source`, `areas`, `rooms`, the rooms it `hears`, `confidence`, `since`, `lastSeen`, whether it `counts` (with a `note` when it does not), `fresh`, and `held` while `interrupt.robot_view_confirm` holds the sighting back |
-| `rooms` | Each configured room: `eligible`, the `reason` when not, `heardBy`, and `eligibleSince`. With `control: proximity` the room may start `settle` after `eligibleSince` |
+| `rooms` | Each configured room: `eligible`, the `reason` when not, `heardBy`, and `eligibleSince`. The room may start `settle` after `eligibleSince` |
 | `proximityWouldAllow` | The rooms the model allows now, before `settle` |
-| `legacyWouldAllow` | The rooms the legacy rules 1 and 2 allow now: not `noClean`, and the shortest way from the dock enters no `noEnter` room |
 | `earshot` | For each area, the rooms a person there hears. Use it to check `quiet_for` and `ignore_for` |
 
-Each time one of the two lists changes, the scheduler logs "Vacuum proximity shadow changed" with both lists
-and their differences. Compare them for a while before you let the model decide.
+Each time `proximityWouldAllow` changes, the scheduler logs "Vacuum allowed rooms changed" with the list.
 
 ### Example
 
@@ -1124,8 +1052,7 @@ the kitchen and the camera keeps seeing them.
 
 - The listener is in the lounge and the kitchen. It hears those two, the hall and the study.
 - The model allows the bedroom. The way there goes through the open space, past the person.
-- The legacy rules allow only the study. Every other way crosses the occupied open space.
-- With `control: proximity` and a dirty bedroom, the run starts. With `control: legacy` it does not.
+- With a dirty bedroom, the run starts.
 
 ## Modes
 
@@ -1154,13 +1081,13 @@ pixel size and to check the frame. It never reads or writes the restrictions.
 | `items` | Every room and treatment: dirty, manual, last clean, score, cost, missing helpers |
 | `plan` | Latest plan, `noEnter`, `noClean`, `skipped` reasons, `pendingSince`, `startsAt`, `wouldStartAt` |
 | `plan.batch` | How the run's rooms were picked: `seed`, `rooms`, `cost` (rooms without the trip), `maxCost`, `maxRooms`, `margin`, and `needed` (margin times trip plus rooms, which must fit `plan.budget`) |
-| `run`, `lastRun` | Origin; planned `targets`; `visited`, position-based `inferred`, confirmed `done`, and interrupted `uncertain` rooms; current and pending room; evidence timing; abort reason; outcome; fan and fence state; `occupancyExempt` for a run started by hand. With `control: proximity` also `phase`, `pause`, `pauseCount` and `restDropped`: see [In-run rules](#in-run-rules-with-control-proximity) |
+| `run`, `lastRun` | Origin; planned `targets`; `visited`, position-based `inferred`, confirmed `done`, and interrupted `uncertain` rooms; current and pending room; evidence timing; abort reason; outcome; fan and fence state; `occupancyExempt` for a run started by hand. Also `phase`, `pause`, `pauseCount` and `restDropped`: see [In-run rules](#in-run-rules) |
 | `fenceRestorePending` | Scheduler walls may still be on the robot. No run starts until the owner's set is back |
 | `waterEmpty` | The clean water counts as empty. Plans are vacuum only |
 | `backoff` | Rooms that wait after a run ended without credit for them: `room`, `attempts`, `backoffUntil`, `reason`. See [Room backoff](#room-backoff) |
 | `cooldownUntil` | When the wait after the last scheduler run ends. Not set when no wait is on. See [Run cooldown](#run-cooldown) |
 | `tripCost` | Learned trip cost |
-| `proximity` | What the [proximity model](#proximity-model) decides. With `control: legacy` it is a report only |
+| `proximity` | What the [proximity model](#proximity-model) decides |
 | `warnings` | Missing helpers, untrusted position, unreadable sleepers, fan presets that failed or are not valid, fencing problems, a stranded robot that cannot go home |
 
 ## Configuration
@@ -1192,15 +1119,13 @@ shadow state. It never stops the error announcer.
 - Credit for a room of an interrupted run rests on position and dwell: the robot was seen cleaning in a later
   target. A robot that leaves a room early and never comes back to it gets that room credited.
 - A sticky room presence token can block rooms for hours. The skip reasons show it.
-- With `control: legacy`, every batch waits for `stable_for` before it starts, so a house with many dirty
-  rooms is cleaned in several short runs with a wait between them.
-- With `control: proximity`, a room that becomes eligible is not waited for. A run starts for the rooms that
+- A room that becomes eligible is not waited for. A run starts for the rooms that
   have settled, and a room that settles a moment later waits for the next run.
-- With `control: proximity`, a pause is kept in memory. After a restart, a robot that was paused for a person
+- A pause is kept in memory. After a restart, a robot that was paused for a person
   has no run. It is sent home as a [stranded robot](#stranded-robot).
-- With `control: proximity`, "the room is finished" still needs `next_room_dwell` in the next room. When the
+- "The room is finished" still needs `next_room_dwell` in the next room. When the
   rest of a run is dropped, the robot cleans in the next room for that long before it is sent home.
-- With `control: proximity`, the robot-in-view rule knows areas, not people. A sighting in another space lets
+- The robot-in-view rule knows areas, not people. A sighting in another space lets
   a sighting in the robot's space count at once, also when the two are not the same person. A false sighting
   that goes on for longer than `robot_view_confirm` counts like a person.
 - The battery margin is one number. The scheduler does not count cost samples, so it cannot lower the margin

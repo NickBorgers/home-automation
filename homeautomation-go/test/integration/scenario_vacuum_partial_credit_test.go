@@ -24,9 +24,7 @@ import (
 //   - A room the robot finished and left for a later target is credited when
 //     the run is interrupted. The room in progress and the rooms not reached
 //     stay dirty.
-//   - The live route check tests only the room in progress, the rooms still
-//     to do and the way home. A person in a room the robot already finished
-//     does not end the run.
+//   - A person in a room the robot already finished does not end the run.
 //   - A room whose run ended without credit for it backs off: its wait
 //     doubles per run, up to retry_backoff_max. Credit for the room resets it.
 //     See scenario_vacuum_batch_test.go for the rooms that are not held back.
@@ -42,19 +40,20 @@ func (v *vacuumScenario) occupy(area string) {
 	v.hub.Publish(areas)
 }
 
-// dockAfterAbort puts the robot back on its dock and lets the run end.
+// dockAfterAbort puts the robot back on its dock, charged, and lets the run end. The next run may start at
+// once.
 func (v *vacuumScenario) dockAfterAbort() {
 	v.t.Helper()
 	v.robot.SetStatus("docked", "none")
 	v.moveTo("lounge", 100)
 	v.tick()
 	v.tick()
-	require.Nil(v.t, v.out().Run, "the run ended")
+	require.NotNil(v.t, v.out().LastRun, "the run ended")
 	require.Equal(v.t, "aborted", v.out().LastRun.Outcome)
 }
 
 // GIVEN a run of the kitchen, the hall and the porch, with the kitchen finished and the hall in progress
-// WHEN someone walks onto the porch and the run aborts
+// WHEN the battery reaches its floor and the run aborts
 // THEN the kitchen is credited, the hall and the porch stay dirty, and the next plan leaves the kitchen out
 func TestScenario_Vacuum_InterruptedRunCreditsFinishedRooms(t *testing.T) {
 	v := setupVacuumScenario(t, nil, nil)
@@ -71,11 +70,8 @@ func TestScenario_Vacuum_InterruptedRunCreditsFinishedRooms(t *testing.T) {
 	require.Equal(t, []string{"kitchen"}, v.out().Run.Inferred)
 	require.Equal(t, "hall", v.out().Run.Current)
 
-	t.Log("WHEN: the porch becomes occupied, the run aborts and the robot goes home")
-	v.occupy("porch")
-	v.tick()
-	require.True(t, v.out().Run.Aborted)
-	assert.Contains(t, v.out().Run.AbortReason, "porch")
+	t.Log("WHEN: the battery reaches its floor, the run aborts and the robot goes home")
+	v.abortRun()
 	v.dockAfterAbort()
 
 	t.Log("THEN: the finished room is credited; the room in progress and the room not reached stay dirty")
@@ -89,7 +85,6 @@ func TestScenario_Vacuum_InterruptedRunCreditsFinishedRooms(t *testing.T) {
 	assert.Equal(t, "hall", v.out().Backoff[0].Room)
 
 	t.Log("AND: the next plan does not clean the kitchen again, and goes on with the porch")
-	v.clearOccupancy()
 	v.waitClient("input_boolean.vacuum_dirty_kitchen", "off")
 	v.tick()
 	require.NotNil(t, v.out().Plan)
@@ -155,14 +150,12 @@ func TestScenario_Vacuum_RepeatedInterruptionDoublesRoomBackoff(t *testing.T) {
 		for _, b := range v.out().Backoff {
 			assert.Equal(t, n, b.Attempts, b.Room)
 			assert.Equal(t, d, b.BackoffUntil.Sub(v.clk.Now()), b.Room)
-			assert.Contains(t, b.Reason, "hall")
+			assert.Contains(t, b.Reason, "battery 30% reached the floor")
 		}
 	}
 
 	t.Log("GIVEN: a run of the hall and the porch is interrupted before it reaches a room")
-	v.tick()
-	require.Equal(t, []string{"hall", "porch"}, v.out().Plan.Rooms)
-	v.abortBeforeFirstRoom("hall")
+	v.abortBeforeFirstRoom()
 
 	t.Log("THEN: both rooms wait retry_backoff: the run credited nothing, so it does not say which room failed")
 	wantBackoff(1, 20*time.Minute)
@@ -177,17 +170,17 @@ func TestScenario_Vacuum_RepeatedInterruptionDoublesRoomBackoff(t *testing.T) {
 	assert.Len(t, v.segmentCleans(), cleans, "no run starts during the backoff")
 	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_hall").State)
 
-	t.Log("WHEN: the wait is over, the plan is pending again; a second interruption doubles the wait")
+	t.Log("WHEN: the wait is over, the run starts again; a second interruption doubles the wait")
 	v.advance(time.Minute)
-	require.NotNil(t, v.out().Plan.PendingSince)
-	v.abortBeforeFirstRoom("hall")
+	require.Equal(t, []string{"hall", "porch"}, v.out().Run.Targets)
+	v.abortBeforeFirstRoom()
 	wantBackoff(2, 40*time.Minute)
 
 	t.Log("AND: the wait never grows past retry_backoff_max")
 	v.advance(40 * time.Minute)
-	v.abortBeforeFirstRoom("hall")
+	v.abortBeforeFirstRoom()
 	wantBackoff(3, time.Hour)
 	v.advance(time.Hour)
-	v.abortBeforeFirstRoom("hall")
+	v.abortBeforeFirstRoom()
 	wantBackoff(4, time.Hour)
 }

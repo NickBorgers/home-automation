@@ -2,8 +2,10 @@ package integration
 
 import (
 	"context"
+	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"homeautomation/internal/housemap"
 	"homeautomation/internal/plugins/vacuum"
@@ -118,5 +120,98 @@ func TestScenario_Vacuum_RestartMidRunCreditsRemainingRoom(t *testing.T) {
 	assert.Equal(t, "0.0", v.server.GetState("input_number.vacuum_cost_trip").State)
 
 	t.Log("AND: the new scheduler sent the robot no new job")
+	assert.Empty(t, v.segmentCleans())
+}
+
+// misfitConfig names a room the example house does not have, so the config does not fit the house map.
+const misfitConfig = `    household:
+      asleep: {off_limits: [attic]}
+`
+
+// GIVEN the robot is cleaning with temporary walls installed
+// WHEN the app restarts with a config that does not fit the house map
+// THEN the scheduler does not run and says why, and the robot is sent home: nothing would watch it
+// AND the owner's restrictions are restored after docking
+func TestScenario_Vacuum_RestartWithMisfitConfigSendsRobotHome(t *testing.T) {
+	v := setupVacuumScenario(t, map[string]time.Duration{"study": 30 * time.Hour}, nil)
+	v.server.SetState("input_text.vacuum_fence_saved", "", map[string]interface{}{"max": float64(255)})
+	v.waitClient("input_text.vacuum_fence_saved", "")
+	v.robot.SetRestrictions(vacuumOwnerZone)
+	v.setHomeBool("input_boolean.master_asleep", "isMasterAsleep", true)
+	v.startRun()
+	require.Equal(t, []string{"hall_bedroom"}, v.out().Run.FencedDoors)
+	fenced := v.robot.Restrictions()
+	const saved = `{"w":[],"z":[["r",3005,4150,3085,4205]]}`
+	v.waitClient("input_text.vacuum_fence_saved", saved)
+
+	t.Log("GIVEN: the robot is in the middle of a fenced job")
+	v.setRobotCleaning("study", 90, "3")
+	v.robot.ClearCommands()
+
+	t.Log("WHEN: the app restarts with an off_limits room that is not in the house map")
+	v.restartScheduler(misfitConfig + "    track_interval: 10ms\n")
+
+	t.Log("THEN: the scheduler does not run, and says which key is wrong")
+	assert.False(t, v.out().Configured)
+	assert.Contains(t, v.out().Reason, `scheduler.household.asleep.off_limits: "attic" is not a room in the house map`)
+	assert.Equal(t, 1, v.logs.FilterLevelExact(zap.ErrorLevel).FilterMessage("Vacuum scheduler not running").Len())
+
+	t.Log("AND: the robot is sent home, once")
+	assert.Equal(t, []string{"home"}, v.basicActions())
+	v.robot.SetStatus("returning", "none")
+	require.Never(t, func() bool { return v.robot.Restrictions() != fenced }, 100*time.Millisecond, 10*time.Millisecond)
+	assert.Equal(t, saved, v.server.GetState("input_text.vacuum_fence_saved").State)
+
+	t.Log("WHEN: the robot docks but the first attempt to read its restrictions fails")
+	v.robot.Fail(vacuumRestrictionsPath, http.StatusServiceUnavailable)
+	v.robot.SetStatus("docked", "none")
+	const restoreFailed = "Vacuum could not restore the owner's virtual restrictions; will try again"
+	require.Eventually(t, func() bool {
+		return v.logs.FilterMessage(restoreFailed).Len() > 0
+	}, 2*time.Second, 10*time.Millisecond, "the first docked restore attempt fails")
+	assert.Equal(t, fenced, v.robot.Restrictions())
+	assert.Equal(t, saved, v.server.GetState("input_text.vacuum_fence_saved").State)
+
+	t.Log("THEN: a later poll restores the owner's exact restrictions and no new job starts")
+	v.robot.Fail(vacuumRestrictionsPath, 0)
+	assert.Eventually(t, func() bool {
+		return v.server.GetState("input_text.vacuum_fence_saved").State == ""
+	}, 2*time.Second, 10*time.Millisecond, "the saved fence is cleared after restoration")
+	assert.JSONEq(t, vacuumOwnerZone, v.robot.Restrictions())
+	assert.Equal(t, []string{"home"}, v.basicActions())
+	assert.Empty(t, v.segmentCleans())
+}
+
+// GIVEN the robot is on the dock
+// WHEN the app restarts with a config that does not fit the house map
+// THEN the robot gets no command
+func TestScenario_Vacuum_RestartWithMisfitConfigLeavesDockedRobotAlone(t *testing.T) {
+	v := setupVacuumScenario(t, nil, nil)
+	v.robot.ClearCommands()
+
+	v.restartScheduler(misfitConfig)
+
+	assert.False(t, v.out().Configured)
+	assert.Empty(t, v.robot.Commands())
+}
+
+func TestScenario_Vacuum_RestartWithMisfitConfigRestoresFenceWhenAlreadyDocked(t *testing.T) {
+	v := setupVacuumScenario(t, map[string]time.Duration{"study": 30 * time.Hour}, nil)
+	v.server.SetState("input_text.vacuum_fence_saved", "", map[string]interface{}{"max": float64(255)})
+	v.waitClient("input_text.vacuum_fence_saved", "")
+	v.robot.SetRestrictions(vacuumOwnerZone)
+	v.setHomeBool("input_boolean.master_asleep", "isMasterAsleep", true)
+	v.startRun()
+	require.Equal(t, []string{"hall_bedroom"}, v.out().Run.FencedDoors)
+	v.waitClient("input_text.vacuum_fence_saved", `{"w":[],"z":[["r",3005,4150,3085,4205]]}`)
+	v.robot.SetStatus("docked", "none")
+	v.robot.ClearCommands()
+
+	v.restartScheduler(misfitConfig)
+
+	assert.False(t, v.out().Configured)
+	waitForServerState(t, v.server, "input_text.vacuum_fence_saved", "")
+	assert.JSONEq(t, vacuumOwnerZone, v.robot.Restrictions())
+	assert.Empty(t, v.basicActions())
 	assert.Empty(t, v.segmentCleans())
 }

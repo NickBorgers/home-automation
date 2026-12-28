@@ -156,27 +156,6 @@ func TestSchedulerErrorThenDockedResumableStalls(t *testing.T) {
 	assert.Equal(t, "robot in error for 30m: status docked, flag resumable", e.sched().LastRun.EndReason)
 }
 
-// The live occupancy-routing rules paused the robot because its return path is blocked. The scheduler still owns the run:
-// it is not a stall, and the bounded return attempt is not repeated once the way clears.
-func TestSchedulerOccupancyPauseDoesNotStall(t *testing.T) {
-	e := newSchedEnv(t, ModeActive)
-	e.start()
-	e.startRun("kitchen", "lounge")
-	e.moveTo("lounge", 97)
-	e.advance(30 * time.Second)
-	clearAreas(e.hub, "pantry")
-	e.s.TickForTest(true)
-	require.True(t, e.sched().Run.Paused)
-	e.advance(2 * time.Hour)
-	require.NotNil(t, e.sched().Run, "waiting for the way home is not a stall")
-	assert.Equal(t, []string{cmdPause, cmdHome}, e.commandPaths()[len(e.commandPaths())-2:])
-
-	e.robot.ClearCommands()
-	clearAreas(e.hub)
-	e.s.TickForTest(true)
-	assert.Empty(t, e.commandPaths(), "the successful bounded return command is not repeated")
-}
-
 // A recharge in the middle of a job is the same run going on.
 func TestSchedulerRechargeKeepsRun(t *testing.T) {
 	e := newSchedEnv(t, ModeLogOnly)
@@ -227,11 +206,9 @@ func TestSchedulerOwnRunStallsThenPlansAgainWhenDocked(t *testing.T) {
 	e.robot.SetStatus("docked", "none")
 	e.moveTo("mud", 95)
 	e.s.TickForTest(true)
-	require.NotNil(t, e.sched().Plan.PendingSince, "plan: %+v", e.sched().Plan)
 	assert.Empty(t, e.sched().Backoff, "the 15 minute backoff is over")
 	assert.Equal(t, []string{"kitchen"}, e.sched().Plan.Rooms, "the lounge is not next to the kitchen: it is the next run")
-	e.advance(10 * time.Minute)
-	require.NotNil(t, e.sched().Run)
+	require.NotNil(t, e.sched().Run, "the room has settled, so the run starts at once")
 	assert.Equal(t, 2, e.segmentCleans(), "a new run started")
 }
 

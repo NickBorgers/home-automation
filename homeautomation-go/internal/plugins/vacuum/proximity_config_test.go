@@ -23,7 +23,6 @@ func TestProximityConfigDefaults(t *testing.T) {
 	c := loadSchedulerYAML(t, "    mode: \"off\"\n")
 	require.NoError(t, c.Err)
 
-	assert.Equal(t, ControlLegacy, c.Control)
 	assert.Equal(t, 2*time.Minute, c.Settle)
 	assert.Equal(t, 15*time.Second, c.Presence.ConfirmSpan)
 	assert.Equal(t, 60*time.Second, c.Presence.SingleSightingTTL)
@@ -60,7 +59,6 @@ func TestProximityConfigParses(t *testing.T) {
 `)
 	require.NoError(t, c.Err)
 
-	assert.Equal(t, ControlProximity, c.Control)
 	assert.Equal(t, 90*time.Second, c.Settle)
 	require.Len(t, c.Listeners, 2)
 	assert.Equal(t, 2*time.Minute, c.Listeners[0].OffDelay)
@@ -95,7 +93,9 @@ func TestProximityConfigErrors(t *testing.T) {
 		yaml string
 		want string
 	}{
-		{"control", "    control: loud\n", `scheduler.control "loud" must be legacy or proximity`},
+		{"retired control", "    control: legacy\n", `scheduler.control "legacy" is not supported: the proximity ` +
+			`rules replaced the legacy rules; remove the key`},
+		{"unknown control", "    control: loud\n", `scheduler.control "loud" is not supported`},
 		{"settle", "    settle: later\n", "parse scheduler.settle"},
 		{"duration", "    presence: {confirm_span: soon}\n", "parse scheduler.presence.confirm_span"},
 		{"negative duration", "    presence: {fresh_for: -1s}\n", "scheduler.presence.fresh_for must be positive"},

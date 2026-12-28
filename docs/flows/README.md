@@ -32,7 +32,7 @@ These documents provide visual understanding of the current Go implementation th
 | [PICO_BUTTONS.md](./PICO_BUTTONS.md) | picos | Lutron Pico buttons step pantry and kitchen lights |
 | [EARLY_WAKE.md](./EARLY_WAKE.md) | earlywake | Common areas wake while a bedroom sleeps |
 | [SLEEP_AND_GUESTS.md](./SLEEP_AND_GUESTS.md) | state, picos, earlywake, music | When the house sleeps, guests, night walk, Soundbar |
-| [VACUUM.md](./VACUUM.md) | vacuum | Dirty-room scheduler: occupancy-aware routing, battery packing, live room access |
+| [VACUUM.md](./VACUUM.md) | vacuum | Dirty-room scheduler: who would hear the robot, small batches that fit the battery, what stops a run |
 
 ### Reference
 

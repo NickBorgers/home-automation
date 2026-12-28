@@ -44,34 +44,9 @@ func TestHoldWhileHeldThenReleased(t *testing.T) {
 	assert.Nil(t, e.sched().Run, "no run while the TV is on")
 	assert.Empty(t, e.robot.Commands())
 
-	t.Log("the TV goes off: the plan must hold for stable_for from now")
+	t.Log("the TV goes off: the rooms settled during the hold, so the run starts")
 	require.NoError(t, e.sm.SetBool("isTVPlaying", false))
 	e.s.TickForTest(true)
-	p = e.sched().Plan
-	assert.Equal(t, []string{"kitchen"}, p.Rooms)
-	require.NotNil(t, p.PendingSince)
-	assert.Equal(t, e.clk.Now(), *p.PendingSince)
-	e.advance(9 * time.Minute)
-	assert.Nil(t, e.sched().Run)
-	e.advance(time.Minute)
-	assert.NotNil(t, e.sched().Run)
-}
-
-func TestHoldWhileOnAgainRestartsTheWait(t *testing.T) {
-	e := newSchedEnv(t, ModeActive, holdWhile(tvOn))
-	e.start()
-	e.markDirty("kitchen")
-	e.s.TickForTest(true)
-	require.NotNil(t, e.sched().Plan.PendingSince)
-	e.advance(9 * time.Minute)
-
-	require.NoError(t, e.sm.SetBool("isTVPlaying", true))
-	e.s.TickForTest(true)
-	require.NoError(t, e.sm.SetBool("isTVPlaying", false))
-	e.s.TickForTest(true)
-	e.advance(time.Minute)
-	assert.Nil(t, e.sched().Run, "the hold dropped the plan, so the wait started over")
-	e.advance(9 * time.Minute)
 	assert.NotNil(t, e.sched().Run)
 }
 
@@ -112,7 +87,7 @@ func TestHoldWhileMultipleConditions(t *testing.T) {
 	assert.Equal(t, "held: isNickHome is false", e.sched().Plan.Reason, "a false value can hold too")
 
 	require.NoError(t, e.sm.SetBool("isNickHome", true))
-	e.s.TickForTest(true)
+	e.advance(2 * time.Minute)
 	assert.Equal(t, []string{"kitchen"}, e.sched().Plan.Rooms)
 }
 

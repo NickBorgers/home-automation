@@ -13,8 +13,7 @@ import (
 //
 // User story:
 //   "Do not start a run while the TV is on. The cleaning is too loud. Start
-//    it once the TV is off and things have been quiet for a while. A run that
-//    is already going may finish."
+//    it once the TV is off. A run that is already going may finish."
 //
 // Same example house as scenario_vacuum_test.go. The scheduler config holds
 // new runs while isTVPlaying is true. isTVPlaying is the state variable the
@@ -22,7 +21,7 @@ import (
 //
 // INVARIANTS:
 //   - While a hold_while condition holds, no run starts, even with a valid plan.
-//   - When the hold ends, the plan must hold for stable_for before it starts.
+//   - Rooms settle during a hold, so the run starts when the hold ends.
 //   - A run that is going is never stopped by the hold.
 // ============================================================================
 
@@ -41,7 +40,7 @@ func (v *vacuumScenario) setTV(on bool) {
 
 // GIVEN the study is dirty and the TV is on
 // WHEN the plan would otherwise start, and later the TV goes off
-// THEN nothing starts while the TV is on, and the run starts stable_for after it goes off
+// THEN nothing starts while the TV is on, and the run starts when it goes off
 func TestScenario_Vacuum_HoldWhileTVPlaying(t *testing.T) {
 	v := setupVacuumScenarioWith(t, nil, nil, vacuumHoldConfig, nil)
 	v.server.SetState("input_boolean.tv_playing", "off", map[string]interface{}{})
@@ -65,12 +64,8 @@ func TestScenario_Vacuum_HoldWhileTVPlaying(t *testing.T) {
 	t.Log("WHEN: the TV goes off")
 	v.setTV(false)
 	v.tick()
-	require.NotNil(t, v.out().Plan.PendingSince, "the plan waits for stable_for from now")
-	v.advance(9 * time.Minute)
-	assert.Nil(t, v.out().Run, "not before stable_for")
 
-	t.Log("THEN: the run starts stable_for after the TV went off")
-	v.advance(time.Minute)
+	t.Log("THEN: the run starts: the study settled during the hold")
 	require.NotNil(t, v.out().Run)
 	assert.Equal(t, []string{"[3]"}, v.segmentCleans())
 

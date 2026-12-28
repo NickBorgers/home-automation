@@ -9,7 +9,7 @@ import (
 )
 
 // ============================================================================
-// Vacuum Near-Sleeper Delay Scenario Tests (scheduler.control: proximity)
+// Vacuum Near-Sleeper Delay Scenario Tests
 //
 // User story:
 //   "Some rooms are next to a bedroom, but a sleeper does not hear the robot
@@ -46,7 +46,7 @@ const nearSleeperConfig = `    rooms:
       hall:    {segment_id: "4", full: 24h, ignore_for: [bedroom]}
       bedroom: {segment_id: "5", full: 24h}
       porch:   {segment_id: "6", full: 24h}
-` + proximityControl
+`
 
 const nearSleeperReason = "within earshot of sleeper:isMasterAsleep: ignore_for waits for near_sleeper_delay"
 
@@ -196,7 +196,7 @@ func TestScenario_Vacuum_NearSleeperDelay_RunInNearRoomGoesHomeWhenHouseholdFall
 	v.tick()
 
 	t.Log("THEN: the robot is sent home, and the reason names the sleeper")
-	assert.Equal(t, []string{"home"}, v.basicCommands())
+	assert.Equal(t, []string{"home"}, v.basicActions())
 	require.NotNil(t, v.out().Run)
 	assert.True(t, v.out().Run.Aborted)
 	assert.Contains(t, v.out().Run.AbortReason, "sleeper:isMasterAsleep hears room hall")

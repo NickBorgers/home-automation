@@ -12,25 +12,6 @@ import (
 
 // In the test house the office is two doors from the bath: bath - bed - office.
 
-func TestComputeRestrictionsSleeperNear(t *testing.T) {
-	g := loadTestMap(t).Graph()
-
-	t.Run("a near room is not cleaned but may be driven through", func(t *testing.T) {
-		r := ComputeRestrictions(g, nil, []string{"bath"}, map[string]string{"office": "bath"}, nil)
-		assert.Equal(t, "near sleeper room bath", r.NoClean["office"])
-		assert.NotContains(t, r.NoEnter, "office")
-		assert.Equal(t, "next to sleeper room bath", r.NoClean["bed"])
-		assert.NotContains(t, r.NoClean, "mud", "rooms beyond the near room are not affected")
-	})
-
-	t.Run("a stronger reason wins", func(t *testing.T) {
-		r := ComputeRestrictions(g, map[string]bool{"office": true}, []string{"bath"},
-			map[string]string{"office": "bath", "bed": "bath"}, nil)
-		assert.Equal(t, "area office is occupied or unknown", r.NoClean["office"])
-		assert.Equal(t, "next to sleeper room bath", r.NoClean["bed"])
-	})
-}
-
 func guestNearOffice(cfg *SchedulerConfig, _ *housemap.Map) {
 	cfg.Sleepers[1].Near = []string{"office"}
 }
@@ -41,6 +22,7 @@ func TestSchedulerSleeperNear(t *testing.T) {
 	e.markDirty("office", "mud")
 
 	e.s.TickForTest(true)
+	e.advance(2 * time.Minute)
 	assert.Contains(t, e.sched().Plan.Rooms, "office", "with the guest awake the office is cleaned")
 
 	require.NoError(t, e.sm.SetBool("isGuestAsleep", true))
@@ -59,7 +41,7 @@ func TestSchedulerSleeperNear(t *testing.T) {
 			reasons = append(reasons, sk.Reason)
 		}
 	}
-	assert.Contains(t, reasons, "near sleeper room bath")
+	assert.Contains(t, reasons, "within earshot of sleeper:isGuestAsleep")
 }
 
 func TestSchedulerSleeperNearAbortsMidRun(t *testing.T) {
@@ -75,7 +57,7 @@ func TestSchedulerSleeperNearAbortsMidRun(t *testing.T) {
 	e.s.TickForTest(true)
 	assert.Equal(t, []string{"/api/v2/robot/capabilities/BasicControlCapability map[action:home]"},
 		e.commandPaths())
-	assert.Contains(t, e.sched().Run.AbortReason, "near sleeper room bath")
+	assert.Contains(t, e.sched().Run.AbortReason, "sleeper:isGuestAsleep hears room office")
 }
 
 func TestSchedulerSleeperNearUnknownRoom(t *testing.T) {

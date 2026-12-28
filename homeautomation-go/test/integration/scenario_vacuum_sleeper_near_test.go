@@ -22,8 +22,8 @@ import (
 // INVARIANTS:
 //   - While the sleeper is asleep, a near room is not cleaned.
 //   - A near room may still be driven through, so rooms beyond it are cleaned.
-//   - A run in progress goes home when the sleeper falls asleep and a near
-//     room is still to be cleaned. The near room stays dirty.
+//   - A run in progress goes home when it comes to a near room of a sleeper
+//     who fell asleep. The near room stays dirty.
 // ============================================================================
 
 const sleeperNearConfig = `    sleepers:
@@ -46,7 +46,7 @@ func TestScenario_Vacuum_SleeperNear_RoomSkippedButDrivenThrough(t *testing.T) {
 
 	t.Log("THEN: the porch is cleaned; the kitchen is skipped because it is near the sleeper")
 	assert.Equal(t, []string{"porch"}, v.out().Run.Targets)
-	assert.Equal(t, "near sleeper room bedroom", v.skipReason("kitchen"))
+	assert.Equal(t, "within earshot of sleeper:isMasterAsleep", v.skipReason("kitchen"))
 	assert.Contains(t, v.out().Plan.NoClean, "hall", "the hall is next to the sleeper")
 	assert.Contains(t, v.out().Plan.NoClean, "kitchen")
 	assert.NotContains(t, v.out().Plan.NoEnter, "kitchen", "the kitchen may be driven through")
@@ -67,7 +67,7 @@ func TestScenario_Vacuum_SleeperNear_RoomSkippedButDrivenThrough(t *testing.T) {
 
 // GIVEN a run of the lounge and then the kitchen, while master is awake
 // WHEN master falls asleep while the robot cleans the lounge
-// THEN the robot goes home at once, and the kitchen stays dirty
+// THEN the robot goes home as soon as it comes to the kitchen, and the kitchen stays dirty
 func TestScenario_Vacuum_SleeperNear_AbortWhenSleeperFallsAsleep(t *testing.T) {
 	v := setupVacuumScenarioWith(t, nil, nil, sleeperNearConfig, nil)
 	v.markDirty("lounge", "kitchen")
@@ -81,12 +81,15 @@ func TestScenario_Vacuum_SleeperNear_AbortWhenSleeperFallsAsleep(t *testing.T) {
 	waitForBoolState(t, v.sm, "isMasterAsleep", true)
 	v.tick()
 
-	t.Log("THEN: the robot is sent home; it is in the dock's room, so the way is clear")
+	assert.Empty(t, v.robot.Commands(), "the sleeper does not hear the lounge")
+
+	t.Log("THEN: the robot is sent home when it comes to the kitchen")
+	v.step("kitchen", 96)
 	cmds := v.robot.Commands()
 	require.Len(t, cmds, 1)
 	assert.Equal(t, "/api/v2/robot/capabilities/BasicControlCapability", cmds[0].Path)
 	assert.Equal(t, "home", cmds[0].Body["action"])
-	assert.Contains(t, v.out().Run.AbortReason, "near sleeper room bedroom")
+	assert.Contains(t, v.out().Run.AbortReason, "sleeper:isMasterAsleep hears room kitchen")
 
 	v.step("lounge", 95)
 	v.robot.SetStatus("docked", "none")

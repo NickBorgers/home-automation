@@ -23,8 +23,7 @@ const (
 	defaultRobotViewConfirm = 20 * time.Second
 )
 
-// InterruptConfig says how a run waits for a person who came into the space the robot cleans. Only
-// scheduler.control proximity reads it.
+// InterruptConfig says how a run waits for a person who came into the space the robot cleans.
 type InterruptConfig struct {
 	// PauseWaitRaw is how long the robot stays paused for a person before it gives up and goes home.
 	// Default 3m.
@@ -106,8 +105,8 @@ func (c *InterruptConfig) validate() error {
 //
 // The robot's space is the room it was last seen in and the rooms joined to it by openings. A door ends it:
 // the rule is kept narrow, so that a person one door from the robot counts as before. Sleepers, variable
-// listeners, tokens no camera sees, and sightings in other spaces are not changed. With no run tracked, and
-// with control: legacy, the rule does not apply.
+// listeners, tokens no camera sees, and sightings in other spaces are not changed. With no run tracked, the
+// rule does not apply.
 
 // robotSpace returns the room the robot of the tracked run was last seen in, and since when the robot has
 // been in that room's open space. room is "" with no run, and while the run has no position yet. It is
@@ -130,7 +129,7 @@ func (s *Scheduler) robotSpace(now time.Time) (room string, since time.Time) {
 func (s *Scheduler) robotViewHold(now time.Time, l Listener, room string, since time.Time,
 	areas map[string]occupancy.Status) string {
 	c := s.cfg.Interrupt
-	if s.cfg.Control != ControlProximity || room == "" || c.RobotViewConfirm == 0 || !l.Counts ||
+	if room == "" || c.RobotViewConfirm == 0 || !l.Counts ||
 		(l.Confidence != ConfSighted && l.Confidence != ConfConfirmed) {
 		return ""
 	}
@@ -160,7 +159,7 @@ func (s *Scheduler) robotViewHold(now time.Time, l Listener, room string, since 
 }
 
 // ---------------------------------------------------------------------------
-// The in-run rules of scheduler.control proximity
+// The in-run rules
 // ---------------------------------------------------------------------------
 //
 // A run is in one of five phases: at the dock, travelling, cleaning, paused, or returning. Only people close
@@ -253,17 +252,15 @@ func workRoom(r *run, st *valetudo.State, room string, posOK bool) string {
 	return ""
 }
 
-// checkInterrupt applies the in-run rules of control proximity to the tracked run. It returns false when the
-// proximity keys do not fit the house map. The model is then off and no run starts, but a run that is going
-// all the same (one found at startup) is left to the legacy route check, so that it is not without any rule.
-// A run started by hand never comes here: see run.occupancyExempt. The caller holds tickMu.
-func (s *Scheduler) checkInterrupt(now time.Time, st *valetudo.State, room string, posOK bool) bool {
-	in := s.proximityNow(now)
-	if in == nil {
-		return false
-	}
+// checkInterrupt applies the in-run rules to the tracked run. For a run started by hand only the battery floor
+// counts: see run.occupancyExempt. The caller holds tickMu.
+func (s *Scheduler) checkInterrupt(now time.Time, st *valetudo.State, room string, posOK bool) {
 	r := s.run
 	ir := &r.ir
+	var in *proximityView // nil for an exempt run: people do not matter
+	if !r.occupancyExempt() {
+		in = s.proximityNow(now)
+	}
 	ir.watch = false
 	work := workRoom(r, st, room, posOK)
 	defer func() { ir.phase = runPhase(r, st, work) }()
@@ -274,7 +271,7 @@ func (s *Scheduler) checkInterrupt(now time.Time, st *valetudo.State, room strin
 	}
 	if r.aborted {
 		s.driveHome(now, st)
-		return true
+		return
 	}
 	if ir.pause != nil && atDockOrOnTheWay {
 		// Someone else sent the paused robot home. The room it was cleaning is not finished.
@@ -282,7 +279,7 @@ func (s *Scheduler) checkInterrupt(now time.Time, st *valetudo.State, room strin
 		r.aborted, r.abortReason, r.paused, r.homeSent = true, "the robot went home while it was paused for "+
 			ir.pause.listener, false, true
 		ir.pause = nil
-		return true
+		return
 	}
 	if ir.pause != nil {
 		work = ir.pause.room
@@ -307,23 +304,30 @@ func (s *Scheduler) checkInterrupt(now time.Time, st *valetudo.State, room strin
 	jobOver := st.Status == valetudo.StatusDocked && r.leftDock && st.Flag != valetudo.FlagResumable &&
 		st.DockStatus != valetudo.DockStatusCleaning
 	if st.Status != valetudo.StatusReturning && !jobOver {
-		if why := s.stopAtOnce(in, st, target, room, posOK); why != "" {
-			s.sendHome(now, st, why)
-			return true
+		why := s.batteryFloorReached(st)
+		if why == "" && in != nil {
+			why = s.stopAtOnce(in, st, target, room, posOK)
 		}
+		if why != "" {
+			s.sendHome(now, st, why)
+			return
+		}
+	}
+	if in == nil {
+		return
 	}
 
 	if ir.pause != nil {
 		s.checkPause(now, st, in)
-		return true
+		return
 	}
 	if ir.restDropped != "" && r.inferredSet[ir.dropAfter] {
 		ir.shortened = true
 		s.sendHome(now, st, "room "+ir.dropAfter+" is finished and the rest of the run was dropped: "+ir.restDropped)
-		return true
+		return
 	}
 	if work == "" {
-		return true // travelling, washing the mop or at the dock: a person does not matter
+		return // travelling, washing the mop or at the dock: a person does not matter
 	}
 
 	stay, hear := s.closeListeners(now, in, work)
@@ -353,7 +357,6 @@ func (s *Scheduler) checkInterrupt(now time.Time, st *valetudo.State, room strin
 		s.logger.Info("Vacuum will go home after the room in progress; the rest of the run is dropped",
 			zap.String("room", work), zap.String("listener", hear), zap.Strings("dropped", todo[1:]))
 	}
-	return true
 }
 
 // runPhase names where the run is.
@@ -371,14 +374,18 @@ func runPhase(r *run, st *valetudo.State, work string) string {
 	return phaseTravelling
 }
 
-// stopAtOnce says why the robot must go home now, without a wait, or "". target is the room being cleaned or
-// the next one to clean.
-func (s *Scheduler) stopAtOnce(in *proximityView, st *valetudo.State, target, room string, posOK bool) string {
-	docked := st.Status == valetudo.StatusDocked
-	if st.HasBattery && float64(st.Battery) <= s.cfg.Battery.FloorPercent() && !docked {
+// batteryFloorReached says why the battery sends the robot home now, or "".
+func (s *Scheduler) batteryFloorReached(st *valetudo.State) string {
+	if st.HasBattery && float64(st.Battery) <= s.cfg.Battery.FloorPercent() && st.Status != valetudo.StatusDocked {
 		return fmt.Sprintf("battery %d%% reached the floor %g%%", st.Battery, s.cfg.Battery.FloorPercent())
 	}
-	if why, bad := in.offLimits[room]; bad && posOK && !docked {
+	return ""
+}
+
+// stopAtOnce says why the robot must go home now for a person, without a wait, or "". target is the room being
+// cleaned or the next one to clean.
+func (s *Scheduler) stopAtOnce(in *proximityView, st *valetudo.State, target, room string, posOK bool) string {
+	if why, bad := in.offLimits[room]; bad && posOK && st.Status != valetudo.StatusDocked {
 		s.run.ir.currentOnly = true
 		return "robot is in " + room + ", which is off limits (" + why + ")"
 	}

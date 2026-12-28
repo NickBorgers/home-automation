@@ -34,7 +34,6 @@ const (
 	defaultCostPerM2Full       = 0.6
 	defaultCostPerM2Vac        = 0.4
 	defaultReplanInterval      = 5 * time.Minute
-	defaultStableFor           = 10 * time.Minute
 	defaultTrackInterval       = 30 * time.Second
 	defaultTravelTrack         = 5 * time.Second
 	defaultMinDwell            = 2 * time.Minute
@@ -55,10 +54,6 @@ const (
 	defaultFenceMarginM  = 0.25
 	maxFenceMarginM      = 1.0
 	defaultStrandedAfter = 5 * time.Minute
-	// defaultRouteBlockedWait is how long a paused run waits for an occupied area to clear.
-	defaultRouteBlockedWait = 5 * time.Minute
-	// defaultBlockedReturnAfter bounds how long occupancy may keep an aborted robot away from its dock.
-	defaultBlockedReturnAfter = 10 * time.Minute
 	// defaultRetryBackoff is how long a room waits after a run that was interrupted before the room was
 	// credited. It doubles with every further such run, up to defaultRetryBackoffMax.
 	defaultRetryBackoff    = 15 * time.Minute
@@ -85,7 +80,6 @@ type SchedulerConfig struct {
 	DockRoom string `yaml:"dock_room"`
 
 	ReplanIntervalRaw string `yaml:"replan_interval"`
-	StableForRaw      string `yaml:"stable_for"`
 	TrackIntervalRaw  string `yaml:"track_interval"`
 	MinDwellRaw       string `yaml:"min_dwell"`
 	// NextRoomDwellRaw is how long the robot must stay in the next room of our own tour, without going back
@@ -107,7 +101,7 @@ type SchedulerConfig struct {
 	// Batch caps one run: a seed room and the dirty rooms next to it. See BuildPlan.
 	Batch BatchConfig `yaml:"batch"`
 
-	// Interrupt holds the timings of a pause for a person, under control proximity. See interrupt.go.
+	// Interrupt holds the timings of a pause for a person. See interrupt.go.
 	Interrupt InterruptConfig `yaml:"interrupt"`
 
 	Battery    BatteryConfig                 `yaml:"battery"`
@@ -120,7 +114,7 @@ type SchedulerConfig struct {
 	// Rooms are the rooms the scheduler cleans, by house-map room name. Other rooms are only driven through.
 	Rooms map[string]RoomConfig `yaml:"rooms"`
 
-	// ProximityConfig holds control, listeners, presence and household: the proximity model's keys. See
+	// ProximityConfig holds settle, listeners, presence and household: the proximity model's keys. See
 	// proximity_config.go.
 	ProximityConfig `yaml:",inline"`
 
@@ -139,17 +133,6 @@ type SchedulerConfig struct {
 	StrandedAfterRaw string `yaml:"stranded_after"`
 	// StrandedAfter is the parsed stranded_after.
 	StrandedAfter time.Duration `yaml:"-"`
-	// RouteBlockedWaitRaw is how long a run of ours waits, with the robot paused, for an occupied area on its
-	// route to clear. If the way clears in time, the robot resumes; if not, the run aborts and the robot goes
-	// home. Default 5m.
-	RouteBlockedWaitRaw string `yaml:"route_blocked_wait"`
-	// RouteBlockedWait is the parsed route_blocked_wait.
-	RouteBlockedWait time.Duration `yaml:"-"`
-	// BlockedReturnAfterRaw is the maximum time from an occupancy pause until an aborted robot makes a
-	// best-effort return attempt despite the occupied or unknown route. Default 10m.
-	BlockedReturnAfterRaw string `yaml:"blocked_return_after"`
-	// BlockedReturnAfter is the parsed blocked_return_after.
-	BlockedReturnAfter time.Duration `yaml:"-"`
 	// RetryBackoffRaw is how long a room waits after a scheduler run that was interrupted before the room was
 	// credited. Every further such run doubles the room's wait, up to RetryBackoffMaxRaw. Credit for the room
 	// ends its backoff. Other rooms are not held back. Defaults 15m and 4h. See backoff.go.
@@ -182,7 +165,6 @@ type SchedulerConfig struct {
 
 	// Parsed by validate.
 	ReplanInterval time.Duration `yaml:"-"`
-	StableFor      time.Duration `yaml:"-"`
 	TrackInterval  time.Duration `yaml:"-"`
 	MinDwell       time.Duration `yaml:"-"`
 	NextRoomDwell  time.Duration `yaml:"-"`
@@ -261,7 +243,7 @@ type RoomConfig struct {
 	// any of them is occupied or unknown, the room is not cleaned. It may still be driven through.
 	QuietFor []string `yaml:"quiet_for"`
 	// IgnoreFor lists house-map areas whose people do not hear the room, although the house map puts it within
-	// earshot: a thick wall, or a door that is always shut. Only the proximity model reads it.
+	// earshot: a thick wall, or a door that is always shut.
 	IgnoreFor []string `yaml:"ignore_for"`
 
 	Full   time.Duration `yaml:"-"`
@@ -356,7 +338,6 @@ func (c *SchedulerConfig) validate() error {
 		out  *time.Duration
 	}{
 		{"replan_interval", c.ReplanIntervalRaw, defaultReplanInterval, &c.ReplanInterval},
-		{"stable_for", c.StableForRaw, defaultStableFor, &c.StableFor},
 		{"track_interval", c.TrackIntervalRaw, defaultTrackInterval, &c.TrackInterval},
 		{"min_dwell", c.MinDwellRaw, defaultMinDwell, &c.MinDwell},
 		{"next_room_dwell", c.NextRoomDwellRaw, defaultNextRoomDwell, &c.NextRoomDwell},
@@ -502,17 +483,6 @@ func (c *SchedulerConfig) validate() error {
 	if c.StrandedAfter, err = parseDuration("scheduler.stranded_after", c.StrandedAfterRaw, defaultStrandedAfter,
 		false); err != nil {
 		return err
-	}
-	if c.RouteBlockedWait, err = parseDuration("scheduler.route_blocked_wait", c.RouteBlockedWaitRaw,
-		defaultRouteBlockedWait, false); err != nil {
-		return err
-	}
-	if c.BlockedReturnAfter, err = parseDuration("scheduler.blocked_return_after", c.BlockedReturnAfterRaw,
-		defaultBlockedReturnAfter, false); err != nil {
-		return err
-	}
-	if c.BlockedReturnAfter < c.RouteBlockedWait {
-		return fmt.Errorf("scheduler.blocked_return_after must be at least route_blocked_wait (%s)", c.RouteBlockedWait)
 	}
 	if c.RetryBackoff, err = parseDuration("scheduler.retry_backoff", c.RetryBackoffRaw, defaultRetryBackoff,
 		false); err != nil {

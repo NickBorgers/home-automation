@@ -41,7 +41,6 @@ vacuum:
 	assert.Greater(t, sc.Battery.DefaultCostPerM2[TreatmentFull], sc.Battery.DefaultCostPerM2[TreatmentVacuum],
 		"a full clean costs more")
 	assert.Equal(t, 5*time.Minute, sc.ReplanInterval)
-	assert.Equal(t, 10*time.Minute, sc.StableFor)
 	assert.Equal(t, 2.0, sc.Battery.Margin())
 	assert.Equal(t, 3, sc.Batch.Rooms())
 	assert.Equal(t, 10.0, sc.Batch.Cost())
@@ -88,7 +87,7 @@ func TestSchedulerConfigProblemsDoNotFailLoad(t *testing.T) {
 		{"bad rate", base + room + "    battery: {learning_rate: 2}\n", "learning_rate"},
 		{"negative trip", base + room + "    battery: {default_trip_cost: -1}\n", "default_trip_cost"},
 		{"unknown treatment", base + room + "    treatments: {mop: {}}\n", "unknown treatment"},
-		{"bad duration", base + "    stable_for: soon\n" + room, "stable_for"},
+		{"bad duration", base + "    track_interval: soon\n" + room, "track_interval"},
 		{"margin below 1", base + room + "    battery: {cost_margin: 0.5}\n", "cost_margin"},
 		{"no rooms per batch", base + room + "    batch: {max_rooms: 0}\n", "max_rooms"},
 		{"no cost per batch", base + room + "    batch: {max_cost: 0}\n", "max_cost"},
@@ -145,17 +144,7 @@ vacuum:
 	assert.True(t, sc.FenceEnabled(), "fencing is on unless turned off")
 	assert.Equal(t, 0.25, sc.FenceMargin())
 	assert.Equal(t, 5*time.Minute, sc.StrandedAfter)
-	assert.Equal(t, 5*time.Minute, sc.RouteBlockedWait)
-	assert.Equal(t, 10*time.Minute, sc.BlockedReturnAfter)
 	assert.Equal(t, 2*time.Minute, sc.FenceHelperGrace)
-
-	sc = loadConfigText(t, base+"    route_blocked_wait: 90s\n").Vacuum.Scheduler
-	require.NoError(t, sc.Err)
-	assert.Equal(t, 90*time.Second, sc.RouteBlockedWait)
-
-	sc = loadConfigText(t, base+"    route_blocked_wait: 90s\n    blocked_return_after: 3m\n").Vacuum.Scheduler
-	require.NoError(t, sc.Err)
-	assert.Equal(t, 3*time.Minute, sc.BlockedReturnAfter)
 
 	sc = loadConfigText(t, base+"    fence_helper_grace: 30s\n").Vacuum.Scheduler
 	require.NoError(t, sc.Err)
@@ -175,8 +164,7 @@ vacuum:
 	assert.Equal(t, 0.0, sc.FenceMargin(), "0 is the bare door span")
 
 	for _, bad := range []string{"    fence_margin_m: -0.1\n", "    fence_margin_m: 1.5\n", "    stranded_after: -1m\n",
-		"    stranded_after: soon\n", "    route_blocked_wait: -1m\n", "    blocked_return_after: -1m\n",
-		"    blocked_return_after: 1m\n", "    fence_helper_grace: -1s\n", "    fence_helper_grace: later\n"} {
+		"    stranded_after: soon\n", "    fence_helper_grace: -1s\n", "    fence_helper_grace: later\n"} {
 		sc := loadConfigText(t, base+bad).Vacuum.Scheduler
 		assert.Error(t, sc.Err, bad)
 	}
