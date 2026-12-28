@@ -467,19 +467,34 @@ func TestScenario_GridOutage_PowerwallsDriveShedding(t *testing.T) {
 // Read-only mode still publishes computed state, so its load shedding decision follows the
 // Powerwalls. It sends no command to a device. It sets an environment variable, so it cannot
 // run in parallel.
-func TestScenario_GridOutage_ReadOnlyDecisionFollowsPowerwalls(t *testing.T) {
-	for _, recoveryLevel := range []string{"yellow", "white"} {
-		t.Run(recoveryLevel, func(t *testing.T) { checkReadOnlyOutageRecovery(t, recoveryLevel) })
+func TestScenario_GridOutage_RecoveryFollowsPowerwalls(t *testing.T) {
+	for _, scenario := range []struct {
+		name          string
+		recoveryLevel string
+		readOnly      bool
+	}{
+		{name: "read-only yellow", recoveryLevel: "yellow", readOnly: true},
+		{name: "read-only white", recoveryLevel: "white", readOnly: true},
+		{name: "write-enabled white", recoveryLevel: "white"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			checkOutageRecovery(t, scenario.recoveryLevel, scenario.readOnly)
+		})
 	}
 }
 
-func checkReadOnlyOutageRecovery(t *testing.T, recoveryLevel string) {
+func checkOutageRecovery(t *testing.T, recoveryLevel string, readOnly bool) {
 	t.Helper()
 	f := newOutageFixture(t, "yellow", true)
-	readOnly := state.NewManager(f.client, testlogger.New(), true)
-	require.NoError(t, readOnly.SyncFromHA())
-	f.ls = loadshedding.NewManager(context.Background(), f.client, readOnly, testlogger.New(), true,
+	f.sim.setSchedule(comfortLow)
+	stateManager := f.state
+	if readOnly {
+		stateManager = state.NewManager(f.client, testlogger.New(), true)
+		require.NoError(t, stateManager.SyncFromHA())
+	}
+	f.ls = loadshedding.NewManager(context.Background(), f.client, stateManager, testlogger.New(), readOnly,
 		shadowstate.NewSubscriptionRegistry(), nil, f.ev)
+	f.ls.SetThermalBatteryHoldRevertDelayForTesting(0)
 	f.ls.SetRateLimitIntervalForTesting(0)
 	deferred := make(chan func(), 1)
 	if recoveryLevel == "white" {
@@ -492,7 +507,7 @@ func checkReadOnlyOutageRecovery(t *testing.T, recoveryLevel string) {
 	defer server.Close()
 	t.Setenv("TESLA_CLIENT_ID", "")
 	t.Setenv("POWERWALL_PROXY_URLS", server.URL)
-	powerwalls := tesla.NewManager(context.Background(), testlogger.New(), true, readOnly,
+	powerwalls := tesla.NewManager(context.Background(), testlogger.New(), readOnly, stateManager,
 		shadowstate.NewSubscriptionRegistry(), 0, 0)
 	snapshot := f.server.ServiceCallCount()
 
@@ -500,13 +515,16 @@ func checkReadOnlyOutageRecovery(t *testing.T, recoveryLevel string) {
 	require.NoError(t, site.SetFault("grid_down"))
 	powerwalls.PollPowerwall()
 
-	t.Log("THEN: The decision is the outage band, and no device gets a command")
+	t.Log("THEN: The decision is the outage band")
 	f.eventually(func() bool { return f.ls.GetShadowState().Outputs.ThermostatSettings.TempLow == outageLow },
-		"the read-only decision must follow the grid")
+		"the shedding decision must follow the grid")
+	if !readOnly {
+		f.requireHeld(outageLow, "the outage band must apply before recovery")
+	}
 
 	if recoveryLevel == "white" {
 		t.Log("WHEN: Energy reaches white before the delayed release")
-		require.NoError(t, readOnly.SetString("currentEnergyLevel", "white"))
+		require.NoError(t, stateManager.SetString("currentEnergyLevel", "white"))
 		var release func()
 		select {
 		case release = <-deferred:
@@ -520,6 +538,9 @@ func checkReadOnlyOutageRecovery(t *testing.T, recoveryLevel string) {
 
 		t.Log("THEN: The deferred release allows preconditioning while energy stays white")
 		release()
+		if !readOnly {
+			f.requireHeld(comfortLow+1, "preconditioning must raise both heating targets above their schedules")
+		}
 		require.True(t, f.ls.GetShadowState().Outputs.ThermalBattery.Active,
 			"the deferred release must reevaluate preconditioning")
 	} else {
@@ -530,7 +551,10 @@ func checkReadOnlyOutageRecovery(t *testing.T, recoveryLevel string) {
 	f.eventually(func() bool {
 		output := f.ls.GetShadowState().Outputs
 		return !output.Active && !output.ThermostatSettings.HoldMode && output.ThermostatSettings.TempLow == 0
-	}, "the read-only shedding decision must clear on recovery")
+	}, "the shedding decision must clear on recovery")
+	if !readOnly {
+		return
+	}
 	for _, call := range f.server.GetServiceCallsSince(snapshot) {
 		if recoveryLevel == "white" &&
 			(call.Domain == "input_text" || (call.Domain == "weather" && call.Service == "get_forecasts")) {

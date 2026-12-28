@@ -174,7 +174,7 @@ It logs changes in grid status, grid state, grid connection, inverter state and 
 
 The default fast poll samples about every 7 to 10 seconds. It can miss a sag shorter than one interval.
 The proxy reports no minimum, maximum or waveform. A flat chart does not prove that the voltage never sagged.
-`READ_ONLY=true` suppresses all Home Assistant writes.
+`READ_ONLY=true` suppresses Powerwall sensor writes. Local polls can still write the computed grid helper.
 
 ### Simulator
 

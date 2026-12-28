@@ -120,7 +120,7 @@ flowchart TD
     checkHold -->|Yes| skipHold
     checkHold -->|No| rateLimit
     rateLimit -->|Yes| skipRate
-    skipRate -->|Read-only release, energy still white| retryPreconditioning["Reevaluate preconditioning"]
+    skipRate -->|Release succeeds, energy still white| retryPreconditioning["Reconcile window recovery<br/>Then reevaluate preconditioning"]
     rateLimit -->|No| turnOffHold
     turnOffHold --> turnOnEV
 

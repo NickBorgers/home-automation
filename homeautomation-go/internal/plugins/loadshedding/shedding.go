@@ -327,12 +327,12 @@ func (m *Manager) disableLoadShedding(energyLevel string, trigger string) {
 }
 
 // executeDisableLoadShedding performs the actual disable action (called directly or deferred)
-func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string) {
+func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string) bool {
 	// Re-check if load shedding is already disabled (state may have changed)
 	if !m.loadSheddingOn && !m.hasSheddingHolds() {
 		m.logger.Info("⏭  Deferred action skipped: Load shedding already disabled",
 			zap.String("reason", "State changed while waiting"))
-		return
+		return false
 	}
 
 	if m.readOnly {
@@ -345,7 +345,7 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 		// Record shadow state even in read-only mode for consistency
 		reason := m.restoreReason(energyLevel) + " - would return to normal HVAC and re-enable EV charger"
 		m.recordAction(false, "disable", reason, false, 0, 0, trigger)
-		return
+		return true
 	}
 
 	// A cold zone keeps its hold and returns in steps. The release below skips it.
@@ -358,7 +358,7 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 	if err := m.thermostats.setHolds(false); err != nil {
 		m.logger.Error("Failed to disable thermostat hold mode",
 			zap.Error(err))
-		return
+		return false
 	}
 
 	m.logger.Info("✓ Successfully disabled thermostat hold mode")
@@ -379,6 +379,7 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 	// Record action in shadow state
 	reason := m.restoreReason(energyLevel) + " - returning to normal HVAC"
 	m.recordAction(false, "disable", reason, false, 0, 0, trigger)
+	return true
 }
 
 // checkRateLimit ensures we don't take actions too frequently
@@ -465,19 +466,19 @@ func (m *Manager) executeDeferredAction(action *deferredAction) {
 		zap.String("energy_level", action.energyLevel),
 		zap.String("trigger", action.trigger))
 
-	// Execute the deferred action
+	var released bool
 	switch action.actionType {
 	case "enable":
 		m.executeEnableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
 	case "disable":
-		m.executeDisableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
-		if m.readOnly {
-			if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil && level == energyStateWhite {
-				m.activateThermalBattery()
-			}
-		}
+		released = m.executeDisableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
 	}
 	m.reconcileWindows()
+	if released {
+		if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil && level == energyStateWhite {
+			m.activateThermalBattery()
+		}
+	}
 	m.mu.Unlock()
 
 	// Notify test callback if set
