@@ -524,6 +524,11 @@ or evaluating lux. The newer evaluation decides whether to recall the scene or u
 The [reconnect scenario](../../homeautomation-go/test/integration/scenario_christmas_mode_test.go)
 covers this in `TestScenario_UserStory_ChristmasRoomSceneCanceledDuringReconnect`.
 
+State handlers for one change run one after another, so a slow service call in one handler delays every
+later handler. Run such a call in the background with a cancellable context, cancel it when a newer intent
+arrives, and wait for it in `Stop()`. Sleep hygiene does this for its bed-off calls (`startBedOff`). It is
+covered by the [slow bed service scenarios](../../homeautomation-go/test/integration/scenario_wake_slow_bed_service_test.go).
+
 **Production Impact**:
 - **Before Fix**: Volume jumping during music changes, false "human override" detection
 - **After Fix**: Clean handoff between playback sequences, no spurious aborts

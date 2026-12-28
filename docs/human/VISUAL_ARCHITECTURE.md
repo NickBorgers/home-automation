@@ -1150,6 +1150,7 @@ graph LR
 
     AlarmTime --> SleepHygiene
     MasterAsleep --> SleepHygiene
+    MusicType --> SleepHygiene
     AnyoneHome --> SleepHygiene
     SleepHygiene --> FadeOut
     SleepHygiene --> WakeActive

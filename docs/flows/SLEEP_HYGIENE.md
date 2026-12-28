@@ -314,7 +314,9 @@ flowchart TD
 | `isWakeSequenceActive` | bool | Wake sequence lights are protected |
 | `musicPlaybackType` | string | Set to "sleep" at bedtime, "wakeup" after lights up |
 
-On wake (when `isMasterAsleep` transitions false), the plugin also calls `climate.turn_off` on both Eight Sleep Pod climate entities (`climate.nick_s_eight_sleep_side_climate` and `climate.caroline_s_eight_sleep_side_climate`). This is a fire-and-forget side-effect — errors are logged but do not affect the wake sequence.
+On wake (when `isMasterAsleep` transitions false), the plugin also calls `climate.turn_off` on both Eight Sleep Pod climate entities (`climate.nick_s_eight_sleep_side_climate` and `climate.caroline_s_eight_sleep_side_climate`). The calls run in the background, because the bed uses a cloud service that can answer slowly. Later handlers of the same state change, such as lighting, do not wait for them. Errors are logged and do not affect the wake sequence.
+
+The two sides are turned off one at a time. If the master is asleep again, if `musicPlaybackType` changes to `sex` (sex mode then sets the bed temperature), or if the plugin stops, calls and retries that are not sent yet are dropped. A call that is already sent cannot be recalled.
 
 ## Related Documentation
 
