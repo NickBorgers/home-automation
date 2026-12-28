@@ -84,7 +84,7 @@ jobs:
 - PR author must be collaborator/member/owner
 - Agents run in a published CI image. No job builds an image from a PR branch (prevents Dockerfile injection)
 - Prompts, scripts and the agent action come from the commit of the shared workflow, never from the PR branch
-- Reviewers check the PR out with the read-only `GITHUB_TOKEN`
+- Reviewers and the Merge Decision check the PR out with the read-only `GITHUB_TOKEN`
 - PR content (title, body, issue content) only processed for authorized PRs
 - Unauthorized PRs receive a comment explaining why review was skipped
 - The implementation agent (`implement-blockers`) runs only on authorized same-repo PRs. Its task is the

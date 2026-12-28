@@ -30,7 +30,6 @@ PROMPTS = os.path.join(ROOT, ".github", "ci", "prompts")
 COMMITTING_PROMPTS = {
     "resolve-issue.md",
     "resolve-pr-conflicts.md",
-    "merge-decision.md",
     "fix-test-failures.md",
     "implement-blockers.md",
 }
@@ -40,7 +39,9 @@ GATED_PROMPTS = {"fix-test-failures.md", "implement-blockers.md"}
 # one of the two sets, so a new agent cannot skip the hook decision by accident.
 READ_ONLY_PROMPTS = {
     "deprecation-check.md",
+    "merge-decision.md",
     "review-code.md",
+    "review-combined.md",
     "review-concurrency.md",
     "review-design.md",
     "review-docs.md",

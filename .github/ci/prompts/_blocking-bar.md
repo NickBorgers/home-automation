@@ -43,6 +43,17 @@ Do not require extra scenario coverage for an accepted, non-blocking edge case. 
 case, test the actual fix: the backstop where it applies, otherwise the fix that prevents the severe
 result. Extra coverage for another order already protected by the backstop is Worth Considering.
 
+Two kinds of finding block only in the cases named here. If such a finding hides a wrong runtime behavior,
+report that behavior and judge it by the three tests above.
+- Scenario coverage blocks only when (a) the PR changes runtime behavior and no scenario test exercises the
+  changed path at all, (b) an existing assertion was weakened or deleted to make tests pass, or (c) a new
+  test cannot fail for the bug it claims to cover, for example because it injects the value under test.
+  One more variant, ordering, boundary or negative case is Worth Considering.
+- Documentation blocks only when a doc that the PR changed or was required to update says something false
+  about the behavior this PR changes, and an operator who follows it would take a wrong action or write
+  a wrong config. An omission, an incomplete diagram, imprecise wording or a hypothetical contributor
+  workflow is Worth Considering.
+
 Everything else is Worth Considering, however true it is: one sentence each, worst first. For a
 shadow or log_only feature, a wrong value that a later decision or the soak conclusion reads is a cost.
 

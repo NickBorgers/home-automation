@@ -32,7 +32,11 @@ REVIEWERS = {
     "test-review": ("review-test", "Test Review", "test-review-output.jsonl", 30, 60),
     "concurrency-review": ("review-concurrency", "Concurrency Review", "concurrency-review-output.jsonl", 30, 60),
     "docs-review": ("review-docs", "Documentation Review", "docs-review-output.jsonl", 30, 60),
+    "combined-review": ("review-combined", "Combined Review", "combined-review-output.jsonl", 30, 60),
 }
+# facet that the combined reviewer can escalate -> specialist job
+FACETS = {"design": "design-review", "code": "ai-review", "tests": "test-review",
+          "concurrency": "concurrency-review", "docs": "docs-review"}
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 SHA_C = "c" * 40
@@ -56,6 +60,7 @@ def load(name):
 
 
 GUARD = load("issue_resolve_guard")
+ESCALATION = load("parse_escalation")
 
 
 def prompt_text(name):
@@ -449,8 +454,8 @@ esac
         self.assertIn("THE WHOLE PR", outputs["scope"])
 
     def test_head_that_a_no_go_pushed_gets_no_round(self):
-        # A NO-GO must push nothing. If its Merge Decision pushed SHA_B anyway, the blockers are
-        # still open there: no round runs until the implementation agent or the author pushes.
+        # A marker from when a Merge Decision could push, on a PR that is still open. The blockers are
+        # still open on SHA_B: no round runs until the implementation agent or the author pushes.
         markers = [round_marker(1, SHA_A, 2, pushed=SHA_B)]
         outputs = self.run_step(markers, head=SHA_B)
         self.assertEqual(outputs["same_head_no_go"], "true")
@@ -484,6 +489,7 @@ esac
             outputs["review_round"], unfixed="1", previous=outputs["prev_blockers"]), "")
 
     def test_go_that_pushed_a_fix_keeps_the_round_count(self):
+        # Markers from when a GO could push, on a PR that is still open.
         # Round 1 GO pushed, round 2 GO pushed: the head of that push is round 3, not round 1.
         outputs = self.run_step([round_marker(1, SHA_A, verdict="go", pushed=SHA_B)])
         self.assertEqual(outputs["review_round"], "2")
@@ -622,7 +628,7 @@ class StopReviewLoopTest(unittest.TestCase):
             return read_outputs(output)
 
     def stop(self, stop_reason="", hand_off="false", unfixed="", implement="pushed", result="success", live_head=None, read_failures=0,
-             decision="NO-GO", round_number=1, decision_head=SHA_A):
+             round_number=1):
         script = step_run_block("Stop the review loop")
         with tempfile.TemporaryDirectory() as tmp:
             gh = """if [ "$1" = api ]; then
@@ -641,8 +647,7 @@ fi
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls), GH_TOKEN="x",
                        PR_NUMBER="7", REPO="o/r", STOP_REASON=stop_reason, HAND_OFF=hand_off,
                        UNFIXED_BLOCKERS=unfixed, IMPLEMENT_OUTCOME=implement, IMPLEMENT_RESULT=result,
-                       REVIEW_ROUND=str(round_number), DECISION_HEAD=decision_head, REVIEWED_SHA=SHA_A,
-                       MERGE_DECISION=decision,
+                       REVIEW_ROUND=str(round_number), REVIEWED_SHA=SHA_A,
                        MOCK_HEAD=SHA_A if live_head is None else live_head,
                        READS=str(reads), READ_FAILURES=str(read_failures))
             run = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, env=env, capture_output=True,
@@ -661,20 +666,12 @@ fi
         self.assertIn("<!-- ai-review-loop-stopped -->", calls)
         self.assertIn(reason, calls)
 
-    def test_go_that_pushed_stops_only_in_round_three(self):
-        # The step runs for a GO only when the Merge Decision reported a push.
-        for round_number in (1, 2):
-            with self.subTest(round_number):
-                self.assertEqual(self.stop(decision="GO", round_number=round_number, live_head=SHA_B), "")
-        self.assert_stopped(self.stop(decision="GO", round_number=3, live_head=SHA_B, decision_head=SHA_B),
-                            "Round 3 ended in GO")
-        self.assertEqual(self.stop(decision="GO", round_number=3, live_head=SHA_C, decision_head=SHA_B), "")
-
-    def test_stop_step_runs_for_a_go_only_when_the_agent_pushed(self):
-        condition = REVIEW_WORKFLOW.split("- name: Stop the review loop", 1)[1].split("env:", 1)[0]
-        self.assertIn("needs.merge-decision.outputs.decision == 'GO' && steps.summary.outputs.go_pushed == 'yes'",
-                      condition)
-        self.assertIn("needs.merge-decision.outputs.decision_current == 'true'", condition)
+    def test_stop_step_runs_only_for_a_no_go_of_this_run(self):
+        # A GO pushes nothing, so it never needs a stop.
+        condition = " ".join(workflow_step("Stop the review loop").split("env:", 1)[0].split())
+        self.assertIn("needs.merge-decision.outputs.decision_current == 'true' && "
+                      "needs.merge-decision.outputs.decision == 'NO-GO'", condition)
+        self.assertNotIn("'GO'", condition)
 
     def test_first_no_go_with_fixable_blockers_continues(self):
         self.assertEqual(self.run_step(1, unfixed="2"), "")
@@ -739,15 +736,6 @@ fi
                 self.assert_stopped(self.stop(unfixed=unfixed), "no unfixed blocker")
                 self.assertEqual(self.stop(unfixed=unfixed, live_head=SHA_B), "")
 
-    def test_no_go_that_pushed_without_a_hand_off_stops_on_its_own_push(self):
-        # The Merge Decision pushed SHA_B with its NO-GO. That head gets no review round,
-        # so the loop must stop there. A later push by someone else (SHA_C) goes on.
-        for live_head in (SHA_B, SHA_A):
-            with self.subTest(live_head=live_head[:1]):
-                self.assert_stopped(self.stop(unfixed="0", decision_head=SHA_B, live_head=live_head),
-                                    "no unfixed blocker")
-        self.assertEqual(self.stop(unfixed="0", decision_head=SHA_B, live_head=SHA_C), "")
-
     def test_new_head_after_a_hand_off_continues(self):
         # pushed: the implementation starts the next round. head-moved: another push does.
         for implement in ("pushed", "head-moved"):
@@ -787,7 +775,7 @@ class ReviewLoopWiringTest(unittest.TestCase):
     """Every agent job honors the stop, and every review prompt carries the scope."""
 
     def test_every_agent_job_skips_a_stopped_loop(self):
-        jobs = ("fix-test-failures", "ai-review", "design-review", "test-review",
+        jobs = ("fix-test-failures", "combined-review", "ai-review", "design-review", "test-review",
                 "concurrency-review", "docs-review", "resolve-merge-conflicts", "merge-decision",
                 "implement-blockers")
         for name in jobs:
@@ -796,7 +784,7 @@ class ReviewLoopWiringTest(unittest.TestCase):
                 self.assertIn("needs.get-context.outputs.same_head_no_go != 'true'", job_block(name))
 
     def test_review_prompts_carry_the_scope_and_get_it_from_the_workflow(self):
-        prompts = ["review-code", "review-design", "review-test", "review-concurrency", "review-docs",
+        prompts = ["review-combined", "review-code", "review-design", "review-test", "review-concurrency", "review-docs",
                    "merge-decision"]
         for name in prompts:
             with self.subTest(name):
@@ -835,11 +823,15 @@ class ReviewLoopWiringTest(unittest.TestCase):
 
 
 class ReviewerActionTest(unittest.TestCase):
-    """The five reviewers stay five jobs. Each runs its own agent through run-reviewer."""
+    """Every reviewer is its own job. Each runs its own agent through run-reviewer."""
 
     JOBS = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
     INPUTS = yaml.load(REVIEWER_ACTION, Loader=yaml.BaseLoader)["inputs"]
     AGENT, FALLBACK = yaml.load(REVIEWER_ACTION, Loader=yaml.BaseLoader)["runs"]["steps"]
+
+    def call(self, name):
+        (step,) = [s for s in self.JOBS[name]["steps"] if s.get("uses", "").endswith("/run-reviewer")]
+        return step
 
     def test_each_job_calls_the_action_with_its_own_prompt_and_heading(self):
         callers = {name for name, job in self.JOBS.items()
@@ -850,7 +842,7 @@ class ReviewerActionTest(unittest.TestCase):
                 job = self.JOBS[name]
                 self.assertNotIn("strategy", job)
                 self.assertEqual(job["timeout-minutes"], str(job_minutes))
-                call = job["steps"][-1]
+                call = self.call(name)
                 self.assertEqual(call["uses"], "./.git/ci-pipeline/.github/actions/run-reviewer")
                 self.assertEqual(call["if"], "steps.verify-tests.outputs.verified == 'true'")
                 given = call["with"]
@@ -864,7 +856,8 @@ class ReviewerActionTest(unittest.TestCase):
     def test_each_job_verifies_the_tests_and_checks_out_before_the_agent(self):
         for name in REVIEWERS:
             with self.subTest(name):
-                self.assertEqual([s["name"] for s in self.JOBS[name]["steps"][:-1]],
+                self.assertIs(self.JOBS[name]["steps"][3], self.call(name))
+                self.assertEqual([s["name"] for s in self.JOBS[name]["steps"][:3]],
                                  ["Verify tests passed on current commit", "Checkout PR branch",
                                   "Checkout pipeline files"])
                 # Reviewers comment only: the PR checkout must not hold a token that can push.
@@ -876,7 +869,7 @@ class ReviewerActionTest(unittest.TestCase):
         required = {name for name, spec in self.INPUTS.items() if spec["required"] == "true"}
         for name in REVIEWERS:
             with self.subTest(name):
-                given = set(self.JOBS[name]["steps"][-1]["with"])
+                given = set(self.call(name)["with"])
                 self.assertLessEqual(required, given)
                 self.assertLessEqual(given, set(self.INPUTS))
         self.assertEqual(set(re.findall(r"\$\{\{ inputs\.(\w+) \}\}", REVIEWER_ACTION)), set(self.INPUTS))
@@ -885,7 +878,7 @@ class ReviewerActionTest(unittest.TestCase):
         shared = self.AGENT["with"]
         for name, (prompt, *_) in REVIEWERS.items():
             with self.subTest(name):
-                given = self.JOBS[name]["steps"][-1]["with"]
+                given = self.call(name)["with"]
                 env = shared["env"] + given.get("env", "")
                 pre_script = shared["pre_script"] + given.get("pre_script", "")
                 known = set(re.findall(r"(?m)^([A-Z0-9_]+)=", env)) | {"SETUP_COMMAND"}
@@ -893,6 +886,35 @@ class ReviewerActionTest(unittest.TestCase):
                     known |= set(exported.split())
                 text = prompt_text(prompt)
                 self.assertEqual(set(re.findall(r"\$\{([A-Z0-9_]+)\}", text)) - known, set())
+
+    def test_light_model_only_for_test_docs_and_concurrency(self):
+        # The last CODEX_MODEL line wins: the reviewer's own lines come after the shared ones.
+        def model(text):
+            return re.findall(r"(?m)^CODEX_MODEL=(\S+)$", text)[-1]
+        shared = self.AGENT["with"]["env"]
+        self.assertLess(shared.index("CODEX_MODEL="), shared.index("${{ inputs.env }}"))
+        tiers = {name: model(shared + self.call(name)["with"].get("env", "")).rsplit("-", 1)[1] for name in REVIEWERS}
+        light = {name for name, tier in tiers.items() if tier == "terra"}
+        self.assertEqual(light, {"test-review", "docs-review", "concurrency-review"})
+        self.assertEqual({tiers[name] for name in set(tiers) - light}, {"sol"})
+        for job in ("merge-decision", "implement-blockers"):
+            self.assertRegex(model(re.sub(r"(?m)^ +", "", job_text(job))), "-sol$")
+
+    @unittest.skipUnless(shutil.which("envsubst"), "envsubst is not installed")
+    def test_concern_reaches_the_specialist_as_a_lead_and_only_when_escalated(self):
+        for facet, job in FACETS.items():
+            self.assertEqual(self.call(job)["with"]["concern"],
+                             "${{ fromJSON(needs.combined-review.outputs.concerns || '{}')." + facet + " }}")
+        script = self.AGENT["with"]["pre_script"].replace("${{ inputs.pre_script }}", "")
+        concern = "manager.go: `x` is read outside $(the) lock"
+        for given in ("", concern):
+            with self.subTest(given):
+                scope = subprocess.run(["bash", "-eu", "-c", script + '\nprintf %s "$REVIEW_SCOPE"'], check=True,
+                                       capture_output=True, text=True,
+                                       env=dict(os.environ, REVIEW_SCOPE_B64="c2NvcGU=", FIRST_PASS_CONCERN=given)).stdout
+                self.assertTrue(scope.startswith("scope"))
+                self.assertEqual(concern in scope, bool(given))
+                self.assertEqual("Also review your whole" in scope, bool(given))
 
     def run_fallback(self, heading, comments):
         script = re.sub(r"\$\{\{.*?\}\}", "x", self.FALLBACK["run"])
@@ -1077,7 +1099,6 @@ class GoCoverageTest(unittest.TestCase):
         self.assertEqual(self.run_check()[0], "false")
 
     def test_new_commit_after_the_go_gets_a_full_review(self):
-        # For example a fix the merge decision agent pushed.
         self.commit_on("pr", "h", "fixed\n", "fix")
         carried, log = self.run_check()
         self.assertEqual(carried, "false")
@@ -1266,7 +1287,7 @@ class PrHeadTest(unittest.TestCase):
 class CheckReviewResultsTest(unittest.TestCase):
     """The final gate reports nothing for 'none', and success for a carried-over GO."""
 
-    def run_step(self, **values):
+    def run_step(self, results=None, **values):
         defaults = {
             "needs.get-context.outputs.pr_number": "7",
             "needs.get-context.outputs.is_draft": "false",
@@ -1279,9 +1300,11 @@ class CheckReviewResultsTest(unittest.TestCase):
             "needs.resolve-merge-conflicts.result": "skipped",
             "needs.fix-test-failures.result": "skipped",
         }
-        for job in ("ai-review", "design-review", "test-review", "concurrency-review", "docs-review"):
+        for job in FACETS.values():
             defaults[f"needs.{job}.result"] = "success"
+        defaults["needs.combined-review.result"] = "skipped"
         defaults.update({f"needs.get-context.outputs.{k}": v for k, v in values.items()})
+        defaults.update(results or {})
         script = step_run_block("Check review results", defaults)
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp, "out")
@@ -1339,7 +1362,7 @@ class CarriedOverGoCommentTest(unittest.TestCase):
 class ReviewGateWiringTest(unittest.TestCase):
     """The label bypass is gone and every job reads the new outputs."""
 
-    REVIEW_JOBS = ("ai-review", "design-review", "test-review", "concurrency-review", "docs-review",
+    REVIEW_JOBS = ("combined-review", "ai-review", "design-review", "test-review", "concurrency-review", "docs-review",
                    "resolve-merge-conflicts", "merge-decision", "implement-blockers")
 
 
@@ -1435,7 +1458,8 @@ class ReviewGateWiringTest(unittest.TestCase):
 
     def test_agents_get_a_set_up_checkout_and_do_not_rerun_tests(self):
         for job, prompt in (("ai-review", "review-code"), ("test-review", "review-test"),
-                            ("concurrency-review", "review-concurrency"), ("merge-decision", "merge-decision")):
+                            ("concurrency-review", "review-concurrency"), ("combined-review", "review-combined"),
+                            ("merge-decision", "merge-decision")):
             with self.subTest(job):
                 self.assertIn("setup_command: ${{ inputs.setup_command }}", job_text(job))
                 self.assertNotIn("setup_required", job_text(job))
@@ -1445,7 +1469,7 @@ class ReviewGateWiringTest(unittest.TestCase):
 
     def test_every_reviewer_and_the_merge_decision_share_one_blocking_bar(self):
         blocks = set()
-        for prompt in ("review-code", "review-concurrency", "review-design", "review-docs",
+        for prompt in ("review-combined", "review-code", "review-concurrency", "review-design", "review-docs",
                        "review-test", "merge-decision", "implement-blockers"):
             text = prompt_text(prompt)
             with self.subTest(prompt):
@@ -1461,16 +1485,45 @@ class ReviewGateWiringTest(unittest.TestCase):
             with self.subTest(opening):
                 self.assertEqual(len([p for p in PROMPTS.glob("*.md") if opening in p.read_text()]), 1)
 
-    def test_merge_decision_pushes_only_with_a_go(self):
-        # A push with a NO-GO is a new head that its own last editor calls not mergeable.
+    def test_merge_decision_never_pushes(self):
+        # A push makes a new head, and that pays for another round of reviews.
         prompt = prompt_text("merge-decision")
-        for rule in ("**PUSH ONLY WITH A GO.**", "**A NO-GO pushes nothing.**",
-                     "`git reset --hard ${REVIEWED_SHA}`", "After a successful push with a GO"):
+        for rule in ("You change no file and push nothing, with a GO or with a NO-GO.",
+                     "**A GO pushes nothing.**", "**A NO-GO pushes nothing.**", "### Merge notes",
+                     "A blocker of any size means NO-GO"):
             with self.subTest(rule):
                 self.assertIn(rule, prompt)
-        self.assertNotIn("ON GO AND ON NO-GO", prompt)
-        self.assertIn("A Merge\nDecision that rules NO-GO pushes nothing",
-                      prompt_text("implement-blockers"))
+        for old in ("Pushed head", "git push", "git commit", "git pull", "PUSH ONLY WITH A GO", "small budget",
+                    "Create a GitHub issue"):
+            with self.subTest(old):
+                self.assertNotIn(old, prompt)
+        self.assertIn("The Merge\nDecision pushes nothing", prompt_text("implement-blockers"))
+        # The checkout holds no token that can push, as for the reviewers.
+        job = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]["merge-decision"]
+        self.assertEqual(job["permissions"]["contents"], "read")
+        (checkout,) = [s for s in job["steps"] if s.get("name") == "Checkout PR branch"]
+        self.assertEqual(checkout["with"]["token"], "${{ github.token }}")
+        for old in ("go_pushed", "decision_head", "Pushed head", "GO_PUSHED"):
+            with self.subTest(old):
+                self.assertNotIn(old, REVIEW_WORKFLOW)
+
+    def test_scenario_coverage_and_docs_block_only_in_the_named_cases(self):
+        bar = " ".join((PROMPTS / "_blocking-bar.md").read_text().split())
+        for rule in ("no scenario test exercises the changed path at all",
+                     "an existing assertion was weakened or deleted to make tests pass",
+                     "a new test cannot fail for the bug it claims to cover",
+                     "One more variant, ordering, boundary or negative case is Worth Considering.",
+                     "an operator who follows it would take a wrong action or write a wrong config",
+                     "An omission, an incomplete diagram, imprecise wording or a hypothetical contributor workflow "
+                     "is Worth Considering.",
+                     "report that behavior and judge it by the three tests above"):
+            with self.subTest(rule):
+                self.assertIn(rule, bar)
+        self.assertNotIn("lacks an update", prompt_text("review-docs"))
+        decision = " ".join(prompt_text("merge-decision").split())
+        self.assertNotIn("missing required scenario coverage", decision)
+        self.assertNotIn("false documentation", decision)
+        self.assertIn("never blocks", decision)
 
     def test_blocking_bar_asks_for_a_story_and_sets_edge_cases_aside(self):
         bar = prompt_text("review-code").split("=== BLOCKING BAR", 1)[1]
@@ -1555,7 +1608,7 @@ class ReviewGateWiringTest(unittest.TestCase):
             ("false", SHA_B, "true", False),
             ("true", SHA_A, "true", False),
             ("true", SHA_A, "", False),
-            # The merge decision pushed a fix: the status stays on the reviewed head.
+            # Someone pushed during the review: the status stays on the reviewed head.
             ("false", SHA_B, "", True),
         )
         for draft, live_head, carried, published in cases:
@@ -1782,16 +1835,200 @@ def job_condition(name):
 
 
 def evaluate(condition, ctx):
-    """Evaluate a conjunction of always(), `x == 'v'` and `x != 'v'` terms. Other syntax fails the test."""
-    for term in condition.split(" && "):
-        if term == "always()":
-            continue
-        match = re.fullmatch(r"([\w.-]+) (==|!=) (?:'([^']*)'|([\w.-]+))", term)
-        assert match, f"unsupported term: {term}"
-        right = match.group(3) if match.group(3) is not None else ctx.get(match.group(4), "")
-        if (ctx.get(match.group(1), "") == right) != (match.group(2) == "=="):
-            return False
-    return True
+    """Evaluate a job `if`: comparisons, contains(), always(), !cancelled(), && || ( ). Other syntax fails the test."""
+    token = r"\s*(?:(&&)|(\|\|)|([()])|(always\(\)|!cancelled\(\))|contains\(([\w.-]+), '([^']*)'\)" \
+            r"|([\w.-]+) (==|!=) (?:'([^']*)'|([\w.-]+)))"
+    python, position = [], 0
+    while position < len(condition):
+        match = re.compile(token).match(condition, position)
+        assert match, f"unsupported term: {condition[position:]}"
+        both, either, paren, status, haystack, needle, left, operator, text, name = match.groups()
+        if both or either or paren:
+            python.append({"&&": "and", "||": "or"}.get(match[0].strip(), paren))
+        elif status:
+            python.append("True")
+        elif haystack:
+            python.append(str(needle in ctx.get(haystack, "")))
+        else:
+            right = text if text is not None else ctx.get(name, "")
+            python.append(str((ctx.get(left, "") == right) == (operator == "==")))
+        position = match.end()
+    return eval(" ".join(python))
+
+
+class ReviewTierWiringTest(unittest.TestCase):
+    """Runs the real job conditions and the real final gate for each tier."""
+
+    CONTEXT = {"pr_number": "7", "is_draft": "false", "go_carried_over": "false", "loop_stopped": "false",
+               "same_head_no_go": "false", "author_authorized": "true", "tests_passed": "true", "head_repo": "o/r",
+               "config_only": "false", "has_go_code": "true", "merge_state_status": "CLEAN", "fix_attempts": "0",
+               "head_sha": SHA_A}
+    ORDER = ("combined-review", *FACETS.values(), "resolve-merge-conflicts", "merge-decision")
+
+    def simulate(self, tier, escalate="", results=None, context=None):
+        """Return (agent jobs that ran, exit code of the gate, outputs of the gate)."""
+        jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
+        ctx = {"github.repository": "o/r", "needs.get-context.result": "success",
+               "needs.fix-test-failures.result": "skipped"}
+        ctx |= {f"needs.get-context.outputs.{k}": v
+                for k, v in {**self.CONTEXT, "review_tier": tier, **(context or {})}.items()}
+        ran = []
+        for name in self.ORDER:
+            condition = " ".join(jobs[name]["if"].split())
+            needs = jobs[name]["needs"]
+            # Without a status function GitHub adds success(): every needed job must have succeeded.
+            ready = "always()" in condition or "cancelled()" in condition or \
+                all(ctx[f"needs.{need}.result"] == "success" for need in needs)
+            # GitHub gives a job only the results of the jobs in its `needs`.
+            visible = {k: v for k, v in ctx.items() if not k.startswith("needs.") or k.split(".")[1] in needs}
+            if not (ready and evaluate(condition, visible)):
+                ctx[f"needs.{name}.result"] = "skipped"
+                continue
+            ran.append(name)
+            result = ctx[f"needs.{name}.result"] = (results or {}).get(name, "success")
+            if result == "success" and name == "combined-review":
+                found = ESCALATION.parse(escalate)
+                ctx["needs.combined-review.outputs.escalated"] = " ".join(found)
+            if result == "success" and name == "merge-decision":
+                ctx["needs.merge-decision.outputs.decision"] = "GO"
+        code, outputs = CheckReviewResultsTest().run_step(
+            results={"needs.merge-decision.outputs.decision": "", **ctx})
+        return ran, code, outputs
+
+    def assert_passes(self, simulated, jobs):
+        ran, code, outputs = simulated
+        self.assertEqual(ran, jobs)
+        self.assertEqual((code, outputs), (0, {"reviews_passed": "true"}))
+
+    def test_full_runs_the_five_specialists_and_never_the_combined_job(self):
+        # A tier that nobody set counts as full.
+        for tier in ("full", ""):
+            with self.subTest(tier):
+                self.assert_passes(self.simulate(tier), [*FACETS.values(), "merge-decision"])
+
+    def test_full_without_go_code_still_skips_the_concurrency_review(self):
+        ran, code, _ = self.simulate("full", context={"has_go_code": "false"})
+        self.assertNotIn("concurrency-review", ran)
+        self.assertEqual((len(ran), code), (5, 0))
+
+    def test_config_only_runs_the_merge_decision_alone(self):
+        self.assert_passes(self.simulate("", context={"config_only": "true", "has_go_code": "false"}),
+                           ["merge-decision"])
+
+    def test_small_without_an_escalation_costs_two_agent_runs(self):
+        malformed = ("", "ESCALATE:", "ESCALATE: none", "ESCALATE: code", "ESCALATE: security = x", "escalate: code = x")
+        for line in malformed:
+            with self.subTest(line):
+                self.assert_passes(self.simulate("small", line), ["combined-review", "merge-decision"])
+
+    def test_small_runs_exactly_the_escalated_specialists(self):
+        for facet, job in FACETS.items():
+            with self.subTest(facet):
+                # Escalated concurrency runs also without Go code: the first pass asked for it.
+                self.assert_passes(self.simulate("small", f"ESCALATE: {facet} = a.go: why", context={"has_go_code": "false"}),
+                                   ["combined-review", job, "merge-decision"])
+        every = "ESCALATE: " + " || ".join(f"{facet} = a.go: why" for facet in FACETS)
+        self.assert_passes(self.simulate("small", every), ["combined-review", *FACETS.values(), "merge-decision"])
+
+    def test_failed_or_cancelled_combined_review_fails_the_gate(self):
+        for result in ("failure", "cancelled"):
+            with self.subTest(result):
+                ran, code, outputs = self.simulate("small", results={"combined-review": result})
+                self.assertEqual(ran, ["combined-review"])
+                self.assertEqual(code, 1)
+                self.assertNotIn("reviews_passed", outputs)
+
+    def test_failed_escalated_specialist_fails_the_gate(self):
+        ran, code, _ = self.simulate("small", "ESCALATE: docs = a.md: why", results={"docs-review": "failure"})
+        self.assertEqual((ran, code), (["combined-review", "docs-review"], 1))
+
+    def test_failed_specialist_fails_the_gate_in_the_full_tier(self):
+        ran, code, _ = self.simulate("full", results={"test-review": "failure"})
+        self.assertNotIn("merge-decision", ran)
+        self.assertEqual(code, 1)
+
+    def test_gate_does_not_trust_a_go_when_a_needed_review_was_skipped(self):
+        gate = CheckReviewResultsTest()
+        skipped = {f"needs.{job}.result": "skipped" for job in FACETS.values()}
+        small = dict(tests_passed="true", review_tier="small")
+        done = {**skipped, "needs.combined-review.result": "success"}
+        self.assertEqual(gate.run_step(results=done, **small)[0], 0)
+        self.assertEqual(gate.run_step(results=skipped, **small)[0], 1)
+        for facet in FACETS:
+            with self.subTest(facet):
+                escalated = {**done, "needs.combined-review.outputs.escalated": facet}
+                self.assertEqual(gate.run_step(results=escalated, **small)[0], 1)
+                self.assertEqual(gate.run_step(results={**escalated, f"needs.{FACETS[facet]}.result": "success"},
+                                               **small)[0], 0)
+
+    def test_conflict_resolver_waits_for_the_review_of_the_tier(self):
+        dirty = {"merge_state_status": "DIRTY"}
+        self.assertEqual(self.simulate("small", context=dirty)[0], ["combined-review", "resolve-merge-conflicts"])
+        self.assertEqual(self.simulate("small", context=dirty, results={"combined-review": "failure"})[0],
+                         ["combined-review"])
+        self.assertEqual(self.simulate("full", context=dirty)[0], [*FACETS.values(), "resolve-merge-conflicts"])
+
+    def test_failed_context_starts_no_agent(self):
+        jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
+        for name in (*FACETS.values(), "resolve-merge-conflicts", "merge-decision"):
+            with self.subTest(name):
+                self.assertIn("needs.get-context.result == 'success' &&", jobs[name]["if"])
+
+
+class ParseEscalationTest(unittest.TestCase):
+    def test_entries_are_validated_one_by_one(self):
+        cases = {
+            "ESCALATE: concurrency = m.go: read outside the lock || docs = a=b": {
+                "concurrency": "m.go: read outside the lock", "docs": "a=b"},
+            "ESCALATE: docs = d || security = x || code || tests = || design=one": {"design": "one", "docs": "d"},
+            "ESCALATE: none": {}, "ESCALATE:": {}, "no line": {}, "text ESCALATE: code = x": {},
+            "ESCALATE: Code = x": {}, "ESCALATE: code = first || code = second": {"code": "first"},
+            # The last line counts: the comment may quote the format earlier.
+            "ESCALATE: code = x\n\nESCALATE: none\n": {},
+        }
+        for body, expected in cases.items():
+            with self.subTest(body):
+                self.assertEqual(ESCALATION.parse(body), expected)
+
+    def run_step(self, comments, exit_ok=True):
+        script = step_run_block("Read the escalated facets")
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = fake_bin(tmp, 'if [ "$2" = user ]; then echo owner; else cat "$COMMENTS"; fi\n')
+            Path(tmp, ".git/ci-pipeline/.github").mkdir(parents=True)
+            Path(tmp, ".git/ci-pipeline/.github/scripts").symlink_to(SCRIPTS)
+            Path(tmp, "comments").write_text(json.dumps(comments))
+            output = Path(tmp, "out")
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", COMMENTS=str(Path(tmp, "comments")),
+                       GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="o/r", PR_NUMBER="7", REVIEW_RUN="2-1")
+            result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp, env=env, capture_output=True, text=True,
+                                    timeout=30)
+            self.assertEqual(result.returncode == 0, exit_ok, result.stdout + result.stderr)
+            return read_outputs(output)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_reads_only_the_comment_of_this_run(self):
+        def body(run, line):
+            return f"## Combined Review\n\n<!-- ai-review-combined run={run} -->\nText\n\n{line}\n"
+        mine = comment(body("2-1", "ESCALATE: code = it's \"odd\" && $(x)"), "owner")
+        old = comment(body("1-1", "ESCALATE: docs = old"), "owner")
+        forged = comment(body("2-1", "ESCALATE: design = forged"), "someone")
+        outputs = self.run_step([old, mine, forged])
+        self.assertEqual(outputs["escalated"], "code")
+        self.assertEqual(json.loads(outputs["concerns"]), {"code": "it's \"odd\" && $(x)"})
+        self.assertEqual(self.run_step([comment(body("2-1", ""), "owner")]), {"escalated": "", "concerns": "{}"})
+        # No review of this run: the only review of the PR is missing, so the job fails.
+        self.assertEqual(self.run_step([old, forged], exit_ok=False), {})
+
+    def test_prompt_writes_what_the_step_and_the_parser_read(self):
+        prompt = prompt_text("review-combined")
+        self.assertIn("--body '## Combined Review\n\n<!-- ai-review-combined run=${REVIEW_RUN} -->\n", prompt)
+        self.assertIn("<!-- ai-review-combined run=$REVIEW_RUN -->", workflow_step("Read the escalated facets"))
+        self.assertIn("REVIEW_RUN=${{ github.run_id }}-${{ github.run_attempt }}", REVIEWER_ACTION)
+        self.assertIn("ESCALATE: none\nESCALATE: <facet> = <file and concern> || <facet>", prompt)
+        self.assertEqual(ESCALATION.FACETS, tuple(FACETS))
+        for facet in FACETS:
+            self.assertIn(f"`{facet}`", prompt)
+        self.assertIn('Never escalate "to be safe".', prompt)
 
 
 class ImplementBlockersTest(unittest.TestCase):
@@ -1870,43 +2107,27 @@ class ImplementBlockersTest(unittest.TestCase):
                               text=True).stdout
         self.assertIn("Accepted: a nit", task)
 
-    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
-    def test_go_preserves_the_reported_push_separately_from_the_reviewed_head(self):
-        body = ("## 🚦 Merge Decision\n<!-- ai-review-decision run=2-1 -->\n"
-                f"**Decision: 🟢 GO**\n**Reviewed head:** `{SHA_A}`\n")
-        for pushed in ("", SHA_B):
-            suffix = f"**Pushed head:** `{pushed}`\n" if pushed else ""
-            outputs = self.decision_outputs(body + suffix)
-            self.assertEqual(outputs["decision"], "GO")
-            self.assertEqual(outputs["decision_head"], pushed or SHA_A)
-
-    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
-    def test_hand_off_accepts_only_the_decision_head(self):
-        body = ("## 🚦 Merge Decision\n<!-- ai-review-decision run=2-1 -->\n"
-                "**Decision: 🔴 NO-GO**\n**Unfixed blockers:** 1\n")
-        script = step_run_block("Check the PR head before the agent starts", workflow=job_text("implement-blockers"))
-        for pushed in ("", SHA_B):
-            suffix = f"**Pushed head:** `{pushed}`\n" if pushed else ""
-            expected = self.decision_outputs(body + suffix)["decision_head"]
-            self.assertEqual(expected, pushed or SHA_A)
-            for checkout, remote in ((expected, expected), ("c" * 40, "c" * 40), (expected, "c" * 40)):
-                with self.subTest(pushed=pushed, checkout=checkout, remote=remote):
-                    with tempfile.TemporaryDirectory() as tmp:
-                        bin_dir = fake_bin(tmp, 'echo "$REMOTE_HEAD"\n')
-                        git = Path(bin_dir, "git")
-                        git.write_text('#!/bin/sh\necho "$CHECKOUT_HEAD"\n')
-                        git.chmod(0o755)
-                        output = Path(tmp, "out")
-                        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
-                                   GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="o/r", PR_NUMBER="7",
-                                   EXPECTED_SHA=expected, CHECKOUT_HEAD=checkout, REMOTE_HEAD=remote)
-                        subprocess.run(["bash", "-e", "-c", script], env=env, check=True,
-                                       capture_output=True, timeout=30)
-                        outputs = read_outputs(output)
-                        if checkout == remote == expected:
-                            self.assertEqual(outputs["start_sha"], expected)
-                        else:
-                            self.assertEqual(outputs["outcome"], "head-moved")
+    def test_hand_off_accepts_only_the_reviewed_head(self):
+        job = job_text("implement-blockers")
+        self.assertIn("EXPECTED_SHA: ${{ needs.get-context.outputs.head_sha }}",
+                      workflow_step("Check the PR head before the agent starts", job))
+        script = step_run_block("Check the PR head before the agent starts", workflow=job)
+        for checkout, remote in ((SHA_A, SHA_A), (SHA_C, SHA_C), (SHA_A, SHA_C)):
+            with self.subTest(checkout=checkout, remote=remote), tempfile.TemporaryDirectory() as tmp:
+                bin_dir = fake_bin(tmp, 'echo "$REMOTE_HEAD"\n')
+                git = Path(bin_dir, "git")
+                git.write_text('#!/bin/sh\necho "$CHECKOUT_HEAD"\n')
+                git.chmod(0o755)
+                output = Path(tmp, "out")
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+                           GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY="o/r", PR_NUMBER="7",
+                           EXPECTED_SHA=SHA_A, CHECKOUT_HEAD=checkout, REMOTE_HEAD=remote)
+                subprocess.run(["bash", "-e", "-c", script], env=env, check=True, capture_output=True, timeout=30)
+                outputs = read_outputs(output)
+                if checkout == remote == SHA_A:
+                    self.assertEqual(outputs["start_sha"], SHA_A)
+                else:
+                    self.assertEqual(outputs["outcome"], "head-moved")
 
     def test_task_comes_from_the_decision_and_comments_are_filtered_context(self):
         job = job_text("implement-blockers")
@@ -1932,9 +2153,9 @@ class ImplementBlockersTest(unittest.TestCase):
         self.assertIn("- The fix is out of proportion.", decision)
         self.assertIn('reported the blocker as "too large"', decision)
         self.assertNotIn("whatever its size", decision)
-        # Proportion comes before the budget, and only an owner approval lifts it.
-        step = decision.split("6. FIX OR HAND OFF.", 1)[1]
-        self.assertLess(step.index("First check proportion"), step.index("fits your small budget"))
+        # Proportion comes before the hand-off, and only an owner approval lifts it.
+        step = " ".join(decision.split("6. HAND OFF.", 1)[1].split())
+        self.assertLess(step.index("first check proportion"), step.index("Every other blocker goes to the implementation"))
         self.assertIn('"Owner approved: <fix>"', step)
         self.assertIn('A blocker that says "Owner approved" is exempt from this limit', implement)
         # A run that ends with no commit still gives the owner the choice in its report.
@@ -1965,56 +2186,52 @@ class ImplementBlockersTest(unittest.TestCase):
         self.assertIn("PUSH_TOKEN: ${{ secrets.WORKFLOW_PAT }}", push)
         self.assertIn("GH_TOKEN: ${{ github.token }}", push)
 
-    def run_summary(self, **values):
+    def run_summary(self, **changes):
         script = step_run_block("Post review summary comment")
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = fake_bin(tmp, StopReviewLoopTest.GH)
             calls = Path(tmp, "calls")
+            values = dict(MERGE_DECISION="NO-GO", UNFIXED_BLOCKERS="2", CHECK_OUTCOME="failure")
+            values.update(changes)
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls), PR_NUMBER="7",
                        REPO="o/r", RUN_ID="1", SERVER_URL="https://github.com", TESTS_PASSED="true",
-                       MERGE_DECISION="NO-GO", UNFIXED_BLOCKERS="2", DECISION_CURRENT="true", REVIEW_ROUND="1",
-                       REVIEWED_SHA=SHA_A, CHECK_OUTCOME="failure", **values)
+                       DECISION_CURRENT="true", REVIEW_ROUND="1", REVIEWED_SHA=SHA_A, **values)
             result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True,
                                     timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             return calls.read_text()
 
-    def test_go_marker_records_only_a_reported_push(self):
-        # The next run reads the pushed SHA and keeps the round count for the new head.
-        script = step_run_block("Post review summary comment")
-        for decision_head, pushed in ((SHA_B, SHA_B), (SHA_A, ""), ("", "")):
-            with self.subTest(decision_head[:1]), tempfile.TemporaryDirectory() as tmp:
-                gh = 'if [ "$1" = api ]; then echo cccccccccccccccccccccccccccccccccccccccc; exit 0; fi\n' + StopReviewLoopTest.GH
-                bin_dir = fake_bin(tmp, gh)
-                calls, output = Path(tmp, "calls"), Path(tmp, "out")
-                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls), PR_NUMBER="7",
-                           REPO="o/r", RUN_ID="1", SERVER_URL="https://github.com", TESTS_PASSED="true",
-                           MERGE_DECISION="GO", DECISION_CURRENT="true", REVIEW_ROUND="2", REVIEWED_SHA=SHA_A,
-                           CHECK_OUTCOME="success", DECISION_HEAD=decision_head, GITHUB_OUTPUT=str(output))
-                result = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True,
-                                        stdin=subprocess.DEVNULL, timeout=30)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"<!-- ai-review-round round=2 sha={SHA_A} verdict=go blockers= pushed={pushed} -->",
-                              calls.read_text())
-                self.assertEqual(read_outputs(output)["go_pushed"], "yes" if pushed else "no")
+    def test_go_marker_is_read_as_a_go_by_the_next_run(self):
+        body = self.run_summary(MERGE_DECISION="GO", UNFIXED_BLOCKERS="0", CHECK_OUTCOME="success")
+        marker = re.search(r"<!-- ai-review-round .*? -->", body).group(0)
+        self.assertEqual(marker, f"<!-- ai-review-round round=1 sha={SHA_A} verdict=go blockers= -->")
+        state = ReviewRoundStateTest().run_step([comment(marker)])
+        self.assertEqual((state["review_round"], state["same_head_no_go"]), ("1", "false"))
+        self.assertIn(f"git diff {SHA_A}..HEAD", state["scope"])
+
+    def test_summary_shows_the_tier_and_the_escalated_facets(self):
+        small = dict(REVIEW_TIER="small", TIER_REASON="9 changed production lines", COMBINED_RESULT="success")
+        body = self.run_summary(**small, ESCALATED="concurrency docs")
+        self.assertIn("**Review tier:** small (9 changed production lines)", body)
+        self.assertIn("**Escalated facets:** concurrency docs", body)
+        self.assertIn("| 🧩 Combined Review | ✅ Passed |", body)
+        self.assertIn("**Escalated facets:** none", self.run_summary(**small, ESCALATED=""))
+        body = self.run_summary(REVIEW_TIER="full", TIER_REASON="more than one plugin changed", COMBINED_RESULT="skipped")
+        self.assertIn("**Review tier:** full (more than one plugin changed)", body)
+        self.assertNotIn("Combined Review", body)
+        self.assertNotIn("Escalated facets", body)
+        self.assertNotIn("Review tier", self.run_summary(CONFIG_ONLY="true"))
 
     def test_summary_shows_the_implementation_run(self):
         body = self.run_summary(HAND_OFF="true", IMPLEMENT_OUTCOME="pushed", IMPLEMENT_SHA=SHA_B,
                                 IMPLEMENT_RESULT="success")
-        self.assertIn(f"<!-- ai-review-round round=1 sha={SHA_A} verdict=no-go blockers=2 pushed= -->", body)
+        self.assertIn(f"<!-- ai-review-round round=1 sha={SHA_A} verdict=no-go blockers=2 -->", body)
         self.assertIn("**Implementation run:** started for 2 unfixed blocker(s)", body)
         self.assertIn("| 🛠️ Implement Blockers | ✅ Pushed `bbbbbbb`: round 2 reviews it |", body)
         body = self.run_summary(HAND_OFF="true", IMPLEMENT_OUTCOME="", IMPLEMENT_RESULT="failure")
         self.assertIn("| 🛠️ Implement Blockers | ❌ Failed |", body)
         body = self.run_summary(HAND_OFF="false", IMPLEMENT_RESULT="skipped")
         self.assertNotIn("Implement", body)
-
-    def test_no_go_marker_records_a_push_that_the_decision_reported(self):
-        # get-context reads it and starts no round on that head.
-        body = self.run_summary(HAND_OFF="false", DECISION_HEAD=SHA_B)
-        self.assertIn(f"verdict=no-go blockers=2 pushed={SHA_B} -->", body)
-        body = self.run_summary(HAND_OFF="false", DECISION_HEAD=SHA_A)
-        self.assertIn("verdict=no-go blockers=2 pushed= -->", body)
 
     def run_report(self, report, **values):
         script = step_run_block("Post the implementation report")
