@@ -21,6 +21,8 @@ type RoomGraph interface {
 type PlanItem struct {
 	Room      string
 	Treatment Treatment
+	// WaterGrade is the effective water grade for a full clean.
+	WaterGrade string
 	// Score ranks items: time since clean divided by interval. Manual taints score high.
 	Score  float64
 	Manual bool
@@ -72,6 +74,8 @@ type Skip struct {
 // Plan is the planner's answer. A plan with no rooms is "no run"; Reason says why.
 type Plan struct {
 	Treatment Treatment
+	// WaterGrade is the full batch's water grade. Empty leaves the treatment preset unchanged.
+	WaterGrade string
 	// Rooms are in the order the robot should clean them.
 	Rooms    []string
 	Segments []string
@@ -138,7 +142,7 @@ func LegCrosses(g RoomGraph, from, to string, noEnter map[string]string) (crosse
 //     whose room does not wait in a backoff.
 //  4. The seed is the best-scoring candidate that fits the battery on its own. Ties go to the room farther
 //     from the dock. The seed sets the run's treatment. A full run also clears the room's vacuum taint.
-//  5. The batch grows from the seed: candidates of the same treatment, in score order, that are in the seed's
+//  5. The batch grows from the seed: candidates of the same treatment and water grade, in score order, in the seed's
 //     open region or area, or one door or opening from a room already in the batch. It stops at MaxRooms. A
 //     room that would take the rooms past MaxCost, or the run past the battery budget, is left out.
 //  6. Rooms are ordered as a nearest-neighbour tour from the dock. A room whose leg enters a blocked room
@@ -243,7 +247,7 @@ func BuildPlan(in PlanInput) Plan {
 		return plan
 	}
 	seed := candidates[seedAt]
-	plan.Treatment, plan.Seed = seed.Treatment, seed.Room
+	plan.Treatment, plan.Seed, plan.WaterGrade = seed.Treatment, seed.Room, seed.WaterGrade
 	var rest []PlanItem
 	vacuumOf := map[string]PlanItem{}
 	for i, it := range candidates {
@@ -251,6 +255,8 @@ func BuildPlan(in PlanInput) Plan {
 		case i == seedAt:
 		case i < seedAt:
 			skip(it, batteryReason(it.Cost)) // a better seed that does not fit the battery now
+		case it.Treatment == plan.Treatment && it.WaterGrade != plan.WaterGrade:
+			skip(it, "different water grade from this run")
 		case it.Treatment == plan.Treatment:
 			rest = append(rest, it)
 		case plan.Treatment == TreatmentFull && it.Treatment == TreatmentVacuum:
