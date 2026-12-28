@@ -437,6 +437,11 @@ flowchart TD
   equipment run. Targets are whole degrees, rounded toward the room, and they follow the room until they reach
   the goal. Heating and cooling are paced independently, so a room already between the two targets gets its
   comfort targets at once. To change the limit, change `windowsRecoveryMaxGap` in `windows.go`.
+- **Mode change.** After the zone resumes, switching to a different setpoint mode kind, such as `heat` to `cool`,
+  stops further paced target writes. Recovery releases the zone in the chosen mode once it settles, no pause is
+  pending, and load shedding is off. `auto` and `heat_cool` count as the same kind: switching between them does
+  not stop paced recovery, which can overwrite a manually selected target until it hands the zone back or a
+  different setpoint mode kind is selected.
 - **End.** At the goal the hold is released, and the thermostat follows its own schedule again.
 
 ### Priority (default, can be changed)
@@ -487,6 +492,8 @@ failed command is corrected by a later pass.
   and the recovery paces to them. The schedule sets the right targets in one move when the hold is released.
 - The saved comfort target is the one from the start of the pause. If the thermostat's schedule has moved to a
   different target since then, the last move to it, at the release of the hold, is not paced.
+- If the windows close and open again before the thermostat reports the first pause, no second pause is sent. If the
+  resume cancelled the first one, the zone runs for up to 30 minutes until the pause is sent again.
 - During a recovery the plugin turns a zone on again if someone turns it off. To keep heating and cooling off,
   turn the helper on.
 - If Home Assistant or a thermostat cannot be reached, nothing changes until it can. The next pass then sends
