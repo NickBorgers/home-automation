@@ -69,6 +69,41 @@ xychart-beta
     line [300, 300, 100, 30, 5]
 ```
 
+## Manually switched fixed-white mix
+
+An optional `color_mix` in `hue_config.yaml` uses only the Kelvin part of `lux_curve`. A qualifying
+`off` → `on` report from either light can start the mix, whether triggered by a person or an
+automation. The configured Pico's on press also starts the mix. The warm light goes to full
+brightness. The cool light ramps linearly from off at `warm_kelvin` to full at `cool_kelvin`,
+clamped outside those endpoints.
+This approximates the house color using two dimmers; it does not send color-temperature commands.
+
+```yaml
+# Made-up example; set entity and device IDs only in deployment configuration.
+color_mix:
+  warm_light: light.example_warm
+  cool_light: light.example_cool
+  warm_kelvin: 3000
+  cool_kelvin: 4000
+  pico_device_id: example-pico  # Optional
+```
+
+```mermaid
+flowchart TD
+    On[Qualifying light turn-on or Pico on] --> Mix[Apply current fixed-white mix]
+    Tick[House curve tick] --> Following{Both lights still match the active mix?}
+    Following -->|Yes| Adjust[Update only the cool dimmer]
+    Following -->|No or no active mix| Leave[Leave both lights alone]
+    Off[Pico off] --> Stop[Stop following and turn both lights off]
+```
+
+An off room never comes on from a curve tick. A curve tick stops tracking if reported brightness or
+power differs from the mix; a change restored before a tick may go undetected. Once tracking stops,
+turn both lights off and start a new session, or press Pico on to resume. An automation meant to turn
+the whole room off should target both lights, not just one.
+Before enabling the mix, make sure the Pico is not also bound in `pico_config.yaml` or another
+automation. Do not put the pair under separate automatic scene or lux control.
+
 ## Control loop
 
 Every 60 seconds, for each controlled room that is `on`:

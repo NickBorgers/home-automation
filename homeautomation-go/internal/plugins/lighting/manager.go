@@ -91,6 +91,7 @@ type Manager struct {
 	luxStop          chan struct{}
 	luxDone          chan struct{}
 
+	colorMix         colorMixState
 	colorTrackingMu  sync.Mutex
 	colorTargetOn    atomic.Bool
 	cachedColor      *shadowstate.TrackedLightColor
@@ -236,6 +237,9 @@ func (m *Manager) Start() error {
 	}
 
 	// Initialize shadow state with current input values (after all subscriptions registered)
+	if err := m.startColorMix(); err != nil {
+		return fmt.Errorf("failed to start color mix: %w", err)
+	}
 	if err := m.startLux(); err != nil {
 		return fmt.Errorf("failed to start lux control: %w", err)
 	}
@@ -282,6 +286,11 @@ func (m *Manager) Stop() {
 	m.debounceMu.Unlock()
 
 	m.stopLux()
+	if m.colorMix.pico != nil {
+		if err := m.colorMix.pico.Unsubscribe(); err != nil {
+			m.logger.Warn("Failed to unsubscribe from color mix Pico", zap.Error(err))
+		}
+	}
 
 	// Cancel all in-flight room operations
 	m.cancelAllRoomContexts()
