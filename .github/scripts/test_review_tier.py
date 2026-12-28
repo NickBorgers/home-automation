@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import review_tier
+import test_ai_code_review
 from test_ai_code_review import SHA_A, SHA_B, SHA_C, fake_bin, job_block, read_outputs, step_run_block, workflow_step
 
 PLUGIN = "homeautomation-go/internal/plugins/tv/manager.go"
@@ -99,6 +100,48 @@ class ReviewTierTest(unittest.TestCase):
             with self.subTest(name):
                 self.check("full", *changes, critical=critical, fix_round=True)
         self.check("full", change(PLUGIN), fix_round=True, merge_commit=True)
+
+    def test_fix_round_with_only_prose_is_small_everywhere(self):
+        go = "homeautomation-go/"
+        security, state = go + "internal/plugins/security/", go + "internal/state/manager.go"
+        critical = [security]
+        comment = ["// hold mu.Lock() here", "//", "", "\t// go m.run()"]
+        prose = {
+            "doc": change("docs/flows/SECURITY.md", many(150)),
+            "doc under a critical path": change(security + "README.md"),
+            "comments under a critical path": change(security + "a.go", comment, ["\t// old text"]),
+            "comments in shared code": change(state, comment),
+            "comments in a test": change(security + "a_test.go", comment),
+        }
+        for name, diff in [*prose.items(), ("all of them", "".join(prose.values()))]:
+            with self.subTest(name):
+                self.check("small", diff, critical=critical, fix_round=True)
+        self.assertEqual(review_tier.decide(change(state, comment), fix_round=True)[1],
+                         "fix round, 4 changed lines, only docs and comments")
+        # The exception is for fix rounds only.
+        self.check("full", prose["comments under a critical path"], critical=critical)
+        self.check("full", prose["comments in shared code"])
+        rename = f"diff --git a/{state} b/{state.replace('manager', 'other')}\nsimilarity index 100%\n"
+        mode = f"diff --git a/{state} b/{state}\nold mode 100644\nnew mode 100755\n"
+        full = {
+            "one code line": change(state, [*comment, "x := 1"]),
+            "code that became a comment": change(state, ["// x := 1"], ["x := 1"]),
+            "comment behind code": change(state, ["x := 1 // text"]),
+            "block comment": change(state, ["/* text */"]),
+            "prose with code elsewhere": prose["doc"] + change(state),
+            "rename": rename, "mode change": mode, "prose and a rename": prose["doc"] + rename,
+            "agent prompt": change(".github/ci/prompts/a.md"), "agent rules": change("AGENTS.md"),
+            "workflow comment": change(".github/workflows/a.yml", ["# text"]),
+            "script comment": change("scripts/a.sh", ["# text"]),
+            "too long": change("docs/a.md", many(301)), "empty": "",
+        }
+        for line in ("//go:build linux", "//go:embed a.html", "//nolint:errcheck", "// +build linux", "// #cgo CFLAGS: -g",
+                     "// Output: 1", "// Unordered output:"):
+            full[line] = change(state, [line])
+        for name, diff in full.items():
+            with self.subTest(name):
+                self.check("full", diff, critical=critical, fix_round=True)
+        self.check("full", prose["doc"], fix_round=True, merge_commit=True)
 
     def test_reason_names_the_fix_round(self):
         self.assertEqual(review_tier.decide(change(PLUGIN, many(5)), fix_round=True),
@@ -255,6 +298,17 @@ esac
                 "delta fails": dict(gh=self.GH.replace('cat "$DELTA"', 'cat "$DELTA"; exit 1'))}.items():
             with self.subTest(name):
                 self.assertEqual(self.run_step(**{**fix, **change_of})["tier"], "full")
+
+    def test_prose_fix_on_a_critical_path_gets_the_small_tier(self):
+        # Round 1 kept only documentation blockers. The stop rule hands them off, and the fix is prose.
+        self.assertEqual(test_ai_code_review.StopReviewLoopTest().rule(1, unfixed="1")["hand_off"], "true")
+        fix = dict(diff=change(PLUGIN, many(500)), delta=change("docs/flows/TV.md") + change(PLUGIN, ["// text"]),
+                   last=SHA_A, critical=f"{PLUGIN.rsplit('/', 1)[0]}/\\n")
+        self.assertEqual(self.run_step(**fix, review_round="2"),
+                         {"tier": "small", "reason": "fix round, 2 changed lines, only docs and comments"})
+        self.assertEqual(self.run_step(**fix, review_round="1")["tier"], "full")
+        self.assertIn("change only docs and comments",
+                      (Path(review_tier.__file__).parents[1] / "ci/prompts/implement-blockers.md").read_text())
 
     def test_only_a_merge_commit_after_the_last_round_counts(self):
         commits = f"{SHA_A} 1\\n{SHA_B} 2\\n{SHA_C} 1\\n"

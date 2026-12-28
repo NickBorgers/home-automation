@@ -25,6 +25,10 @@ Rules for small:
 A fix round (--fix-round) judges the changes since the last review by the same rules, with two differences.
 Several plugins may change, and the limits are MAX_FIX_PRODUCTION and MAX_FIX_TOTAL. An earlier round has
 already reviewed the code around the fix.
+A fix round that changes only prose is small also under a critical path or in shared code, up to MAX_FIX_TOTAL
+lines. Prose is a doc, and a Go line that is blank or a `// ` comment. A compiler directive is code, and so are the
+prompts, the agent rules and every other pipeline file. This is a text search: a line in a raw string that starts
+with `// ` counts as a comment.
 """
 
 import argparse
@@ -58,6 +62,10 @@ CONCURRENCY = {"test": re.compile(STARTS), "production": re.compile(STARTS + STR
 # Calls that the script compares between the removed and the added lines of a file.
 LOCK_CALL = re.compile(r"(?:\bdefer\s+)?[\w.\[\]]+\.R?(?:Lock|Unlock)\(\)")
 SUBSCRIPTION = re.compile(r"(?i:\w*subscribe)\w*\([^,]*")
+# A blank line or a comment with a space after the slashes. Directives such as //go:build have no space. The old
+# build constraint, cgo lines and the expected output of an example do, so they are listed. A block comment is not
+# recognized. All of these count as code.
+GO_PROSE = re.compile(r"\s*(?://(?:\s(?!\s*(?:\+build\b|#\w|(?i:(?:unordered )?output:))).*)?)?")
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
@@ -124,11 +132,33 @@ def check_concurrency(lines, in_production):
             raise Doubt("a subscription was added or removed")
 
 
+def only_prose(files):
+    """Tell whether every changed line is in a doc or is a Go comment. An unknown file is not prose."""
+    for paths, lines in files:
+        try:
+            if {kind(path) for path in paths} == {"doc"}:
+                continue
+        except Doubt:
+            pass
+        # A renamed file, a mode change and an empty file have no line that proves the change is prose.
+        if len(paths) > 1 or not lines or any(path.startswith(".") or not path.endswith(".go") for path in paths):
+            return False
+        if not all(GO_PROSE.fullmatch(line[1:]) for line in lines):
+            return False
+    return True
+
+
 def small_reason(diff, critical=(), fix_round=False):
     """Return why the change is small. Raise Doubt when it is not."""
     production = total = low_risk = low_risk_files = 0
     plugins = set()
-    for paths, lines in parse(diff):
+    files = parse(diff)
+    if fix_round and only_prose(files):
+        total = sum(len(lines) for _, lines in files)
+        if total > MAX_FIX_TOTAL:
+            raise Doubt(f"{total} changed lines, more than {MAX_FIX_TOTAL}")
+        return f"fix round, {total} changed lines, only docs and comments"
+    for paths, lines in files:
         if any(path.startswith(tuple(critical)) for path in paths):
             raise Doubt("a critical path of this repository changed")
         kinds = {kind(path) for path in paths}

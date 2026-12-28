@@ -5,6 +5,7 @@ run it with a fake `gh` on PATH. The rest check the wiring between steps, jobs
 and prompts. Run: make test-ai-pipeline
 """
 
+import base64
 import importlib.util
 import json
 import os
@@ -571,6 +572,27 @@ esac
         outputs = self.run_step([round_marker(1), comment(STOP_MARKER)], labels="needs-owner-decision")
         self.assertEqual(outputs["loop_stopped"], "true")
 
+    def test_round_limit_label_stops_and_restarts_like_the_owner_label(self):
+        state = [round_marker(3, blockers=1), comment(STOP_MARKER)]
+        self.assertEqual(self.run_step(state, labels="bug\nreview-round-limit")["loop_stopped"], "true")
+        self.assertEqual(self.run_step(state, labels="not-review-round-limit")["loop_stopped"], "false")
+        for restart in (dict(event="issue_comment"), dict(reopened_at="2026-12-24T10:00:00Z")):
+            with self.subTest(restart):
+                outputs = self.run_step(state, labels="review-round-limit", **restart)
+                self.assertEqual((outputs["loop_stopped"], outputs["review_round"]), ("false", "1"))
+
+    def test_only_round_two_and_three_get_the_later_rounds_limit(self):
+        limit = "LATER ROUNDS in the BLOCKING BAR applies"
+        for markers in ([round_marker(1, SHA_A, 2)], [round_marker(1, SHA_C, 2), round_marker(2, SHA_A, 1)]):
+            outputs = self.run_step(markers)
+            with self.subTest(round=outputs["review_round"]):
+                self.assertIn(f"This is round {outputs['review_round']}, so {limit}", outputs["scope"])
+                self.assertIn("\n1. Run `git merge-base", outputs["scope"])
+        # The first round, and a push after a GO: new work gets the full bar.
+        for markers in ([], [round_marker(2, SHA_A, verdict="go")]):
+            with self.subTest(markers=len(markers)):
+                self.assertNotIn(limit, self.run_step(markers)["scope"])
+
     def test_review_command_and_reopen_restart_at_round_one(self):
         for event in ("issue_comment", "pull_request", "workflow_run"):
             with self.subTest(event=event):
@@ -661,7 +683,7 @@ class StopReviewLoopTest(unittest.TestCase):
             return read_outputs(output)
 
     def stop(self, stop_reason="", hand_off="false", unfixed="", implement="pushed", result="success", live_head=None, read_failures=0,
-             round_number=1):
+             round_number=1, label="", kept=""):
         script = step_run_block("Stop the review loop")
         with tempfile.TemporaryDirectory() as tmp:
             gh = """if [ "$1" = api ]; then
@@ -682,6 +704,7 @@ fi
                        UNFIXED_BLOCKERS=unfixed, IMPLEMENT_OUTCOME=implement, IMPLEMENT_RESULT=result,
                        REVIEW_ROUND=str(round_number), REVIEWED_SHA=SHA_A,
                        MOCK_HEAD=SHA_A if live_head is None else live_head,
+                       STOP_LABEL=label, KEPT_B64=base64.b64encode(kept.encode()).decode(),
                        READS=str(reads), READ_FAILURES=str(read_failures))
             run = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, env=env, capture_output=True,
                                  text=True, stdin=subprocess.DEVNULL, timeout=30)
@@ -692,10 +715,12 @@ fi
                  result="success"):
         """The whole stop path of one NO-GO. By default a hand-off pushes a new head."""
         rule = self.rule(round_number, needs_owner, unfixed, previous)
-        return self.stop(rule["stop_reason"], rule["hand_off"], unfixed, implement, result)
+        return self.stop(rule["stop_reason"], rule["hand_off"], unfixed, implement, result, label=rule["stop_label"])
 
-    def assert_stopped(self, calls, reason=""):
-        self.assertIn("pr edit 7 --add-label needs-owner-decision", calls)
+    def assert_stopped(self, calls, reason="", label="needs-owner-decision"):
+        self.assertIn(f"label create {label} ", calls)
+        self.assertIn(f"pr edit 7 --add-label {label} ", calls)
+        self.assertEqual(calls.count("--add-label"), 1)
         self.assertIn("<!-- ai-review-loop-stopped -->", calls)
         self.assertIn(reason, calls)
 
@@ -718,8 +743,30 @@ fi
     def test_falling_blocker_count_continues(self):
         self.assertEqual(self.run_step(2, unfixed="1", previous="2"), "")
 
-    def test_third_round_no_go_stops(self):
-        self.assert_stopped(self.run_step(3, unfixed="1", previous="2"))
+    def test_third_round_no_go_stops_with_its_own_label(self):
+        calls = self.run_step(3, unfixed="1", previous="2")
+        self.assert_stopped(calls, "The limit is 3 rounds", "review-round-limit")
+        self.assertNotIn("needs-owner-decision", calls)
+
+    def test_third_round_with_an_owner_question_keeps_the_owner_label(self):
+        calls = self.run_step(3, needs_owner="true", unfixed="1", previous="2")
+        self.assert_stopped(calls, "needs the owner's decision")
+        self.assertNotIn("review-round-limit", calls)
+        self.assertNotIn("Choose one", calls)
+
+    def test_round_limit_comment_lists_the_blockers_and_the_two_choices(self):
+        kept = "- Kept (ordinary use): `a.go` drops $(x) & \"y\".\n- Kept (rule: docs): second."
+        calls = self.stop("Round 3 ended in NO-GO.", unfixed="2", label="review-round-limit", kept=kept)
+        self.assertIn("**Remaining blockers:**\n" + kept + "\n", calls)
+        self.assertIn("- Merge the PR with these known gaps.", calls)
+        self.assertIn("comment `/review` to start again at round 1", calls)
+        self.assertNotIn("decide the open", calls)
+        # The marker stays in the first three lines, where the round counter looks for it.
+        body = calls.split("## 🛑 Review Loop Stopped", 1)[1]
+        self.assertEqual(body.split("\n")[2], "<!-- ai-review-loop-stopped -->")
+        # A decision without "Kept" lines still points the owner to the blockers.
+        self.assertIn("- 2 blocker(s). The last Merge Decision comment lists them.",
+                      self.stop("Round 3 ended in NO-GO.", unfixed="2", label="review-round-limit"))
 
     def test_hand_off_only_when_the_rule_lets_the_loop_go_on_and_blockers_remain(self):
         cases = (  # round, needs owner, unfixed, previous, hand off
@@ -846,6 +893,44 @@ class ReviewLoopWiringTest(unittest.TestCase):
         restart = workflow_step("Restart the review loop")
         self.assertIn("needs.get-context.outputs.restart_loop == 'true'", restart)
         self.assertIn("<!-- ai-review-loop-restart reopened_at=${REOPENED_AT:-none} -->", restart)
+
+    def restart(self, event, ran, labels=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = fake_bin(tmp, 'if [ "$1" = api ]; then printf "%b" "$LABELS"; exit 0; fi\n'
+                                    'echo "$*" >> "$CALLS"\n[ "$2" != comment ] || cat >> "$CALLS"\n')
+            calls = Path(tmp, "calls")
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls), LABELS=labels,
+                       PR_NUMBER="7", REPO="o/r", REOPENED_AT="", EVENT_NAME=event, ROUND_RAN=ran)
+            subprocess.run(["bash", "-e", "-c", step_run_block("Restart the review loop")], env=env, check=True,
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+            return calls.read_text()
+
+    def test_restart_notice_says_whether_round_one_already_ran(self):
+        later = "🔄 Review loop restarted. The next review is round 1 and covers the whole PR."
+        for event, ran, notice in (
+                ("issue_comment", "true", "🔄 Review loop restarted by /review. Round 1 ran in this run."),
+                ("pull_request", "true", "🔄 Review loop restarted. Round 1 ran in this run."),
+                ("issue_comment", "", later), ("pull_request", "", later)):
+            with self.subTest(event=event, ran=ran):
+                self.assertEqual(self.restart(event, ran).split("\n")[1:],
+                                 [notice, "<!-- ai-review-loop-restart reopened_at=none -->", ""])
+        self.assertIn("ROUND_RAN: ${{ needs.merge-decision.outputs.decision_current }}",
+                      workflow_step("Restart the review loop"))
+
+    def test_restart_removes_both_stop_labels(self):
+        calls = self.restart("issue_comment", "", "bug\\nneeds-owner-decision\\nreview-round-limit\\n")
+        for label in ("needs-owner-decision", "review-round-limit"):
+            self.assertIn(f"pr edit 7 --remove-label {label} --repo o/r", calls)
+        self.assertEqual(self.restart("issue_comment", "", "review-round-limit\\n").count("--remove-label"), 1)
+        self.assertNotIn("--remove-label", self.restart("issue_comment", "", "bug\\n"))
+
+    def test_stop_label_and_blocker_lines_reach_the_stop_step(self):
+        outputs = job_block("merge-decision")
+        self.assertIn("stop_label: ${{ steps.next-step.outputs.stop_label }}", outputs)
+        self.assertIn("kept_b64: ${{ steps.parse-decision.outputs.kept_b64 }}", outputs)
+        stop = workflow_step("Stop the review loop")
+        self.assertIn("STOP_LABEL: ${{ needs.merge-decision.outputs.stop_label }}", stop)
+        self.assertIn("KEPT_B64: ${{ needs.merge-decision.outputs.kept_b64 }}", stop)
 
     def test_merge_decision_prompt_writes_the_lines_the_parser_reads(self):
         prompt = prompt_text("merge-decision")
@@ -1031,6 +1116,21 @@ class ParseMergeDecisionTest(unittest.TestCase):
             with self.subTest(marker=marker):
                 body = f"## 🚦 Merge Decision\n<!-- ai-review-decision run=2-1 -->\n**Decision: 🟢 GO**{marker}"
                 self.assertEqual(self.run_parse(body, SHA_A), "decision=NO-GO\n")
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_no_go_gives_the_task_and_one_line_for_each_kept_blocker(self):
+        story = "A person does this. Base check: the base branch does not do this, seen in a.go."
+        body = ("## 🚦 Merge Decision\n<!-- ai-review-decision run=2-1 -->\n**Decision: 🔴 NO-GO**\n"
+                "**Unfixed blockers:** 2\n**Needs owner decision:** no\n\n**Blockers:**\n"
+                f"- Kept (ordinary use): Carried over. {story}\nKept (rule: docs): Regression. {story}\n\n"
+                "### Merge notes\n- Downgraded: new in a later round. A note.\n\n"
+                "### Unfixed blockers\n1. **One.** Fix.\n2. **Two.** Fix.")
+        outputs = dict(line.split("=", 1) for line in self.run_parse(body, SHA_A).splitlines())
+        decode = lambda name: base64.b64decode(outputs[name]).decode()
+        self.assertEqual((outputs["unfixed_blockers"], outputs["needs_owner"]), ("2", "false"))
+        self.assertEqual(decode("kept_b64"), f"- Kept (ordinary use): Carried over. {story}\n"
+                                             f"- Kept (rule: docs): Regression. {story}")
+        self.assertEqual(decode("blockers_b64"), "1. **One.** Fix.\n2. **Two.** Fix.")
 
     def test_stale_or_untrusted_decision_cannot_advance_or_stop_the_round(self):
         for login, run in ((BOT, "2-2"), ("someone", "2-1")):
@@ -1625,6 +1725,55 @@ class ReviewGateWiringTest(unittest.TestCase):
                     "a case that main handles correctly today"):
             with self.subTest(old):
                 self.assertNotIn(old, bar)
+
+    def test_later_rounds_block_only_on_carried_over_blockers_and_regressions(self):
+        bar = " ".join((PROMPTS / "_blocking-bar.md").read_text().split())
+        for rule in ("In round 2 or later, a finding is BLOCKING only when it passes this bar and is one of these two:",
+                     "1. CARRIED OVER: the previous Merge Decision kept this blocker, and its story still goes wrong.",
+                     "2. REGRESSION: a change after the last reviewed commit broke ordinary use.",
+                     "Everything else that a later round finds is Worth Considering",
+                     "also covers severe edge cases and every rule in this prompt that says BLOCKING",
+                     "In round 1, a finding that passes this bar inside the REVIEW SCOPE is BLOCKING"):
+            with self.subTest(rule):
+                self.assertIn(rule, bar)
+        decision = " ".join(prompt_text("merge-decision").split())
+        for rule in ("apply LATER ROUNDS from the BLOCKING BAR to every finding, your own included",
+                     '"Downgraded: new in a later round"',
+                     "Apply all blocker rules in step 3 to these findings, including LATER ROUNDS in round 2 or 3.",
+                     '[from round 2: "Carried over." or "Regression."]',
+                     "only blockers that LATER ROUNDS allows count"):
+            with self.subTest(rule):
+                self.assertIn(rule, decision)
+
+    def test_evidence_findings_cannot_veto_the_verdict_on_their_own(self):
+        decision = " ".join(prompt_text("merge-decision").split())
+        evidence = decision.split("4b. EVIDENCE CHECK", 1)[1].split("5. CROSS-PR CHECK", 1)[0]
+        self.assertNotRegex(evidence, r"\b(?:NO-)?GO\b")
+        criteria = decision.split("**DECISION CRITERIA:**", 1)[1].split("**IF NO-GO:**", 1)[0]
+        self.assertEqual(criteria[criteria.index("- GO:"):].strip(),
+                         "- GO: No blocker remains. - NO-GO: A blocker remains, or tests are failing.")
+
+    def test_every_kept_blocker_gets_a_base_check(self):
+        decision = " ".join(prompt_text("merge-decision").split())
+        for rule in ("BASE CHECK, for each blocker that you keep, in every round.",
+                     "`git show origin/${PR_BASE_REF}:<file>`", '"Downgraded: the base branch has it"',
+                     "The only exception is a problem that the issue or the PR description says this PR fixes.",
+                     "Base check: [the base branch does not do this |"):
+            with self.subTest(rule):
+                self.assertIn(rule, decision)
+        self.assertIn("unless the issue or the PR description says that this PR fixes that problem",
+                      " ".join((PROMPTS / "_blocking-bar.md").read_text().split()))
+
+    def test_ordinary_use_is_held_to_a_count_of_conditions(self):
+        bar = " ".join((PROMPTS / "_blocking-bar.md").read_text().split())
+        for rule in ("List each thing that the story needs beyond normal operation.",
+                     "The event that the PR exists to handle does not count.",
+                     "One condition makes it an edge case, in every round.",
+                     "It is BLOCKING only when the result is severe"):
+            with self.subTest(rule):
+                self.assertIn(rule, bar)
+        self.assertIn("For `ordinary use`, count the conditions of the story first",
+                      " ".join(prompt_text("merge-decision").split()))
 
     def test_specialty_rules_do_not_override_the_bar_for_edge_cases(self):
         test_review = " ".join(prompt_text("review-test").split())
