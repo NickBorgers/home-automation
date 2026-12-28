@@ -6,6 +6,9 @@ The pipeline plumbing (file names, job names, labels, slash commands, branch pre
 
 ## Overview
 
+For a short introduction to the review design and its trade-offs, read
+[REVIEW_PIPELINE_OVERVIEW.md](./REVIEW_PIPELINE_OVERVIEW.md) first.
+
 The repository uses several interconnected workflows that leverage an AI assistant to automate software development tasks:
 
 ```

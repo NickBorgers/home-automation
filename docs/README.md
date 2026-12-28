@@ -69,6 +69,7 @@ Visual documentation for understanding the system:
 Deployment and process documentation:
 - **[operations/DOCKER.md](./operations/DOCKER.md)** - Docker deployment
 - **[operations/BRANCH_PROTECTION.md](./operations/BRANCH_PROTECTION.md)** - PR requirements
+- **[operations/REVIEW_PIPELINE_OVERVIEW.md](./operations/REVIEW_PIPELINE_OVERVIEW.md)** - Short introduction to AI review: coverage, speed and cost
 - **[operations/AI_GHA_PIPELINES.md](./operations/AI_GHA_PIPELINES.md)** - AI GitHub Actions pipelines
 
 ### Archive
