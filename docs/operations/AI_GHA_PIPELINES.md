@@ -546,7 +546,9 @@ Its push starts PR Tests and the next round in the normal way.
 **5. The Merge Decision pushes nothing.** A push makes a new head, and a new head costs PR Tests and a full round.
 So each finding is one of two things. A blocker means NO-GO. Anything else is a **merge note**: one line under
 `### Merge notes` in the decision. It does not block, and the owner or a follow-up handles it. A GO is therefore always
-the end of the loop, and it covers the head that it names. The job checks the PR out with the read-only token.
+the end of the loop, and it covers the head that it names. The agent gets the job's own token
+with `contents: read`, not `WORKFLOW_PAT`, so it cannot push, merge or post the required status. A GO also never covers
+a later commit: the status goes on the reviewed head, and any new commit that is not a clean base merge gets a review.
 What follows a NO-GO:
 
 | NO-GO case | What the workflow does |
@@ -581,7 +583,7 @@ restart, because the reviews can run in a later workflow run, after PR Tests fin
 **Where the state lives.** The Agent Review Summary comment of a complete round carries a hidden marker with
 the round number, the reviewed commit, the count of unfixed blockers and the verdict. A round is complete when every
 reviewer finished and the merge decision posted its comment in that run. The decision comment carries a hidden marker
-with the run ID and attempt, and it must come from the `WORKFLOW_PAT` account. After an incomplete round, the next
+with the run ID and attempt, and it must come from `github-actions[bot]`. After an incomplete round, the next
 run repeats the same round with the same scope, and the stop rule does not apply. The parser ignores a Merge
 Decision comment from an earlier run. The stop comment and the restart comment carry markers that reset the
 count. The reviewed commit is the PR head when the run started. A reviewer checks out the branch later, so it
@@ -832,7 +834,7 @@ The bar is generic. What a repository tolerates is in its `.github/ci/repo-rules
 
 **Actions**: Posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes nothing. On NO-GO it names the blockers under `### Unfixed blockers`. `implement-blockers` runs only when the stop rule permits a hand-off (rules 3–5 under "Review Rounds and the Stop Rule").
 
-**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from the `WORKFLOW_PAT` account. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason` and `hand_off`. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
+**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from `github-actions[bot]`. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason` and `hand_off`. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
 
 #### Agent containers and timeouts
 
@@ -926,7 +928,7 @@ loop does not stop, and at least one blocker is unfixed. A stopped loop, a carri
 that is tested again skip it, as they skip every other agent job.
 
 **Task and context.** The task is the `### Unfixed blockers` section of the Merge Decision comment that this
-run's parser accepted: it carries the run marker and comes from the `WORKFLOW_PAT` account. The prompt
+run's parser accepted: it carries the run marker and comes from `github-actions[bot]`. The prompt
 `implement-blockers.md` also gets the PR description, the linked issue and the PR comments of owners, members
 and collaborators. Those are context, not tasks, so an owner's answer to an earlier question reaches the agent.
 Comments of other users do not reach the prompt.

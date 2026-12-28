@@ -62,7 +62,7 @@ class ReviewTierTest(unittest.TestCase):
                      "cmd/app/run.go", "internal/plugins/registry.go", "go.mod", "Dockerfile"):
             with self.subTest(path):
                 self.check("full", change(PLUGIN), change(go + path))
-        for path in (".github/workflows/a.yml", ".github/ci/prompts/a.md", ".githooks/pre-push",
+        for path in (".github/workflows/a.yml", ".github/ci/prompts/a.md", ".github/a_test.go", ".githooks/pre-push",
                      ".devcontainer/Dockerfile", "Makefile", "scripts/a.sh", "AGENTS.md", "CLAUDE.md",
                      "homeautomation-go/Makefile",
                      # The place does not make a file a doc, a test or a config.
@@ -174,7 +174,8 @@ esac
         self.assertEqual(self.run_step(critical_error="Server Error (HTTP 502)")["tier"], "full")
 
     def test_any_failure_gives_full(self):
-        for name, gh in (("diff", "exit 1\n"), ("commits", '[ "$1" = pr ] && cat "$DIFF" || exit 1\n')):
+        for name, gh in (("diff", "exit 1\n"), ("partial diff", self.GH.replace('cat "$DIFF"', 'cat "$DIFF"; exit 1')),
+                         ("commits", '[ "$1" = pr ] && cat "$DIFF" || exit 1\n')):
             with self.subTest(name):
                 self.assertEqual(self.run_step(gh=gh)["tier"], "full")
 

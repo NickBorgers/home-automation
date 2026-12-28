@@ -448,6 +448,7 @@ esac
         outputs = self.run_step([round_marker(1, SHA_B, 2), round_marker(2, SHA_A, 1)])
         self.assertEqual(outputs["review_round"], "3")
         self.assertEqual(outputs["prev_blockers"], "1")
+        self.assertEqual(outputs["last_sha"], SHA_A)
         self.assertIn(f"git diff {SHA_A}..HEAD", outputs["scope"])
         self.assertNotIn(SHA_B, outputs["scope"])
 
@@ -971,15 +972,14 @@ class ParseMergeDecisionTest(unittest.TestCase):
             lines.append(line[10:])
         return "\n".join(lines).replace("${{ github.repository }}", "o/r")
 
-    def run_parse(self, new_body, reviewed_sha, login="owner"):
-        old = json.dumps([{"user": {"login": "owner"}, "body": "## 🚦 Merge Decision\n<!-- ai-review-decision run=1-1 -->\n**Decision: 🔴 NO-GO**"}])
+    def run_parse(self, new_body, reviewed_sha, login=BOT):
+        old = json.dumps([{"user": {"login": BOT}, "body": "## 🚦 Merge Decision\n<!-- ai-review-decision run=1-1 -->\n**Decision: 🔴 NO-GO**"}])
         new = json.dumps([{"user": {"login": login}, "body": new_body}])
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp)
             # Without --paginate the API returns only the first page, which holds the old NO-GO.
             (bin_dir / "gh").write_text(
                 "#!/usr/bin/env bash\n"
-                'if [ "$*" = "api user --jq .login" ]; then echo owner; exit; fi\n'
                 f"echo '{old}'\n"
                 'case " $* " in *" --paginate "*) '
                 f"echo '{new}';; esac\n"
@@ -1008,7 +1008,7 @@ class ParseMergeDecisionTest(unittest.TestCase):
                 self.assertEqual(self.run_parse(body, SHA_A), "decision=NO-GO\n")
 
     def test_stale_or_untrusted_decision_cannot_advance_or_stop_the_round(self):
-        for login, run in (("owner", "2-2"), ("someone", "2-1")):
+        for login, run in ((BOT, "2-2"), ("someone", "2-1")):
             with self.subTest(login=login, run=run):
                 body = f"## 🚦 Merge Decision\n<!-- ai-review-decision run={run} -->\n**Decision: 🔴 NO-GO**"
                 self.assertEqual(self.run_parse(body, SHA_A, login=login), "decision=NO-GO\n")
@@ -1512,14 +1512,42 @@ class ReviewGateWiringTest(unittest.TestCase):
             with self.subTest(old):
                 self.assertNotIn(old, prompt)
         self.assertIn("The Merge\nDecision pushes nothing", prompt_text("implement-blockers"))
-        # The checkout holds no token that can push, as for the reviewers.
+        # Nothing in the job holds a token that can push, merge or post the required status.
         job = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]["merge-decision"]
         self.assertEqual(job["permissions"]["contents"], "read")
+        self.assertEqual(job["permissions"]["statuses"], "read")
+        self.assertNotIn("WORKFLOW_PAT }}", json.dumps(job))
+        (agent,) = [s for s in job["steps"] if s.get("name") == "Make merge decision"]
+        self.assertIn("GH_TOKEN=${{ github.token }}\n", agent["with"]["env"])
         (checkout,) = [s for s in job["steps"] if s.get("name") == "Checkout PR branch"]
         self.assertEqual(checkout["with"]["token"], "${{ github.token }}")
         for old in ("go_pushed", "decision_head", "Pushed head", "GO_PUSHED"):
             with self.subTest(old):
                 self.assertNotIn(old, REVIEW_WORKFLOW)
+
+    def test_merge_decision_is_told_the_tier_and_the_combined_result(self):
+        job = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]["merge-decision"]
+        (agent,) = [s["with"] for s in job["steps"] if s.get("name") == "Make merge decision"]
+        prompt = prompt_text("merge-decision")
+
+        def told(**context):
+            filled = re.sub(r"\$\{\{ (.*?) \}\}", lambda m: context.get(m[1], ""), agent["env"])
+            env = dict(os.environ, **dict(line.split("=", 1) for line in filled.splitlines()))
+            script = agent["pre_script"] + "\nprintf '%s\\n' \"$PR_TYPE_DESC\" \"$CONFIG_NOTE\" \"$COMBINED_REVIEW_RESULT\""
+            return subprocess.run(["bash", "-eu", "-c", script], env=env, check=True, capture_output=True,
+                                  text=True).stdout.split("\n")[:3]
+
+        tier, done = "needs.get-context.outputs.review_tier", {"needs.combined-review.result": "success"}
+        kind, note, result = told(**{tier: "small", "needs.combined-review.outputs.escalated": "docs"}, **done)
+        self.assertEqual((kind, result), ("Small (one combined review; escalated to a specialist: docs)", "success"))
+        self.assertIn("The other reviews are skipped on purpose.", note)
+        self.assertIn("specialist: none)", told(**{tier: "small"}, **done)[0])
+        self.assertEqual(told(**{tier: "full"})[:2], ["Standard", ""])
+        self.assertIn("Config-only", told(**{"needs.get-context.outputs.config_only": "true"})[0])
+        for line in ("**PR TYPE:** ${PR_TYPE_DESC}\n", "${CONFIG_NOTE}\n",
+                     "- Combined Review (small PRs only): ${COMBINED_REVIEW_RESULT}\n"):
+            with self.subTest(line):
+                self.assertIn(line, prompt)
 
     def test_scenario_coverage_and_docs_block_only_in_the_named_cases(self):
         bar = " ".join((PROMPTS / "_blocking-bar.md").read_text().split())
@@ -1902,7 +1930,13 @@ class ReviewTierWiringTest(unittest.TestCase):
             result = (results or {}).get(name, "success")
             if result == "success" and name == "combined-review":
                 try:
-                    ctx["needs.combined-review.outputs.escalated"] = " ".join(ESCALATION.parse(escalate))
+                    found = ESCALATION.parse(escalate)
+                    # What the job publishes, through its own `outputs` map and the id of the step.
+                    (step,) = [s for s in jobs[name]["steps"] if s.get("name") == "Read the escalated facets"]
+                    written = {f"steps.{step.get('id')}.outputs.escalated": " ".join(found),
+                               f"steps.{step.get('id')}.outputs.concerns": json.dumps(found)}
+                    for output, value in jobs[name]["outputs"].items():
+                        ctx[f"needs.{name}.outputs.{output}"] = written.get(value.strip("${} "), "")
                 except ValueError:
                     result = "failure"
             ctx[f"needs.{name}.result"] = result
@@ -1916,6 +1950,24 @@ class ReviewTierWiringTest(unittest.TestCase):
         ran, code, outputs = simulated
         self.assertEqual(ran, jobs)
         self.assertEqual((code, outputs), (0, {"reviews_passed": "true"}))
+
+    def test_combined_job_publishes_what_the_escalation_step_writes(self):
+        job = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]["combined-review"]
+        self.assertEqual(job["outputs"], {"escalated": "${{ steps.escalation.outputs.escalated }}",
+                                          "concerns": "${{ steps.escalation.outputs.concerns }}"})
+        self.assertEqual([s["name"] for s in job["steps"] if s.get("id") == "escalation"], ["Read the escalated facets"])
+
+    def test_every_job_needs_the_jobs_that_it_reads(self):
+        # GitHub gives an empty string for a job that is not in `needs`.
+        jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
+        readers = set()
+        for name, job in jobs.items():
+            read = set(re.findall(r"\bneeds\.([a-z-]+)\.(?:result|outputs)", json.dumps(job)))
+            with self.subTest(name):
+                self.assertLessEqual(read, set(job.get("needs", [])))
+            if "combined-review" in read:
+                readers.add(name)
+        self.assertEqual(readers, {*FACETS.values(), "resolve-merge-conflicts", "merge-decision", "all-reviews-passed"})
 
     def test_full_runs_the_five_specialists_and_never_the_combined_job(self):
         # A tier that nobody set counts as full.
@@ -1974,7 +2026,9 @@ class ReviewTierWiringTest(unittest.TestCase):
         small = dict(tests_passed="true", review_tier="small")
         done = {**skipped, "needs.combined-review.result": "success"}
         self.assertEqual(gate.run_step(results=done, **small)[0], 0)
-        self.assertEqual(gate.run_step(results=skipped, **small)[0], 1)
+        for result in ("skipped", "failure", "cancelled", ""):
+            with self.subTest(result):
+                self.assertEqual(gate.run_step(results={**skipped, "needs.combined-review.result": result}, **small)[0], 1)
         for facet in FACETS:
             with self.subTest(facet):
                 escalated = {**done, "needs.combined-review.outputs.escalated": facet}
@@ -2261,6 +2315,18 @@ class ImplementBlockersTest(unittest.TestCase):
         self.assertNotIn("Combined Review", body)
         self.assertNotIn("Escalated facets", body)
         self.assertNotIn("Review tier", self.run_summary(CONFIG_ONLY="true"))
+
+    def test_summary_gets_the_tier_from_the_jobs_that_decide_it(self):
+        jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
+        (step,) = [s for s in jobs["all-reviews-passed"]["steps"] if s["name"] == "Post review summary comment"]
+        for name, source in (("REVIEW_TIER", "get-context.outputs.review_tier"),
+                             ("TIER_REASON", "get-context.outputs.review_tier_reason"),
+                             ("ESCALATED", "combined-review.outputs.escalated"),
+                             ("COMBINED_RESULT", "combined-review.result")):
+            with self.subTest(name):
+                self.assertEqual(step["env"][name], "${{ needs." + source + " }}")
+        for name, output in (("review_tier", "tier"), ("review_tier_reason", "reason")):
+            self.assertEqual(jobs["get-context"]["outputs"][name], "${{ steps.review-tier.outputs." + output + " }}")
 
     def test_summary_shows_the_implementation_run(self):
         body = self.run_summary(HAND_OFF="true", IMPLEMENT_OUTCOME="pushed", IMPLEMENT_SHA=SHA_B,

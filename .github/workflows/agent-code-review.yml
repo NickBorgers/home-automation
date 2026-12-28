@@ -1923,11 +1923,14 @@ jobs:
       stop_reason: ${{ steps.next-step.outputs.stop_reason }}
       hand_off: ${{ steps.next-step.outputs.hand_off }}
     permissions:
-      contents: read  # Read-only: the Merge Decision never pushes
+      # The agent gets this job's token and not WORKFLOW_PAT, so it cannot push,
+      # merge or post the required status.
+      contents: read
       pull-requests: write
       issues: write
       packages: read
       checks: read  # Required to verify test status on private repos
+      statuses: read  # `gh pr view` lists the commit statuses
 
     steps:
       - name: Verify tests passed on current commit
@@ -1998,7 +2001,7 @@ jobs:
           timeout_minutes: 60
           env: |
             AI_API_KEY=${{ secrets.AI_API_KEY }}
-            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
+            GH_TOKEN=${{ github.token }}
             PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
@@ -2039,15 +2042,14 @@ jobs:
         id: parse-decision
         if: always() && steps.verify-tests.outputs.verified == 'true'
         env:
-          GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
+          GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
           REVIEWED_SHA: ${{ needs.get-context.outputs.head_sha }}
           DECISION_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          LOGIN=$(gh api user --jq '.login')
           COMMENTS=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" |
-            jq -sc --arg login "$LOGIN" --arg marker "<!-- ai-review-decision run=$DECISION_RUN -->" '
+            jq -sc --arg login "github-actions[bot]" --arg marker "<!-- ai-review-decision run=$DECISION_RUN -->" '
               [.[][] | select(.user.login == $login) |
                select((.body // "" | split("\n")) as $lines |
                  $lines[0] == "## 🚦 Merge Decision" and ($lines | index($marker)))] | last // {}')
@@ -2081,7 +2083,7 @@ jobs:
           elif grep -Fxq '**Decision: 🔴 NO-GO**' <<< "$COMMENT_BODY"; then
             # The task of the implementation agent: the "### Unfixed blockers"
             # section of this comment, or the whole comment if it has none.
-            # The comment is trusted: this run's marker, from the WORKFLOW_PAT account.
+            # The comment is trusted: this run's marker, posted with this job's token.
             BLOCKERS=$(awk '/^### Unfixed blockers[[:space:]]*$/ {on=1; next} on && /^##?#? / {exit} on' <<< "$COMMENT_BODY")
             [ -n "$(tr -d '[:space:]' <<< "$BLOCKERS")" ] || BLOCKERS="$COMMENT_BODY"
             {
