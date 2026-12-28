@@ -39,12 +39,16 @@ flowchart TD
     Grace -->|Deadline reached| Released
 ```
 
-On an already active TV, the 4.5-minute quiet debounce also bridges a source
-switch before the first live format report. TV and sync-box power-off rules
-still apply immediately. During playback, light sync stays enabled, room
-lighting defers to it where configured, and music follows its hands-off and
-speaker-mute rules. The soundbar becomes eligible at the next music zone start
-after TV playback ends.
+The quiet hold has two deadlines, chosen when the hold starts:
+
+- **4.5 minutes** for quiet after playback on the Apple TV input.
+- **6 minutes** when an already active TV switches to the Apple TV input from
+  another source. This covers the wait for the first live format report.
+
+TV and sync-box power-off rules still apply immediately. During playback, light
+sync stays enabled, room lighting defers to it where configured, and music
+follows its hands-off and speaker-mute rules. The soundbar becomes eligible at
+the next music zone start after TV playback ends.
 
 ## Deployment verification
 

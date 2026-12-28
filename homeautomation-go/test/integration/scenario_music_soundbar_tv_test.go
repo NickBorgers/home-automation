@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/clock"
 	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/music"
 	"homeautomation/internal/plugins/statetracking"
@@ -219,8 +220,11 @@ func TestScenario_AppleTVAudioKeepsMusicOffSoundbar(t *testing.T) {
 	env := setupSoundbarTVTest(t)
 	tvManager := tv.NewManager(context.Background(), env.client, env.stateManager, testlogger.New(), false, nil)
 	const audioFormatEntity = "sensor.soundbar_audio_input_format"
-	quietDebounce := 2 * time.Second
-	tvManager.SetSoundbarQuietDebounce(quietDebounce)
+	// The production quiet holds run on a mock clock: the longer one applies after a
+	// source switch, the shorter one after playback.
+	const afterPlaybackHold = 270 * time.Second
+	mockClock := clock.NewMockClock(time.Now())
+	tvManager.SetClock(mockClock)
 
 	t.Log("GIVEN: the TV is playing another source and Apple TV reports idle")
 	env.server.SetState(tv.AppleTVEntity, "idle", nil)
@@ -243,6 +247,15 @@ func TestScenario_AppleTVAudioKeepsMusicOffSoundbar(t *testing.T) {
 	playing, err := env.stateManager.GetBool("isTVPlaying")
 	require.NoError(t, err)
 	require.True(t, playing)
+	assert.False(t, tvManager.IsLightSyncOffPending())
+
+	t.Log("WHEN: the first audio reading takes longer than the after-playback hold")
+	mockClock.Advance(afterPlaybackHold + 30*time.Second)
+
+	t.Log("THEN: the source switch keeps TV ownership uninterrupted")
+	playing, err = env.stateManager.GetBool("isTVPlaying")
+	require.NoError(t, err)
+	require.True(t, playing, "a source switch must hold longer than quiet after playback")
 	assert.False(t, tvManager.IsLightSyncOffPending())
 
 	t.Log("WHEN: audio arrives, briefly goes quiet, then returns while Apple TV remains idle")
@@ -276,10 +289,12 @@ func TestScenario_AppleTVAudioKeepsMusicOffSoundbar(t *testing.T) {
 	env.server.SetState("media_player.soundbar", "playing", map[string]interface{}{"volume_level": 0.25})
 
 	t.Log("THEN: missing data and the earlier quiet timer must not release the soundbar or undo manual volume")
-	require.Never(t, func() bool {
-		playing, err := env.stateManager.GetBool("isTVPlaying")
-		return err != nil || !playing || tvManager.IsLightSyncOffPending()
-	}, quietDebounce+100*time.Millisecond, statePollInterval)
+	env.client.WaitForHandlers()
+	mockClock.Advance(10 * time.Minute)
+	playing, err = env.stateManager.GetBool("isTVPlaying")
+	require.NoError(t, err)
+	require.True(t, playing)
+	assert.False(t, tvManager.IsLightSyncOffPending())
 	assert.Empty(t, callsTouching(env.server.GetServiceCallsSince(snapshot), "media_player.soundbar"))
 
 	t.Log("WHEN: the soundbar stays quiet, the next music zone may use it again")
@@ -292,6 +307,11 @@ func TestScenario_AppleTVAudioKeepsMusicOffSoundbar(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, playing, "resumed audio must give the next quiet period a fresh hold")
 	assert.False(t, tvManager.IsLightSyncOffPending())
+	mockClock.Advance(afterPlaybackHold - time.Second)
+	playing, err = env.stateManager.GetBool("isTVPlaying")
+	require.NoError(t, err)
+	require.True(t, playing, "quiet after playback must be held until the shorter deadline")
+	mockClock.Advance(time.Second)
 	waitForBoolState(t, env.stateManager, "isTVPlaying", false)
 	snapshot = env.server.ServiceCallCount()
 	env.server.SetState("input_text.day_phase", "winddown", nil)
