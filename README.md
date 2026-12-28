@@ -174,7 +174,7 @@ After tests pass, a multi-agent AI review pipeline automatically runs:
 | Test Review | Missing tests, test quality |
 | Concurrency Review | Race conditions, mutex usage, goroutine leaks |
 | Docs Review | Documentation updates needed for code changes |
-| Combined Review | All five areas in one pass, for a small PR. It escalates an area to its specialist when needed |
+| Combined Review | All five areas in one pass, for a small PR or a small fix round. It escalates an area to its specialist when needed |
 | Merge Decision | Final go/no-go based on all reviews |
 
 **Important notes:**
