@@ -178,9 +178,9 @@ func (p *proxyPowerwall) LiveStatus(ctx context.Context, siteID int64) (*teslaap
 	case "":
 		return nil, fmt.Errorf("read proxy %s: missing grid status", proxyGrid)
 	case "SystemGridConnected":
-		grid.Status = "Active"
+		grid.Status = gridStatusUp
 	case "SystemIslandedActive", "SystemIslandedReady":
-		grid.Status = "Inactive"
+		grid.Status = gridStatusDown
 	}
 	return &teslaapi.SiteLiveStatus{
 		SolarPower:        *meters.Solar.Power,

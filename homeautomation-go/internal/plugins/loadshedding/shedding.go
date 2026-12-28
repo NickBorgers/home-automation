@@ -105,6 +105,7 @@ func (m *Manager) restoreReason(energyLevel string) string {
 // changeShedBand moves engaged load shedding to another low target. It ignores the rate
 // limit, because it does not start or end shedding.
 func (m *Manager) changeShedBand(low float64, energyLevel, trigger string) {
+	m.startGradualHeatToBand(low)
 	if err := m.thermostats.setBand(low, tempHighRestricted); err != nil {
 		m.logger.Error("Failed to change the load shedding band", zap.Float64("temp_low", low), zap.Error(err))
 		return
@@ -230,6 +231,7 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 		zap.Float64("temp_high", tempHighRestricted),
 		zap.Strings("entities", []string{climateHouse, climateSuite}))
 
+	m.startGradualHeatToBand(low)
 	if err := m.thermostats.setBand(low, tempHighRestricted); err != nil {
 		m.logger.Error("Failed to set thermostat temperature range",
 			zap.Error(err))
@@ -323,6 +325,9 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 		m.recordAction(false, "disable", reason, false, 0, 0, trigger)
 		return
 	}
+
+	// A cold zone keeps its hold and returns in steps. The release below skips it.
+	m.startGradualHeatToComfort()
 
 	// Turn off thermostat hold mode (return to schedule)
 	m.logger.Info("Executing: Disable thermostat hold mode (restore schedule)",

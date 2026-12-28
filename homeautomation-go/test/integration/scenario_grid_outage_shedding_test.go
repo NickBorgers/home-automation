@@ -2,12 +2,14 @@ package integration
 
 import (
 	"context"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
-	"homeautomation/internal/config"
-	"homeautomation/internal/plugins/energy"
 	"homeautomation/internal/plugins/loadshedding"
+	"homeautomation/internal/plugins/tesla"
+	"homeautomation/internal/powerwallsim"
 	"homeautomation/internal/shadowstate"
 	"homeautomation/internal/testlogger"
 
@@ -256,50 +258,45 @@ func TestScenario_GridOutage_WindowsRecoveryUsesOutageBand(t *testing.T) {
 	f.requireHeld(outageLow, "recovery must return to the outage band")
 }
 
-// The grid sensors drive the whole chain: sensor, isGridAvailable, thermostats.
-func TestScenario_GridOutage_GridSensorsDriveShedding(t *testing.T) {
-	t.Parallel()
-	const sensorA, sensorB = "sensor.example_panel_a_grid_state", "sensor.example_panel_b_grid_state"
-	f := &outageFixture{newWindowsFixture(t, "auto")}
-	f.ev = config.EVChargerConfig{}
-	f.server.SetState(sensorA, "example_up", nil)
-	f.server.SetState(sensorB, "example_up", nil)
-	f.server.SetState("sensor.tesla_fleet_powerwall_charge", "40", nil)
-	f.server.SetState("input_boolean.grid_available", "on", nil)
-	require.NoError(t, f.state.SyncFromHA())
-
-	cfg := &energy.EnergyConfig{Grid: energy.GridConfig{Sensors: []energy.GridSensor{
-		{EntityID: sensorA, OnGridState: "example_up", OffGridState: "example_down"},
-		{EntityID: sensorB, OnGridState: "example_up", OffGridState: "example_down"},
-	}}}
-	cfg.Energy.EnergyStates = []energy.EnergyState{
-		{ConditionName: "red"}, {ConditionName: "yellow", BatteryMinimumPercentage: 15},
-		{ConditionName: "green", BatteryMinimumPercentage: 60},
-	}
-	em := energy.NewManager(context.Background(), f.client, f.state, cfg, testlogger.New(), false, time.UTC, nil)
-	require.NoError(t, em.Start())
-	defer em.Stop()
-	f.level("yellow")
+// The Powerwall gateways drive the whole chain: gateway, isGridAvailable, thermostats.
+// It sets an environment variable, so it cannot run in parallel.
+func TestScenario_GridOutage_PowerwallsDriveShedding(t *testing.T) {
+	f := newOutageFixture(t, "yellow", true)
 	f.startWithRateLimit(0)
+	siteA, siteB := powerwallsim.New("Example A"), powerwallsim.New("Example B")
+	urls := make([]string, 0, 2)
+	for _, site := range []*powerwallsim.Site{siteA, siteB} {
+		server := httptest.NewServer(site)
+		defer server.Close()
+		urls = append(urls, server.URL)
+	}
+	t.Setenv("TESLA_CLIENT_ID", "")
+	t.Setenv("POWERWALL_PROXY_URLS", strings.Join(urls, ","))
+	powerwalls := tesla.NewManager(context.Background(), testlogger.New(), false, f.state,
+		shadowstate.NewSubscriptionRegistry(), 0, 0)
+	poll := func(faultA, faultB string) {
+		require.NoError(t, siteA.SetFault(faultA))
+		require.NoError(t, siteB.SetFault(faultB))
+		powerwalls.PollPowerwall()
+	}
+
+	t.Log("GIVEN: Both gateways are connected to the grid")
+	poll("clear", "clear")
 	require.True(t, f.released())
 
-	gridIs := func(want bool) func() bool {
-		return func() bool { got, err := f.state.GetBool("isGridAvailable"); return err == nil && got == want }
-	}
+	t.Log("WHEN: One gateway reports an outage, THEN: the outage band applies")
+	poll("clear", "grid_down")
+	f.requireHeld(outageLow, "a gateway without the grid must start outage shedding")
 
-	t.Log("WHEN: One sensor becomes unavailable, THEN: nothing changes")
-	f.server.SetState(sensorA, "unavailable", nil)
-	assert.Never(t, gridIs(false), 100*time.Millisecond, 5*time.Millisecond)
+	t.Log("WHEN: That gateway cannot be read, THEN: the outage continues")
+	poll("clear", "missing_value")
+	assert.True(t, f.held(outageLow), "a failed read says nothing about the grid")
 
-	t.Log("WHEN: The other sensor reports the grid down, THEN: the outage band applies")
-	f.server.SetState(sensorB, "example_down", nil)
-	f.requireHeld(outageLow, "an off-grid sensor must start outage shedding")
-
-	t.Log("WHEN: Every sensor is unavailable, THEN: the outage continues")
-	f.server.SetState(sensorB, "unknown", nil)
-	assert.Never(t, gridIs(true), 100*time.Millisecond, 5*time.Millisecond)
-
-	t.Log("WHEN: A sensor reports the grid up, THEN: the schedule resumes")
-	f.server.SetState(sensorA, "example_up", nil)
+	t.Log("WHEN: Both gateways are connected again, THEN: the schedule resumes")
+	poll("clear", "clear")
 	require.Eventually(t, f.released, 2*time.Second, 5*time.Millisecond)
+
+	t.Log("WHEN: One gateway reports an outage and the other cannot be read, THEN: the outage band applies")
+	poll("missing_value", "grid_down")
+	f.requireHeld(outageLow, "a failed read must not hide an outage")
 }

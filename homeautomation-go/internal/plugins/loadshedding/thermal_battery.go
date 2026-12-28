@@ -354,6 +354,21 @@ func (m *Manager) activateThermalBattery() {
 		}
 	}
 
+	// Do not ask for extra heat while a room is far below its normal target. Walk the room
+	// there first. The reconcile pass evaluates preconditioning again when that is done.
+	if direction == "up" {
+		cold := false
+		for _, zone := range thermostatZones {
+			if sp, ok := savedSetpoints[zone.climate]; ok && m.startGradualHeat(zone, sp, sp) {
+				cold = true
+			}
+		}
+		if cold {
+			m.shadowTracker.RecordThermalBatterySkipped("a room is far below its target")
+			return
+		}
+	}
+
 	// Enable thermostat hold mode BEFORE shifting setpoints.
 	// Without hold, the thermostat's built-in schedule can immediately override the shifted setpoints.
 	if m.readOnly {

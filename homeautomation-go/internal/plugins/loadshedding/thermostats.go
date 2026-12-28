@@ -3,6 +3,7 @@ package loadshedding
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"homeautomation/internal/ha"
 	"homeautomation/internal/shadowstate"
@@ -21,6 +22,9 @@ const (
 	// claimWindowsRecovery returns the zone to its target in steps after the windows close.
 	// The target is the restricted band while load shedding is engaged, else the comfort target.
 	claimWindowsRecovery thermostatClaim = "windows_recovery"
+	// claimGradualHeat raises the target of a cold zone in steps, with the same recovery and
+	// the same goals (gradual_heat.go).
+	claimGradualHeat thermostatClaim = "gradual_heat"
 	// claimLoadShedding holds the zone at the restricted band while load shedding is engaged.
 	claimLoadShedding thermostatClaim = "load_shedding"
 	// claimPreconditioning shifts the setpoints in steps while energy is abundant.
@@ -62,6 +66,9 @@ type thermostatArbiter struct {
 
 	// owner maps a climate entity to its last recorded policy claim.
 	owner map[string]thermostatClaim
+
+	// releasedAt maps a climate entity to the time of its last hold release by this app.
+	releasedAt map[string]time.Time
 }
 
 func newThermostatArbiter(ctx context.Context, haClient ha.HAClient, logger *zap.Logger, readOnly bool,
@@ -73,6 +80,7 @@ func newThermostatArbiter(ctx context.Context, haClient ha.HAClient, logger *zap
 		readOnly:      readOnly,
 		shadowTracker: shadowTracker,
 		owner:         make(map[string]thermostatClaim, len(thermostatZones)),
+		releasedAt:    make(map[string]time.Time, len(thermostatZones)),
 	}
 	a.assign(claimSchedule)
 	return a
@@ -81,7 +89,7 @@ func newThermostatArbiter(ctx context.Context, haClient ha.HAClient, logger *zap
 // windowsOwned reports whether a windows claim owns the zone.
 func (a *thermostatArbiter) windowsOwned(climate string) bool {
 	owner := a.owner[climate]
-	return owner == claimWindowsOpen || owner == claimWindowsRecovery
+	return owner == claimWindowsOpen || owner == claimWindowsRecovery || owner == claimGradualHeat
 }
 
 // assign records claim as the owner of every zone that no windows claim owns.
@@ -140,6 +148,11 @@ func (a *thermostatArbiter) setHolds(on bool) error {
 	if a.readOnly || len(entities) == 0 {
 		return nil
 	}
+	if !on {
+		for _, climate := range a.climateEntities() {
+			a.releasedAt[climate] = time.Now()
+		}
+	}
 	return a.haClient.CallService(a.ctx, "switch", switchService(on), map[string]interface{}{
 		"entity_id": entities,
 	})
@@ -149,6 +162,9 @@ func (a *thermostatArbiter) setHolds(on bool) error {
 func (a *thermostatArbiter) setZoneHold(zone thermostatZone, on bool) error {
 	if a.readOnly {
 		return nil
+	}
+	if !on {
+		a.releasedAt[zone.climate] = time.Now()
 	}
 	return a.haClient.CallService(a.ctx, "switch", switchService(on), map[string]interface{}{
 		"entity_id": zone.hold,

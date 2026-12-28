@@ -88,6 +88,8 @@ any other sensor. The `tesla_fleet` prefix keeps them apart from entities a Powe
   Sensor health skips Fleet Powerwall charge at discovery, including when Home Assistant still holds
   the previous battery class after an app-only restart.
 - Home Assistant does not keep these entities across its own restart. They come back at the next read.
+- Each read also sets `isGridAvailable` from the sites' grid states. One site without the grid is an outage. Load shedding
+  depends on it: see [ENERGY_MANAGEMENT.md](../flows/ENERGY_MANAGEMENT.md#grid-availability).
 - `READ_ONLY=true` publishes nothing. Shadow state still shows the values under `powerwall`.
 
 ### Local pypowerwall live status
@@ -102,7 +104,7 @@ Each local poll uses unauthenticated GET requests for power flows, scaled charge
 It uses the gateway's communication timestamp for staleness and weighted charge on the same scale as the Tesla app.
 Each request has a 10-second timeout and the entire read has a 60-second deadline. Connection failures, invalid
 JSON, missing required values and stale timestamps all count as failed reads. A single site failure suppresses
-the whole update. After three consecutive failures the Powerwall entities become `unavailable`,
+the whole update, except that another site can still report a grid outage. After three consecutive failures the Powerwall entities become `unavailable`,
 including retained per-site entities whose proxies cannot report their names after an app restart.
 
 The plugin caches each proxy's first usable site name and retries missing names on later polls. With multiple
@@ -128,7 +130,7 @@ curl -X POST http://localhost:18676/_sim/fault -H 'Content-Type: application/jso
   -d '{"fault":"gateway_lost"}'
 ```
 
-Use `stale`, `missing_value`, `slow` or `gateway_lost` to test a failed read and `clear` to recover.
+Use `stale`, `missing_value`, `slow` or `gateway_lost` to test a failed read, `grid_down` to test a grid outage, and `clear` to recover.
 The `refused` fault closes the site's listener. Restart the simulator to reopen that port.
 From the repository root, run `scripts/powerwall-contract-check.sh <base-url>` on a machine that can reach a
 real proxy to compare response keys against the sample fixtures. The samples are trimmed, so extra keys are expected.
@@ -158,5 +160,5 @@ With both `TESLA_CLIENT_ID` and `POWERWALL_PROXY_URLS` unset the plugin stays id
 - **Command signing:** Cars built since 2021 reject unsigned commands. The EC key is loaded once and cached. The car must also have the virtual key paired, which is a one-time step in the Tesla phone app.
 - **Energy-level charging:** The plugin starts, stops, and throttles charging to follow `currentEnergyLevel` while the car is plugged in at home. It is always on when the home location is configured. Its wakes (see "Poll shape") serve this behavior and are its only other autonomous action. A charge limit above 80%, or starting charging after the plugin stopped it, overrides it until the car is unplugged. Logic is in `internal/plugins/tesla/charging.go`; behavior is in `docs/flows/TESLA_ENERGY_CHARGING.md`. Check `energyCharging.decision` in shadow state to see why it did or did not act.
 - **Otherwise read-only:** Apart from energy-level charging, the plugin issues no commands on its own. Its only
-  writes to Home Assistant are the `sensor.tesla_fleet_powerwall_*` entities. `Commander` and the reserve capability are only reachable by callers acting on a person's request. `READ_ONLY=true` blocks every command, including energy-level charging, and logs what it would have sent.
+  writes to Home Assistant are the `sensor.tesla_fleet_powerwall_*` entities and `input_boolean.grid_available`. `Commander` and the reserve capability are only reachable by callers acting on a person's request. `READ_ONLY=true` blocks every command, including energy-level charging, and logs what it would have sent.
 - **Energy vs vehicle commands:** Energy commands need no signing and no virtual key. They are plain authenticated REST, and only need a token carrying `energy_cmds`.

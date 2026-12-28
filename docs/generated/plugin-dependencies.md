@@ -121,7 +121,6 @@ graph LR
     earlywake --> isEarlyWakeActive
     energy --> batteryEnergyLevel
     energy --> isFreeEnergyAvailable
-    energy --> isGridAvailable
     energy --> remainingSolarGeneration
     energy --> thisHourSolarGeneration
     lighting --> isBrightMode
@@ -147,6 +146,7 @@ graph LR
     statetracking --> didOwnerJustReturnHome
     statetracking --> isGuestAsleep
     statetracking --> isMasterAsleep
+    tesla --> isGridAvailable
     tv --> isAppleTVPlaying
     tv --> isTVPlaying
     tv --> isTVon

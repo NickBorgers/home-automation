@@ -66,6 +66,9 @@ type hvacSimZone struct {
 	// pendingOff is true when an "off" command was accepted but is not applied yet.
 	pendingOff    bool
 	enableHeatGap float64
+	// schedule is the low target that the thermostat's own schedule sets when the hold
+	// is released. Zero keeps the last commanded target.
+	schedule float64
 }
 
 // hvacSim is a small thermostat simulator. It applies climate and hold-switch service
@@ -183,6 +186,10 @@ func newHVACSim(server *MockHAServer, mode string) *hvacSim {
 					state = "on"
 				}
 				server.SetState(zone.hold, state, nil)
+				if !on && zone.schedule != 0 {
+					zone.low = zone.schedule
+					sim.publish(zone)
+				}
 			})
 			return nil, nil
 		})
@@ -247,6 +254,25 @@ func (sim *hvacSim) setRoom(room float64) {
 	defer sim.mu.Unlock()
 	for _, zone := range sim.zones {
 		zone.room = room
+		sim.publish(zone)
+	}
+}
+
+// setSchedule sets the low target that each zone's own schedule applies without a hold.
+func (sim *hvacSim) setSchedule(low float64) {
+	sim.mu.Lock()
+	defer sim.mu.Unlock()
+	for _, zone := range sim.zones {
+		zone.schedule = low
+	}
+}
+
+// changeAtThermostat changes every zone as a person does at the thermostat.
+func (sim *hvacSim) changeAtThermostat(change func(zone *hvacSimZone)) {
+	sim.mu.Lock()
+	defer sim.mu.Unlock()
+	for _, zone := range sim.zones {
+		change(zone)
 		sim.publish(zone)
 	}
 }
@@ -444,6 +470,7 @@ func (f *windowsFixture) assertPaced() {
 }
 
 func TestScenario_WindowsOpen_PausesHeatingAndCooling(t *testing.T) {
+	t.Parallel()
 	for _, level := range []string{"green", "red", "white"} {
 		t.Run(level, func(t *testing.T) {
 			// GIVEN: Both zones run at some energy level
@@ -468,6 +495,7 @@ func TestScenario_WindowsOpen_PausesHeatingAndCooling(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_InertWithoutHelpers(t *testing.T) {
+	t.Parallel()
 	// GIVEN: A deployment that has not created the helpers
 	f := newWindowsFixtureWithHelpers(t, "heat_cool", false)
 	f.start()
@@ -488,6 +516,7 @@ func TestScenario_WindowsOpen_InertWithoutHelpers(t *testing.T) {
 }
 
 func TestScenario_WindowsClose_PacedRecovery(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		mode     string
@@ -565,6 +594,7 @@ func TestScenario_WindowsClose_PacedRecovery(t *testing.T) {
 
 // A thermostat can stop a little short of its target. Recovery must still finish.
 func TestScenario_WindowsClose_RoomSettlesShortOfEachTarget(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		heating bool
@@ -615,6 +645,7 @@ func TestScenario_WindowsClose_RoomSettlesShortOfEachTarget(t *testing.T) {
 }
 
 func TestScenario_WindowsClose_InsideDeadband(t *testing.T) {
+	t.Parallel()
 	// GIVEN: The windows were open, and the room is still between the heat and cool targets
 	f := newWindowsFixture(t, "heat_cool")
 	f.start()
@@ -634,6 +665,7 @@ func TestScenario_WindowsClose_InsideDeadband(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_DuringLoadShedding(t *testing.T) {
+	t.Parallel()
 	// GIVEN: Load shedding is engaged at red: holds on, restricted band, EV charger off
 	f := newWindowsFixture(t, "heat_cool")
 	f.ev = exampleEVCharger
@@ -670,6 +702,7 @@ func TestScenario_WindowsOpen_DuringLoadShedding(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_DuringLoadSheddingAfterModeChange(t *testing.T) {
+	t.Parallel()
 	fixture := newWindowsFixture(t, "heat_cool")
 	fixture.start()
 	require.NoError(t, fixture.state.SetString("currentEnergyLevel", "red"))
@@ -697,6 +730,7 @@ func TestScenario_WindowsOpen_DuringLoadSheddingAfterModeChange(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_ComfortHelperCapacity(t *testing.T) {
+	t.Parallel()
 	fixture := newWindowsFixture(t, "heat_cool")
 	fixture.server.SetState(windowsComfortHelper, "", map[string]interface{}{"max": 100.0})
 	fixture.start()
@@ -715,6 +749,7 @@ func TestScenario_WindowsOpen_ComfortHelperCapacity(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_LeavesUnsupportedModeUnclaimed(t *testing.T) {
+	t.Parallel()
 	fixture := newWindowsFixture(t, "fan_only")
 	fixture.start()
 	fixture.server.SetState(windowsHelper, "on", nil)
@@ -724,6 +759,7 @@ func TestScenario_WindowsOpen_LeavesUnsupportedModeUnclaimed(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_SheddingStartsWhileOpenAndOutlastsIt(t *testing.T) {
+	t.Parallel()
 	// GIVEN: The windows are open at green
 	f := newWindowsFixture(t, "heat_cool")
 	f.ev = exampleEVCharger
@@ -766,6 +802,7 @@ func TestScenario_WindowsOpen_SheddingStartsWhileOpenAndOutlastsIt(t *testing.T)
 }
 
 func TestScenario_WindowsOpen_PreconditioningWaitsAndResumes(t *testing.T) {
+	t.Parallel()
 	// GIVEN: Energy is white and preconditioning has shifted the setpoints up
 	f := newWindowsFixture(t, "heat_cool")
 	f.start()
@@ -811,6 +848,7 @@ func TestScenario_WindowsOpen_PreconditioningWaitsAndResumes(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_RestartDuringPause(t *testing.T) {
+	t.Parallel()
 	// GIVEN: The windows are open and the zones are off
 	f := newWindowsFixture(t, "heat_cool")
 	f.start()
@@ -839,6 +877,7 @@ func TestScenario_WindowsOpen_RestartDuringPause(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_RestartDuringRecovery(t *testing.T) {
+	t.Parallel()
 	// GIVEN: Recovery is half done: the room and the target are between the start and comfort
 	f := newWindowsFixture(t, "heat_cool")
 	f.start()
@@ -867,6 +906,7 @@ func TestScenario_WindowsOpen_RestartDuringRecovery(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_LatePauseReport(t *testing.T) {
+	t.Parallel()
 	// GIVEN: A thermostat that accepts the pause command but applies and reports it late
 	f := newWindowsFixture(t, "heat_cool")
 	f.poll = 400 * time.Millisecond
@@ -907,6 +947,7 @@ func TestScenario_WindowsOpen_LatePauseReport(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_LostPauseIsSentAgain(t *testing.T) {
+	t.Parallel()
 	// GIVEN: A thermostat that accepts the pause command but never applies it
 	f := newWindowsFixture(t, "heat_cool")
 	f.stepWait = 5 * f.poll
@@ -930,6 +971,7 @@ func TestScenario_WindowsOpen_LostPauseIsSentAgain(t *testing.T) {
 }
 
 func TestScenario_WindowsClose_ThermostatDropsTargetWhileOff(t *testing.T) {
+	t.Parallel()
 	t.Run("combined", func(t *testing.T) {
 		// GIVEN: A thermostat that ignores a target while it is off, and a cold room
 		f := newWindowsFixture(t, "heat_cool")
@@ -983,6 +1025,7 @@ func TestScenario_WindowsClose_ThermostatDropsTargetWhileOff(t *testing.T) {
 }
 
 func TestScenario_WindowsOpen_ReopenDuringRecovery(t *testing.T) {
+	t.Parallel()
 	// GIVEN: Recovery is in progress
 	f := newWindowsFixture(t, "heat_cool")
 	f.start()

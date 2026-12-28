@@ -2,6 +2,7 @@ package tesla
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"homeautomation/internal/shadowstate"
+	"homeautomation/internal/state"
 	teslaapi "homeautomation/internal/tesla"
 	"homeautomation/pkg/ha"
 
@@ -48,6 +50,18 @@ type powerwallReader interface {
 type powerwallLiveReader interface {
 	LiveStatus(ctx context.Context, siteID int64) (*teslaapi.SiteLiveStatus, error)
 }
+
+// gridAvailabilityWriter is the part of the state manager that takes isGridAvailable.
+type gridAvailabilityWriter interface {
+	SetBool(key string, value bool) error
+}
+
+// Grid states in a live status. Any other state, for example during a
+// transition, says nothing certain about the grid.
+const (
+	gridStatusUp   = "Active"
+	gridStatusDown = "Inactive"
+)
 
 // statePublisher sets Home Assistant entity states. pkg/ha.StatePublisher
 // matches it.
@@ -248,6 +262,7 @@ func (m *Manager) PollPowerwall() {
 	}
 
 	readings := make([]teslaapi.SiteLiveStatus, 0, len(sites))
+	failure := ""
 	for _, site := range sites {
 		status, err := reader.LiveStatus(readCtx, site.ID)
 		if !local {
@@ -256,17 +271,27 @@ func (m *Manager) PollPowerwall() {
 		if err != nil {
 			m.logger.Warn("Powerwall live status failed",
 				zap.Int64("siteId", site.ID), zap.String("site", siteLabel(site)), zap.Error(err))
-			m.powerwallFailed(record, fmt.Sprintf("live status for %s: %v", siteLabel(site), err))
-			return
+			failure = fmt.Sprintf("live status for %s: %v", siteLabel(site), err)
+			if local {
+				continue // the other gateways can still report an outage
+			}
+			break // each Fleet read is billed
 		}
 		if age, ok := readingAge(status.Timestamp, m.clock()); ok && age > powerwallMaxReadingAge {
 			m.logger.Warn("Powerwall reading is too old to publish", zap.Int64("siteId", site.ID),
 				zap.String("reading", status.Timestamp), zap.Duration("age", age))
-			m.powerwallFailed(record, fmt.Sprintf("live status for %s: reading from %s is too old",
-				siteLabel(site), status.Timestamp))
-			return
+			failure = fmt.Sprintf("live status for %s: reading from %s is too old", siteLabel(site), status.Timestamp)
+			if local {
+				continue
+			}
+			break
 		}
 		readings = append(readings, *status)
+	}
+	m.updateGridAvailability(readings, failure == "")
+	if failure != "" {
+		m.powerwallFailed(record, failure)
+		return
 	}
 
 	total := combineReadings(readings, m.clock())
@@ -327,6 +352,28 @@ func (m *Manager) PollPowerwall() {
 	)
 }
 
+// updateGridAvailability sets isGridAvailable from the sites' grid states. One
+// site without the grid is an outage. The grid is up only when every site was
+// read and reports it up. Otherwise the last known value stays, so a failed
+// read neither starts nor ends an outage.
+func (m *Manager) updateGridAvailability(readings []teslaapi.SiteLiveStatus, complete bool) {
+	if m.stateManager == nil {
+		return
+	}
+	up, down := complete && len(readings) > 0, false
+	for _, r := range readings {
+		up = up && r.GridStatus == gridStatusUp
+		down = down || r.GridStatus == gridStatusDown
+	}
+	if !up && !down {
+		return
+	}
+	// SetBool does nothing when the value has not changed.
+	if err := m.stateManager.SetBool("isGridAvailable", !down); err != nil && !errors.Is(err, state.ErrReadOnlyMode) {
+		m.logger.Error("Failed to set isGridAvailable", zap.Bool("available", !down), zap.Error(err))
+	}
+}
+
 // combineReadings sums the sites' power flows. Charge is weighted by each
 // site's battery size when every site reports it, and a plain average
 // otherwise. GridStatus is the first status that is not "Active", so an
@@ -350,7 +397,7 @@ func combineReadings(readings []teslaapi.SiteLiveStatus, now time.Time) teslaapi
 		if !r.HasEnergyLeft || r.TotalPackEnergy <= 0 {
 			weighted = false
 		}
-		if total.GridStatus == "" || (total.GridStatus == "Active" && r.GridStatus != "Active") {
+		if total.GridStatus == "" || (total.GridStatus == gridStatusUp && r.GridStatus != gridStatusUp) {
 			total.GridStatus = r.GridStatus
 		}
 		if age, ok := readingAge(r.Timestamp, now); ok && (total.Timestamp == "" || age > oldest) {

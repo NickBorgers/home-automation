@@ -1195,6 +1195,7 @@ graph LR
 
     CurrentEnergy --> TeslaPlugin
     TeslaPlugin -.->|Charge start/stop/amps| TeslaCar[Tesla vehicle]
+    TeslaPlugin -->|Grid state of the Powerwalls| GridAvailable
     TeslaPlugin -->|Powerwall live status| PowerwallSensors[sensor.tesla_fleet_powerwall_*]
 
     FrigateNVR[Frigate NVR MQTT] -->|Person events| RoomPresencePlugin

@@ -587,7 +587,7 @@ type LoadSheddingOutputs struct {
 	ThermalBattery     ThermalBatteryState `json:"thermalBattery,omitempty"`
 	// ThermostatOwners maps each climate entity to its last recorded policy claim, not confirmed device state:
 	// "schedule", "preconditioning", "preconditioning_coast", "load_shedding",
-	// "windows_recovery" or "windows_open".
+	// "gradual_heat", "windows_recovery" or "windows_open".
 	ThermostatOwners map[string]string `json:"thermostatOwners,omitempty"`
 	LastActionTime   time.Time         `json:"lastActionTime"`
 }

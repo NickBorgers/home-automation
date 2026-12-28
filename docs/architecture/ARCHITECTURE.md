@@ -395,6 +395,9 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
   `input_boolean.hvac_windows_open` is on, then return each paused zone to its target in small steps. One reconcile
   pass computes everything from the current inputs; only the comfort targets are saved, in
   `input_text.hvac_windows_comfort`. See [LOAD_SHEDDING.md](../flows/LOAD_SHEDDING.md#windows-open-mode).
+- **Gradual heat** (needs the same two helpers): When this plugin wants a heating target more than 2°F above the room,
+  raise it in small steps with the same recovery, so auxiliary heat does not start. See
+  [LOAD_SHEDDING.md](../flows/LOAD_SHEDDING.md#gradual-heat).
 - **Thermostat arbiter**: The controllers above decide; one arbiter sends every thermostat command and records
   the last policy claim for each zone, not confirmed device state. One policy lock serializes decisions. See
   [LOAD_SHEDDING.md](../flows/LOAD_SHEDDING.md#thermostat-ownership).
@@ -634,13 +637,15 @@ scheduler also reads `house_map.yaml`.
   three failed reads in a row the sensors become `unavailable`. A failure at
   any site suppresses the readings for that poll. Fleet discovery checks again after
   24 hours if it finds no battery site. `TESLA_ENERGY_SITE_ID` lists Fleet sites and skips discovery
+- **Grid Availability**: Each live-status read sets `isGridAvailable`. One site without the grid is an outage. The
+  value changes back only when every site was read and reports the grid up
 - **Other Commands On Request Only**: Apart from energy-level charging, the
   plugin issues no commands by itself. Charge limit, wake, and flash-lights are
   available through the Commander for callers acting on a person's request
 
 **Entities Monitored:** None in Home Assistant. This plugin talks to Tesla
 directly. It reads one state variable, `currentEnergyLevel`, for energy-level
-charging.
+charging, and writes one, `isGridAvailable`.
 
 **Entities Published:** `sensor.tesla_fleet_powerwall_solar_power`, `sensor.tesla_fleet_powerwall_home_power`,
 `sensor.tesla_fleet_powerwall_battery_power`, `sensor.tesla_fleet_powerwall_grid_power`, and
@@ -844,7 +849,6 @@ The system reuses existing YAML configuration files:
 | `schedule_config.yaml` | Time-based schedules, wakeup times |
 | `energy_config.yaml` | Energy level thresholds |
 | `sensor_config.yaml` | Zigbee sensor thresholds and alert settings |
-| `grid_config.yaml` | Optional sensors that report whether the grid is up (energy plugin) |
 | `ev_charger_config.yaml` | Optional EV charger switch and safety sensors (evcharger and loadshedding plugins) |
 
 ---

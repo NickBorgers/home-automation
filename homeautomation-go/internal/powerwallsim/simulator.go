@@ -33,7 +33,7 @@ func New(name string) *Site {
 // SetFault selects a failure mode, or restores normal responses with "clear".
 func (s *Site) SetFault(fault string) error {
 	switch fault {
-	case "clear", "gateway_lost", "stale", "missing_value", "slow":
+	case "clear", "gateway_lost", "stale", "missing_value", "slow", "grid_down":
 		s.mu.Lock()
 		s.fault = fault
 		s.faultSince = time.Now()
@@ -77,6 +77,10 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	fault, since := s.fault, s.faultSince
 	s.mu.RUnlock()
+	gridStatus := s.GridStatus
+	if fault == "grid_down" {
+		gridStatus = "SystemIslandedActive"
+	}
 	if fault == "slow" {
 		timer := time.NewTimer(15 * time.Second)
 		defer timer.Stop()
@@ -123,11 +127,11 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/api/system_status":
 			value = map[string]any{
 				"nominal_full_pack_energy": s.Capacity, "nominal_energy_remaining": 7400,
-				"system_island_state": s.GridStatus, "available_blocks": 2,
+				"system_island_state": gridStatus, "available_blocks": 2,
 				"battery_blocks": []map[string]string{{"serial_number": "SIMULATED"}},
 			}
 		case "/api/system_status/grid_status":
-			value = map[string]any{"grid_status": s.GridStatus, "grid_services_active": nil}
+			value = map[string]any{"grid_status": gridStatus, "grid_services_active": nil}
 		case "/api/site_info/site_name":
 			value = map[string]any{"site_name": s.Name, "timezone": "America/Denver"}
 		case "/health":
