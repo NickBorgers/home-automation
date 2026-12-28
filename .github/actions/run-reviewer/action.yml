@@ -47,6 +47,11 @@ inputs:
   review_scope_b64:
     description: The REVIEW SCOPE block of the prompt, base64-encoded.
     required: true
+  concern:
+    description: >
+      Small tier only: why the combined reviewer escalated this facet. One line.
+    required: false
+    default: ''
   env:
     description: >
       More KEY=VALUE lines for this reviewer's prompt. They come after the
@@ -78,11 +83,22 @@ runs:
           HEAD_REF=${{ inputs.head_ref }}
           PR_BASE_REF=${{ inputs.base_ref }}
           REVIEW_SCOPE_B64=${{ inputs.review_scope_b64 }}
+          REVIEW_RUN=${{ github.run_id }}-${{ github.run_attempt }}
+          FIRST_PASS_CONCERN=${{ inputs.concern }}
           AI_TOOL=codex
           CODEX_MODEL=gpt-6.2-sol
           ${{ inputs.env }}
         pre_script: |
           REVIEW_SCOPE=$(printf '%s' "$REVIEW_SCOPE_B64" | base64 -d)
+          if [ -n "$FIRST_PASS_CONCERN" ]; then
+            REVIEW_SCOPE="$REVIEW_SCOPE
+
+          === CONCERN RAISED BY THE FIRST-PASS REVIEWER ===
+          $FIRST_PASS_CONCERN
+          === END CONCERN ===
+          Check that concern and say what you found. It is a lead, not a finding. Also review your whole
+          domain across the diff in scope as usual: the first pass was short and can have missed something else."
+          fi
           export REVIEW_SCOPE
           ${{ inputs.pre_script }}
 

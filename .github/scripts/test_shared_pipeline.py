@@ -102,7 +102,7 @@ class PipelineRevisionTest(unittest.TestCase):
                     self.assertIn(step["uses"].removeprefix("./.git/ci-pipeline/"), paths)
                     self.assertIn(".github/actions/run-ci-agent", paths)
                     self.assertIn(".github/ci/prompts", paths)
-        self.assertEqual(agents, 11)
+        self.assertEqual(agents, 12)
 
     def test_reviewer_action_uses_the_checked_out_agent_action(self):
         steps = yaml.load(REVIEWER_ACTION.read_text(), Loader=yaml.BaseLoader)["runs"]["steps"]

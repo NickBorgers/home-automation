@@ -174,10 +174,11 @@ After tests pass, a multi-agent AI review pipeline automatically runs:
 | Test Review | Missing tests, test quality |
 | Concurrency Review | Race conditions, mutex usage, goroutine leaks |
 | Docs Review | Documentation updates needed for code changes |
+| Combined Review | All five areas in one pass, for a small PR. It escalates an area to its specialist when needed |
 | Merge Decision | Final go/no-go based on all reviews |
 
 **Important notes:**
-- AI reviewers may push commits directly to your PR branch (fixes, doc updates)
+- AI reviewers only comment. After a NO-GO, the implementation agent can push fixes to your PR branch, and the conflict resolver can push a merge of the base branch
 - If tests fail, the AI assistant will attempt to fix them (up to 3 times) and push fixes to your branch
 - Reviews are skipped for PRs from forks (security measure) - maintainers will review manually
 - To re-run reviews after they pass, close and reopen the PR
