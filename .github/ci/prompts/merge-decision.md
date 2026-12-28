@@ -46,12 +46,23 @@ reviewed, and its push starts the next round. No round is spent on a head that s
      for one more test variant, and a doc that omits something or is imprecise, never blocks.
    - Name the test that each blocker passes. Its "Kept" line starts with `ordinary use`, with
      `severe edge case`, or with `rule:` and the rule. If none of the three fits, downgrade it.
+     For `ordinary use`, count the conditions of the story first, as the BLOCKING BAR says. One condition
+     beyond normal operation makes it an edge case.
+   - ROUND 2 OR 3: apply LATER ROUNDS from the BLOCKING BAR to every finding, your own included. Keep only a
+     blocker that is `Carried over` or a `Regression`, and write that word in its "Kept" line. Mark every
+     other one "Downgraded: new in a later round".
+   - BASE CHECK, for each blocker that you keep, in every round. Find out whether the base branch behaves the
+     same way. Read the code there, for example with `git show origin/${PR_BASE_REF}:<file>` or
+     `git grep <text> origin/${PR_BASE_REF}`. For a finding about a doc or a test, look for the same statement or
+     gap there. If the base branch has the same problem, write "Downgraded: the base branch has it". The only
+     exception is a problem that the issue or the PR description says this PR fixes. End each "Kept" line
+     with one short sentence that starts with "Base check:". It gives the answer and how you checked.
    - For `severe edge case`, name the severe result and the missing fix. Require a backstop only for
      a timing or ordering failure it can correct before the severe consequence. Read the earlier Merge
      Decisions on this PR. If an earlier round kept the same race, mark another order of its events
      "Downgraded: edge case" only if the backstop prevents the severe consequence in that order.
    - Otherwise write "Downgraded:" and the reason: edge case, decided limit, the base branch has it,
-     or no cost. Treat it as "Worth Considering". When in doubt, downgrade.
+     new in a later round, or no cost. Treat it as "Worth Considering". When in doubt, downgrade.
    EVERY "Worth Considering" item, including the downgraded ones, becomes one line under "Merge notes":
    the finding, and what to do about it if anything. For an edge case, name what ends the wrong state.
    The line is the record. The owner or a follow-up handles it, so do not open an issue for it.
@@ -67,6 +78,7 @@ reviewed, and its push starts the next round. No round is spent on a head that s
    private details. GO remains available when the code and regression test independently establish the
    failing path and verify the fix. If they leave that path unverified, decide NO-GO.
    The replay needs the first wrong event and the code path the fix changes, not the whole incident.
+   In round 2 or 3, LATER ROUNDS also limits what this check may block on.
    Skip the replay part for a config-only change (its only runtime change is values in `configs/`).
 5. CROSS-PR CHECK: Read the recent context above. Does this PR conflict with or
    undermine recently merged changes? (e.g., tests still exercising a removed feature)
@@ -85,15 +97,17 @@ reviewed, and its push starts the next round. No round is spent on a head that s
 8. Make a GO/NO-GO decision.
 
 **DECISION CRITERIA:**
-Decide on the head you reviewed. Count the blockers from the reviews and from the spot check, including
-applicable explicit blocking rules and their exceptions.
+Decide on the head you reviewed. In round 2 or 3, only blockers that LATER ROUNDS allows count.
+Count the blockers from the reviews and from the spot check, including applicable explicit blocking rules
+and their exceptions.
 - GO: No blocker remains, and step 4b passed when applicable.
 - NO-GO: A blocker remains, step 4b failed, or tests are failing.
 
 **IF NO-GO:** List every blocker that you kept, under the heading `### Unfixed blockers`, one numbered
 item each, worst first. The implementation agent gets this section as its whole task and reads nothing
 else as a task, so name each fix concretely enough to build:
-- the story: who does what, the wrong result, and what ends it; and where the defect is (file and function);
+- a short bold name, then the story: who does what, the wrong result, and what ends it;
+- where the defect is (file and function);
 - the fix to build: the smallest mechanism and where it goes, or the simpler choice if one exists;
 - the scenario test that proves it, when the fix changes runtime behavior.
 Put no other heading inside the section. The count of items is the `Unfixed blockers` number.
@@ -132,11 +146,13 @@ gh pr comment ${PR_NUMBER} --body '## 🚦 Merge Decision
 **Reviewed head:** `${REVIEWED_SHA}`
 
 [If NO-GO: "**Blockers:**", then one line for each: "Kept ([ordinary use | severe edge case | rule: its name]):
- [its story in one line]".]
+ [from round 2: "Carried over." or "Regression."] [its story in one line] Base check: [the base branch does not
+ do this | the base branch has no such code | the base branch does it too, and this PR promises to fix it],
+ seen in [file, or the command you ran]."]
 
 ### Merge notes
 - [One line for each finding that does not block. Start a downgraded one with "Downgraded: [edge case |
-  decided limit | the base branch has it | no cost]". Write "None" if there are none.]
+  decided limit | the base branch has it | new in a later round | no cost]". Write "None" if there are none.]
 
 [If GO: "Ready for merge to ${PR_BASE_REF} and production deployment."]
 [If NO-GO: "### Unfixed blockers", then one numbered item per blocker that you kept, as IF NO-GO describes.]

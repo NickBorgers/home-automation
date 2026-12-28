@@ -512,8 +512,8 @@ jobs:
 
       # The review loop keeps its state in the PR: one hidden marker in each
       # Agent Review Summary comment, one in each stop comment, and the
-      # needs-owner-decision label. Only markers from github-actions[bot]
-      # count, so a commenter cannot forge a round or a commit.
+      # needs-owner-decision or review-round-limit label. Only markers from
+      # github-actions[bot] count, so a commenter cannot forge a round or a commit.
       - name: Read review round state
         if: steps.get-pr.outputs.pr_number != ''
         id: review-round
@@ -545,8 +545,8 @@ jobs:
 
           LOOP_STOPPED=false
           LABELS=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}" --jq '.labels[].name')
-          if [ "$RESTART" = "false" ] && grep -qx "needs-owner-decision" <<< "$LABELS"; then
-            echo "Review loop is stopped (needs-owner-decision label) - skipping reviews"
+          if [ "$RESTART" = "false" ] && grep -qxE "needs-owner-decision|review-round-limit" <<< "$LABELS"; then
+            echo "Review loop is stopped (needs-owner-decision or review-round-limit label) - skipping reviews"
             LOOP_STOPPED=true
           fi
 
@@ -600,6 +600,13 @@ jobs:
           fi
           echo "Review round: $REVIEW_ROUND (last reviewed commit: ${LAST_SHA:-none})"
 
+          LATER_ROUND=""
+          if [ "$REVIEW_ROUND" -ge 2 ]; then
+            LATER_ROUND="This is round ${REVIEW_ROUND}, so LATER ROUNDS in the BLOCKING BAR applies. Only a blocker that the previous
+          Merge Decision kept and that is still not fixed, or a regression of ordinary use, may block.
+          Everything else goes under Worth Considering.
+          "
+          fi
           FULL_SCOPE="Review the whole PR: \`git diff origin/${PR_BASE_REF}...HEAD\`. Also inspect
           \`git show --remerge-diff <merge commit>\` for each two-parent base merge on the PR's
           first-parent history (list with \`git log --first-parent --merges origin/${PR_BASE_REF}..HEAD\` and
@@ -608,7 +615,7 @@ jobs:
           if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" != "$HEAD_SHA" ]; then
             SCOPE="=== REVIEW SCOPE: ROUND ${REVIEW_ROUND}, ONLY THE CHANGES SINCE THE LAST ROUND ===
           The last round reviewed through commit ${LAST_SHA}. This round reviews only what changed after it.
-          1. Run \`git merge-base --is-ancestor ${LAST_SHA} HEAD\`. If it fails, the branch was rewritten:
+          ${LATER_ROUND}1. Run \`git merge-base --is-ancestor ${LAST_SHA} HEAD\`. If it fails, the branch was rewritten:
              $FULL_SCOPE Ignore the remaining numbered steps.
           2. Run \`git diff ${LAST_SHA}..HEAD\`. A line is IN SCOPE when that diff changes it and
              \`git diff origin/${PR_BASE_REF}...HEAD\` also contains it. Behavior that those lines turn on is in scope.
@@ -2025,8 +2032,10 @@ jobs:
       needs_owner: ${{ steps.parse-decision.outputs.needs_owner }}
       unfixed_blockers: ${{ steps.parse-decision.outputs.unfixed_blockers }}
       blockers_b64: ${{ steps.parse-decision.outputs.blockers_b64 }}
+      kept_b64: ${{ steps.parse-decision.outputs.kept_b64 }}
       # What follows a NO-GO of this run (see "Apply the stop rule").
       stop_reason: ${{ steps.next-step.outputs.stop_reason }}
+      stop_label: ${{ steps.next-step.outputs.stop_label }}
       hand_off: ${{ steps.next-step.outputs.hand_off }}
     permissions:
       # The agent gets this job's token and not WORKFLOW_PAT, so it cannot push,
@@ -2200,11 +2209,14 @@ jobs:
             # The comment is trusted: this run's marker, posted with this job's token.
             BLOCKERS=$(awk '/^### Unfixed blockers[[:space:]]*$/ {on=1; next} on && /^##?#? / {exit} on' <<< "$COMMENT_BODY")
             [ -n "$(tr -d '[:space:]' <<< "$BLOCKERS")" ] || BLOCKERS="$COMMENT_BODY"
+            # One line for each blocker, for the comment of a round-limit stop.
+            KEPT=$(sed -nE 's/^(- )?(Kept \(.*)$/- \2/p' <<< "$COMMENT_BODY")
             {
               echo "current=true"
               echo "needs_owner=$NEEDS_OWNER"
               echo "unfixed_blockers=$UNFIXED"
               echo "blockers_b64=$(printf '%s' "${BLOCKERS:0:20000}" | base64 -w0)"
+              echo "kept_b64=$(printf '%s' "${KEPT:0:20000}" | base64 -w0)"
             } >> "$GITHUB_OUTPUT"
             echo "Merge decision: NO-GO"
             echo "decision=NO-GO" >> $GITHUB_OUTPUT
@@ -2236,10 +2248,14 @@ jobs:
           MAX_ROUNDS=3
           ROUND="${REVIEW_ROUND:-1}"
           REASON=""
+          # The label must not say that the owner has a question to answer when
+          # the Merge Decision said "no" and only the rounds ran out.
+          STOP_LABEL="needs-owner-decision"
           if [ "$NEEDS_OWNER" = "true" ]; then
             REASON="The Merge Decision names a blocker that needs the owner's decision."
           elif [ "$ROUND" -ge "$MAX_ROUNDS" ]; then
             REASON="Round $ROUND ended in NO-GO. The limit is $MAX_ROUNDS rounds."
+            STOP_LABEL="review-round-limit"
           elif [ -n "$UNFIXED_BLOCKERS" ] && [ -n "$PREV_BLOCKERS" ] && [ "$UNFIXED_BLOCKERS" -ge "$PREV_BLOCKERS" ]; then
             REASON="The count of unfixed blockers did not fall: $PREV_BLOCKERS last round, $UNFIXED_BLOCKERS this round."
           fi
@@ -2252,6 +2268,7 @@ jobs:
           fi
           echo "Round $ROUND of $MAX_ROUNDS: stop='${REASON}' hand_off=$HAND_OFF"
           echo "stop_reason=$REASON" >> "$GITHUB_OUTPUT"
+          echo "stop_label=$STOP_LABEL" >> "$GITHUB_OUTPUT"
           echo "hand_off=$HAND_OFF" >> "$GITHUB_OUTPUT"
 
   # A NO-GO whose blockers have a known fix. An implementation agent builds the fixes on the PR branch. It
@@ -2865,13 +2882,24 @@ jobs:
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
           REPO: ${{ github.repository }}
           REOPENED_AT: ${{ needs.get-context.outputs.reopened_at }}
+          EVENT_NAME: ${{ github.event_name }}
+          ROUND_RAN: ${{ needs.merge-decision.outputs.decision_current }}
         run: |
           LABELS=$(gh api "repos/${REPO}/issues/${PR_NUMBER}" --jq '.labels[].name')
-          if grep -qx "needs-owner-decision" <<< "$LABELS"; then
-            gh pr edit "$PR_NUMBER" --remove-label "needs-owner-decision" --repo "$REPO"
+          for label in needs-owner-decision review-round-limit; do
+            if grep -qx "$label" <<< "$LABELS"; then
+              gh pr edit "$PR_NUMBER" --remove-label "$label" --repo "$REPO"
+            fi
+          done
+          # A restart comes from /review or from a reopen.
+          BY=""
+          if [ "$EVENT_NAME" = "issue_comment" ]; then BY=" by /review"; fi
+          NOTICE="Review loop restarted. The next review is round 1 and covers the whole PR."
+          if [ "$ROUND_RAN" = "true" ]; then
+            NOTICE="Review loop restarted${BY}. Round 1 ran in this run."
           fi
           {
-            echo "🔄 Review loop restarted. The next review is round 1 and covers the whole PR."
+            echo "🔄 $NOTICE"
             echo "<!-- ai-review-loop-restart reopened_at=${REOPENED_AT:-none} -->"
           } | gh pr comment "$PR_NUMBER" --body-file - --repo "$REPO"
 
@@ -3064,6 +3092,8 @@ jobs:
           REPO: ${{ github.repository }}
           REVIEWED_SHA: ${{ needs.get-context.outputs.head_sha }}
           STOP_REASON: ${{ needs.merge-decision.outputs.stop_reason }}
+          STOP_LABEL: ${{ needs.merge-decision.outputs.stop_label }}
+          KEPT_B64: ${{ needs.merge-decision.outputs.kept_b64 }}
           HAND_OFF: ${{ needs.merge-decision.outputs.hand_off }}
           UNFIXED_BLOCKERS: ${{ needs.merge-decision.outputs.unfixed_blockers }}
           IMPLEMENT_RESULT: ${{ needs.implement-blockers.result }}
@@ -3113,11 +3143,16 @@ jobs:
           fi
           echo "Stopping the review loop: $REASON"
 
-          gh label create "needs-owner-decision" \
-            --color "d93f0b" \
-            --description "Agent review loop stopped; the owner must decide" \
+          LABEL="${STOP_LABEL:-needs-owner-decision}"
+          COLOR="d93f0b"
+          DESCRIPTION="Agent review loop stopped; the owner must decide"
+          if [ "$LABEL" = "review-round-limit" ]; then
+            COLOR="fbca04"
+            DESCRIPTION="Agent review loop stopped at the round limit; no open question for the owner"
+          fi
+          gh label create "$LABEL" --color "$COLOR" --description "$DESCRIPTION" \
             --repo "$REPO" 2>/dev/null || true
-          gh pr edit "$PR_NUMBER" --add-label "needs-owner-decision" --repo "$REPO"
+          gh pr edit "$PR_NUMBER" --add-label "$LABEL" --repo "$REPO"
 
           {
             echo "## 🛑 Review Loop Stopped"
@@ -3128,10 +3163,20 @@ jobs:
             echo "The agents do not review or fix this PR again until the owner acts."
             echo "Every fix that the implementation agent pushed is on the branch."
             echo ""
-            echo "**Next step for the owner:** read the last Merge Decision comment and, after a hand-off, the"
-            echo "\"Implementation of Unfixed Blockers\" comment. Then decide the open"
-            echo "question, narrow the scope, or close the PR. To start the reviews again at round 1,"
-            echo "comment \`/review\`."
+            if [ "$LABEL" = "review-round-limit" ]; then
+              echo "**Remaining blockers:**"
+              KEPT=$(base64 -d <<< "$KEPT_B64")
+              echo "${KEPT:-- ${UNFIXED_BLOCKERS:-Some} blocker(s). The last Merge Decision comment lists them.}"
+              echo ""
+              echo "The Merge Decision has no question for the owner. **Choose one:**"
+              echo "- Merge the PR with these known gaps. The agents set no approval status, so a required review check needs an override."
+              echo "- Fix the blockers and push. Then comment \`/review\` to start again at round 1."
+            else
+              echo "**Next step for the owner:** read the last Merge Decision comment and, after a hand-off, the"
+              echo "\"Implementation of Unfixed Blockers\" comment. Then decide the open"
+              echo "question, narrow the scope, or close the PR. To start the reviews again at round 1,"
+              echo "comment \`/review\`."
+            fi
           } | gh pr comment "$PR_NUMBER" --body-file - --repo "$REPO"
 
       # Optional (merge_issue_prs_on_go). A person can turn on GitHub
