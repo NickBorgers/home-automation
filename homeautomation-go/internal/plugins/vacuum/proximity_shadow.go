@@ -144,24 +144,9 @@ func (s *Scheduler) household() Household {
 // cannot be read does not count, like hold_while: a broken listener must not block cleaning for good.
 func (s *Scheduler) trustedListeners(now time.Time, p *proximityState) []Listener {
 	var out []Listener
-	for _, sl := range s.cfg.Sleepers {
-		asleep, err := s.stateManager.GetBool(sl.State)
-		if err != nil {
-			s.warn("sleeper:"+sl.State, "cannot read "+sl.State+"; its rooms count as asleep")
-			asleep = true
-		}
-		if asleep && sl.Require != "" {
-			req, err := s.stateManager.GetBool(sl.Require)
-			if err != nil {
-				s.warn("sleeper:"+sl.Require, "cannot read "+sl.Require+"; counted as on")
-				req = true
-			}
-			asleep = req
-		}
-		if asleep {
-			out = append(out, Listener{Source: "sleeper:" + sl.State, Rooms: p.earshot.Space(sl.Rooms),
-				Near: append([]string(nil), sl.Near...), NoEntry: true, Confidence: ConfTrusted})
-		}
+	for _, sl := range s.asleepNow() {
+		out = append(out, Listener{Source: "sleeper:" + sl.State, Rooms: p.earshot.Space(sl.Rooms),
+			Near: append([]string(nil), sl.Near...), NoEntry: true, Confidence: ConfTrusted})
 	}
 	for i, l := range s.cfg.Listeners {
 		v, err := s.stateManager.GetBool(l.Variable)

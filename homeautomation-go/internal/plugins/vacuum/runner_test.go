@@ -226,7 +226,7 @@ func (e *schedEnv) startRun(rooms ...string) {
 	e.s.tickMu.Lock()
 	defer e.s.tickMu.Unlock()
 	e.s.evaluateTaints(now)
-	e.s.plan, e.s.planAt, e.s.lastPlanAt = &p, now, now
+	e.s.gate.plan, e.s.gate.plannedAt, e.s.gate.lastPlanAt = &p, now, now
 	e.s.startRun(now, p)
 	e.s.publish(now)
 	require.NotNil(e.t, e.sched().Run, "run started")
@@ -373,7 +373,7 @@ func TestSchedulerLogOnlyLogsButNeverCommands(t *testing.T) {
 	e.advance(10 * time.Minute)
 	assert.Empty(t, e.robot.Commands())
 	assert.Nil(t, e.sched().Run)
-	assert.Equal(t, "full:kitchen", e.s.loggedWould)
+	assert.Equal(t, "full:kitchen", e.s.gate.loggedWould)
 	p := e.sched().Plan
 	assert.Nil(t, p.PendingSince, "no longer pending")
 	assert.Nil(t, p.StartsAt, "no start time in the past")

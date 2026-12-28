@@ -23,6 +23,17 @@ const waterEntity = "input_boolean.vacuum_water_empty"
 // outcomeNoWater ends a run that is not vacuum only when the robot reports the water error.
 const outcomeNoWater = "no_water"
 
+// waterState is what the out-of-water rule keeps between ticks.
+type waterState struct {
+	errorNow bool // the error sensor reports the water error
+	fallback bool // the out-of-water state when its helper is missing
+	// okSince is since when the freshwater dock component counts as OK; zero while it is not. Running out of
+	// water while it is OK starts the time again.
+	okSince time.Time
+	// dryVacuumed is when each room last got a vacuum-only pass while out of water; kept in memory only.
+	dryVacuumed map[string]time.Time
+}
+
 // isWaterError reports whether an error sensor state is the configured water error.
 func (s *Scheduler) isWaterError(state string) bool {
 	text := strings.TrimSpace(s.cfg.WaterEmptyError)
@@ -46,14 +57,14 @@ func (s *Scheduler) startWater() {
 	}
 	if st, ok := s.getState(s.cfg.errorSensorID); ok && s.isWaterError(st.State) {
 		s.tickMu.Lock()
-		s.waterErrorNow = true
+		s.water.errorNow = true
 		s.setWater(true, "the robot reports: "+st.State)
 		s.tickMu.Unlock()
 	}
 	if s.cfg.FreshwaterComponentEntity != "" {
 		if st, ok := s.getState(s.cfg.FreshwaterComponentEntity); ok &&
 			strings.EqualFold(strings.TrimSpace(st.State), strings.TrimSpace(s.cfg.FreshwaterComponentOK)) {
-			s.freshwaterOKSince = s.timeProvider.Now()
+			s.water.okSince = s.timeProvider.Now()
 		}
 	}
 }
@@ -65,13 +76,13 @@ func (s *Scheduler) handleWaterEvent(ev boolEvent) bool {
 	case ev.entity == waterEntity:
 		delete(s.boolOverlay, waterEntity) // Home Assistant has spoken
 		if ev.from == "on" && ev.to == "off" {
-			s.waterFallback = false
+			s.water.fallback = false
 			s.logger.Info("Vacuum water-empty helper turned off")
 		}
 		return true
 	case s.cfg.FreshwaterComponentEntity != "" && ev.entity == s.cfg.FreshwaterComponentEntity:
 		if strings.EqualFold(strings.TrimSpace(ev.to), strings.TrimSpace(s.cfg.FreshwaterComponentOK)) {
-			s.freshwaterOKSince = ev.at
+			s.water.okSince = ev.at
 			switch strings.TrimSpace(ev.from) {
 			case "", "unknown", "unavailable", s.cfg.FreshwaterComponentOK:
 				// The sensor came back or repeated itself. Nobody was seen to touch the tank.
@@ -80,7 +91,7 @@ func (s *Scheduler) handleWaterEvent(ev boolEvent) bool {
 				s.setWater(false, "the clean water tank was put back")
 			}
 		} else {
-			s.freshwaterOKSince = time.Time{}
+			s.water.okSince = time.Time{}
 		}
 		return true
 	case s.cfg.errorSensorID == "" || ev.entity != s.cfg.errorSensorID:
@@ -90,9 +101,9 @@ func (s *Scheduler) handleWaterEvent(ev boolEvent) bool {
 	case "", "unknown", "unavailable":
 		return true // a blip says nothing about the water
 	}
-	was := s.waterErrorNow
-	s.waterErrorNow = s.isWaterError(ev.to)
-	if s.waterErrorNow && !was {
+	was := s.water.errorNow
+	s.water.errorNow = s.isWaterError(ev.to)
+	if s.water.errorNow && !was {
 		s.setWater(true, "the robot reports: "+ev.to)
 	}
 	return true
@@ -105,10 +116,10 @@ func (s *Scheduler) waterEmpty() bool {
 	}
 	st, ok := s.getState(waterEntity)
 	if !ok {
-		if s.waterFallback {
+		if s.water.fallback {
 			s.warn("missing:"+waterEntity, "missing helper "+waterEntity+"; out of water is kept in memory only")
 		}
-		return s.waterFallback
+		return s.water.fallback
 	}
 	return s.effectiveBool(waterEntity, st.State == "on")
 }
@@ -118,10 +129,10 @@ func (s *Scheduler) setWater(on bool, why string) {
 	if s.waterEmpty() == on {
 		return
 	}
-	s.waterFallback = on
+	s.water.fallback = on
 	if on {
-		if !s.freshwaterOKSince.IsZero() {
-			s.freshwaterOKSince = s.timeProvider.Now()
+		if !s.water.okSince.IsZero() {
+			s.water.okSince = s.timeProvider.Now()
 		}
 		s.logger.Info("Vacuum is out of clean water; runs are vacuum only until it is refilled", zap.String("why", why))
 	} else {
@@ -142,8 +153,8 @@ func (s *Scheduler) checkFreshwaterRecovery(now time.Time, st *valetudo.State) {
 	if !stationary {
 		return
 	}
-	if !s.waterEmpty() || s.freshwaterOKSince.IsZero() ||
-		now.Sub(s.freshwaterOKSince) < s.cfg.FreshwaterStableFor {
+	if !s.waterEmpty() || s.water.okSince.IsZero() ||
+		now.Sub(s.water.okSince) < s.cfg.FreshwaterStableFor {
 		return
 	}
 	s.setWater(false, "the freshwater dock component stayed OK while the robot was stationary")
@@ -153,7 +164,7 @@ func (s *Scheduler) checkFreshwaterRecovery(now time.Time, st *valetudo.State) {
 // robot reports while it stands on the dock and which does not stop a vacuum-only run.
 func (s *Scheduler) robotCanStart() bool {
 	st := s.robotState
-	return st.Docked() || (s.waterErrorNow && st.Status == valetudo.StatusError)
+	return st.Docked() || (s.water.errorNow && st.Status == valetudo.StatusError)
 }
 
 // vacuumOnly turns a plan's items into vacuum-only items while the clean water is out. A room due for a full
@@ -168,7 +179,7 @@ func (s *Scheduler) vacuumOnly(now time.Time, items []PlanItem) ([]PlanItem, []S
 			continue
 		}
 		rc := s.cfg.Rooms[it.Room]
-		last := s.dryVacuumed[it.Room]
+		last := s.water.dryVacuumed[it.Room]
 		switch {
 		case rc.Vacuum > 0:
 			skips = append(skips, Skip{Room: it.Room, Treatment: it.Treatment,

@@ -329,7 +329,7 @@ func TestQuietTravelResumedRunAndLogOnlySendNoFan(t *testing.T) {
 		e.markDirty("kitchen")
 		e.tick()
 		e.advance(10 * time.Minute)
-		require.Equal(t, "full:kitchen", e.s.loggedWould)
+		require.Equal(t, "full:kitchen", e.s.gate.loggedWould)
 		e.robot.SetStatus("cleaning", "segment")
 		e.step("kitchen", 90)
 		e.step("pantry", 90)
@@ -413,11 +413,11 @@ func TestQuietTravelChecksFanPresets(t *testing.T) {
 		e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) { cfg.TravelFanSpeed = "quiet" })
 		e.start()
 		e.s.TickForTest(true) // no presets endpoint: cannot check
-		assert.False(t, e.s.travelFanChecked)
+		assert.False(t, e.s.travelFan.checked)
 		assert.Empty(t, e.sched().Warnings)
 		e.robot.SetPresetList("FanSpeedControlCapability", presets)
 		e.startRunAfterTick("kitchen")
-		assert.True(t, e.s.travelFanChecked)
+		assert.True(t, e.s.travelFan.checked)
 		assert.Equal(t, []string{"medium"}, e.fanCmds(), "checked before the run: quiet is not a preset")
 	})
 }
