@@ -36,11 +36,22 @@ type quietFan struct {
 	lowerFailed bool
 }
 
+// travelFanCheck is what is known about scheduler.travel_fan_speed on this robot.
+type travelFanCheck struct {
+	// tried is set once the first tick has asked the robot for its fan presets. It keeps an unreachable robot
+	// from being asked on every poll; startRun asks again while checked is false.
+	tried bool
+	// checked is set once the robot answered and travel_fan_speed was checked against its list.
+	checked bool
+	// problem says why travel_fan_speed is not valid. "" when it is valid or not checked yet.
+	problem string
+}
+
 // checkTravelFan checks scheduler.travel_fan_speed against the robot's fan presets. A robot that cannot be
 // asked is asked again before the next run. A name the robot does not list turns quiet travel off. The caller
 // holds tickMu.
 func (s *Scheduler) checkTravelFan() {
-	if s.cfg.TravelFanSpeed == "" || s.travelFanChecked {
+	if s.cfg.TravelFanSpeed == "" || s.travelFan.checked {
 		return
 	}
 	var names []string
@@ -54,15 +65,15 @@ func (s *Scheduler) checkTravelFan() {
 			"before the next run", zap.String("travel_fan_speed", s.cfg.TravelFanSpeed), zap.Error(err))
 		return
 	}
-	s.travelFanChecked = true
+	s.travelFan.checked = true
 	for _, n := range names {
 		if n == s.cfg.TravelFanSpeed {
 			return
 		}
 	}
-	s.travelFanProblem = fmt.Sprintf("scheduler.travel_fan_speed %q is not one of the robot's fan presets %v; "+
+	s.travelFan.problem = fmt.Sprintf("scheduler.travel_fan_speed %q is not one of the robot's fan presets %v; "+
 		"quiet travel is off", s.cfg.TravelFanSpeed, names)
-	s.logger.Error("Vacuum scheduler: " + s.travelFanProblem)
+	s.logger.Error("Vacuum scheduler: " + s.travelFan.problem)
 }
 
 // quietFanFor returns the fan switching for a run of a treatment, or nil when quiet travel does not apply:
@@ -70,7 +81,7 @@ func (s *Scheduler) checkTravelFan() {
 // has no valetudo frame, so the room being cleaned can never be known.
 func (s *Scheduler) quietFanFor(tc TreatmentConfig) *quietFan {
 	travel := s.cfg.TravelFanSpeed
-	if travel == "" || tc.FanSpeed == "" || travel == tc.FanSpeed || s.travelFanProblem != "" ||
+	if travel == "" || tc.FanSpeed == "" || travel == tc.FanSpeed || s.travelFan.problem != "" ||
 		s.houseMap == nil || s.houseMap.Valetudo == nil {
 		return nil
 	}
@@ -181,8 +192,8 @@ func (s *Scheduler) steerFan(r *run, st *valetudo.State, room string, posOK bool
 // fanWarnings keeps the quiet travel warnings in shadow state for as long as they hold. The caller holds
 // tickMu.
 func (s *Scheduler) fanWarnings() {
-	if s.travelFanProblem != "" {
-		s.warn("fan:config", s.travelFanProblem)
+	if s.travelFan.problem != "" {
+		s.warn("fan:config", s.travelFan.problem)
 	}
 	r := s.run
 	if r == nil || r.fan == nil {

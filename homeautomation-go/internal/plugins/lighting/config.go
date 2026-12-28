@@ -379,10 +379,11 @@ func valuesMatch(a, b interface{}) bool {
 
 // HueConfig represents the Hue lighting configuration
 type HueConfig struct {
-	Rooms         []RoomConfig         `yaml:"rooms"`
-	LuxCurve      *LuxCurveConfig      `yaml:"lux_curve"`
-	ColorTracking *ColorTrackingConfig `yaml:"color_tracking"`
-	ColorMix      *ColorMixConfig      `yaml:"color_mix"`
+	Rooms          []RoomConfig         `yaml:"rooms"`
+	LuxCurve       *LuxCurveConfig      `yaml:"lux_curve"`
+	ColorTracking  *ColorTrackingConfig `yaml:"color_tracking"`
+	ColorMix       *ColorMixConfig      `yaml:"color_mix"`
+	AllNightLights map[string]int       `yaml:"all_night_lights"`
 }
 
 // ColorMixConfig follows the house Kelvin curve with a manually switched pair of fixed-white lights.
@@ -428,6 +429,11 @@ func LoadConfig(path string) (*HueConfig, error) {
 	}
 	if err := config.validateAwayNightLights(); err != nil {
 		return nil, fmt.Errorf("invalid away night light config: %w", err)
+	}
+	for light, brightness := range config.AllNightLights {
+		if !strings.HasPrefix(light, "light.") || light == "light." || brightness < 1 || brightness > 255 {
+			return nil, fmt.Errorf("all_night_lights: %q needs a light entity and brightness 1-255", light)
+		}
 	}
 
 	return &config, nil

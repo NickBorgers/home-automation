@@ -17,8 +17,10 @@ recurring class of host-vs-runner-filesystem-namespace bugs.
 | `versions.env` | Single source of truth for CLI version pins (Claude Code, Codex, Crush, Node major, staticcheck and goimports; the Makefile includes it too). Loaded into `.github/workflows/ci-image.yml` and passed as `--build-arg`s. |
 | `test_agent_hooks.py` | Guard test (`make test-ci-agent-hooks`): every agent that can commit activates the git hooks in its container, and the runner pushes only the fix that the hook gate validated. |
 | `test_draft_review_status.py` | Guard test (`make test-ci-draft-review-status`): a draft PR never gets a passing review status. |
-| `prompts/` | Agent prompts. Every repository that calls the shared pipeline uses them. |
+| `prompts/` | Agent prompts. Every repository that calls the shared pipeline uses them. Files that start with `_` hold shared text: `_preamble.md` goes to every agent, and a prompt pulls in the others with an `@include` line. |
+| `../actions/run-ci-agent/`, `../actions/run-reviewer/` | Composite actions that start an agent in this image. `run-reviewer` wraps `run-ci-agent` for the PR reviewers and posts a fallback comment. |
 | `repo-rules.md` | Rules for agents that hold for this repository only. `run-ci-agent` puts them before each prompt. |
+| `critical-paths.txt` | Path prefixes that always get the full agent review in this repository. |
 | `README.md` | This file. |
 
 ## Relationship to `.devcontainer/`

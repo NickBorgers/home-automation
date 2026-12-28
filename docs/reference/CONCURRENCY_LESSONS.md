@@ -524,6 +524,11 @@ or evaluating lux. The newer evaluation decides whether to recall the scene or u
 The [reconnect scenario](../../homeautomation-go/test/integration/scenario_christmas_mode_test.go)
 covers this in `TestScenario_UserStory_ChristmasRoomSceneCanceledDuringReconnect`.
 
+State handlers for one change run one after another, so a slow service call in one handler delays every
+later handler. Run such a call in the background with a cancellable context, cancel it when a newer intent
+arrives, and wait for it in `Stop()`. Sleep hygiene does this for its bed-off calls (`startBedOff`). It is
+covered by the [slow bed service scenarios](../../homeautomation-go/test/integration/scenario_wake_slow_bed_service_test.go).
+
 **Production Impact**:
 - **Before Fix**: Volume jumping during music changes, false "human override" detection
 - **After Fix**: Clean handoff between playback sequences, no spurious aborts
@@ -1771,9 +1776,10 @@ func (m *Manager) handleSexModeOn() {
 **Where Applied**:
 
 - `internal/plugins/music/zone_manager.go` — `resolutionMu` serializes `ResolveZonesWithContext` while the existing `mu` continues to protect individual zone-state accesses. The companion `resolving` flag prevents synchronous same-goroutine re-entry from deadlocking on `resolutionMu`.
+- Asynchronous playback startup is outside `resolutionMu`. Each attempt checks that the zone is still current and copies it under `mu` before issuing speaker commands. The participant slice can be shared with the snapshot because membership updates replace it rather than editing its backing array. A retry takes a fresh snapshot.
 - `internal/plugins/dayphase/manager.go` — `updateMu` prevents a periodic recalculation from publishing a stale phase after a newer explicit reset.
 
-**References**: Issues #1171, #1564
+**References**: Issues #1171, #1564, #1755
 
 ## Lesson 25: A Local State Cache Is Only Valid While Subscribed and Seeded
 
@@ -1794,11 +1800,11 @@ func (m *Manager) handleSexModeOn() {
 
 ## Lesson 27: Observers Must Publish Even When Another Subscriber Updated the Value First
 
-**Pattern**: When multiple subscribers derive the same authoritative state, an observer must refresh its diagnostic snapshot even if its attempted write is a no-op.
+**Pattern**: Give one component ownership of derived values and their timers. An observer can request recalculation, but it must publish its diagnostic snapshot even if recalculation leaves the values unchanged.
 
-**Why**: The computed-state registry and State Tracking helper both react to presence and sleep inputs. The registry runs first in production and updates the shared value. State Tracking then sees the expected value already present; returning without its callback leaves shadow state stale while consumers such as Music read the current shared value.
+**Why**: The computed-state registry starts before State Tracking, calculates derived presence and sleep, and owns the departure debounce timer. By the time State Tracking requests recalculation, the registry may already have updated the shared values. Skipping the shadow callback when nothing changes would leave the shadow snapshot stale even though consumers read the current values.
 
-**Where Applied**: `internal/state/helpers.go` — unchanged derived values still invoke the State Tracking callback so its shadow snapshot stays aligned with the authoritative state (Issue #1265).
+**Where Applied**: `internal/state/helpers.go` — every input change invokes the State Tracking callback, even when no derived value changed, so its shadow snapshot stays aligned with the authoritative state (Issue #1265).
 
 ---
 

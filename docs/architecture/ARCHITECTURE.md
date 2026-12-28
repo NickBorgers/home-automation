@@ -281,14 +281,14 @@ Each plugin corresponds to a Node-RED flow and implements domain-specific automa
 
 **Responsibilities:**
 - Track presence (Nick, Caroline, Assistant home/away)
-- Determine derived states (any owner home, anyone home)
-- Track sleep states (master asleep, guest asleep, everyone asleep)
+- Detect master and guest sleep
+- Request derived presence and sleep recalculation from the registry and publish shadow snapshots even when the values are unchanged
 - Monitor door states (guest bedroom door, office occupancy)
 - Announce arrivals/departures via TTS
 
 **Key Automations:**
 - **Presence Detection**: Listen to HA presence triggers → Update presence booleans
-- **Derived Presence**: Calculate `isAnyOwnerHome`, `isAnyoneHome` from individual states
+- **Derived Presence**: `ComputedStateRegistry` calculates `isAnyOwnerHome` and `isAnyoneHome` and owns the departure debounce timer. Initialize the registry before starting State Tracking.
 - **Sleep Detection**: Monitor bedroom lights → Update sleep states
 - **Arrival Notifications**: On owner arrival → Announce via TTS
 
@@ -607,8 +607,8 @@ scheduler also reads `house_map.yaml`.
 - **Energy-Level Charging**: While the car is plugged in at home, charging follows
   `currentEnergyLevel`. Below 50%, the car charges at full speed. At 50%, green and white
   also charge at full speed. Red and yellow hold at or above 50%. Above 50%, green permits
-  8 A and white permits full speed. Both require fresh measured solar surplus covering the selected
-  rate after removing the car's draw from home load. A missing or stale reading holds charging. See
+  8 A and white permits the highest 8 A step the surplus covers, up to full speed. Both require
+  fresh measured solar surplus covering the selected rate after removing the car's draw from home load. A missing or stale reading holds charging. See
   [Tesla energy charging](../flows/TESLA_ENERGY_CHARGING.md) for the polling settings.
   After each command the plugin polls after 15 s to verify the car applied it.
   A sleeping car is woken at most 3 times per 24 hours: once when the plugin has no online read since start,
@@ -808,10 +808,13 @@ The system includes a **ComputedStateRegistry** for managing derived state varia
 | `isAnyOwnerHome` | `isNickHome OR isCarolineHome` | isNickHome, isCarolineHome |
 | `isAnyoneHome` | `isAnyOwnerHome OR isAssistantHere` (departure debounced 5 min) | isAnyOwnerHome, isAssistantHere |
 | `isAnyoneAsleep` | `isMasterAsleep OR isGuestAsleep` | isMasterAsleep, isGuestAsleep |
-| `isEveryoneAsleep` | `isMasterAsleep AND isGuestAsleep` | isMasterAsleep, isGuestAsleep |
+| `isEveryoneAsleep` | `isMasterAsleep AND (isGuestAsleep OR NOT isHaveGuests)` | isMasterAsleep, isGuestAsleep, isHaveGuests |
 | `isAnyoneHomeAndAwake` | `(isAnyoneHome && !isEveryoneAsleep) \|\| isAssistantHere \|\| wakeSequenceLatch` (the house sleeps only when everyone, guest included, is asleep) | isAnyoneHome, isEveryoneAsleep, isAssistantHere, isWakeSequenceActive, isEarlyWakeActive |
 | `solarProductionEnergyLevel` | Solar level from thresholds | thisHourSolarGeneration, remainingSolarGeneration |
 | `currentEnergyLevel` | Combined battery + solar level | batteryEnergyLevel, solarProductionEnergyLevel |
+
+The registry is the only code that computes these variables, and it owns the one departure debounce timer.
+The State Tracking plugin asks it to recompute and reports the results in shadow state.
 
 **Key Features:**
 - **Dependency-triggered updates**: Automatically recomputes when any dependency changes

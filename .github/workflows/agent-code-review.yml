@@ -135,6 +135,11 @@ jobs:
       # has_go_code: true if PR modifies .go files
       config_only: ${{ steps.classify-files.outputs.config_only }}
       has_go_code: ${{ steps.classify-files.outputs.has_go_code }}
+      # small: combined-review reviews everything, and a specialist runs only for
+      # a facet that it escalates. full: every specialist runs. Empty for a
+      # config-only PR, which skips all of them.
+      review_tier: ${{ steps.review-tier.outputs.tier }}
+      review_tier_reason: ${{ steps.review-tier.outputs.reason }}
       cross_pr_context_b64: ${{ steps.generate-cross-pr-context.outputs.cross_pr_context_b64 }}
 
     steps:
@@ -154,8 +159,7 @@ jobs:
           echo "repo=$PIPELINE_REPO" >> "$GITHUB_OUTPUT"
           echo "sha=$PIPELINE_SHA" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout for /review validation
-        if: github.event_name == 'issue_comment'
+      - name: Checkout pipeline scripts for the context
         uses: actions/checkout@v4
         with:
           repository: ${{ steps.pipeline.outputs.repo }}
@@ -563,11 +567,11 @@ jobs:
             fi
             if [[ "$LAST_ROUND" =~ ^[1-3]$ && -n "$LAST_SHA" ]]; then
               if [ "$VERDICT" != "go" ]; then
-                # A NO-GO covers the head it reviewed. It also covers a commit
-                # that its Merge Decision pushed against the rule "a NO-GO
-                # pushes nothing": the blockers are still open on that head, so
-                # no round is spent on it. The next round starts from the push
-                # of the implementation agent or of the author.
+                # A NO-GO covers the head it reviewed. The next round starts
+                # from the push of the implementation agent or of the author.
+                # `pushed=` is only in older markers, from when the Merge
+                # Decision could push: a commit that it pushed with a NO-GO
+                # still has the blockers, so no round is spent on it.
                 if [ "$LAST_SHA" = "$HEAD_SHA" ] ||
                    { [ -n "$HEAD_SHA" ] && [[ "$LAST" == *" pushed=$HEAD_SHA "* ]]; }; then
                   SAME_HEAD_NO_GO=true
@@ -576,9 +580,9 @@ jobs:
                 fi
               else
                 PREV_BLOCKERS=""
-                # The Merge Decision of that GO pushed a fix, so this head is
-                # the next round of the same loop. Without this, a GO that
-                # pushes in every round never reaches the limit.
+                # Older markers only: the Merge Decision of that GO pushed
+                # this head, so it is the next round of the same loop. A GO
+                # does not push any more.
                 if [[ "$LAST" == *" pushed=$HEAD_SHA "* ]] && [ "$LAST_SHA" != "$HEAD_SHA" ]; then
                   REVIEW_ROUND=$((LAST_ROUND < 3 ? LAST_ROUND + 1 : 3))
                 fi
@@ -627,6 +631,7 @@ jobs:
             echo "loop_stopped=$LOOP_STOPPED"
             echo "same_head_no_go=$SAME_HEAD_NO_GO"
             echo "review_round=$REVIEW_ROUND"
+            echo "last_sha=$LAST_SHA"
             echo "prev_blockers=$PREV_BLOCKERS"
             echo "review_scope_b64=$(printf '%s' "$SCOPE" | base64 -w0)"
           } >> "$GITHUB_OUTPUT"
@@ -869,6 +874,38 @@ jobs:
 
           echo "config_only=$CONFIG_ONLY" >> $GITHUB_OUTPUT
           echo "has_go_code=$HAS_GO_CODE" >> $GITHUB_OUTPUT
+
+      # A small PR gets one combined reviewer (see "Review Tiers" in the
+      # pipeline document). The tier comes from the whole PR diff in every
+      # round, so a PR that grows becomes full. A merge commit since the last
+      # reviewed commit is a conflict resolution, or hides one. Any failure
+      # here gives full.
+      - name: Decide the review tier
+        if: steps.get-pr.outputs.pr_number != '' && steps.classify-files.outputs.config_only != 'true'
+        id: review-tier
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.get-pr.outputs.pr_number }}
+          LAST_SHA: ${{ steps.review-round.outputs.last_sha }}
+        run: |
+          set -uo pipefail
+          decide() {
+            gh pr diff "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/pr.diff" || return 1
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/commits?per_page=100" \
+              --jq '.[] | "\(.sha) \(.parents | length)"' > "$RUNNER_TEMP/pr-commits" || return 1
+            MERGE=$(awk -v last="$LAST_SHA" '$1 == last {found = 0; next} $2 > 1 {found = 1} END {if (found) print "--merge-commit"}' \
+              "$RUNNER_TEMP/pr-commits") || return 1
+            # From the default branch, like repo-rules.md. Only a missing file means no critical paths.
+            if ! gh api -H "Accept: application/vnd.github.raw" "repos/${GITHUB_REPOSITORY}/contents/.github/ci/critical-paths.txt" \
+                > "$RUNNER_TEMP/critical-paths" 2> "$RUNNER_TEMP/critical-paths.err"; then
+              grep -q "HTTP 404" "$RUNNER_TEMP/critical-paths.err" || return 1
+              : > "$RUNNER_TEMP/critical-paths"
+            fi
+            python3 .github/scripts/review_tier.py $MERGE --critical-paths "$RUNNER_TEMP/critical-paths" < "$RUNNER_TEMP/pr.diff"
+          }
+          RESULT=$(decide) || RESULT=$'tier=full\nreason=the tier could not be decided'
+          echo "$RESULT"
+          echo "$RESULT" >> "$GITHUB_OUTPUT"
 
       # Generate cross-PR context digest for reviewers
       # Uses gh and git only (no AI tokens) to build a summary of recent project activity
@@ -1283,12 +1320,20 @@ jobs:
             exit 1
           fi
 
+  # The five specialists run in parallel. In the full tier they all run. In the
+  # small tier combined-review runs first, and a specialist runs only when it
+  # escalated that facet, always on the top model: the first pass found the
+  # question hard. In the full tier three of them use the lighter model. `!cancelled()` is needed because combined-review is
+  # skipped in the full tier.
+
   # Code review - runs in parallel with other reviews
   # SKIP for config-only PRs (no code to review)
   # SKIP for draft PRs (work in progress)
   ai-review:
-    needs: [get-context]
+    needs: [get-context, combined-review]
     if: |
+      !cancelled() &&
+      needs.get-context.result == 'success' &&
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.go_carried_over != 'true' &&
@@ -1296,19 +1341,26 @@ jobs:
       needs.get-context.outputs.same_head_no_go != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
-      needs.get-context.outputs.config_only != 'true'
+      needs.get-context.outputs.config_only != 'true' &&
+      (needs.get-context.outputs.review_tier != 'small' ||
+       needs.combined-review.result == 'success' &&
+       contains(needs.combined-review.outputs.escalated, 'code'))
     runs-on: [self-hosted, homelab]
     # A large PR can take the code review 35 minutes or more.
     timeout-minutes: 80
     permissions:
-      contents: read  # Read-only: parallel reviewers only comment, merge-decision pushes fixes
+      contents: read  # Read-only: reviewers only comment
       pull-requests: write
       issues: write
       packages: read
       checks: read  # Required to verify test status on private repos
 
     steps:
-      - name: Verify tests passed on current commit
+      # The other reviewers repeat the three anchored steps (`&`) below through
+      # aliases (`*`). They cannot move into run-reviewer: they run before the
+      # checkout that brings that action.
+      - &verify-tests
+        name: Verify tests passed on current commit
         id: verify-tests
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1340,19 +1392,20 @@ jobs:
           echo "Skipping review - tests must pass first"
           echo "verified=false" >> $GITHUB_OUTPUT
 
-      - name: Checkout PR branch
+      - &checkout-pr
+        name: Checkout PR branch
         if: steps.verify-tests.outputs.verified == 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.get-context.outputs.head_ref }}
           repository: ${{ needs.get-context.outputs.head_repo }}
           fetch-depth: 0
-          token: ${{ github.token }}  # Read-only: parallel reviewers must not push
+          token: ${{ github.token }}  # Read-only: reviewers must not push
 
-      # The prompts, the scripts and the run-ci-agent action, from this
-      # workflow's own revision. The path is inside .git, so the PR's work
-      # tree stays clean.
-      - name: Checkout pipeline files
+      # The prompts, the scripts and the actions, from this workflow's own
+      # revision. The path is inside .git, so the PR's work tree stays clean.
+      - &checkout-pipeline
+        name: Checkout pipeline files
         if: steps.verify-tests.outputs.verified == 'true'
         uses: actions/checkout@v4
         with:
@@ -1363,64 +1416,43 @@ jobs:
           sparse-checkout: |
             .devcontainer
             .github/actions/run-ci-agent
+            .github/actions/run-reviewer
             .github/ci/prompts
             .github/scripts
           sparse-checkout-cone-mode: false
 
       - name: Run code review
         if: steps.verify-tests.outputs.verified == 'true'
-        uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
+        uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
-          image: ${{ inputs.ci_image }}
+          heading: Code Review
           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-code.md
           output_file: ${{ github.workspace }}/ai-review-output.jsonl
-          setup_command: ${{ inputs.setup_command }}
           timeout_minutes: 50
+          image: ${{ inputs.ci_image }}
+          setup_command: ${{ inputs.setup_command }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          gh_token: ${{ secrets.WORKFLOW_PAT }}
+          pr_number: ${{ needs.get-context.outputs.pr_number }}
+          head_ref: ${{ needs.get-context.outputs.head_ref }}
+          base_ref: ${{ needs.get-context.outputs.base_ref }}
+          review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}
+          concern: ${{ fromJSON(needs.combined-review.outputs.concerns || '{}').code }}
           env: |
-            AI_API_KEY=${{ secrets.AI_API_KEY }}
-            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
-            PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
-            REPO=${{ github.repository }}
-            HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
-            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
-            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
-            AI_TOOL=codex
-            CODEX_MODEL=gpt-6.2-sol
           pre_script: |
-            REVIEW_SCOPE=$(printf '%s' "$REVIEW_SCOPE_B64" | base64 -d)
-            export REVIEW_SCOPE
             CROSS_PR_CONTEXT=$(echo "$CROSS_PR_CONTEXT_B64" | base64 -d 2>/dev/null || echo "")
             export CROSS_PR_CONTEXT
-
-      - name: Verify comment was posted
-        if: always() && steps.verify-tests.outputs.verified == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
-          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
-        run: |
-          # Check if a Code Review comment was posted
-          COMMENT=$(gh pr view "$PR_NUMBER" --json comments \
-            --jq '[.comments[] | select(.body | contains("## Code Review"))] | last | .body // ""')
-          if [ -z "$COMMENT" ]; then
-            echo "⚠️ No Code Review comment found - posting fallback"
-            gh pr comment "$PR_NUMBER" --body "## Code Review
-
-          ⚠️ Review agent completed but did not post a comment. This may indicate a tool execution issue.
-          The code review job completed successfully - please check the [workflow logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details.
-
-          🤖 Generated by AI Code Review workflow (fallback)"
-          else
-            echo "✅ Code Review comment found"
-          fi
 
   # Design review specialist - validates PR implements issue intent and reviews design quality
   # Runs in parallel with other reviews
   # SKIP for config-only PRs (no design decisions to review)
   # SKIP for draft PRs (work in progress)
   design-review:
-    needs: [get-context]
+    needs: [get-context, combined-review]
     if: |
+      !cancelled() &&
+      needs.get-context.result == 'success' &&
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.go_carried_over != 'true' &&
@@ -1428,104 +1460,49 @@ jobs:
       needs.get-context.outputs.same_head_no_go != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
-      needs.get-context.outputs.config_only != 'true'
+      needs.get-context.outputs.config_only != 'true' &&
+      (needs.get-context.outputs.review_tier != 'small' ||
+       needs.combined-review.result == 'success' &&
+       contains(needs.combined-review.outputs.escalated, 'design'))
     runs-on: [self-hosted, homelab]
     timeout-minutes: 60
     permissions:
-      contents: read  # Read-only: parallel reviewers only comment, merge-decision pushes fixes
+      contents: read  # Read-only: reviewers only comment
       pull-requests: write
       issues: write
       packages: read
       checks: read  # Required to verify test status on private repos
 
     steps:
-      - name: Verify tests passed on current commit
-        id: verify-tests
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Get the current HEAD SHA of the PR
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
-          echo "Checking test status for commit $HEAD_SHA"
-
-          # Retry loop - check run may not be visible immediately after workflow triggers
-          MAX_ATTEMPTS=40
-          ATTEMPT=1
-          while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
-            STATUS=$(gh api repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs --jq '[.check_runs[] | select(.name == "All Required Tests")] | sort_by(.completed_at) | last | .conclusion' 2>/dev/null || echo "")
-
-            if [ "$STATUS" = "success" ]; then
-              echo "✅ All Required Tests passed on current commit"
-              echo "verified=true" >> $GITHUB_OUTPUT
-              exit 0
-            fi
-
-            if [ $ATTEMPT -lt $MAX_ATTEMPTS ]; then
-              echo "Attempt $ATTEMPT/$MAX_ATTEMPTS: Check run not found yet (status: ${STATUS:-not found}), waiting 10s..."
-              sleep 10
-            fi
-            ATTEMPT=$((ATTEMPT + 1))
-          done
-
-          echo "⚠️ Tests have not passed on current commit after $MAX_ATTEMPTS attempts (status: ${STATUS:-not found})"
-          echo "Skipping review - tests must pass first"
-          echo "verified=false" >> $GITHUB_OUTPUT
-
-      - name: Checkout PR branch
-        if: steps.verify-tests.outputs.verified == 'true'
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.get-context.outputs.head_ref }}
-          repository: ${{ needs.get-context.outputs.head_repo }}
-          fetch-depth: 0
-          token: ${{ github.token }}  # Read-only: parallel reviewers must not push
-
-      # The prompts, the scripts and the run-ci-agent action, from this
-      # workflow's own revision. The path is inside .git, so the PR's work
-      # tree stays clean.
-      - name: Checkout pipeline files
-        if: steps.verify-tests.outputs.verified == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ needs.get-context.outputs.pipeline_repo }}
-          ref: ${{ needs.get-context.outputs.pipeline_sha }}
-          path: .git/ci-pipeline
-          persist-credentials: false
-          sparse-checkout: |
-            .devcontainer
-            .github/actions/run-ci-agent
-            .github/ci/prompts
-            .github/scripts
-          sparse-checkout-cone-mode: false
+      - *verify-tests
+      - *checkout-pr
+      - *checkout-pipeline
 
       - name: Design review
         if: steps.verify-tests.outputs.verified == 'true'
-        uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
+        uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
-          image: ${{ inputs.ci_image }}
+          heading: Design Review
           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-design.md
           output_file: ${{ github.workspace }}/design-review-output.jsonl
-          setup_command: ${{ inputs.setup_command }}
           timeout_minutes: 30
-          env: |
-            AI_API_KEY=${{ secrets.AI_API_KEY }}
-            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
-            PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
+          image: ${{ inputs.ci_image }}
+          setup_command: ${{ inputs.setup_command }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          gh_token: ${{ secrets.WORKFLOW_PAT }}
+          pr_number: ${{ needs.get-context.outputs.pr_number }}
+          head_ref: ${{ needs.get-context.outputs.head_ref }}
+          base_ref: ${{ needs.get-context.outputs.base_ref }}
+          review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}
+          concern: ${{ fromJSON(needs.combined-review.outputs.concerns || '{}').design }}
+          env: &intent-env |
             PR_TITLE=${{ needs.get-context.outputs.pr_title }}
             PR_BODY_B64=${{ needs.get-context.outputs.pr_body_b64 }}
             ISSUE_NUMBER=${{ needs.get-context.outputs.issue_number }}
             ISSUE_TITLE=${{ needs.get-context.outputs.issue_title }}
             ISSUE_BODY_B64=${{ needs.get-context.outputs.issue_body_b64 }}
-            HEAD_REF=${{ needs.get-context.outputs.head_ref }}
-            REPO=${{ github.repository }}
             CROSS_PR_CONTEXT_B64=${{ needs.get-context.outputs.cross_pr_context_b64 }}
-            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
-            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
-            AI_TOOL=codex
-            CODEX_MODEL=gpt-6.2-sol
-          pre_script: |
-            REVIEW_SCOPE=$(printf '%s' "$REVIEW_SCOPE_B64" | base64 -d)
-            export REVIEW_SCOPE
+          pre_script: &intent-pre-script |
             PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
             ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
             CROSS_PR_CONTEXT=$(echo "$CROSS_PR_CONTEXT_B64" | base64 -d 2>/dev/null || echo "")
@@ -1535,33 +1512,14 @@ jobs:
             fi
             export PR_BODY ISSUE_BODY CROSS_PR_CONTEXT ISSUE_COMMENTS
 
-      - name: Verify comment was posted
-        if: always() && steps.verify-tests.outputs.verified == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
-          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
-        run: |
-          # Check if a Design Review comment was posted
-          COMMENT=$(gh pr view "$PR_NUMBER" --json comments \
-            --jq '[.comments[] | select(.body | contains("## Design Review"))] | last | .body // ""')
-          if [ -z "$COMMENT" ]; then
-            echo "⚠️ No Design Review comment found - posting fallback"
-            gh pr comment "$PR_NUMBER" --body "## Design Review
-
-          ⚠️ Review agent completed but did not post a comment. This may indicate a tool execution issue.
-          The design review job completed successfully - please check the [workflow logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details.
-
-          🤖 Generated by AI Code Review workflow (fallback)"
-          else
-            echo "✅ Design Review comment found"
-          fi
-
   # Test-focused reviewer - runs in parallel with other reviews
   # SKIP for config-only PRs (no tests to review for config changes)
   # SKIP for draft PRs (work in progress)
   test-review:
-    needs: [get-context]
+    needs: [get-context, combined-review]
     if: |
+      !cancelled() &&
+      needs.get-context.result == 'success' &&
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.go_carried_over != 'true' &&
@@ -1569,126 +1527,52 @@ jobs:
       needs.get-context.outputs.same_head_no_go != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
-      needs.get-context.outputs.config_only != 'true'
+      needs.get-context.outputs.config_only != 'true' &&
+      (needs.get-context.outputs.review_tier != 'small' ||
+       needs.combined-review.result == 'success' &&
+       contains(needs.combined-review.outputs.escalated, 'tests'))
     runs-on: [self-hosted, homelab]
     timeout-minutes: 60
     permissions:
-      contents: read  # Read-only: parallel reviewers only comment, merge-decision pushes fixes
+      contents: read  # Read-only: reviewers only comment
       pull-requests: write
       issues: write
       packages: read
       checks: read  # Required to verify test status on private repos
 
     steps:
-      - name: Verify tests passed on current commit
-        id: verify-tests
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Get the current HEAD SHA of the PR
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
-          echo "Checking test status for commit $HEAD_SHA"
-
-          # Retry loop - check run may not be visible immediately after workflow triggers
-          MAX_ATTEMPTS=40
-          ATTEMPT=1
-          while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
-            STATUS=$(gh api repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs --jq '[.check_runs[] | select(.name == "All Required Tests")] | sort_by(.completed_at) | last | .conclusion' 2>/dev/null || echo "")
-
-            if [ "$STATUS" = "success" ]; then
-              echo "✅ All Required Tests passed on current commit"
-              echo "verified=true" >> $GITHUB_OUTPUT
-              exit 0
-            fi
-
-            if [ $ATTEMPT -lt $MAX_ATTEMPTS ]; then
-              echo "Attempt $ATTEMPT/$MAX_ATTEMPTS: Check run not found yet (status: ${STATUS:-not found}), waiting 10s..."
-              sleep 10
-            fi
-            ATTEMPT=$((ATTEMPT + 1))
-          done
-
-          echo "⚠️ Tests have not passed on current commit after $MAX_ATTEMPTS attempts (status: ${STATUS:-not found})"
-          echo "Skipping review - tests must pass first"
-          echo "verified=false" >> $GITHUB_OUTPUT
-
-      - name: Checkout PR branch
-        if: steps.verify-tests.outputs.verified == 'true'
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.get-context.outputs.head_ref }}
-          repository: ${{ needs.get-context.outputs.head_repo }}
-          fetch-depth: 0
-          token: ${{ github.token }}  # Read-only: parallel reviewers must not push
-
-      # The prompts, the scripts and the run-ci-agent action, from this
-      # workflow's own revision. The path is inside .git, so the PR's work
-      # tree stays clean.
-      - name: Checkout pipeline files
-        if: steps.verify-tests.outputs.verified == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ needs.get-context.outputs.pipeline_repo }}
-          ref: ${{ needs.get-context.outputs.pipeline_sha }}
-          path: .git/ci-pipeline
-          persist-credentials: false
-          sparse-checkout: |
-            .devcontainer
-            .github/actions/run-ci-agent
-            .github/ci/prompts
-            .github/scripts
-          sparse-checkout-cone-mode: false
+      - *verify-tests
+      - *checkout-pr
+      - *checkout-pipeline
 
       - name: Test review
         if: steps.verify-tests.outputs.verified == 'true'
-        uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
+        uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
-          image: ${{ inputs.ci_image }}
+          heading: Test Review
           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-test.md
           output_file: ${{ github.workspace }}/test-review-output.jsonl
-          setup_command: ${{ inputs.setup_command }}
           timeout_minutes: 30
+          image: ${{ inputs.ci_image }}
+          setup_command: ${{ inputs.setup_command }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          gh_token: ${{ secrets.WORKFLOW_PAT }}
+          pr_number: ${{ needs.get-context.outputs.pr_number }}
+          head_ref: ${{ needs.get-context.outputs.head_ref }}
+          base_ref: ${{ needs.get-context.outputs.base_ref }}
+          review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}
+          concern: ${{ fromJSON(needs.combined-review.outputs.concerns || '{}').tests }}
           env: |
-            AI_API_KEY=${{ secrets.AI_API_KEY }}
-            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
-            PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
-            HEAD_REF=${{ needs.get-context.outputs.head_ref }}
-            REPO=${{ github.repository }}
-            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
-            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
-            AI_TOOL=codex
-            CODEX_MODEL=gpt-6.2-sol
-          pre_script: |
-            REVIEW_SCOPE=$(printf '%s' "$REVIEW_SCOPE_B64" | base64 -d)
-            export REVIEW_SCOPE
-
-      - name: Verify comment was posted
-        if: always() && steps.verify-tests.outputs.verified == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
-          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
-        run: |
-          # Check if a Test Review comment was posted
-          COMMENT=$(gh pr view "$PR_NUMBER" --json comments \
-            --jq '[.comments[] | select(.body | contains("## Test Review"))] | last | .body // ""')
-          if [ -z "$COMMENT" ]; then
-            echo "⚠️ No Test Review comment found - posting fallback"
-            gh pr comment "$PR_NUMBER" --body "## Test Review
-
-          ⚠️ Review agent completed but did not post a comment. This may indicate a tool execution issue.
-          The test review job completed successfully - please check the [workflow logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details.
-
-          🤖 Generated by AI Code Review workflow (fallback)"
-          else
-            echo "✅ Test Review comment found"
-          fi
+            ${{ needs.get-context.outputs.review_tier != 'small' && 'CODEX_MODEL=gpt-6.1-terra' || '' }}
 
   # Concurrency/race condition specialist - runs in parallel with other reviews
   # SKIP for config-only PRs (no Go code to analyze)
   # SKIP for draft PRs (work in progress)
   concurrency-review:
-    needs: [get-context]
+    needs: [get-context, combined-review]
     if: |
+      !cancelled() &&
+      needs.get-context.result == 'success' &&
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.go_carried_over != 'true' &&
@@ -1696,124 +1580,109 @@ jobs:
       needs.get-context.outputs.same_head_no_go != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
-      needs.get-context.outputs.has_go_code == 'true'
+      needs.get-context.outputs.config_only != 'true' &&
+      (needs.get-context.outputs.review_tier != 'small' && needs.get-context.outputs.has_go_code == 'true' ||
+       needs.get-context.outputs.review_tier == 'small' && needs.combined-review.result == 'success' &&
+       contains(needs.combined-review.outputs.escalated, 'concurrency'))
     runs-on: [self-hosted, homelab]
     timeout-minutes: 60
     permissions:
-      contents: read  # Read-only: parallel reviewers only comment, merge-decision pushes fixes
+      contents: read  # Read-only: reviewers only comment
       pull-requests: write
       issues: write
       packages: read
       checks: read  # Required to verify test status on private repos
 
     steps:
-      - name: Verify tests passed on current commit
-        id: verify-tests
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Get the current HEAD SHA of the PR
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
-          echo "Checking test status for commit $HEAD_SHA"
-
-          # Retry loop - check run may not be visible immediately after workflow triggers
-          MAX_ATTEMPTS=40
-          ATTEMPT=1
-          while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
-            STATUS=$(gh api repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs --jq '[.check_runs[] | select(.name == "All Required Tests")] | sort_by(.completed_at) | last | .conclusion' 2>/dev/null || echo "")
-
-            if [ "$STATUS" = "success" ]; then
-              echo "✅ All Required Tests passed on current commit"
-              echo "verified=true" >> $GITHUB_OUTPUT
-              exit 0
-            fi
-
-            if [ $ATTEMPT -lt $MAX_ATTEMPTS ]; then
-              echo "Attempt $ATTEMPT/$MAX_ATTEMPTS: Check run not found yet (status: ${STATUS:-not found}), waiting 10s..."
-              sleep 10
-            fi
-            ATTEMPT=$((ATTEMPT + 1))
-          done
-
-          echo "⚠️ Tests have not passed on current commit after $MAX_ATTEMPTS attempts (status: ${STATUS:-not found})"
-          echo "Skipping review - tests must pass first"
-          echo "verified=false" >> $GITHUB_OUTPUT
-
-      - name: Checkout PR branch
-        if: steps.verify-tests.outputs.verified == 'true'
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.get-context.outputs.head_ref }}
-          repository: ${{ needs.get-context.outputs.head_repo }}
-          fetch-depth: 0
-          token: ${{ github.token }}  # Read-only: parallel reviewers must not push
-
-      # The prompts, the scripts and the run-ci-agent action, from this
-      # workflow's own revision. The path is inside .git, so the PR's work
-      # tree stays clean.
-      - name: Checkout pipeline files
-        if: steps.verify-tests.outputs.verified == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ needs.get-context.outputs.pipeline_repo }}
-          ref: ${{ needs.get-context.outputs.pipeline_sha }}
-          path: .git/ci-pipeline
-          persist-credentials: false
-          sparse-checkout: |
-            .devcontainer
-            .github/actions/run-ci-agent
-            .github/ci/prompts
-            .github/scripts
-          sparse-checkout-cone-mode: false
+      - *verify-tests
+      - *checkout-pr
+      - *checkout-pipeline
 
       - name: Concurrency review
         if: steps.verify-tests.outputs.verified == 'true'
-        uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
+        uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
-          image: ${{ inputs.ci_image }}
+          heading: Concurrency Review
           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-concurrency.md
           output_file: ${{ github.workspace }}/concurrency-review-output.jsonl
-          setup_command: ${{ inputs.setup_command }}
           timeout_minutes: 30
+          image: ${{ inputs.ci_image }}
+          setup_command: ${{ inputs.setup_command }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          gh_token: ${{ secrets.WORKFLOW_PAT }}
+          pr_number: ${{ needs.get-context.outputs.pr_number }}
+          head_ref: ${{ needs.get-context.outputs.head_ref }}
+          base_ref: ${{ needs.get-context.outputs.base_ref }}
+          review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}
+          concern: ${{ fromJSON(needs.combined-review.outputs.concerns || '{}').concurrency }}
           env: |
-            AI_API_KEY=${{ secrets.AI_API_KEY }}
-            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
-            PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
-            HEAD_REF=${{ needs.get-context.outputs.head_ref }}
-            REPO=${{ github.repository }}
-            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
-            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
-            AI_TOOL=codex
-            CODEX_MODEL=gpt-6.2-sol
-          pre_script: |
-            REVIEW_SCOPE=$(printf '%s' "$REVIEW_SCOPE_B64" | base64 -d)
-            export REVIEW_SCOPE
-
-      - name: Verify comment was posted
-        if: always() && steps.verify-tests.outputs.verified == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
-          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
-        run: |
-          # Check if a Concurrency Review comment was posted
-          COMMENT=$(gh pr view "$PR_NUMBER" --json comments \
-            --jq '[.comments[] | select(.body | contains("## Concurrency Review"))] | last | .body // ""')
-          if [ -z "$COMMENT" ]; then
-            echo "⚠️ No Concurrency Review comment found - posting fallback"
-            gh pr comment "$PR_NUMBER" --body "## Concurrency Review
-
-          ⚠️ Review agent completed but did not post a comment. This may indicate a tool execution issue.
-          The concurrency review job completed successfully - please check the [workflow logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details.
-
-          🤖 Generated by AI Code Review workflow (fallback)"
-          else
-            echo "✅ Concurrency Review comment found"
-          fi
+            ${{ needs.get-context.outputs.review_tier != 'small' && 'CODEX_MODEL=gpt-6.1-terra' || '' }}
 
   # Documentation update specialist - runs in parallel with other reviews
   # SKIP for config-only PRs (config changes don't need doc updates)
   # SKIP for draft PRs (work in progress)
   docs-review:
+    needs: [get-context, combined-review]
+    if: |
+      !cancelled() &&
+      needs.get-context.result == 'success' &&
+      needs.get-context.outputs.pr_number != '' &&
+      needs.get-context.outputs.is_draft != 'true' &&
+      needs.get-context.outputs.go_carried_over != 'true' &&
+      needs.get-context.outputs.loop_stopped != 'true' &&
+      needs.get-context.outputs.same_head_no_go != 'true' &&
+      needs.get-context.outputs.author_authorized == 'true' &&
+      needs.get-context.outputs.tests_passed == 'true' &&
+      needs.get-context.outputs.config_only != 'true' &&
+      (needs.get-context.outputs.review_tier != 'small' ||
+       needs.combined-review.result == 'success' &&
+       contains(needs.combined-review.outputs.escalated, 'docs'))
+    runs-on: [self-hosted, homelab]
+    timeout-minutes: 60
+    permissions:
+      contents: read  # Read-only: reviewers only comment
+      pull-requests: write
+      issues: write
+      packages: read
+      checks: read  # Required to verify test status on private repos
+
+    steps:
+      - *verify-tests
+      - *checkout-pr
+      - *checkout-pipeline
+
+      - name: Documentation review
+        if: steps.verify-tests.outputs.verified == 'true'
+        uses: ./.git/ci-pipeline/.github/actions/run-reviewer
+        with:
+          heading: Documentation Review
+          prompt_file: .git/ci-pipeline/.github/ci/prompts/review-docs.md
+          output_file: ${{ github.workspace }}/docs-review-output.jsonl
+          timeout_minutes: 30
+          image: ${{ inputs.ci_image }}
+          setup_command: ${{ inputs.setup_command }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          gh_token: ${{ secrets.WORKFLOW_PAT }}
+          pr_number: ${{ needs.get-context.outputs.pr_number }}
+          head_ref: ${{ needs.get-context.outputs.head_ref }}
+          base_ref: ${{ needs.get-context.outputs.base_ref }}
+          review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}
+          concern: ${{ fromJSON(needs.combined-review.outputs.concerns || '{}').docs }}
+          env: |
+            ${{ needs.get-context.outputs.review_tier != 'small' && 'CODEX_MODEL=gpt-6.1-terra' || '' }}
+            PR_TITLE=${{ needs.get-context.outputs.pr_title }}
+            PR_BODY_B64=${{ needs.get-context.outputs.pr_body_b64 }}
+            ISSUE_NUMBER=${{ needs.get-context.outputs.issue_number }}
+            ISSUE_TITLE=${{ needs.get-context.outputs.issue_title }}
+            ISSUE_BODY_B64=${{ needs.get-context.outputs.issue_body_b64 }}
+          pre_script: |
+            PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
+            ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
+            export PR_BODY ISSUE_BODY
+
+  # The one reviewer of a small PR. It considers all five facets in one pass and
+  # escalates a facet that needs a specialist with its own context window.
+  combined-review:
     needs: [get-context]
     if: |
       needs.get-context.outputs.pr_number != '' &&
@@ -1823,135 +1692,76 @@ jobs:
       needs.get-context.outputs.same_head_no_go != 'true' &&
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
-      needs.get-context.outputs.config_only != 'true'
+      needs.get-context.outputs.config_only != 'true' &&
+      needs.get-context.outputs.review_tier == 'small'
     runs-on: [self-hosted, homelab]
     timeout-minutes: 60
+    outputs:
+      escalated: ${{ steps.escalation.outputs.escalated }}
+      concerns: ${{ steps.escalation.outputs.concerns }}
     permissions:
-      contents: read  # Read-only: parallel reviewers only comment, merge-decision pushes fixes
+      contents: read  # Read-only: reviewers only comment
       pull-requests: write
       issues: write
       packages: read
       checks: read  # Required to verify test status on private repos
 
     steps:
-      - name: Verify tests passed on current commit
-        id: verify-tests
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Get the current HEAD SHA of the PR
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
-          echo "Checking test status for commit $HEAD_SHA"
+      - *verify-tests
+      - *checkout-pr
+      - *checkout-pipeline
 
-          # Retry loop - check run may not be visible immediately after workflow triggers
-          MAX_ATTEMPTS=40
-          ATTEMPT=1
-          while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
-            STATUS=$(gh api repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs --jq '[.check_runs[] | select(.name == "All Required Tests")] | sort_by(.completed_at) | last | .conclusion' 2>/dev/null || echo "")
-
-            if [ "$STATUS" = "success" ]; then
-              echo "✅ All Required Tests passed on current commit"
-              echo "verified=true" >> $GITHUB_OUTPUT
-              exit 0
-            fi
-
-            if [ $ATTEMPT -lt $MAX_ATTEMPTS ]; then
-              echo "Attempt $ATTEMPT/$MAX_ATTEMPTS: Check run not found yet (status: ${STATUS:-not found}), waiting 10s..."
-              sleep 10
-            fi
-            ATTEMPT=$((ATTEMPT + 1))
-          done
-
-          echo "⚠️ Tests have not passed on current commit after $MAX_ATTEMPTS attempts (status: ${STATUS:-not found})"
-          echo "Skipping review - tests must pass first"
-          echo "verified=false" >> $GITHUB_OUTPUT
-
-      - name: Checkout PR branch
+      - name: Combined review
         if: steps.verify-tests.outputs.verified == 'true'
-        uses: actions/checkout@v4
+        uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
-          ref: ${{ needs.get-context.outputs.head_ref }}
-          repository: ${{ needs.get-context.outputs.head_repo }}
-          fetch-depth: 0
-          token: ${{ github.token }}  # Read-only: parallel reviewers must not push
-
-      # The prompts, the scripts and the run-ci-agent action, from this
-      # workflow's own revision. The path is inside .git, so the PR's work
-      # tree stays clean.
-      - name: Checkout pipeline files
-        if: steps.verify-tests.outputs.verified == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ needs.get-context.outputs.pipeline_repo }}
-          ref: ${{ needs.get-context.outputs.pipeline_sha }}
-          path: .git/ci-pipeline
-          persist-credentials: false
-          sparse-checkout: |
-            .devcontainer
-            .github/actions/run-ci-agent
-            .github/ci/prompts
-            .github/scripts
-          sparse-checkout-cone-mode: false
-
-      - name: Documentation review
-        if: steps.verify-tests.outputs.verified == 'true'
-        uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
-        with:
-          image: ${{ inputs.ci_image }}
-          prompt_file: .git/ci-pipeline/.github/ci/prompts/review-docs.md
-          output_file: ${{ github.workspace }}/docs-review-output.jsonl
-          setup_command: ${{ inputs.setup_command }}
+          heading: Combined Review
+          prompt_file: .git/ci-pipeline/.github/ci/prompts/review-combined.md
+          output_file: ${{ github.workspace }}/combined-review-output.jsonl
           timeout_minutes: 30
-          env: |
-            AI_API_KEY=${{ secrets.AI_API_KEY }}
-            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
-            PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
-            PR_TITLE=${{ needs.get-context.outputs.pr_title }}
-            PR_BODY_B64=${{ needs.get-context.outputs.pr_body_b64 }}
-            ISSUE_NUMBER=${{ needs.get-context.outputs.issue_number }}
-            ISSUE_TITLE=${{ needs.get-context.outputs.issue_title }}
-            ISSUE_BODY_B64=${{ needs.get-context.outputs.issue_body_b64 }}
-            HEAD_REF=${{ needs.get-context.outputs.head_ref }}
-            REPO=${{ github.repository }}
-            PR_BASE_REF=${{ needs.get-context.outputs.base_ref }}
-            REVIEW_SCOPE_B64=${{ needs.get-context.outputs.review_scope_b64 }}
-            AI_TOOL=codex
-            CODEX_MODEL=gpt-6.2-sol
-          pre_script: |
-            REVIEW_SCOPE=$(printf '%s' "$REVIEW_SCOPE_B64" | base64 -d)
-            export REVIEW_SCOPE
-            PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
-            ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
-            export PR_BODY ISSUE_BODY
+          image: ${{ inputs.ci_image }}
+          setup_command: ${{ inputs.setup_command }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          gh_token: ${{ secrets.WORKFLOW_PAT }}
+          pr_number: ${{ needs.get-context.outputs.pr_number }}
+          head_ref: ${{ needs.get-context.outputs.head_ref }}
+          base_ref: ${{ needs.get-context.outputs.base_ref }}
+          review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}
+          env: *intent-env
+          pre_script: *intent-pre-script
 
-      - name: Verify comment was posted
-        if: always() && steps.verify-tests.outputs.verified == 'true'
+      # This is the only review of the PR, so it fails when this run posted no
+      # comment, or no escalation line that parse_escalation.py understands.
+      - name: Read the escalated facets
+        id: escalation
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          REVIEW_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          # Check if a Documentation Review comment was posted
-          COMMENT=$(gh pr view "$PR_NUMBER" --json comments \
-            --jq '[.comments[] | select(.body | contains("## Documentation Review"))] | last | .body // ""')
-          if [ -z "$COMMENT" ]; then
-            echo "⚠️ No Documentation Review comment found - posting fallback"
-            gh pr comment "$PR_NUMBER" --body "## Documentation Review
-
-          ⚠️ Review agent completed but did not post a comment. This may indicate a tool execution issue.
-          The documentation review job completed successfully - please check the [workflow logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details.
-
-          🤖 Generated by AI Code Review workflow (fallback)"
-          else
-            echo "✅ Documentation Review comment found"
+          set -euo pipefail
+          LOGIN=$(gh api user --jq '.login')
+          BODY=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" |
+            jq -rs --arg login "$LOGIN" --arg marker "<!-- ai-review-combined run=$REVIEW_RUN -->" '
+              [.[][] | select(.user.login == $login) | .body // "" |
+               select(split("\n") as $lines |
+                 $lines[0] == "## Combined Review" and ($lines | index($marker)))] | last // ""')
+          if [ -z "$BODY" ]; then
+            echo "::error::The combined reviewer posted no review in this run"
+            exit 1
           fi
+          RESULT=$(python3 .git/ci-pipeline/.github/scripts/parse_escalation.py <<< "$BODY")
+          echo "$RESULT"
+          echo "$RESULT" >> "$GITHUB_OUTPUT"
 
   # Merge the base into a reviewed PR when reviews passed but GitHub reports
   # merge conflicts. Runs after reviewers comment so the resolver has their
   # context, then pushes a new head that will trigger fresh tests/reviews.
   resolve-merge-conflicts:
-    needs: [get-context, ai-review, design-review, test-review, concurrency-review, docs-review]
+    needs: [get-context, combined-review, ai-review, design-review, test-review, concurrency-review, docs-review]
     if: |
       always() &&
+      needs.get-context.result == 'success' &&
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.go_carried_over != 'true' &&
@@ -1961,6 +1771,7 @@ jobs:
       needs.get-context.outputs.head_repo == github.repository &&
       needs.get-context.outputs.tests_passed == 'true' &&
       needs.get-context.outputs.merge_state_status == 'DIRTY' &&
+      (needs.get-context.outputs.review_tier != 'small' || needs.combined-review.result == 'success') &&
       (needs.ai-review.result == 'success' || needs.ai-review.result == 'skipped') &&
       (needs.design-review.result == 'success' || needs.design-review.result == 'skipped') &&
       (needs.test-review.result == 'success' || needs.test-review.result == 'skipped') &&
@@ -2082,9 +1893,10 @@ jobs:
   # Final decision maker - synthesizes all reviews and makes go/no-go call
   # SKIP for draft PRs (work in progress)
   merge-decision:
-    needs: [get-context, ai-review, design-review, test-review, concurrency-review, docs-review, resolve-merge-conflicts]
+    needs: [get-context, combined-review, ai-review, design-review, test-review, concurrency-review, docs-review, resolve-merge-conflicts]
     if: |
       always() &&
+      needs.get-context.result == 'success' &&
       needs.get-context.outputs.pr_number != '' &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.go_carried_over != 'true' &&
@@ -2093,6 +1905,7 @@ jobs:
       needs.get-context.outputs.author_authorized == 'true' &&
       needs.get-context.outputs.tests_passed == 'true' &&
       needs.resolve-merge-conflicts.result == 'skipped' &&
+      (needs.get-context.outputs.review_tier != 'small' || needs.combined-review.result == 'success') &&
       (needs.ai-review.result == 'success' || needs.ai-review.result == 'skipped') &&
       (needs.design-review.result == 'success' || needs.design-review.result == 'skipped') &&
       (needs.test-review.result == 'success' || needs.test-review.result == 'skipped') &&
@@ -2103,7 +1916,6 @@ jobs:
     outputs:
       decision: ${{ steps.parse-decision.outputs.decision }}
       decision_current: ${{ steps.parse-decision.outputs.current }}
-      decision_head: ${{ steps.parse-decision.outputs.decision_head }}
       needs_owner: ${{ steps.parse-decision.outputs.needs_owner }}
       unfixed_blockers: ${{ steps.parse-decision.outputs.unfixed_blockers }}
       blockers_b64: ${{ steps.parse-decision.outputs.blockers_b64 }}
@@ -2111,11 +1923,14 @@ jobs:
       stop_reason: ${{ steps.next-step.outputs.stop_reason }}
       hand_off: ${{ steps.next-step.outputs.hand_off }}
     permissions:
-      contents: write
+      # The agent gets this job's token and not WORKFLOW_PAT, so it cannot push,
+      # merge or post the required status.
+      contents: read
       pull-requests: write
       issues: write
       packages: read
       checks: read  # Required to verify test status on private repos
+      statuses: read  # `gh pr view` lists the commit statuses
 
     steps:
       - name: Verify tests passed on current commit
@@ -2155,7 +1970,7 @@ jobs:
           ref: ${{ needs.get-context.outputs.head_ref }}
           repository: ${{ needs.get-context.outputs.head_repo }}
           fetch-depth: 0
-          token: ${{ secrets.WORKFLOW_PAT }}
+          token: ${{ github.token }}  # Read-only: the Merge Decision never pushes
 
       # The prompts, the scripts and the run-ci-agent action, from this
       # workflow's own revision. The path is inside .git, so the PR's work
@@ -2183,15 +1998,16 @@ jobs:
           prompt_file: .git/ci-pipeline/.github/ci/prompts/merge-decision.md
           output_file: ${{ github.workspace }}/merge-decision-output.jsonl
           setup_command: ${{ inputs.setup_command }}
-          # Deadline for the agent plus the pre-push runs of its own push. See
-          # "Hook Timing" in docs/operations/AI_GHA_PIPELINES.md.
           timeout_minutes: 60
           env: |
             AI_API_KEY=${{ secrets.AI_API_KEY }}
-            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
+            GH_TOKEN=${{ github.token }}
             PR_NUMBER=${{ needs.get-context.outputs.pr_number }}
             HEAD_REF=${{ needs.get-context.outputs.head_ref }}
             REPO=${{ github.repository }}
+            REVIEW_TIER=${{ needs.get-context.outputs.review_tier }}
+            ESCALATED=${{ needs.combined-review.outputs.escalated }}
+            COMBINED_REVIEW_RESULT=${{ needs.combined-review.result }}
             AI_REVIEW_RESULT=${{ needs.ai-review.result }}
             DESIGN_REVIEW_RESULT=${{ needs.design-review.result }}
             TEST_REVIEW_RESULT=${{ needs.test-review.result }}
@@ -2212,6 +2028,9 @@ jobs:
             if [ "${CONFIG_ONLY}" = "true" ]; then
               PR_TYPE_DESC="Config-only (reviews were streamlined)"
               CONFIG_NOTE="NOTE: This is a config-only PR. Most reviews were skipped as they don't apply to configuration changes. Focus on validating the config changes are correct and safe."
+            elif [ "${REVIEW_TIER}" = "small" ]; then
+              PR_TYPE_DESC="Small (one combined review; escalated to a specialist: ${ESCALATED:-none})"
+              CONFIG_NOTE="NOTE: The Combined Review covers design, code, tests, concurrency and docs. A specialist ran only for an escalated facet. The other reviews are skipped on purpose."
             else
               PR_TYPE_DESC="Standard"
               CONFIG_NOTE=""
@@ -2223,15 +2042,14 @@ jobs:
         id: parse-decision
         if: always() && steps.verify-tests.outputs.verified == 'true'
         env:
-          GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
+          GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
           REVIEWED_SHA: ${{ needs.get-context.outputs.head_sha }}
           DECISION_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          LOGIN=$(gh api user --jq '.login')
           COMMENTS=$(gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments?per_page=100" |
-            jq -sc --arg login "$LOGIN" --arg marker "<!-- ai-review-decision run=$DECISION_RUN -->" '
+            jq -sc --arg login "github-actions[bot]" --arg marker "<!-- ai-review-decision run=$DECISION_RUN -->" '
               [.[][] | select(.user.login == $login) |
                select((.body // "" | split("\n")) as $lines |
                  $lines[0] == "## 🚦 Merge Decision" and ($lines | index($marker)))] | last // {}')
@@ -2248,17 +2066,14 @@ jobs:
             NEEDS_OWNER=true
           fi
           UNFIXED=$(sed -nE 's/^\*\*Unfixed blockers:\*\* ([0-9]{1,9})$/\1/p' <<< "$COMMENT_BODY" | head -n 1)
-          PUSHED_SHA=$(sed -nE 's/^\*\*Pushed head:\*\* `([0-9a-f]{40})`$/\1/p' <<< "$COMMENT_BODY" | head -n 1)
           # Check for GO or NO-GO in the decision line
           # Looking for patterns like "**Decision: 🟢 GO**" or "**Decision: 🔴 NO-GO**"
           if echo "$COMMENT_BODY" | grep -qE "Decision:.*🟢.*GO|Decision:.*GO.*🟢"; then
             # A later run carries this GO over only from the head it names,
-            # so the GO must name the head this run reviewed. A fix the agent
-            # pushed is a new head and gets its own review.
+            # so the GO must name the head this run reviewed.
             MARKER=$(echo "$COMMENT_BODY" | sed -nE 's/^\*\*Reviewed head:\*\* `([0-9a-f]{40})`$/\1/p' | head -n 1)
             if [ -n "$REVIEWED_SHA" ] && [ "$MARKER" = "$REVIEWED_SHA" ]; then
               echo "current=true" >> "$GITHUB_OUTPUT"
-              echo "decision_head=${PUSHED_SHA:-$REVIEWED_SHA}" >> "$GITHUB_OUTPUT"
               echo "Merge decision: GO for $REVIEWED_SHA"
               echo "decision=GO" >> $GITHUB_OUTPUT
             else
@@ -2268,12 +2083,11 @@ jobs:
           elif grep -Fxq '**Decision: 🔴 NO-GO**' <<< "$COMMENT_BODY"; then
             # The task of the implementation agent: the "### Unfixed blockers"
             # section of this comment, or the whole comment if it has none.
-            # The comment is trusted: this run's marker, from the WORKFLOW_PAT account.
+            # The comment is trusted: this run's marker, posted with this job's token.
             BLOCKERS=$(awk '/^### Unfixed blockers[[:space:]]*$/ {on=1; next} on && /^##?#? / {exit} on' <<< "$COMMENT_BODY")
             [ -n "$(tr -d '[:space:]' <<< "$BLOCKERS")" ] || BLOCKERS="$COMMENT_BODY"
             {
               echo "current=true"
-              echo "decision_head=${PUSHED_SHA:-$REVIEWED_SHA}"
               echo "needs_owner=$NEEDS_OWNER"
               echo "unfixed_blockers=$UNFIXED"
               echo "blockers_b64=$(printf '%s' "${BLOCKERS:0:20000}" | base64 -w0)"
@@ -2326,8 +2140,7 @@ jobs:
           echo "stop_reason=$REASON" >> "$GITHUB_OUTPUT"
           echo "hand_off=$HAND_OFF" >> "$GITHUB_OUTPUT"
 
-  # A NO-GO whose blockers have a known fix that was too large for the Merge
-  # Decision. An implementation agent builds the fixes on the PR branch. It
+  # A NO-GO whose blockers have a known fix. An implementation agent builds the fixes on the PR branch. It
   # commits; the hook gate runs the pre-push hook on its commit; this job
   # pushes the validated commit with WORKFLOW_PAT, so PR Tests and the next
   # round start as after any push. The run belongs to the round that handed
@@ -2381,13 +2194,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
-          EXPECTED_SHA: ${{ needs.merge-decision.outputs.decision_head }}
+          EXPECTED_SHA: ${{ needs.get-context.outputs.head_sha }}
         run: |
           set -euo pipefail
           LOCAL_HEAD=$(git rev-parse HEAD)
           REMOTE_HEAD=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.head.sha')
           if [ "$LOCAL_HEAD" != "$EXPECTED_SHA" ] || [ "$REMOTE_HEAD" != "$EXPECTED_SHA" ]; then
-            echo "The PR head is $REMOTE_HEAD (checkout: $LOCAL_HEAD), expected decision head: $EXPECTED_SHA."
+            echo "The PR head is $REMOTE_HEAD (checkout: $LOCAL_HEAD), expected the reviewed head: $EXPECTED_SHA."
             echo "That push gets its own review round. The implementation agent does not start."
             echo "proceed=false" >> "$GITHUB_OUTPUT"
             echo "outcome=head-moved" >> "$GITHUB_OUTPUT"
@@ -2575,7 +2388,7 @@ jobs:
   all-reviews-passed:
     name: All Required Agent Reviews
     runs-on: ubuntu-latest
-    needs: [get-context, fix-test-failures, ai-review, design-review, test-review, concurrency-review, docs-review, resolve-merge-conflicts, merge-decision, implement-blockers]
+    needs: [get-context, fix-test-failures, combined-review, ai-review, design-review, test-review, concurrency-review, docs-review, resolve-merge-conflicts, merge-decision, implement-blockers]
     if: always() && needs.get-context.outputs.author_authorized == 'true'
     permissions:
       contents: read  # Required for actions/checkout
@@ -2639,7 +2452,7 @@ jobs:
           fi
 
           if [ "${{ needs.get-context.outputs.same_head_no_go }}" = "true" ]; then
-            echo "This head has a NO-GO: it was reviewed, or the Merge Decision pushed it with the NO-GO."
+            echo "This head already has a NO-GO."
             echo "Push a new commit or restart the review."
             exit 1
           fi
@@ -2684,6 +2497,27 @@ jobs:
 
           # If tests passed, check review results
           if [ "$TESTS_PASSED" = "true" ]; then
+            # In the small tier a skipped specialist is fine only because the
+            # combined review ran and did not escalate that facet.
+            if [ "${{ needs.get-context.outputs.review_tier }}" = "small" ]; then
+              if [ "${{ needs.combined-review.result }}" != "success" ]; then
+                echo "Combined Review: ${{ needs.combined-review.result }}"
+                failed=true
+              fi
+              for facet in ${{ needs.combined-review.outputs.escalated }}; do
+                case "$facet" in
+                  design) result="${{ needs.design-review.result }}" ;;
+                  code) result="${{ needs.ai-review.result }}" ;;
+                  tests) result="${{ needs.test-review.result }}" ;;
+                  concurrency) result="${{ needs.concurrency-review.result }}" ;;
+                  docs) result="${{ needs.docs-review.result }}" ;;
+                esac
+                if [ "$result" != "success" ]; then
+                  echo "Escalated facet $facet: $result"
+                  failed=true
+                fi
+              done
+            fi
             if ! check_result "${{ needs.ai-review.result }}"; then
               echo "Code Review: ${{ needs.ai-review.result }}"
               failed=true
@@ -2754,6 +2588,7 @@ jobs:
           echo "  Tests Passed: ${{ needs.get-context.outputs.tests_passed }}"
           echo "  Fix Attempts: ${{ needs.get-context.outputs.fix_attempts }}"
           echo "  Fix Test Failures: ${{ needs.fix-test-failures.result }}"
+          echo "  Combined Review: ${{ needs.combined-review.result }}"
           echo "  Code Review: ${{ needs.ai-review.result }}"
           echo "  Design Review: ${{ needs.design-review.result }}"
           echo "  Test Review: ${{ needs.test-review.result }}"
@@ -2826,8 +2661,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
           # The head this run reviewed or carried the GO to. A commit pushed
-          # later, such as a fix by the merge decision agent, gets no status
-          # until its own run.
+          # later gets no status until its own run.
           HEAD_SHA: ${{ needs.get-context.outputs.head_sha }}
           CARRIED_OVER: ${{ steps.check-results.outputs.carried_over }}
         run: |
@@ -2888,7 +2722,6 @@ jobs:
           } | gh pr comment "$PR_NUMBER" --body-file - --repo "$REPO"
 
       - name: Post review summary comment
-        id: summary
         # Only post summary when reviews actually ran (tests_passed == true)
         # When tests failed, fix-test-failures triggers a new workflow run that will post the summary
         # Skip for draft PRs (no reviews ran)
@@ -2907,6 +2740,10 @@ jobs:
           TESTS_PASSED: ${{ needs.get-context.outputs.tests_passed }}
           FIX_ATTEMPTS: ${{ needs.get-context.outputs.fix_attempts }}
           FIX_RESULT: ${{ needs.fix-test-failures.result }}
+          REVIEW_TIER: ${{ needs.get-context.outputs.review_tier }}
+          TIER_REASON: ${{ needs.get-context.outputs.review_tier_reason }}
+          ESCALATED: ${{ needs.combined-review.outputs.escalated }}
+          COMBINED_RESULT: ${{ needs.combined-review.result }}
           AI_RESULT: ${{ needs.ai-review.result }}
           DESIGN_RESULT: ${{ needs.design-review.result }}
           TEST_RESULT: ${{ needs.test-review.result }}
@@ -2915,7 +2752,6 @@ jobs:
           RESOLVE_CONFLICTS_RESULT: ${{ needs.resolve-merge-conflicts.result }}
           MERGE_RESULT: ${{ needs.merge-decision.result }}
           MERGE_DECISION: ${{ needs.merge-decision.outputs.decision }}
-          DECISION_HEAD: ${{ needs.merge-decision.outputs.decision_head }}
           UNFIXED_BLOCKERS: ${{ needs.merge-decision.outputs.unfixed_blockers }}
           DECISION_CURRENT: ${{ needs.merge-decision.outputs.decision_current }}
           HAND_OFF: ${{ needs.merge-decision.outputs.hand_off }}
@@ -2960,22 +2796,9 @@ jobs:
           # started.
           if [[ "$DECISION_CURRENT" == "true" && "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             if [ "$MERGE_DECISION" = "GO" ]; then
-              GO_PUSHED=no
-              PUSHED_SHA=""
-              if [[ "$DECISION_HEAD" =~ ^[0-9a-f]{40}$ ]] && [ "$DECISION_HEAD" != "$REVIEWED_SHA" ]; then
-                GO_PUSHED=yes
-                PUSHED_SHA="$DECISION_HEAD"
-              fi
-              echo "go_pushed=$GO_PUSHED" >> "$GITHUB_OUTPUT"
-              COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} verdict=go blockers= pushed=${PUSHED_SHA} -->\n"
+              COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} verdict=go blockers= -->\n"
             else
-              # A NO-GO must not push. If it did and reported it, record the
-              # commit: the next run then starts no round on it.
-              NO_GO_PUSHED=""
-              if [[ "$DECISION_HEAD" =~ ^[0-9a-f]{40}$ ]] && [ "$DECISION_HEAD" != "$REVIEWED_SHA" ]; then
-                NO_GO_PUSHED="$DECISION_HEAD"
-              fi
-              COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} verdict=no-go blockers=${UNFIXED_BLOCKERS} pushed=${NO_GO_PUSHED} -->\n"
+              COMMENT+="<!-- ai-review-round round=${REVIEW_ROUND:-1} sha=${REVIEWED_SHA} verdict=no-go blockers=${UNFIXED_BLOCKERS} -->\n"
             fi
           fi
           COMMENT+="**Review round:** ${REVIEW_ROUND:-1} of 3\n\n"
@@ -2984,6 +2807,11 @@ jobs:
           # Indicate PR type
           if [ "$CONFIG_ONLY" = "true" ]; then
             COMMENT+="**PR Type:** ⚙️ Config-only (streamlined review)\n\n"
+          else
+            COMMENT+="**Review tier:** ${REVIEW_TIER:-full} (${TIER_REASON:-no reason recorded})\n\n"
+            if [ "$REVIEW_TIER" = "small" ] && [ "$COMBINED_RESULT" = "success" ]; then
+              COMMENT+="**Escalated facets:** ${ESCALATED:-none}\n\n"
+            fi
           fi
 
           # Follow the results gate so a GO cannot hide an incomplete review.
@@ -3030,6 +2858,9 @@ jobs:
               COMMENT+="| 🔀 Concurrency Review | ⏭️ Skipped (config-only) |\n"
               COMMENT+="| 📚 Docs Review | ⏭️ Skipped (config-only) |\n"
             else
+              if [ "$REVIEW_TIER" = "small" ]; then
+                COMMENT+="| 🧩 Combined Review | $(format_result "$COMBINED_RESULT") |\n"
+              fi
               COMMENT+="| 🎨 Design Review | $(format_result "$DESIGN_RESULT") |\n"
               COMMENT+="| 🔍 Code Review | $(format_result "$AI_RESULT") |\n"
               COMMENT+="| 🧪 Test Review | $(format_result "$TEST_RESULT") |\n"
@@ -3063,8 +2894,6 @@ jobs:
       # The stop rule itself is "Apply the stop rule" in merge-decision. After
       # a hand-off, a new head must come from the implementation run or from
       # another push. Otherwise nothing starts the next round, so stop here.
-      # A GO in round 3 that pushed the current head also stops: the limit leaves no
-      # round to review that change.
       - name: Stop the review loop
         if: |
           always() &&
@@ -3072,14 +2901,11 @@ jobs:
           needs.get-context.outputs.loop_stopped != 'true' &&
           needs.get-context.outputs.same_head_no_go != 'true' &&
           needs.merge-decision.outputs.decision_current == 'true' &&
-          (needs.merge-decision.outputs.decision == 'NO-GO' ||
-           (needs.merge-decision.outputs.decision == 'GO' && steps.summary.outputs.go_pushed == 'yes'))
+          needs.merge-decision.outputs.decision == 'NO-GO'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
           REPO: ${{ github.repository }}
-          MERGE_DECISION: ${{ needs.merge-decision.outputs.decision }}
-          DECISION_HEAD: ${{ needs.merge-decision.outputs.decision_head }}
           REVIEWED_SHA: ${{ needs.get-context.outputs.head_sha }}
           STOP_REASON: ${{ needs.merge-decision.outputs.stop_reason }}
           HAND_OFF: ${{ needs.merge-decision.outputs.hand_off }}
@@ -3089,24 +2915,13 @@ jobs:
           REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
         run: |
           REASON="$STOP_REASON"
-          if [ "$MERGE_DECISION" = "GO" ]; then
-            # This step runs for a GO only when the Merge Decision reported a push.
-            if [ "${REVIEW_ROUND:-1}" -lt 3 ]; then
-              echo "GO in round ${REVIEW_ROUND:-1} of 3 pushed a fix - the next round reviews it"
-              exit 0
-            fi
-            REASON="Round 3 ended in GO, but the Merge Decision pushed a fix. The limit is 3 rounds, so no round reviews that change. The GO covers the commit before it."
-            EXPECTED_SHA="$DECISION_HEAD"
-            HAND_OFF=false
-          elif [ -z "$REASON" ]; then
+          CHECK_HEAD="$HAND_OFF"
+          if [ -z "$REASON" ]; then
             case "$HAND_OFF:$IMPLEMENT_OUTCOME" in
               false:*)
                 # Nothing was handed off, so no agent push will start a round.
-                # Stop unless someone else pushed. A commit that the Merge
-                # Decision pushed with its NO-GO (DECISION_HEAD) is not such a
-                # push: get-context starts no round on it.
-                EXPECTED_SHA="$DECISION_HEAD"
-                ALSO_SHA="$REVIEWED_SHA"
+                # Stop unless someone else pushed.
+                CHECK_HEAD=true
                 REASON="The Merge Decision ended in NO-GO with no unfixed blocker to hand off."
                 ;;
               true:pushed|true:head-moved) ;;
@@ -3121,7 +2936,7 @@ jobs:
             echo "NO-GO in round ${REVIEW_ROUND:-1} of 3 - the loop continues"
             exit 0
           fi
-          if [ "$HAND_OFF" = "true" ] || [ -n "${EXPECTED_SHA:-}" ]; then
+          if [ "$CHECK_HEAD" = "true" ]; then
             LIVE_HEAD=""
             for attempt in 1 2 3; do
               if LIVE_HEAD=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.head.sha') &&
@@ -3135,7 +2950,7 @@ jobs:
               echo "::warning::Could not confirm the live PR head. Skipping the review-loop stop."
               exit 0
             fi
-            if [ "$LIVE_HEAD" != "${EXPECTED_SHA:-$DECISION_HEAD}" ] && [ "$LIVE_HEAD" != "${ALSO_SHA:-}" ]; then
+            if [ "$LIVE_HEAD" != "$REVIEWED_SHA" ]; then
               echo "The PR head moved to $LIVE_HEAD. That head gets its own round."
               exit 0
             fi
@@ -3155,7 +2970,7 @@ jobs:
             echo "**Reason:** $REASON"
             echo ""
             echo "The agents do not review or fix this PR again until the owner acts."
-            echo "Every fix that the Merge Decision or the implementation agent pushed is on the branch."
+            echo "Every fix that the implementation agent pushed is on the branch."
             echo ""
             echo "**Next step for the owner:** read the last Merge Decision comment and, after a hand-off, the"
             echo "\"Implementation of Unfixed Blockers\" comment. Then decide the open"

@@ -398,7 +398,8 @@ participants:
 
 When `isTVPlaying` changes from `true` to `false`:
 1. Music plugin detects the mute condition variable change
-2. Re-evaluates the speaker's mute conditions
+2. Re-evaluates the speaker's mute conditions. It does this in every active zone, because several zones can play
+   at once
 3. Unmutes the Sitting speaker (already at target volume)
 
 The Soundbar is configured in every playback zone that contains Kitchen, but its mute policy is independent:

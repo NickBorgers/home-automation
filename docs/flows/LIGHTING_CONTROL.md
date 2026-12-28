@@ -195,7 +195,7 @@ sequenceDiagram
 
 Rooms with `lux_control.mode: active` hold after a manual change. Rooms without lux control, and rooms in `log_only` mode, have no hold. See [LUX_LIGHTING.md](./LUX_LIGHTING.md).
 
-The plugin remembers the last brightness and kelvin it sent to the room's cans and strips. A report from Home Assistant that differs from that command, after the command's transition ends, counts as a manual change. A change to a strip holds the whole room.
+The plugin remembers the last brightness and kelvin it sent to the room's cans and strips. A report from Home Assistant that differs from that command, after the command's transition ends, counts as a manual change. A manual change to a strip normally holds the whole room. During `night`, followers listed in `all_night_lights` [cannot start a hold](./LUX_LIGHTING.md#follower-manual-holds).
 
 Each room stores its hold in `input_boolean.lux_hold_<room>`, so a hold survives a restart. Turning that helper off in Home Assistant releases the hold. See [LUX_LIGHTING.md](./LUX_LIGHTING.md#the-hold-survives-a-restart).
 
@@ -438,6 +438,25 @@ How it works:
   someone is home and the room turns off, the night lights turn off with the rest of the room. When someone
   comes home and the room turns on, the room's normal scene or lux control takes over the lights. So pick
   night lights that the room's "on" path controls, for example lights in the room's lux-controlled cans.
+
+## All-Night Lights
+
+`all_night_lights` maps individual light entities to their minimum usable Home Assistant `brightness`
+(1–255). Use the lowest value that stays on for each device; some dimmers round low values down to off.
+The night command sends brightness only. Keep these entities out of scenes and other automations that
+would change their brightness during the `night` day phase.
+
+```mermaid
+flowchart TD
+    start[Day phase changes or lighting starts] --> night{Day phase is night?}
+    night -- yes --> minimum[Set night lights to their configured minimum]
+    minimum --> protect[Exclude them from room turn-offs and lux follower commands]
+    night -- Leaving night --> release[Turn off night lights and resume normal control]
+```
+
+The mode is independent of presence and sleep. Unlike an away night light, it also applies to rooms
+that stay on. Outside `night`, a light configured as a lux follower again follows its room. The Pico
+`path_only_at_night` option lets a sleeping-house path operate without changing its night-light target.
 
 ## Related Documentation
 

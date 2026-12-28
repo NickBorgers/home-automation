@@ -23,8 +23,10 @@ func TestDerivedStateHelper_IsAnyoneHome(t *testing.T) {
 	manager.SetBool("isCarolineHome", false)
 	manager.SetBool("isAnyoneHome", false)
 
+	manager.GetComputedStateRegistry().SetClock(mockClock)
+	assert.NoError(t, manager.SetupComputedStateV2())
+	defer manager.StopComputedState()
 	helper := NewDerivedStateHelper(manager, logger)
-	helper.SetClock(mockClock)
 	err := helper.Start()
 	assert.NoError(t, err)
 	defer helper.Stop()
@@ -80,6 +82,8 @@ func TestDerivedStateHelper_IsEveryoneAsleep(t *testing.T) {
 	manager.SetBool("isGuestAsleep", false)
 	manager.SetBool("isEveryoneAsleep", false)
 
+	assert.NoError(t, manager.SetupComputedStateV2())
+	defer manager.StopComputedState()
 	helper := NewDerivedStateHelper(manager, logger)
 	err := helper.Start()
 	assert.NoError(t, err)
@@ -136,6 +140,8 @@ func TestDerivedStateHelper_AutoGuestSleep(t *testing.T) {
 	err := manager.SyncFromHA()
 	assert.NoError(t, err)
 
+	assert.NoError(t, manager.SetupComputedStateV2())
+	defer manager.StopComputedState()
 	helper := NewDerivedStateHelper(manager, logger)
 	err = helper.Start()
 	assert.NoError(t, err)
@@ -168,6 +174,8 @@ func TestDerivedStateHelper_AutoGuestSleepNoOneHome(t *testing.T) {
 	err := manager.SyncFromHA()
 	assert.NoError(t, err)
 
+	assert.NoError(t, manager.SetupComputedStateV2())
+	defer manager.StopComputedState()
 	helper := NewDerivedStateHelper(manager, logger)
 	err = helper.Start()
 	assert.NoError(t, err)
@@ -199,6 +207,8 @@ func TestDerivedStateHelper_AutoGuestSleepNoGuests(t *testing.T) {
 	err := manager.SyncFromHA()
 	assert.NoError(t, err)
 
+	assert.NoError(t, manager.SetupComputedStateV2())
+	defer manager.StopComputedState()
 	helper := NewDerivedStateHelper(manager, logger)
 	err = helper.Start()
 	assert.NoError(t, err)
@@ -239,6 +249,8 @@ func TestDerivedStateHelper_CallbackFiresOnStartup(t *testing.T) {
 	callbackCount := 0
 	var lastAnyOwnerHome, lastAnyoneHome, lastAnyoneAsleep, lastEveryoneAsleep bool
 
+	assert.NoError(t, manager.SetupComputedStateV2())
+	defer manager.StopComputedState()
 	helper := NewDerivedStateHelper(manager, logger)
 	helper.SetUpdateCallback(func(anyOwnerHome, anyoneHome, anyoneAsleep, everyoneAsleep bool) {
 		callbackCount++

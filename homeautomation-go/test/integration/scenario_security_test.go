@@ -25,6 +25,7 @@ func setupSecurityScenarioTest(t *testing.T) (*MockHAServer, *statetracking.Mana
 
 	// Create and start State Tracking plugin (must start before Security)
 	stateTracking := statetracking.NewManager(context.Background(), client, stateManager, logger, false, nil, "", &alert.MockAlerter{})
+	startComputedState(t, stateManager, clock.NewRealClock())
 	require.NoError(t, stateTracking.Start(), "State Tracking manager should start successfully")
 
 	// Create and start Security plugin
@@ -53,6 +54,7 @@ func setupSecurityScenarioTestWithMockClock(t *testing.T) (*MockHAServer, *state
 	// Create and start State Tracking plugin with mock clock
 	stateTracking := statetracking.NewManager(context.Background(), client, stateManager, logger, false, nil, "", &alert.MockAlerter{})
 	stateTracking.SetClock(mockClock)
+	startComputedState(t, stateManager, mockClock)
 	require.NoError(t, stateTracking.Start(), "State Tracking manager should start successfully")
 
 	// Create and start Security plugin with mock clock

@@ -34,13 +34,15 @@ case "$AI_TOOL" in
     exec claude -p \
       --dangerously-skip-permissions \
       --permission-mode=bypassPermissions \
-      --model "${CLAUDE_MODEL:-claude-sonnet-4-6}" \
+      --model "${CLAUDE_MODEL:-claude-sonnet-5-6}" \
       "$PROMPT"
     ;;
   codex)
     export OPENAI_API_KEY="$AI_API_KEY"
     # Codex reads base URL from ~/.codex/config.toml (written by configure-ai.sh).
-    exec codex exec --json --dangerously-bypass-approvals-and-sandbox "$PROMPT"
+    # CODEX_MODEL wins over the model in that file, so one job can run two models.
+    exec codex exec --json --dangerously-bypass-approvals-and-sandbox \
+      ${CODEX_MODEL:+--model "$CODEX_MODEL"} "$PROMPT"
     ;;
   *)
     echo "ERROR: unknown AI_TOOL='${AI_TOOL}' (expected 'claude' or 'codex')" >&2

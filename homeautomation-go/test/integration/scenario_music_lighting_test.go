@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/clock"
 	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/lighting"
 	"homeautomation/internal/plugins/music"
@@ -81,6 +82,7 @@ func setupMusicLightingTest(t *testing.T) (*musicLightingEnv, func()) {
 	})
 
 	// Start plugins in priority order
+	startComputedState(t, manager, clock.NewRealClock())
 	require.NoError(t, env.stateTracking.Start(), "Failed to start state tracking")
 	require.NoError(t, env.lighting.Start(), "Failed to start lighting")
 	require.NoError(t, env.music.Start(), "Failed to start music")

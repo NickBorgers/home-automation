@@ -1571,11 +1571,15 @@ func (zm *ZoneManager) runZoneStart(zone *Zone, playbackOption PlaybackOption, t
 	}
 
 	for attempt := 1; ; attempt++ {
-		if !zm.isCurrentZone(zone) {
+		zm.mu.RLock()
+		if zm.activeZones[zone.Name] != zone {
+			zm.mu.RUnlock()
 			return
 		}
+		zoneSnapshot := *zone
+		zm.mu.RUnlock()
 
-		err := zm.manager.orchestrateZonePlayback(zone, playbackOption, trigger)
+		err := zm.manager.orchestrateZonePlayback(&zoneSnapshot, playbackOption, trigger)
 		if err == nil {
 			zm.setZonePlaybackStatus(zone, ZonePlaybackPlaying)
 			zm.manager.refreshZoneShadowState()
@@ -1606,14 +1610,6 @@ func (zm *ZoneManager) runZoneStart(zone *Zone, playbackOption PlaybackOption, t
 		}
 		trigger = fmt.Sprintf("retry:%s:%d", zone.Name, attempt+1)
 	}
-}
-
-// isCurrentZone reports whether zone is still the active zone under its name.
-// A stopped or replaced zone must not be started again.
-func (zm *ZoneManager) isCurrentZone(zone *Zone) bool {
-	zm.mu.RLock()
-	defer zm.mu.RUnlock()
-	return zm.activeZones[zone.Name] == zone
 }
 
 // setZonePlaybackStatus records the zone's playback status under the zone lock,

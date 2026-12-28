@@ -11,7 +11,12 @@ The load shedding plugin controls thermostats, the EV charger, and the dehumidif
 4. Run the dehumidifier only at white, independently of both EV charging policies
 5. **Windows-open mode**: Pause heating and cooling while an optional helper is on, then return to the target in small steps
 
-The EV charger is optional. Its switch comes from the `ev_charger` block in `configs/ev_charger_config.yaml`, which the `evcharger` safety plugin reads too. With no EV charger configured, load shedding skips the EV charger step and runs every other step. This plugin controls no other EV. Tesla charging is controlled separately through the Tesla Fleet API: it stops at red/yellow, charges slowly at green, and charges at full speed at white. The dehumidifier policy does not change either charger policy.
+The EV charger is optional. Its switch comes from the `ev_charger` block in `configs/ev_charger_config.yaml`, which the `evcharger` safety plugin reads too. With no EV charger configured, load shedding skips the EV charger step and runs every other step. This plugin controls no other EV.
+
+Tesla charging is controlled separately through the Tesla Fleet API. Above the vehicle reserve, red and yellow hold.
+Green uses the minimum charging current when fresh solar surplus covers it. White uses the highest 8 A step the fresh
+surplus covers, or the vehicle maximum when fully covered. See [Tesla energy charging](./TESLA_ENERGY_CHARGING.md)
+for the reserve rules. The dehumidifier policy does not change either charger policy.
 
 ## Energy Level Response
 
@@ -222,7 +227,7 @@ flowchart TD
 
 1. **Hourly forecast** (primary) — `weather.get_forecasts` with `type=hourly`. Scans forward from now for the first hour where outdoor temp falls outside the comfort band ± 5°F margin.
    - **No stress in window** → skip entirely.
-   - **Stress found, remaining solar > 28 kWh** → defer activation; re-check every 15 min until solar tail is reached.
+   - **Stress found, remaining solar > 28 kWh** → defer activation; re-check every 15 min while activation remains deferred.
    - **Solar tail reached (remaining ≤ 28 kWh)** → activate now.
    - Direction: temp below band → pre-heat (shift **up**); temp above band → pre-cool (shift **down**).
    - Note: the hourly comfort margin (±5°F) is intentionally tighter than the daily skip margin (±20°F); the two paths use different thresholds by design.
@@ -259,7 +264,7 @@ When energy dips white→green while the thermal battery is active, the plugin e
 - If energy drops to yellow/red, hard deactivation runs immediately (hysteresis timer cancelled, setpoints reverted)
 - If the window expires without recovery, holds are released and the climate schedule resumes (no explicit setpoint revert — the schedule is more correct than a stale saved value)
 
-Any in-progress stepping goroutine and any deferred-activation recheck timer are cancelled on deactivation.
+Any in-progress stepping goroutine and any deferred-activation recheck timer are cancelled on deactivation. The recheck timer also stops when preconditioning starts, whichever forecast source or thermostat mode started it.
 
 ## Yellow State — Hysteresis Carry
 
@@ -432,6 +437,11 @@ flowchart TD
   equipment run. Targets are whole degrees, rounded toward the room, and they follow the room until they reach
   the goal. Heating and cooling are paced independently, so a room already between the two targets gets its
   comfort targets at once. To change the limit, change `windowsRecoveryMaxGap` in `windows.go`.
+- **Mode change.** After the zone resumes, switching to a different setpoint mode kind, such as `heat` to `cool`,
+  stops further paced target writes. Recovery releases the zone in the chosen mode once it settles, no pause is
+  pending, and load shedding is off. `auto` and `heat_cool` count as the same kind: switching between them does
+  not stop paced recovery, which can overwrite a manually selected target until it hands the zone back or a
+  different setpoint mode kind is selected.
 - **End.** At the goal the hold is released, and the thermostat follows its own schedule again.
 
 ### Priority (default, can be changed)
@@ -482,6 +492,8 @@ failed command is corrected by a later pass.
   and the recovery paces to them. The schedule sets the right targets in one move when the hold is released.
 - The saved comfort target is the one from the start of the pause. If the thermostat's schedule has moved to a
   different target since then, the last move to it, at the release of the hold, is not paced.
+- If the windows close and open again before the thermostat reports the first pause, no second pause is sent. If the
+  resume cancelled the first one, the zone runs for up to 30 minutes until the pause is sent again.
 - During a recovery the plugin turns a zone on again if someone turns it off. To keep heating and cooling off,
   turn the helper on.
 - If Home Assistant or a thermostat cannot be reached, nothing changes until it can. The next pass then sends

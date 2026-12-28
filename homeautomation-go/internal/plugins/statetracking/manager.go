@@ -40,10 +40,10 @@ const (
 	ArrivalDebounceDuration = 5 * time.Minute
 )
 
-// Manager handles automatic computation of derived state variables.
+// Manager handles sleep detection, arrival announcements and the derived-state shadow.
 // This plugin implements the logic from Node-RED's "State Tracking" flow.
 //
-// Derived states computed:
+// Derived states reported (state.ComputedStateRegistry computes them):
 //   - isAnyOwnerHome = isNickHome OR isCarolineHome
 //   - isAnyoneHome = isAnyOwnerHome OR isAssistantHere
 //   - isAnyoneAsleep = isMasterAsleep OR isGuestAsleep
@@ -128,14 +128,13 @@ func (m *Manager) SetClock(c clock.Clock) {
 	m.clock = c
 }
 
-// Start begins computing and maintaining derived states.
-// This must be called before other plugins that depend on derived states (Music, Security).
+// Start begins state tracking. Call state.Manager.SetupComputedStateV2 first: it computes the
+// derived states. Start this plugin before others that depend on them (Music, Security).
 func (m *Manager) Start() error {
 	m.logger.Info("Starting State Tracking Manager")
 
 	// Create and start the derived state helper
 	m.helper = state.NewDerivedStateHelper(m.stateManager, m.logger)
-	m.helper.SetClock(m.clock)
 
 	// Wire up callback to update shadow state when derived states are computed
 	m.helper.SetUpdateCallback(func(anyOwnerHome, anyoneHome, anyoneAsleep, everyoneAsleep bool) {
@@ -801,8 +800,6 @@ func (m *Manager) Reset() error {
 	m.logger.Info("Resetting State Tracking - re-computing all derived states")
 
 	if m.helper != nil {
-		// The helper automatically re-computes all derived states on initialization
-		// and whenever source states change, so we just need to trigger a recalculation
 		if err := m.helper.Recalculate(); err != nil {
 			return fmt.Errorf("failed to recalculate derived states: %w", err)
 		}

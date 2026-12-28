@@ -23,6 +23,7 @@ func TestSleepDetection_HandlersInitialized(t *testing.T) {
 		t.Fatalf("Failed to set isMasterAsleep: %v", err)
 	}
 
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -47,6 +48,7 @@ func TestSleepDetection_LightsTimerControl(t *testing.T) {
 		t.Fatalf("Failed to set isMasterAsleep: %v", err)
 	}
 
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)
@@ -106,6 +108,7 @@ func TestDetectMasterAsleep_Conditions(t *testing.T) {
 				mockHA.SetState("light.primary_suite", tt.primarySuiteState, nil)
 			}
 
+			startComputedState(t, stateMgr)
 			manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 			if err := manager.Start(); err != nil {
 				t.Fatalf("Failed to start manager: %v", err)
@@ -135,6 +138,7 @@ func TestScenario_UserStory_EightSleepFlappingDoesNotWakeMaster(t *testing.T) {
 		t.Fatalf("Failed to set isMasterAsleep: %v", err)
 	}
 
+	startComputedState(t, stateMgr)
 	manager := NewManager(context.Background(), mockHA, stateMgr, logger, false, nil, "", &alert.MockAlerter{})
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Failed to start manager: %v", err)

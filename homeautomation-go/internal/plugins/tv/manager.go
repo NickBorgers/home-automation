@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"homeautomation/internal/clock"
 	"homeautomation/internal/ha"
 	"homeautomation/internal/shadowstate"
 	"homeautomation/internal/state"
@@ -68,7 +69,9 @@ const (
 	LightSyncOffDebounce = 60 * time.Second
 
 	soundbarAudioFormatEntity = "sensor.soundbar_audio_input_format"
-	soundbarQuietDebounce     = 6 * time.Minute
+	soundbarQuietDebounce     = 270 * time.Second // quiet after playback
+	// soundbarSwitchQuietDebounce covers the wait for the first live audio report after a source switch.
+	soundbarSwitchQuietDebounce = 6 * time.Minute
 )
 
 // Manager handles TV monitoring and manipulation
@@ -106,11 +109,11 @@ type Manager struct {
 	tvRemoteChangedAt   time.Time // when the panel entity last changed state
 	appleTVPlayingSince time.Time // when the Apple TV began playing; zero when not playing
 
-	playbackMu            sync.Mutex
-	soundbarAudioFormat   string
-	soundbarQuietUntil    time.Time
-	soundbarQuietTimer    *time.Timer
-	soundbarQuietDebounce time.Duration
+	playbackMu          sync.Mutex
+	soundbarAudioFormat string
+	soundbarQuietUntil  time.Time
+	soundbarQuietTimer  clock.Timer
+	clock               clock.Clock // times the soundbar quiet hold
 
 	// Light sync debounce state
 	lightSyncOffMu       sync.Mutex
@@ -147,7 +150,7 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 		sleepFunc:             time.Sleep,
 		audioSystemRetryDelay: audioSystemRetryDelay,
 		lightSyncOffDebounce:  LightSyncOffDebounce,
-		soundbarQuietDebounce: soundbarQuietDebounce,
+		clock:                 clock.NewRealClock(),
 	}
 	m.bright.powerOnDelay = BrightnessPowerOnDelay
 	m.bright.mismatchRecoveryDelay = brightnessMismatchRecoveryDelay
@@ -237,9 +240,9 @@ func (m *Manager) SetSleepFunc(sleep func(time.Duration)) {
 	m.sleepFunc = sleep
 }
 
-// SetSoundbarQuietDebounce overrides the delay before quiet Apple TV audio releases the soundbar. Call before Start.
-func (m *Manager) SetSoundbarQuietDebounce(delay time.Duration) {
-	m.soundbarQuietDebounce = delay
+// SetClock replaces the clock that times the soundbar quiet hold. Call it before Start.
+func (m *Manager) SetClock(c clock.Clock) {
+	m.clock = c
 }
 
 // Stop stops the TV Manager and cleans up subscriptions
@@ -535,7 +538,7 @@ func (m *Manager) handleSyncBoxPowerChange(entityID string, oldState, newState *
 			return
 		}
 		if hdmiInputState != nil {
-			m.calculateTVPlaying(hdmiInputState.State)
+			m.calculateTVPlaying(hdmiInputState, soundbarQuietDebounce)
 		}
 	}
 
@@ -583,8 +586,15 @@ func (m *Manager) handleHDMIInputChange(entityID string, oldState, newState *ha.
 	// Update shadow state
 	m.shadowTracker.UpdateHDMIInput(hdmiInput)
 
+	// A genuine switch from another source gets the longer quiet hold.
+	quietHold := soundbarQuietDebounce
+	if oldState != nil && oldState.State != "" && oldState.State != "unavailable" && oldState.State != "unknown" &&
+		!strings.Contains(oldState.State, "AppleTV") {
+		quietHold = soundbarSwitchQuietDebounce
+	}
+
 	// Calculate isTVPlaying based on HDMI input
-	m.calculateTVPlaying(hdmiInput)
+	m.calculateTVPlaying(newState, quietHold)
 
 	// A sync box dropout is not an input change.
 	if hdmiInput != "unavailable" && hdmiInput != "unknown" && (oldState == nil || oldState.State != hdmiInput) {
@@ -610,14 +620,16 @@ func (m *Manager) recalculateTVPlaying(appleTVOnly bool) {
 	}
 
 	if hdmiInputState != nil && (!appleTVOnly || strings.Contains(hdmiInputState.State, "AppleTV")) {
-		m.calculateTVPlaying(hdmiInputState.State)
+		m.calculateTVPlaying(hdmiInputState, soundbarQuietDebounce)
 	}
 }
 
-// calculateTVPlaying determines isTVPlaying based on HDMI input and Apple TV state
-func (m *Manager) calculateTVPlaying(hdmiInput string) {
+// calculateTVPlaying determines isTVPlaying based on HDMI input and Apple TV state.
+// quietHold is how long the Apple TV input keeps playing if this call starts a hold.
+func (m *Manager) calculateTVPlaying(hdmiInputState *ha.State, quietHold time.Duration) {
 	m.playbackMu.Lock()
 	defer m.playbackMu.Unlock()
+	hdmiInput := hdmiInputState.State
 
 	// First check if TV is on - if not, nothing is playing
 	isTVOn, err := m.stateManager.GetBool("isTVon")
@@ -701,6 +713,7 @@ func (m *Manager) calculateTVPlaying(hdmiInput string) {
 			m.logger.Error("Failed to get isAppleTVPlaying", zap.Error(err))
 			return
 		}
+		var formatUpdatedSinceSwitch bool
 		formatState, err := m.haClient.GetState(soundbarAudioFormatEntity)
 		if err != nil {
 			m.logger.Debug("Failed to get soundbar audio format", zap.Error(err))
@@ -708,24 +721,27 @@ func (m *Manager) calculateTVPlaying(hdmiInput string) {
 			format := strings.ToLower(strings.TrimSpace(formatState.State))
 			if format != "" && format != "unknown" && format != "unavailable" {
 				m.soundbarAudioFormat = format
+				formatUpdatedSinceSwitch = formatState.LastChanged.After(hdmiInputState.LastChanged)
 			}
 		}
 		format := m.soundbarAudioFormat
 		quiet := format == "no input" || format == "no input connected" || strings.HasSuffix(format, "no audio")
 		isTVPlaying = isAppleTVPlaying || (format != "" && !quiet)
-		if isTVPlaying {
-			m.resetSoundbarQuiet()
-		} else if quiet && wasTVPlaying {
+		switchGrace := quietHold == soundbarSwitchQuietDebounce || !m.soundbarQuietUntil.IsZero()
+		if wasTVPlaying && !isAppleTVPlaying && (quiet || (isTVPlaying && switchGrace && !formatUpdatedSinceSwitch)) {
 			if m.soundbarQuietUntil.IsZero() {
-				m.soundbarQuietUntil = time.Now().Add(m.soundbarQuietDebounce)
-				m.soundbarQuietTimer = time.AfterFunc(m.soundbarQuietDebounce, func() {
+				m.soundbarQuietUntil = m.clock.Now().Add(quietHold)
+				m.soundbarQuietTimer = m.clock.AfterFunc(quietHold, func() {
 					m.recalculateTVPlaying(true)
 				})
 			}
-			isTVPlaying = time.Now().Before(m.soundbarQuietUntil)
-			if !isTVPlaying {
+			if m.clock.Now().Before(m.soundbarQuietUntil) {
+				isTVPlaying = true
+			} else {
 				m.resetSoundbarQuiet()
 			}
+		} else if isTVPlaying {
+			m.resetSoundbarQuiet()
 		}
 	} else {
 		m.resetSoundbarQuiet()

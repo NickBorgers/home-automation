@@ -7,6 +7,13 @@ REPOSITORY RULES (from .github/ci/repo-rules.md of the repository you work in):
 - A good example of a cross-plugin scenario test is test/integration/scenario_sleephygiene_test.go.
 - This repository is public. Follow "Public Text Describes Mechanisms, Not the Deployment" in AGENTS.md for every
   issue, PR, commit and comment.
+- Deployment config lives in a private downstream repository, so a PR here cannot supply it. Missing downstream
+  config is a merge note, not a blocker and not an alignment or scope FAIL, when ALL of these hold: (1) the
+  feature is opt-in and inert without it: with the keys absent, loading succeeds and behavior is unchanged
+  (check this in the code); (2) the keys are documented and a test loads them through YAML from a small fixture
+  with made-up values; (3) the PR body has a `Downstream config:` section that names each key and what it
+  controls, and never a deployment value, room name or entity ID. If one condition fails, that condition is the
+  finding, such as "feature is not inert without config", judged by the normal BLOCKING BAR.
 
 RISK PROFILE (what this repository tolerates; the BLOCKING BAR of the review agents reads it):
 - This is home automation. It is not safety critical. A feature must work in daily use. An accepted,

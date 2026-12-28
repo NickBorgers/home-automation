@@ -1,0 +1,20 @@
+# Paths whose changes always get the full review, whatever their size. One path prefix per line.
+# .github/scripts/review_tier.py reads this file from the default branch. These are the plugins that carry
+# the critical paths and the severe results of the risk profile in repo-rules.md.
+
+# Security alerts.
+homeautomation-go/internal/plugins/security/
+# Water leak and freeze alerts.
+homeautomation-go/internal/plugins/environmental/
+# Alert for a possible broken pipe.
+homeautomation-go/internal/plugins/waterflow/
+# Alerts for the septic system.
+homeautomation-go/internal/plugins/infrastructure/
+# Tells the owner that an alert sensor has a low battery or is dead.
+homeautomation-go/internal/plugins/sensorhealth/
+# Charger safety: overheat and overcurrent.
+homeautomation-go/internal/plugins/evcharger/
+# Controls the thermostats. Heating or cooling left off is severe.
+homeautomation-go/internal/plugins/loadshedding/
+# Starts and stops EV charging. EV charging left off is severe.
+homeautomation-go/internal/plugins/tesla/

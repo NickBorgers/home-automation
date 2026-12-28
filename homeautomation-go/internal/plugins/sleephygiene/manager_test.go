@@ -2,6 +2,7 @@ package sleephygiene
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -1877,42 +1878,30 @@ func TestEightSleepAlarm_RespectsConditions(t *testing.T) {
 }
 
 func TestEightSleepAlarm_NewDayResetsDeduplication(t *testing.T) {
-	t.Parallel(
-	// Test that deduplication is reset on a new day
-	)
+	t.Parallel()
 
 	yesterday := time.Date(2024, 1, 14, 22, 0, 0, 0, time.UTC)
 	today := time.Date(2024, 1, 15, 6, 30, 0, 0, time.UTC)
 
-	manager, _, stateManager, _ := setupTest(t, yesterday)
-
-	// Ensure conditions are met
-	stateManager.SetBool("isAnyoneHome", true)
-	stateManager.SetBool("isMasterAsleep", true)
-	stateManager.SetString("musicPlaybackType", "sleep")
-	stateManager.SetBool("isFadeOutInProgress", false)
+	manager, _, _, _ := setupTest(t, yesterday)
+	manager.readOnly = true
 
 	// Trigger alarm yesterday
 	oldState := &ha.State{State: "off"}
 	newState := &ha.State{State: "alarm"}
 	manager.handleEightSleepAlarm("sensor.nick_s_eight_sleep_side_bed_state_type", oldState, newState)
 
-	// Verify it was marked as triggered
-	if _, triggered := manager.triggeredToday["begin_wake"]; !triggered {
-		t.Fatal("begin_wake should be marked as triggered")
+	if triggerTime := manager.triggeredToday["begin_wake"]; !triggerTime.Equal(yesterday) {
+		t.Fatalf("First alarm recorded begin_wake at %v, want %v", triggerTime, yesterday)
 	}
 
-	// Reset isFadeOutInProgress and update time provider to today
-	stateManager.SetBool("isFadeOutInProgress", false)
 	manager.timeProvider = plugin.FixedTimeProvider{FixedTime: today}
 
 	// Trigger alarm today - should work because it's a new day
 	manager.handleEightSleepAlarm("sensor.nick_s_eight_sleep_side_bed_state_type", oldState, newState)
 
-	// Verify that isFadeOutInProgress was set (new day, not deduplicated)
-	fadeOut, _ := stateManager.GetBool("isFadeOutInProgress")
-	if !fadeOut {
-		t.Error("Alarm on a new day should trigger begin_wake (not deduplicated from yesterday)")
+	if triggerTime := manager.triggeredToday["begin_wake"]; !triggerTime.Equal(today) {
+		t.Errorf("New-day alarm recorded begin_wake at %v, want %v", triggerTime, today)
 	}
 }
 
@@ -2314,6 +2303,7 @@ func TestHandleMasterAsleepChange_TurnsOffEightSleepOnWake(t *testing.T) {
 	snapshot := mockHA.ServiceCallCount()
 
 	manager.handleMasterAsleepChange("isMasterAsleep", true, false)
+	manager.bedOffWG.Wait()
 
 	calls := mockHA.GetServiceCallsSince(snapshot)
 
@@ -2355,6 +2345,7 @@ func TestHandleMasterAsleepChange_NoEightSleepTurnOffInReadOnly(t *testing.T) {
 	snapshot := env.MockHA.ServiceCallCount()
 
 	manager.handleMasterAsleepChange("isMasterAsleep", true, false)
+	manager.bedOffWG.Wait()
 
 	calls := env.MockHA.GetServiceCallsSince(snapshot)
 	for _, c := range calls {
@@ -2374,11 +2365,35 @@ func TestHandleMasterAsleepChange_NoEightSleepTurnOffWhenFallingAsleep(t *testin
 
 	// isMasterAsleep becomes true (person going to sleep) — no climate turn_off expected
 	manager.handleMasterAsleepChange("isMasterAsleep", false, true)
+	manager.bedOffWG.Wait()
 
 	calls := mockHA.GetServiceCallsSince(snapshot)
 	for _, c := range calls {
 		if c.Domain == "climate" {
 			t.Errorf("Unexpected climate service call when going to sleep: %s.%s", c.Domain, c.Service)
 		}
+	}
+}
+
+// A failed call for one bed side must not stop the call for the other side.
+func TestHandleMasterAsleepChange_EightSleepTurnOffContinuesAfterError(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2024, 1, 15, 7, 30, 0, 0, time.UTC)
+	manager, mockHA, _, _ := setupTest(t, now)
+	mockHA.SetServiceFailCount("climate", "turn_off", 1, errors.New("bed service unavailable"))
+	snapshot := mockHA.ServiceCallCount()
+
+	manager.handleMasterAsleepChange("isMasterAsleep", true, false)
+	manager.bedOffWG.Wait()
+
+	var entities []interface{}
+	for _, c := range mockHA.GetServiceCallsSince(snapshot) {
+		if c.Domain == "climate" && c.Service == "turn_off" {
+			entities = append(entities, c.Data["entity_id"])
+		}
+	}
+	// The mock records only successful calls, so only the second side appears.
+	if len(entities) != 1 || entities[0] != bedClimateEntities[1] {
+		t.Errorf("Expected a turn-off for %s after the first side failed, got %v", bedClimateEntities[1], entities)
 	}
 }

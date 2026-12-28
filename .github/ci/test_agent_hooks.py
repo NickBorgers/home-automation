@@ -4,7 +4,7 @@
 Run: make test-ci-agent-hooks
 
 What this protects:
-  * Each live `run-ci-agent` call site whose prompt commits or pushes runs the
+  * Each live `run-ci-agent` or `run-reviewer` call site whose prompt commits or pushes runs the
     caller's `setup_command`, and this repository's callers install the hooks with it.
     The agent container has Go, so the hooks work there.
   * No workflow `run:` step commits. Two steps push: the test fixer and the implementation job publish the
@@ -30,7 +30,6 @@ PROMPTS = os.path.join(ROOT, ".github", "ci", "prompts")
 COMMITTING_PROMPTS = {
     "resolve-issue.md",
     "resolve-pr-conflicts.md",
-    "merge-decision.md",
     "fix-test-failures.md",
     "implement-blockers.md",
 }
@@ -40,7 +39,9 @@ GATED_PROMPTS = {"fix-test-failures.md", "implement-blockers.md"}
 # one of the two sets, so a new agent cannot skip the hook decision by accident.
 READ_ONLY_PROMPTS = {
     "deprecation-check.md",
+    "merge-decision.md",
     "review-code.md",
+    "review-combined.md",
     "review-concurrency.md",
     "review-design.md",
     "review-docs.md",
@@ -59,18 +60,18 @@ def read(path):
 
 
 def agent_steps():
-    """Yield (workflow file, prompt file name, step text) for each run-ci-agent step."""
+    """Yield (workflow file, prompt file name, step text) for each run-ci-agent or run-reviewer step."""
     for name in sorted(os.listdir(WORKFLOWS)):
         if not name.endswith((".yml", ".yaml")):
             continue
         text = read(os.path.join(WORKFLOWS, name))
         # A step starts at a line "      - " (named or not) and ends at the next one.
         for step in re.split(r"(?m)^      - ", text)[1:]:
-            if not re.search(r"uses: \./(\.git/ci-pipeline/)?\.github/actions/run-ci-agent", step):
+            if not re.search(r"uses: \./(\.git/ci-pipeline/)?\.github/actions/run-(ci-agent|reviewer)", step):
                 continue
             m = re.search(r"prompt_file:\s*\S*/prompts/(\S+\.md)\s*$", step, re.M)
             if not m:
-                raise AssertionError(f"{name}: cannot read a literal prompt_file path in a run-ci-agent step")
+                raise AssertionError(f"{name}: cannot read a literal prompt_file path in an agent step")
             yield name, m.group(1), step
 
 
@@ -116,10 +117,11 @@ class CallSites(unittest.TestCase):
         # One push per gated job: the test fixer and the implementation agent.
         allowed = 'if git -c core.hooksPath=/dev/null -c "$AUTH_HEADER" push \\'
         seen = 0
-        for name in sorted(os.listdir(WORKFLOWS)):
-            if not name.endswith((".yml", ".yaml")):
-                continue
-            text = read(os.path.join(WORKFLOWS, name))
+        files = {n: os.path.join(WORKFLOWS, n) for n in os.listdir(WORKFLOWS) if n.endswith((".yml", ".yaml"))}
+        # Its steps run on the runner too. They used to be in the workflow.
+        files["run-reviewer"] = os.path.join(ROOT, ".github", "actions", "run-reviewer", "action.yml")
+        for name in sorted(files):
+            text = read(files[name])
             scripts = [m.group(2) for m in re.finditer(r"(?m)^( +)run: \|[-+]?\n((?:\1 +.*\n|\n)*)", text)]
             scripts += re.findall(r"(?m)^ *(?:- )?run: (?![|>])(.+)$", text)
             for script in scripts:

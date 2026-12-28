@@ -107,6 +107,7 @@ graph LR
     isAnyoneAsleep -.-> sexmode
     musicPlaybackType -.-> sexmode
     isMasterAsleep -.-> sleephygiene
+    musicPlaybackType -.-> sleephygiene
     isAnyoneHome -.-> statetracking
     currentEnergyLevel -.-> tesla
     isAppleTVPlaying -.-> tv

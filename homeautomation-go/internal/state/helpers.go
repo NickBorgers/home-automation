@@ -1,29 +1,26 @@
 package state
 
 import (
-	"sync"
-
-	"homeautomation/internal/clock"
-
 	"go.uber.org/zap"
 )
 
-// Helper functions for derived state computation
-// These implement the logic from Node-RED's State Tracking tab
-
-// DerivedStatesCallback is called when derived states are computed.
+// DerivedStatesCallback reports the current derived presence and sleep states.
 // Parameters: isAnyOwnerHome, isAnyoneHome, isAnyoneAsleep, isEveryoneAsleep
 type DerivedStatesCallback func(anyOwnerHome, anyoneHome, anyoneAsleep, everyoneAsleep bool)
 
-// DerivedStateHelper manages automatic computation of derived states
+var (
+	presenceStates = []string{"isAnyOwnerHome", "isAnyoneHome"}
+	sleepStates    = []string{"isAnyoneAsleep", "isEveryoneAsleep"}
+)
+
+// DerivedStateHelper keeps isGuestAsleep up to date and reports the derived presence and
+// sleep states to a callback. It does not compute those states or own a departure timer:
+// ComputedStateRegistry does both. Call Manager.SetupComputedStateV2 before Start.
 type DerivedStateHelper struct {
-	manager                  *Manager
-	logger                   *zap.Logger
-	subs                     []Subscription
-	onUpdate                 DerivedStatesCallback
-	clock                    clock.Clock
-	anyoneHomeDepartureMu    sync.Mutex
-	anyoneHomeDepartureTimer clock.Timer
+	manager  *Manager
+	logger   *zap.Logger
+	subs     []Subscription
+	onUpdate DerivedStatesCallback
 }
 
 // NewDerivedStateHelper creates a new helper for managing derived states
@@ -32,32 +29,19 @@ func NewDerivedStateHelper(manager *Manager, logger *zap.Logger) *DerivedStateHe
 		manager: manager,
 		logger:  logger,
 		subs:    make([]Subscription, 0),
-		clock:   clock.NewRealClock(),
 	}
 }
 
-// SetClock sets the clock implementation for debounce timers.
-func (h *DerivedStateHelper) SetClock(c clock.Clock) {
-	h.clock = c
-}
-
-// SetUpdateCallback sets a callback that is invoked whenever derived states are computed.
-// The callback receives the current values of all four derived states.
+// SetUpdateCallback sets a callback that receives the four derived states after each input change.
 func (h *DerivedStateHelper) SetUpdateCallback(cb DerivedStatesCallback) {
 	h.onUpdate = cb
 }
 
-// Start begins monitoring and updating derived states
+// Start begins monitoring the inputs of the derived states
 func (h *DerivedStateHelper) Start() error {
 	h.logger.Info("Starting derived state helper")
 
-	// Subscribe to presence changes to update isAnyOwnerHome and isAnyoneHome
-	if err := h.setupPresenceTracking(); err != nil {
-		return err
-	}
-
-	// Subscribe to sleep state changes to update isAnyoneAsleep and isEveryoneAsleep
-	if err := h.setupSleepTracking(); err != nil {
+	if err := h.setupDerivedStateRefresh(); err != nil {
 		return err
 	}
 
@@ -71,15 +55,10 @@ func (h *DerivedStateHelper) Start() error {
 		return err
 	}
 
-	// Initialize derived states immediately
-	h.updateIsAnyOwnerHome()
-	h.updateIsAnyoneHome()
-	h.updateIsAnyoneAsleep()
-	h.updateIsEveryoneAsleep()
+	// Also fills the shadow state when no value changed during init
+	h.refresh(presenceStates...)
+	h.refresh(sleepStates...)
 	h.clearGuestAsleepIfNoGuests() // No guests means no guest is asleep
-
-	// Ensure shadow state is populated even if no values changed during init
-	h.notifyCallback()
 
 	h.logger.Info("Derived state helper started")
 	return nil
@@ -88,101 +67,58 @@ func (h *DerivedStateHelper) Start() error {
 // Stop unsubscribes from all state changes
 func (h *DerivedStateHelper) Stop() {
 	h.logger.Info("Stopping derived state helper")
-	h.cancelAnyoneHomeDepartureDebounce()
 	for _, sub := range h.subs {
 		sub.Unsubscribe()
 	}
 	h.subs = nil
 }
 
-// notifyCallback invokes the update callback with current derived state values.
-// This should be called after any derived state is updated.
-func (h *DerivedStateHelper) notifyCallback() {
+// setupDerivedStateRefresh refreshes the derived states when one of their inputs changes.
+func (h *DerivedStateHelper) setupDerivedStateRefresh() error {
+	for _, input := range []struct {
+		key     string
+		derived []string
+	}{
+		{"isNickHome", presenceStates},
+		{"isCarolineHome", presenceStates},
+		{"isAssistantHere", []string{"isAnyoneHome"}},
+		{"isMasterAsleep", sleepStates},
+		{"isGuestAsleep", sleepStates},
+		{"isHaveGuests", []string{"isEveryoneAsleep"}},
+		// The registry clears isAnyoneHome from its departure timer, with no input change.
+		{"isAnyoneHome", nil},
+	} {
+		sub, err := h.manager.Subscribe(input.key, func(_ string, _, _ interface{}) {
+			h.refresh(input.derived...)
+		})
+		if err != nil {
+			return err
+		}
+		h.subs = append(h.subs, sub)
+	}
+	return nil
+}
+
+// refresh asks the registry to recompute the named states, then reports all four.
+//
+// The registry has already recomputed on the same input change. This second pass repeats a
+// write that failed, and corrects a derived value that something else changed.
+func (h *DerivedStateHelper) refresh(derived ...string) {
+	registry := h.manager.GetComputedStateRegistry()
+	for _, name := range derived {
+		if err := registry.Recalculate(name); err != nil {
+			h.logger.Error("Failed to recalculate derived state", zap.String("key", name), zap.Error(err))
+		}
+	}
+
 	if h.onUpdate == nil {
 		return
 	}
-
-	// Gather current values of all derived states
 	isAnyOwnerHome, _ := h.manager.GetBool("isAnyOwnerHome")
 	isAnyoneHome, _ := h.manager.GetBool("isAnyoneHome")
 	isAnyoneAsleep, _ := h.manager.GetBool("isAnyoneAsleep")
 	isEveryoneAsleep, _ := h.manager.GetBool("isEveryoneAsleep")
-
 	h.onUpdate(isAnyOwnerHome, isAnyoneHome, isAnyoneAsleep, isEveryoneAsleep)
-}
-
-// setupPresenceTracking subscribes to presence changes and updates isAnyOwnerHome and isAnyoneHome
-func (h *DerivedStateHelper) setupPresenceTracking() error {
-	// Subscribe to Nick's presence
-	sub1, err := h.manager.Subscribe("isNickHome", func(key string, oldValue, newValue interface{}) {
-		h.logger.Debug("Nick's presence changed", zap.Any("old", oldValue), zap.Any("new", newValue))
-		h.updateIsAnyOwnerHome()
-		h.updateIsAnyoneHome()
-	})
-	if err != nil {
-		return err
-	}
-	h.subs = append(h.subs, sub1)
-
-	// Subscribe to Caroline's presence
-	sub2, err := h.manager.Subscribe("isCarolineHome", func(key string, oldValue, newValue interface{}) {
-		h.logger.Debug("Caroline's presence changed", zap.Any("old", oldValue), zap.Any("new", newValue))
-		h.updateIsAnyOwnerHome()
-		h.updateIsAnyoneHome()
-	})
-	if err != nil {
-		return err
-	}
-	h.subs = append(h.subs, sub2)
-
-	// Subscribe to Assistant's presence
-	sub3, err := h.manager.Subscribe("isAssistantHere", func(key string, oldValue, newValue interface{}) {
-		h.logger.Debug("Assistant's presence changed", zap.Any("old", oldValue), zap.Any("new", newValue))
-		h.updateIsAnyoneHome()
-	})
-	if err != nil {
-		return err
-	}
-	h.subs = append(h.subs, sub3)
-
-	return nil
-}
-
-// setupSleepTracking subscribes to sleep state changes and updates isAnyoneAsleep and isEveryoneAsleep
-func (h *DerivedStateHelper) setupSleepTracking() error {
-	// Subscribe to master bedroom sleep state
-	sub1, err := h.manager.Subscribe("isMasterAsleep", func(key string, oldValue, newValue interface{}) {
-		h.logger.Debug("Master sleep state changed", zap.Any("old", oldValue), zap.Any("new", newValue))
-		h.updateIsAnyoneAsleep()
-		h.updateIsEveryoneAsleep()
-	})
-	if err != nil {
-		return err
-	}
-	h.subs = append(h.subs, sub1)
-
-	// Subscribe to guest bedroom sleep state
-	sub2, err := h.manager.Subscribe("isGuestAsleep", func(key string, oldValue, newValue interface{}) {
-		h.logger.Debug("Guest sleep state changed", zap.Any("old", oldValue), zap.Any("new", newValue))
-		h.updateIsAnyoneAsleep()
-		h.updateIsEveryoneAsleep()
-	})
-	if err != nil {
-		return err
-	}
-	h.subs = append(h.subs, sub2)
-
-	// Subscribe to guest presence: with no guests, isEveryoneAsleep follows the master alone
-	sub3, err := h.manager.Subscribe("isHaveGuests", func(key string, oldValue, newValue interface{}) {
-		h.logger.Debug("Have guests state changed", zap.Any("old", oldValue), zap.Any("new", newValue))
-		h.updateIsEveryoneAsleep()
-	})
-	if err != nil {
-		return err
-	}
-	h.subs = append(h.subs, sub3)
-
-	return nil
 }
 
 // setupAutoSleepDetection implements automatic guest sleep detection
@@ -210,212 +146,6 @@ func (h *DerivedStateHelper) setupAutoSleepDetection() error {
 	h.subs = append(h.subs, sub)
 
 	return nil
-}
-
-// updateIsAnyOwnerHome computes: isAnyOwnerHome = isNickHome OR isCarolineHome
-func (h *DerivedStateHelper) updateIsAnyOwnerHome() {
-	isNickHome, err1 := h.manager.GetBool("isNickHome")
-	isCarolineHome, err2 := h.manager.GetBool("isCarolineHome")
-
-	if err1 != nil || err2 != nil {
-		h.logger.Error("Failed to get owner presence states",
-			zap.Error(err1),
-			zap.Error(err2))
-		return
-	}
-
-	isAnyOwnerHome := isNickHome || isCarolineHome
-
-	// Get current value to check if it changed
-	currentValue, _ := h.manager.GetBool("isAnyOwnerHome")
-	if currentValue == isAnyOwnerHome {
-		h.notifyCallback()
-		return // No change
-	}
-
-	if err := h.manager.SetBool("isAnyOwnerHome", isAnyOwnerHome); err != nil {
-		h.logger.Error("Failed to update isAnyOwnerHome", zap.Error(err))
-		return
-	}
-
-	h.logger.Info("Updated isAnyOwnerHome",
-		zap.Bool("isNickHome", isNickHome),
-		zap.Bool("isCarolineHome", isCarolineHome),
-		zap.Bool("isAnyOwnerHome", isAnyOwnerHome))
-
-	// Notify callback with updated derived states
-	h.notifyCallback()
-}
-
-// updateIsAnyoneHome computes: isAnyoneHome = isAnyOwnerHome OR isAssistantHere
-func (h *DerivedStateHelper) updateIsAnyoneHome() {
-	isAnyOwnerHome, err1 := h.manager.GetBool("isAnyOwnerHome")
-	isAssistantHere, err2 := h.manager.GetBool("isAssistantHere")
-
-	if err1 != nil || err2 != nil {
-		h.logger.Error("Failed to get presence states",
-			zap.Error(err1),
-			zap.Error(err2))
-		return
-	}
-
-	isAnyoneHome := isAnyOwnerHome || isAssistantHere
-
-	// Get current value to check if it changed
-	currentValue, _ := h.manager.GetBool("isAnyoneHome")
-	if isAnyoneHome {
-		h.cancelAnyoneHomeDepartureDebounce()
-		if currentValue == isAnyoneHome {
-			h.notifyCallback()
-			return // No change
-		}
-		if err := h.manager.SetBool("isAnyoneHome", true); err != nil {
-			h.logger.Error("Failed to update isAnyoneHome", zap.Error(err))
-			return
-		}
-
-		h.logger.Info("Updated isAnyoneHome",
-			zap.Bool("isAnyOwnerHome", isAnyOwnerHome),
-			zap.Bool("isAssistantHere", isAssistantHere),
-			zap.Bool("isAnyoneHome", true))
-
-		// Notify callback with updated derived states
-		h.notifyCallback()
-		return
-	}
-
-	if !currentValue {
-		// computed and stored are both false; no state change but still notify so shadow stays aligned
-		h.notifyCallback()
-		return
-	}
-
-	h.anyoneHomeDepartureMu.Lock()
-	defer h.anyoneHomeDepartureMu.Unlock()
-
-	if h.anyoneHomeDepartureTimer != nil {
-		return
-	}
-	h.anyoneHomeDepartureTimer = h.clock.AfterFunc(AnyoneHomeDepartureDebounceDelay, func() {
-		h.finishAnyoneHomeDepartureDebounce()
-	})
-	h.logger.Info("Started isAnyoneHome departure debounce",
-		zap.Duration("delay", AnyoneHomeDepartureDebounceDelay))
-}
-
-func (h *DerivedStateHelper) cancelAnyoneHomeDepartureDebounce() {
-	h.anyoneHomeDepartureMu.Lock()
-	defer h.anyoneHomeDepartureMu.Unlock()
-
-	if h.anyoneHomeDepartureTimer == nil {
-		return
-	}
-	h.anyoneHomeDepartureTimer.Stop()
-	h.anyoneHomeDepartureTimer = nil
-	h.logger.Info("Canceled isAnyoneHome departure debounce")
-}
-
-func (h *DerivedStateHelper) finishAnyoneHomeDepartureDebounce() {
-	h.anyoneHomeDepartureMu.Lock()
-	h.anyoneHomeDepartureTimer = nil
-	h.anyoneHomeDepartureMu.Unlock()
-
-	isAnyOwnerHome, err1 := h.manager.GetBool("isAnyOwnerHome")
-	isAssistantHere, err2 := h.manager.GetBool("isAssistantHere")
-	if err1 != nil || err2 != nil {
-		h.logger.Error("Failed to get presence states after departure debounce",
-			zap.Error(err1),
-			zap.Error(err2))
-		return
-	}
-	if isAnyOwnerHome || isAssistantHere {
-		return
-	}
-
-	if err := h.manager.SetBool("isAnyoneHome", false); err != nil {
-		h.logger.Error("Failed to update isAnyoneHome", zap.Error(err))
-		return
-	}
-
-	h.logger.Info("Updated isAnyoneHome after departure debounce",
-		zap.Bool("isAnyOwnerHome", isAnyOwnerHome),
-		zap.Bool("isAssistantHere", isAssistantHere),
-		zap.Bool("isAnyoneHome", false))
-
-	h.notifyCallback()
-}
-
-// updateIsAnyoneAsleep computes: isAnyoneAsleep = isMasterAsleep OR isGuestAsleep
-func (h *DerivedStateHelper) updateIsAnyoneAsleep() {
-	isMasterAsleep, err1 := h.manager.GetBool("isMasterAsleep")
-	isGuestAsleep, err2 := h.manager.GetBool("isGuestAsleep")
-
-	if err1 != nil || err2 != nil {
-		h.logger.Error("Failed to get sleep states for isAnyoneAsleep",
-			zap.Error(err1),
-			zap.Error(err2))
-		return
-	}
-
-	isAnyoneAsleep := isMasterAsleep || isGuestAsleep
-
-	// Get current value to check if it changed
-	currentValue, _ := h.manager.GetBool("isAnyoneAsleep")
-	if currentValue == isAnyoneAsleep {
-		h.notifyCallback()
-		return // No change
-	}
-
-	if err := h.manager.SetBool("isAnyoneAsleep", isAnyoneAsleep); err != nil {
-		h.logger.Error("Failed to update isAnyoneAsleep", zap.Error(err))
-		return
-	}
-
-	h.logger.Info("Updated isAnyoneAsleep",
-		zap.Bool("isMasterAsleep", isMasterAsleep),
-		zap.Bool("isGuestAsleep", isGuestAsleep),
-		zap.Bool("isAnyoneAsleep", isAnyoneAsleep))
-
-	// Notify callback with updated derived states
-	h.notifyCallback()
-}
-
-// updateIsEveryoneAsleep computes: isEveryoneAsleep = isMasterAsleep AND (isGuestAsleep OR NOT isHaveGuests)
-func (h *DerivedStateHelper) updateIsEveryoneAsleep() {
-	isMasterAsleep, err1 := h.manager.GetBool("isMasterAsleep")
-	isGuestAsleep, err2 := h.manager.GetBool("isGuestAsleep")
-	isHaveGuests, err3 := h.manager.GetBool("isHaveGuests")
-
-	if err1 != nil || err2 != nil || err3 != nil {
-		h.logger.Error("Failed to get sleep states",
-			zap.Error(err1),
-			zap.Error(err2),
-			zap.Error(err3))
-		return
-	}
-
-	isEveryoneAsleep := isMasterAsleep && (isGuestAsleep || !isHaveGuests)
-
-	// Get current value to check if it changed
-	currentValue, _ := h.manager.GetBool("isEveryoneAsleep")
-	if currentValue == isEveryoneAsleep {
-		h.notifyCallback()
-		return // No change
-	}
-
-	if err := h.manager.SetBool("isEveryoneAsleep", isEveryoneAsleep); err != nil {
-		h.logger.Error("Failed to update isEveryoneAsleep", zap.Error(err))
-		return
-	}
-
-	h.logger.Info("Updated isEveryoneAsleep",
-		zap.Bool("isMasterAsleep", isMasterAsleep),
-		zap.Bool("isGuestAsleep", isGuestAsleep),
-		zap.Bool("isHaveGuests", isHaveGuests),
-		zap.Bool("isEveryoneAsleep", isEveryoneAsleep))
-
-	// Notify callback with updated derived states
-	h.notifyCallback()
 }
 
 // checkAutoGuestSleep checks if guest should be automatically marked as asleep
@@ -513,10 +243,8 @@ func (h *DerivedStateHelper) clearGuestAsleepIfNoGuests() {
 func (h *DerivedStateHelper) Recalculate() error {
 	h.logger.Info("Recalculating all derived states")
 
-	h.updateIsAnyOwnerHome()
-	h.updateIsAnyoneHome()
-	h.updateIsAnyoneAsleep()
-	h.updateIsEveryoneAsleep()
+	h.refresh(presenceStates...)
+	h.refresh(sleepStates...)
 	h.clearGuestAsleepIfNoGuests()
 
 	h.logger.Info("Recalculation complete")

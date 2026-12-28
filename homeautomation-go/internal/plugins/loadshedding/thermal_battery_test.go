@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/ha"
 	"homeautomation/pkg/testutil"
 
 	"github.com/stretchr/testify/assert"
@@ -1703,4 +1704,262 @@ func TestThermalBattery_SolarTail_FallsBackToDailyWhenHourlyUnavailable(t *testi
 	assert.True(t, ls.IsThermalBatteryActive(), "Should activate using daily forecast when hourly unavailable")
 	shadow := ls.GetShadowState()
 	assert.False(t, shadow.Outputs.ThermalBattery.Deferred, "Should not be deferred when using daily fallback")
+}
+
+// =============================================================================
+// Activation branches
+// =============================================================================
+
+// TestThermalBattery_ActivationBranches pins the branches of activateThermalBattery that
+// the tests above do not reach: the rarer guards, the outdoor-temperature fallback, the
+// text of each notification, and the failure paths. Every zone starts at 69/72 in heat_cool,
+// so the skip zone is 49-92.
+func TestThermalBattery_ActivationBranches(t *testing.T) {
+	t.Parallel()
+
+	setBoth := func(env *testutil.Env, mode string, attributes map[string]interface{}) {
+		env.MockHA.SetState(climateHouse, mode, attributes)
+		env.MockHA.SetState(climateSuite, mode, attributes)
+	}
+	hotAt := time.Now().Add(6 * time.Hour)
+
+	tests := []struct {
+		name          string
+		outdoor       string // the fallback sensor; no forecast is configured unless setup adds one
+		setup         func(env *testutil.Env, ls *Manager)
+		wantDirection string // empty means the thermal battery must not become active
+		wantSkip      string
+		wantBody      string
+		wantHoldCalls int
+	}{
+		{
+			name: "energy is no longer white", outdoor: "35",
+			setup: func(env *testutil.Env, _ *Manager) {
+				require.NoError(t, env.StateMgr.SetString("currentEnergyLevel", "green"))
+			},
+			wantSkip: "energy not white",
+		},
+		{
+			name: "windows are open", outdoor: "35",
+			setup: func(env *testutil.Env, ls *Manager) {
+				env.MockHA.SetState(windowsOpenHelper, "on", nil)
+				ls.windows = map[string]*windowsZone{}
+			},
+			wantSkip: "windows are open",
+		},
+		{
+			name: "stale holds cannot be cleared", outdoor: "35",
+			setup: func(env *testutil.Env, _ *Manager) {
+				env.MockHA.SetState(thermostatHoldHouse, "on", nil)
+				env.MockHA.SetServiceError("switch", "turn_off", fmt.Errorf("refused"))
+			},
+		},
+		{
+			name: "thermostat cannot be read", outdoor: "35",
+			setup: func(env *testutil.Env, ls *Manager) {
+				ls.thermostats.haClient = missingEntityClient{HAClient: env.MockHA, missing: climateSuite}
+			},
+		},
+		{
+			name: "unknown HVAC mode", outdoor: "35",
+			setup:    func(env *testutil.Env, _ *Manager) { setBoth(env, "dry", nil) },
+			wantSkip: "unknown HVAC mode: dry",
+		},
+		{
+			name: "outdoor temperature is not a number", outdoor: "unavailable",
+			wantSkip: "outdoor temp not parseable",
+		},
+		{
+			name: "outdoor temperature at the low edge of the skip zone", outdoor: "49",
+			wantSkip: "outdoor temp 49.0°F within skip zone (49-92°F) (fallback)",
+		},
+		{
+			name: "outdoor temperature at the high edge of the skip zone", outdoor: "92",
+			wantSkip: "outdoor temp 92.0°F within skip zone (49-92°F) (fallback)",
+		},
+		{
+			name: "cold outdoor temperature", outdoor: "35",
+			wantDirection: "up", wantHoldCalls: 1,
+			wantBody: "Shifting HVAC UP (pre-heat) by 2°F (step 1/2, outdoor: 35.0°F)",
+		},
+		{
+			name: "hot outdoor temperature", outdoor: "95",
+			wantDirection: "down", wantHoldCalls: 1,
+			wantBody: "Shifting HVAC DOWN (pre-cool) by 2°F (step 1/2, outdoor: 95.0°F)",
+		},
+		{
+			// With no reported high target the skip zone is 49-20, and the outdoor check
+			// looks at the cold side first.
+			name: "outdoor temperature with a missing high target", outdoor: "35",
+			setup: func(env *testutil.Env, _ *Manager) {
+				setBoth(env, "heat_cool", map[string]interface{}{"target_temp_low": 69.0})
+			},
+			wantDirection: "up", wantHoldCalls: 1,
+			wantBody: "Shifting HVAC UP (pre-heat) by 2°F (step 1/2, outdoor: 35.0°F)",
+		},
+		{
+			// The daily forecast check looks at the hot side first.
+			name: "daily forecast is outside the skip zone on both sides",
+			setup: func(env *testutil.Env, _ *Manager) {
+				env.MockHA.SetServiceResponse("weather", "get_forecasts", makeForecastResponse(95, 40))
+			},
+			wantDirection: "down", wantHoldCalls: 1,
+			wantBody: "Shifting HVAC DOWN (pre-cool) by 2°F (step 1/2, forecast high: 95°F, low: 40°F)",
+		},
+		{
+			name: "daily forecast at the edges of the skip zone",
+			setup: func(env *testutil.Env, _ *Manager) {
+				env.MockHA.SetServiceResponse("weather", "get_forecasts", makeForecastResponse(92, 49))
+			},
+			wantSkip: "forecast high 92.0°F/low 49.0°F within skip zone (49-92°F)",
+		},
+		{
+			name: "hot stress in the hourly forecast",
+			setup: func(env *testutil.Env, _ *Manager) {
+				env.MockHA.SetServiceResponse("weather", "get_forecasts", makeHourlyStressForecast(95, hotAt))
+			},
+			wantDirection: "down", wantHoldCalls: 1,
+			wantBody: "Shifting HVAC DOWN (pre-cool) by 2°F (step 1/2, stress at " +
+				hotAt.Local().Format("3:04 PM") + ", high 95°F)",
+		},
+		{
+			name: "single-mode thermostats use no weather data",
+			setup: func(env *testutil.Env, _ *Manager) {
+				setBoth(env, "heat", map[string]interface{}{"temperature": 68.0})
+			},
+			wantDirection: "up", wantHoldCalls: 1,
+			wantBody: "Shifting HVAC UP (pre-heat) by 2°F (step 1/2)",
+		},
+		{
+			name: "a zone in heat_cool decides for a zone in heat", outdoor: "95",
+			setup: func(env *testutil.Env, _ *Manager) {
+				env.MockHA.SetState(climateHouse, "heat", map[string]interface{}{"temperature": 68.0})
+			},
+			wantDirection: "down", wantHoldCalls: 1,
+			wantBody: "Shifting HVAC DOWN (pre-cool) by 2°F (step 1/2, outdoor: 95.0°F)",
+		},
+		{
+			name: "holds cannot be enabled", outdoor: "35",
+			setup: func(env *testutil.Env, _ *Manager) {
+				env.MockHA.SetServiceError("switch", "turn_on", fmt.Errorf("refused"))
+			},
+		},
+		{
+			name: "first step fails", outdoor: "35",
+			setup: func(env *testutil.Env, _ *Manager) {
+				env.MockHA.SetServiceError("climate", "set_temperature", fmt.Errorf("refused"))
+			},
+			wantHoldCalls: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := setupHeatCoolEnv(t, tt.outdoor)
+			require.NoError(t, env.StateMgr.SetString("currentEnergyLevel", "white"))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			// A notification that cannot be sent must not change the outcome.
+			alerter := &alert.MockAlerter{Err: fmt.Errorf("refused")}
+			ls := NewManager(ctx, env.MockHA, env.StateMgr, env.Logger, false, nil, alerter, testEVCharger)
+			if tt.setup != nil {
+				tt.setup(env, ls)
+			}
+			snapshot := env.MockHA.ServiceCallCount()
+
+			ls.mu.Lock()
+			defer ls.mu.Unlock()
+			ls.activateThermalBattery()
+
+			assert.Equal(t, tt.wantDirection != "", ls.thermalBatteryActive)
+			if tt.wantDirection != "" {
+				assert.Equal(t, tt.wantDirection, ls.thermalBatteryDirection)
+			}
+			assert.Equal(t, tt.wantSkip, ls.GetShadowState().Outputs.ThermalBattery.SkipReason)
+
+			holdCalls := 0
+			for _, call := range env.MockHA.GetServiceCallsSince(snapshot) {
+				if call.Domain == "switch" && call.Service == "turn_on" {
+					holdCalls++
+				}
+			}
+			assert.Equal(t, tt.wantHoldCalls, holdCalls)
+
+			if tt.wantBody == "" {
+				assert.Empty(t, alerter.Calls())
+				return
+			}
+			require.Len(t, alerter.Calls(), 1)
+			assert.Equal(t, tt.wantBody, alerter.Calls()[0].Body)
+		})
+	}
+}
+
+// missingEntityClient answers GetState for one entity with an error.
+type missingEntityClient struct {
+	ha.HAClient
+	missing string
+}
+
+func (c missingEntityClient) GetState(entityID string) (*ha.State, error) {
+	if entityID == c.missing {
+		return nil, ha.ErrEntityNotFound
+	}
+	return c.HAClient.GetState(entityID)
+}
+
+// TestThermalBattery_EndOfRunClearsState checks that every way to end a run leaves no
+// state of that run behind.
+func TestThermalBattery_EndOfRunClearsState(t *testing.T) {
+	t.Parallel()
+	hardStop := func(ls *Manager) {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		ls.deactivateThermalBattery("test")
+	}
+	tests := []struct {
+		name     string
+		readOnly bool
+		end      func(ls *Manager)
+	}{
+		{name: "hard deactivation", end: hardStop},
+		{name: "hard deactivation in read-only mode", readOnly: true, end: hardStop},
+		{name: "hysteresis expiry", end: func(ls *Manager) {
+			ls.mu.Lock()
+			ls.enterThermalBatteryHysteresis()
+			ls.mu.Unlock()
+			ls.completeHysteresis()
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := setupHeatCoolEnv(t, "35")
+			require.NoError(t, env.StateMgr.SetString("currentEnergyLevel", "white"))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ls := NewManager(ctx, env.MockHA, env.StateMgr, env.Logger, tt.readOnly, nil, nil, testEVCharger)
+			ls.mu.Lock()
+			ls.thermalBatteryDeferred = true // the run starts after a deferral
+			ls.thermalBatteryDeferCancel = make(chan struct{})
+			ls.activateThermalBattery()
+			require.True(t, ls.thermalBatteryActive)
+			ls.mu.Unlock()
+
+			tt.end(ls)
+
+			ls.mu.Lock()
+			defer ls.mu.Unlock()
+			assert.False(t, ls.thermalBatteryActive)
+			assert.False(t, ls.thermalBatteryDeferred)
+			assert.Nil(t, ls.thermalBatteryDeferCancel)
+			assert.Nil(t, ls.savedSetpoints)
+			assert.Zero(t, ls.thermalBatteryStepsDone)
+			assert.Zero(t, ls.thermalBatteryTargetSteps)
+			assert.Empty(t, ls.thermalBatteryDirection)
+			assert.True(t, ls.thermalBatteryStepStart.IsZero())
+			for _, zone := range thermostatZones {
+				assert.Equal(t, claimSchedule, ls.thermostats.owner[zone.climate])
+			}
+			assert.False(t, ls.GetShadowState().Outputs.ThermalBattery.Active)
+		})
+	}
 }

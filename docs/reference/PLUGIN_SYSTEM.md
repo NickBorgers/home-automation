@@ -189,10 +189,10 @@ type ShadowStateProvider interface {
 
 ### Startup Sequence
 
-Plugins are started in a specific order in `cmd/main.go`:
+Plugins are started in a specific order in `cmd/app/run.go`, which `cmd/main.go` calls:
 
 ```
-1. State Tracking Plugin (first - computes derived states used by others)
+1. State Tracking Plugin (first - sleep detection and guest sleep state used by others)
 2. Day Phase Plugin (provides dayPhase and sunevent state)
 3. Energy Plugin (provides energy level states)
 4. Music Plugin
@@ -204,14 +204,21 @@ Plugins are started in a specific order in `cmd/main.go`:
 10. Reset Coordinator (last - needs all plugins registered)
 ```
 
-**Important:** The State Tracking plugin must start first because other plugins depend on computed states like `isAnyoneHome` and `isAnyoneAsleep`.
+**Important:** `SetupComputedStateV2WithEnergy` runs before any plugin starts. It computes states like `isAnyoneHome` and `isAnyoneAsleep`. The State Tracking plugin starts first among the plugins, because it corrects `isGuestAsleep`, which those states read.
 
 ### Startup Example
 
 ```go
-// In cmd/main.go
+// Startup sequence from cmd/app/run.go
 func main() {
-    // ... initialization ...
+    // ... initialize the client, state manager, logger, readOnly, and energyStates ...
+
+    // Register and initialize computed providers before starting any plugin.
+    if err := stateManager.SetupComputedStateV2WithEnergy(energyStates, nil); err != nil {
+        logger.Fatal("Failed to setup computed state", zap.Error(err))
+    }
+
+    shadowTracker := shadowstate.NewTracker()
 
     // Start plugins in order
     stateTrackingManager := statetracking.NewManager(client, stateManager, logger, readOnly)
@@ -253,14 +260,17 @@ defer stateTrackingManager.Stop()  // Stops first (registered first)
 
 ### State Tracking Plugin (`statetracking`)
 
-**Purpose:** Computes derived state variables from individual presence and sleep states.
+**Purpose:** Detects sleep, announces arrivals, and reports the derived presence and sleep states in its shadow state.
 
 **State Variables Managed:**
+- `isMasterAsleep`, `isGuestAsleep` - Set by sleep detection
+- `didOwnerJustReturnHome` - Set on arrival
+
+**Derived states reported** (`ComputedStateRegistry` in `internal/state` computes them):
 - `isAnyOwnerHome` - Computed from `isNickHome || isCarolineHome`
 - `isAnyoneHome` - Computed from presence states
 - `isAnyoneAsleep` - Computed from `isMasterAsleep || isGuestAsleep`
 - `isEveryoneAsleep` - Computed from sleep states
-- `isAnyoneHomeAndAwake` - Computed from `isAnyoneHome && !isEveryoneAsleep` (the house sleeps only when everyone is asleep)
 
 **Events Subscribed:**
 - `isNickHome`, `isCarolineHome`, `isAssistantHere`

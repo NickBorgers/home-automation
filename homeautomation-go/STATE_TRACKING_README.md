@@ -15,21 +15,9 @@ The implementation provides:
 
 ### Derived States
 
-The `DerivedStateHelper` (in `internal/state/helpers.go`) automatically manages derived states:
+`ComputedStateRegistry` (in `internal/state/computed_registry.go`) computes derived states when their inputs change. The formulas are in the "Computed State Registry" section of [ARCHITECTURE.md](../docs/architecture/ARCHITECTURE.md).
 
-#### isAnyoneHome
-```go
-isAnyoneHome = isNickHome OR isCarolineHome
-```
-
-This state is automatically updated whenever `isNickHome` or `isCarolineHome` changes.
-
-#### isEveryoneAsleep
-```go
-isEveryoneAsleep = isMasterAsleep AND isGuestAsleep
-```
-
-This state is automatically updated whenever `isMasterAsleep` or `isGuestAsleep` changes.
+`DerivedStateHelper` (in `internal/state/helpers.go`) keeps `isGuestAsleep` up to date and reports the derived states to the State Tracking shadow. It does not compute them.
 
 ### Auto Sleep Detection
 
@@ -56,7 +44,9 @@ manager := state.NewManager(haClient, logger, false)
 // Sync from Home Assistant
 manager.SyncFromHA()
 
-// Start derived state helper
+// Start computed state, then the derived state helper
+manager.SetupComputedStateV2()
+defer manager.StopComputedState()
 helper := state.NewDerivedStateHelper(manager, logger)
 helper.Start()
 defer helper.Stop()
@@ -203,7 +193,9 @@ func main() {
     manager := state.NewManager(haClient, logger, false)
     manager.SyncFromHA()
 
-    // Start derived state helper
+    // Start computed state, then the derived state helper
+    manager.SetupComputedStateV2()
+    defer manager.StopComputedState()
     stateHelper := state.NewDerivedStateHelper(manager, logger)
     stateHelper.Start()
     defer stateHelper.Stop()
@@ -241,7 +233,7 @@ make integration-tests
 
 ### Test Coverage
 
-- **State Helpers**: 8 tests covering derived states and auto-sleep detection
+- **State Helpers**: derived states and auto-sleep detection
 - **Config Loader**: 7 tests covering YAML loading and schedule parsing
 - **Day Phase Calculator**: 6 tests covering sun events and phase calculation
 
@@ -251,7 +243,7 @@ All tests include race detection and edge case handling.
 
 ### Design Decisions
 
-1. **Subscription-Based Updates**: The `DerivedStateHelper` uses subscriptions to automatically update derived states, matching Node-RED's event-driven behavior.
+1. **Subscription-Based Updates**: `ComputedStateRegistry` uses subscriptions to update derived states, matching Node-RED's event-driven behavior.
 
 2. **Separate Packages**: Configuration and day phase logic are in separate packages for modularity and testability.
 
