@@ -15,7 +15,7 @@ func init() {
 		Name:        "tesla",
 		Description: "Tesla Fleet API: polls vehicle and Powerwall state, and signs vehicle commands",
 		Priority:    plugin.PriorityDefault,
-		Order:       96, // No other plugin reads anything this one produces
+		Order:       96, // isGridAvailable, its one output that a plugin reads, arrives as a state change
 		Factory:     createPlugin,
 	})
 }
@@ -23,7 +23,8 @@ func init() {
 // createPlugin builds the Tesla plugin. It talks straight to Tesla and keeps
 // what it learns in shadow state. It reads the state manager only for
 // currentEnergyLevel, which drives energy-level charging. It writes to Home
-// Assistant only to publish Powerwall power flows as sensor entities.
+// Assistant only to publish Powerwall power flows as sensor entities, and to set
+// isGridAvailable from the Powerwalls' grid state.
 func createPlugin(ctx *plugin.Context) (plugin.Plugin, error) {
 	stateManager := pkgstate.UnwrapManager(ctx.StateManager)
 	manager := NewManager(ctx.ShutdownCtx, ctx.Logger, ctx.ReadOnly, stateManager, ctx.Registry,

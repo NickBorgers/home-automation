@@ -78,6 +78,8 @@ type Manager struct {
 	powerwallLastGood    time.Time
 	powerwallFailedReads int
 	powerwallMarkedStale bool
+	// stateManager receives isGridAvailable from the live status. It can be nil.
+	stateManager gridAvailabilityWriter
 
 	shadowTracker *shadowstate.TeslaTracker
 
@@ -117,7 +119,8 @@ type Manager struct {
 // readOnly mirrors the application-wide READ_ONLY setting. When it is set the
 // manager still reads from Tesla, but refuses to send any command.
 //
-// stateManager supplies currentEnergyLevel for energy-level charging, and
+// stateManager receives isGridAvailable from the Powerwalls. It supplies
+// currentEnergyLevel for energy-level charging, and
 // homeLat and homeLon locate the house. Energy-level charging stays off when
 // either is missing.
 func NewManager(
@@ -135,6 +138,9 @@ func NewManager(
 	idle := &Manager{
 		ctx: ctx, logger: log, readOnly: readOnly, shadowTracker: tracker,
 		proxyPowerwall: proxy, proxyConfigErr: proxyErr,
+	}
+	if stateManager != nil {
+		idle.stateManager = stateManager
 	}
 
 	cfg, enabled, err := teslaapi.ConfigFromEnv()
@@ -170,6 +176,7 @@ func NewManager(
 		shadowTracker:  tracker,
 		homeLat:        homeLat,
 		homeLon:        homeLon,
+		stateManager:   idle.stateManager,
 	}
 	tracker.UpdateAvailability(true, auth.Authorized(), cfg.VIN)
 

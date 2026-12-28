@@ -109,6 +109,12 @@ func (m *Manager) activateThermalBattery() {
 		return
 	}
 
+	// The reconcile pass evaluates preconditioning again when the rooms are warm enough.
+	if direction == "up" && m.walkColdRooms(savedSetpoints) {
+		m.shadowTracker.RecordThermalBatterySkipped("a room is far below its target")
+		return
+	}
+
 	m.startPreconditioning(savedSetpoints, direction, basis)
 }
 

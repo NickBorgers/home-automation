@@ -87,7 +87,7 @@ func TestRecoveryGoal(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := &Manager{loadSheddingOn: tt.shedding}
+			m := &Manager{loadSheddingOn: tt.shedding, shedLow: tempLowRestricted}
 			got, ok := m.recoveryGoal(tt.comfort)
 			assert.Equal(t, tt.want, got)
 			assert.Equal(t, tt.wantOK, ok)

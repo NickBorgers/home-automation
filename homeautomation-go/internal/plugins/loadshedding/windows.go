@@ -9,6 +9,8 @@ package loadshedding
 // what is missing. A late report, a missed event or a restart is corrected by the next
 // pass. The only saved data is the comfort target of each paused zone.
 //
+// The paced recovery also serves gradual_heat.go, for zones that no window paused.
+//
 // Every function here expects the caller to hold Manager.mu, except handleWindowsInput,
 // which takes no lock, and runWindowsReconciler, which takes mu for each pass.
 
@@ -38,8 +40,11 @@ const (
 
 // windowsZone is a zone that windows-open mode owns: paused, or on its way back.
 type windowsZone struct {
-	// comfort is the mode and the targets to return to. It is the only saved field.
+	// comfort is the mode and the targets to return to. It is saved.
 	comfort shadowstate.SavedSetpoint
+	// gradualHeat is true when the zone was running and only its target is raised in steps
+	// (gradual_heat.go). Then the recovery never turns the zone on. It is saved.
+	gradualHeat bool
 	// pausePendingAfter is the last mode change before an accepted, unconfirmed pause.
 	pausePendingAfter *time.Time
 	// pauseSentAt is when that pause was sent.
@@ -69,6 +74,8 @@ type comfortRecord struct {
 	Temp float64 `json:"t,omitempty"`
 	Low  float64 `json:"l,omitempty"`
 	High float64 `json:"h,omitempty"`
+	// Gradual marks a zone that gradual_heat.go claimed.
+	Gradual bool `json:"g,omitempty"`
 }
 
 // handleWindowsInput asks for a reconcile pass when the helper or a thermostat changes.
@@ -86,7 +93,7 @@ func (m *Manager) handleWindowsInput(entity string, _, reported *ha.State) {
 
 // runWindowsReconciler runs a reconcile pass after each wake-up and on every poll interval.
 // The timer covers what no event announces: the settle time after a resume, a step that
-// waited too long, and a command that failed.
+// waited too long, and a command that failed. That includes a load shedding command.
 func (m *Manager) runWindowsReconciler(stop <-chan struct{}, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -107,6 +114,7 @@ func (m *Manager) runWindowsReconciler(stop <-chan struct{}, interval time.Durat
 			return
 		default:
 		}
+		m.retryShedding()
 		m.reconcileWindows()
 		m.mu.Unlock()
 	}
@@ -132,7 +140,7 @@ func (m *Manager) windowsBlockReason() string {
 		return "windows are open"
 	}
 	if len(m.windows) > 0 {
-		return "recovering after the windows were open"
+		return "a zone is on its way back to its target"
 	}
 	return ""
 }
@@ -162,8 +170,11 @@ func (m *Manager) loadWindowsRecord() bool {
 			windows[zone.climate] = &windowsZone{comfort: shadowstate.SavedSetpoint{
 				EntityID: zone.climate, HVACMode: record.Mode,
 				TargetTemp: record.Temp, TargetLow: record.Low, TargetHigh: record.High,
-			}}
-			m.thermostats.assignZone(zone.climate, claimWindowsRecovery)
+			}, gradualHeat: record.Gradual}
+			if record.Gradual {
+				windows[zone.climate].resumedAt = time.Now() // the zone is already running
+			}
+			m.thermostats.assignZone(zone.climate, windows[zone.climate].recoveryClaim())
 		}
 	}
 	m.windows = windows
@@ -188,6 +199,7 @@ func (m *Manager) saveWindowsRecord() bool {
 			records[entity] = comfortRecord{
 				Mode: wz.comfort.HVACMode,
 				Temp: wz.comfort.TargetTemp, Low: wz.comfort.TargetLow, High: wz.comfort.TargetHigh,
+				Gradual: wz.gradualHeat,
 			}
 		}
 		encoded, err := json.Marshal(records)
@@ -225,22 +237,16 @@ func (m *Manager) reconcileWindows() {
 			m.logger.Warn("Windows-open helper has no usable state; paused and recovering zones wait for it",
 				zap.String("helper", windowsOpenHelper))
 		}
-		return
+	} else {
+		m.windowsHelperWarned = false
 	}
-	m.windowsHelperWarned = false
-	if !m.loadWindowsRecord() {
-		if open && !m.windowsStorageWarned {
-			m.windowsStorageWarned = true
-			m.logger.Warn("Windows-open mode is off: the helper that stores the comfort targets is missing",
-				zap.String("helper", windowsComfortHelper))
-		}
-		return
+	windowsReady := known && m.loadWindowsRecord()
+	if !windowsReady && open && !m.windowsStorageWarned {
+		m.windowsStorageWarned = true
+		m.logger.Warn("Windows-open mode is off: the helper that stores the comfort targets is missing",
+			zap.String("helper", windowsComfortHelper))
 	}
-	if !open && len(m.windows) == 0 {
-		return
-	}
-
-	if open {
+	if windowsReady && open {
 		// The pause outranks preconditioning. Keep the comfort targets that the other
 		// controllers know, then end preconditioning.
 		comfort := make(map[string]shadowstate.SavedSetpoint, len(thermostatZones))
@@ -257,11 +263,14 @@ func (m *Manager) reconcileWindows() {
 		return
 	}
 
-	for _, zone := range thermostatZones {
-		m.recoverZone(zone)
+	reportedSchedule, waitingForSchedule := m.startGradualHeatAfterRelease()
+	recovering := windowsReady && len(m.windows) > 0
+	if recovering {
+		for _, zone := range thermostatZones {
+			m.recoverZone(zone)
+		}
 	}
-	if len(m.windows) == 0 {
-		// The last zone is back. Preconditioning was blocked, so evaluate it again.
+	if !waitingForSchedule && (reportedSchedule || recovering) && len(m.windows) == 0 {
 		if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil && level == energyStateWhite {
 			m.activateThermalBattery()
 		}
@@ -274,6 +283,19 @@ func (m *Manager) pauseZone(zone thermostatZone, known map[string]shadowstate.Sa
 	reported, state, err := m.thermostats.readSetpoint(zone.climate)
 	if err != nil || state.State == "unavailable" || state.State == "unknown" {
 		return
+	}
+
+	if gradual := m.windows[zone.climate]; gradual != nil && gradual.gradualHeat {
+		if reported.HVACMode == "off" {
+			m.abandonGradualHeat(zone) // someone turned this zone off, so do not turn it on later
+			return
+		}
+		// From here on this is a paused zone, which the recovery turns on again.
+		gradual.gradualHeat = false
+		if !m.saveWindowsRecord() {
+			gradual.gradualHeat = true
+			return
+		}
 	}
 
 	wz := m.windows[zone.climate]
@@ -356,7 +378,11 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 	if err != nil || state.State == "unavailable" || state.State == "unknown" {
 		return
 	}
-	m.thermostats.assignZone(zone.climate, claimWindowsRecovery)
+	if wz.gradualHeat && !sameSetpointMode(reported.HVACMode, wz.comfort.HVACMode) {
+		m.abandonGradualHeat(zone)
+		return
+	}
+	m.thermostats.assignZone(zone.climate, wz.recoveryClaim())
 	m.confirmWindowsPause(wz, state)
 
 	now := time.Now()
@@ -468,7 +494,15 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 		return
 	}
 	m.thermostats.assignZone(zone.climate, claimSchedule)
-	m.logger.Info("Windows recovery complete: zone released", zap.String("entity", zone.climate))
+	m.logger.Info("Paced recovery complete: zone released", zap.String("entity", zone.climate))
+}
+
+// recoveryClaim is the claim that the zone has while its targets are paced.
+func (wz *windowsZone) recoveryClaim() thermostatClaim {
+	if wz.gradualHeat {
+		return claimGradualHeat
+	}
+	return claimWindowsRecovery
 }
 
 // recoveryGoal returns the targets that recovery moves to: the restricted band while load
@@ -479,7 +513,7 @@ func (m *Manager) recoveryGoal(comfort shadowstate.SavedSetpoint) (shadowstate.S
 	switch comfort.HVACMode {
 	case "heat":
 		if m.loadSheddingOn {
-			goal.TargetTemp = tempLowRestricted
+			goal.TargetTemp = m.shedLow
 		}
 		return goal, goal.TargetTemp != 0
 	case "cool":
@@ -489,7 +523,7 @@ func (m *Manager) recoveryGoal(comfort shadowstate.SavedSetpoint) (shadowstate.S
 		return goal, goal.TargetTemp != 0
 	case "heat_cool", "auto":
 		if m.loadSheddingOn {
-			goal.TargetLow, goal.TargetHigh = tempLowRestricted, tempHighRestricted
+			goal.TargetLow, goal.TargetHigh = m.shedLow, tempHighRestricted
 		}
 		return goal, goal.TargetLow != 0 && goal.TargetHigh > goal.TargetLow
 	}
@@ -524,7 +558,7 @@ func sameSetpointMode(left, right string) bool {
 }
 
 // pacedSetpoint returns the targets for the current room temperature, on the way to goal.
-// They follow the room, so the gap stays within windowsRecoveryMaxGap. Without a room
+// They follow the room within windowsRecoveryMaxGap, subject to the heating minimum. Without a room
 // temperature there is nothing to pace against, so the result is the goal.
 func pacedSetpoint(goal shadowstate.SavedSetpoint, room float64, hasRoom bool) shadowstate.SavedSetpoint {
 	next := goal
@@ -546,7 +580,7 @@ func pacedSetpoint(goal shadowstate.SavedSetpoint, room float64, hasRoom bool) s
 // pacedHeatTarget limits a target that starts heating. Intermediate targets are whole
 // degrees, rounded toward the room.
 func pacedHeatTarget(goal, room float64) float64 {
-	return math.Min(goal, math.Floor(room+windowsRecoveryMaxGap))
+	return math.Min(goal, math.Max(tempLowOutage, math.Floor(room+windowsRecoveryMaxGap)))
 }
 
 // pacedCoolTarget limits a target that starts cooling.

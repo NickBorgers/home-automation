@@ -44,7 +44,7 @@ All 54 state variables currently implemented in the Go application, organized by
 | isEarlyWakeActive | input_boolean.early_wake_active | Someone is up while a bedroom sleeps; latches isAnyoneHomeAndAwake (set by earlywake/picos, cleared on normal wake or at bedtime) | - |
 | isSleepPrepActive | input_boolean.sleep_prep_active | Sleep prep in progress (go_to_bed fired, waiting for sleep detection) | - |
 | isFreeEnergyAvailable | input_boolean.free_energy_available | Legacy metered-grid flag, retired (always false) | - |
-| isGridAvailable | input_boolean.grid_available | Grid power availability | - |
+| isGridAvailable | input_boolean.grid_available | Grid power availability, set by the Tesla plugin from the Powerwalls' grid state | ComputedOutput |
 | isExpectingSomeone | input_boolean.expecting_someone | Expecting a visitor | - |
 | isNickOfficeOccupied | input_boolean.nick_office_occupied | Nick's office occupancy sensor | - |
 | isKitchenOccupied | input_boolean.kitchen_occupied | Logical kitchen occupancy emitted by the room-presence plugin from Frigate camera events | ComputedOutput |

@@ -5,7 +5,7 @@ This document describes the load shedding automation flow, which manages HVAC th
 ## Overview
 
 The load shedding plugin controls thermostats, the EV charger, and the dehumidifier based on energy levels to:
-1. Restrict HVAC, disable EV charger, and disable dehumidifier when battery is low (red, <15%)
+1. Restrict HVAC, disable EV charger, and disable dehumidifier when battery is low (red, <15%), or already at yellow when the grid is down
 2. Return HVAC and the EV charger to their existing policy when energy is available (green/white)
 3. **Thermal battery**: Pre-condition the house by shifting HVAC setpoints when energy is abundant (white)
 4. Run the dehumidifier only at white, independently of both EV charging policies
@@ -30,16 +30,19 @@ flowchart TD
         checkLevel{"Energy level?"}
         enableLS["Enable load shedding"]
         disableLS["Disable load shedding"]
-        maintain["Maintain current state<br/>(hysteresis)"]
     end
 
     currentLevel --> checkLevel
     checkLevel -->|red| enableLS
     checkLevel -->|green| greenAction["Turn off dehumidifier<br/>Disable load shedding<br/>+ Thermal battery: enter hysteresis if active"]
     checkLevel -->|white| thermalBattery["Restore dehumidifier<br/>Disable load shedding<br/>+ Activate thermal battery"]
-    checkLevel -->|yellow| maintain["Turn off dehumidifier<br/>Maintain HVAC and EV charger state<br/>(hysteresis carry)<br/>Deactivate thermal battery"]
+    checkLevel -->|yellow| gridCheck{"Grid up?"}
+    gridCheck -->|No| outageLS["Turn off dehumidifier<br/>Enable load shedding<br/>at the outage band<br/>Deactivate thermal battery"]
+    gridCheck -->|Yes| maintain
+    maintain["Turn off dehumidifier<br/>Maintain HVAC and EV charger state<br/>(hysteresis carry)<br/>Deactivate thermal battery"]
 
     style enableLS fill:#e74c3c,color:#fff
+    style outageLS fill:#e74c3c,color:#fff
     style greenAction fill:#27ae60,color:#fff
     style thermalBattery fill:#3498db,color:#fff
     style shedPartial fill:#f39c12,color:#fff
@@ -49,30 +52,36 @@ flowchart TD
 
 ### Enable Load Shedding (Low Energy)
 
+With the grid up, both modes adopt existing holds unless a zone still has the outage low target.
+Adopting a hold does not start a new delay. Read-only mode records the decision without sending device commands.
+
 ```mermaid
 flowchart TD
     subgraph Check["Pre-Action Checks"]
         alreadyOn{"Load shedding<br/>already enabled?"}
+        outage{"Grid down?"}
         checkHold{"Thermostat holds<br/>already on?"}
         rateLimit{"Rate limit<br/>(< 1 hour)?"}
     end
 
     subgraph Skip["Skip Actions"]
-        skipOn["Skip<br/>(already enabled)"]
-        skipHold["Skip<br/>(holds already on)"]
+        skipOn["Change the band if the grid<br/>state changed, else skip"]
+        skipHold["Adopt existing holds<br/>without starting a delay"]
         skipRate["Skip<br/>(rate limited)"]
     end
 
     subgraph Actions["Enable Actions"]
         turnOnHold["Turn on thermostat hold<br/>(both zones)"]
-        setTemp["Set temperature range<br/>65°F - 80°F"]
+        setTemp["Set temperature range<br/>65°F - 80°F (grid up)<br/>55°F - 80°F (grid down)"]
         turnOffEV["Turn off EV charger<br/>(if configured)"]
     end
 
     alreadyOn -->|Yes| skipOn
-    alreadyOn -->|No| checkHold
-    checkHold -->|Yes| skipHold
-    checkHold -->|No| rateLimit
+    alreadyOn -->|No| outage
+    outage -->|Yes: skip the other checks| turnOnHold
+    outage -->|No| checkHold
+    checkHold -->|Yes, no outage target| skipHold
+    checkHold -->|No, or outage target still set| rateLimit
     rateLimit -->|Yes| skipRate
     rateLimit -->|No| turnOnHold
     turnOnHold --> setTemp
@@ -98,7 +107,7 @@ flowchart TD
     subgraph Skip["Skip Actions"]
         skipOff["Skip<br/>(already disabled)"]
         skipHold["Skip<br/>(holds already off)"]
-        skipRate["Skip<br/>(rate limited)"]
+        skipRate["Defer release until the delay ends"]
     end
 
     subgraph Actions["Disable Actions"]
@@ -111,6 +120,10 @@ flowchart TD
     checkHold -->|Yes| skipHold
     checkHold -->|No| rateLimit
     rateLimit -->|Yes| skipRate
+    skipRate -->|Release succeeds, energy still white| readOnly{"Read-only?"}
+    readOnly -->|Yes| retryPreconditioning["Reevaluate preconditioning"]
+    readOnly -->|No| waitForSchedule["Wait for fresh climate reports<br/>from released zones"]
+    waitForSchedule -->|No paced recovery needed, energy still white| retryPreconditioning
     rateLimit -->|No| turnOffHold
     turnOffHold --> turnOnEV
 
@@ -124,6 +137,10 @@ flowchart TD
 ## Thermal Battery (Energy Level White)
 
 When energy is abundant (white level), the plugin pre-conditions the house by shifting HVAC setpoints, storing thermal energy in the building mass. This reduces HVAC demand later if energy levels drop.
+
+After a deferred release, a hold switch can report off before the climate entity reports its schedule targets.
+The plugin waits for fresh climate reports before it checks for preconditioning. Paced recovery takes priority.
+In read-only mode, the plugin checks for preconditioning right away because it does not release any holds.
 
 ### Activation Guards
 
@@ -266,9 +283,39 @@ When energy dips white→green while the thermal battery is active, the plugin e
 
 Any in-progress stepping goroutine and any deferred-activation recheck timer are cancelled on deactivation. The recheck timer also stops when preconditioning starts, whichever forecast source or thermostat mode started it.
 
+## Grid Outage — Freeze Protection Band
+
+While the grid is down (`isGridAvailable` is false), the battery and solar are the only energy sources. Load
+shedding then starts at **yellow** instead of red, and it uses the **outage band, 55-80°F**. The goal is to make
+the battery last while the pipes stay safe. Comfort is not a goal.
+
+| Energy level | Grid up | Grid down |
+|--------------|---------|-----------|
+| white, green | Schedule | Schedule |
+| yellow | Schedule, or 65-80°F if red started shedding | 55-80°F, EV charger off |
+| red | 65-80°F, EV charger off | 55-80°F, EV charger off |
+
+- **Why 55°F.** It is the lowest target that the controlled thermostats accept (`min_temp`). Home Assistant
+  rejects a lower one. The thermostat enforces its own target, so heating continues if this app stops. The plugin
+  does not turn the heat off and on to reach a lower temperature, because a stopped app could then freeze the house.
+- **No delay at the start.** The plugin applies the outage band directly, even in a cold room. It skips the
+  one-hour rate limit. The rate limit still applies when the plugin returns to the schedule.
+- **When the grid returns at yellow,** shedding that only the outage started ends. Shedding that red started
+  continues at 65-80°F until green.
+- **Failed commands.** An outage can interrupt the network path to the thermostats. The plugin repeats a failed
+  command every 2 minutes, both at the start and at the end of shedding. The EV charger is handled on its own: during an
+  outage it turns off even if the thermostats cannot be reached. No command can arrive while that path is down, so the thermostats
+  keep their last targets until it works again.
+- **Hold release after a failed band write.** If the holds turn on but the band write fails, recovery still releases them.
+- **A person has the last word.** After the band is applied, the plugin does not overwrite a manual target change
+  until the energy level or the grid state changes the policy.
+
+The Tesla plugin sets `isGridAvailable` from the Powerwalls. See
+[ENERGY_MANAGEMENT.md](./ENERGY_MANAGEMENT.md#grid-availability).
+
 ## Yellow State — Hysteresis Carry
 
-The yellow (15-59%) energy state is the wide hysteresis band that covers normal nightly arbitrage operation. It does **not** shed HVAC or the EV charger — it carries whatever state red (engage) or green (release) last set. The dehumidifier runs only at white and remains off at yellow.
+This section describes yellow with the grid up. The yellow (15-59%) energy state is the wide hysteresis band that covers normal nightly arbitrage operation. It does **not** shed HVAC or the EV charger — it carries whatever state red (engage) or green (release) last set. The dehumidifier runs only at white and remains off at yellow.
 
 **Yellow actions:**
 - Deactivate thermal battery (energy is declining, stop pre-conditioning)
@@ -328,6 +375,7 @@ flowchart LR
         shed["Load shedding<br/>shedding.go"]
         tb["Thermal battery<br/>thermal_battery.go"]
         win["Windows-open mode<br/>windows.go"]
+        heat["Gradual heat<br/>gradual_heat.go"]
     end
 
     subgraph Arbiter["Thermostat arbiter (writes)"]
@@ -338,6 +386,9 @@ flowchart LR
     shed -->|restricted band, release| owner
     tb -->|shift, coast, revert| owner
     win -->|pause, paced recovery| owner
+    shed -->|warmer band or schedule in a cold room| heat
+    tb -->|cold room| heat
+    heat -->|paced recovery| owner
     owner --> calls
     calls --> zones["Thermostat zones"]
     owner --> shadow["Shadow state<br/>thermostatOwners"]
@@ -349,13 +400,14 @@ flowchart LR
 |-------|------------------|------------------------|
 | `windows_open` | The windows-open helper is on | Mode off |
 | `windows_recovery` | The windows closed and the zone is on its way back | Hold on, targets paced to the restricted band (shedding engaged) or to the comfort target |
-| `load_shedding` | Load shedding is engaged (from red until green or white) | Hold on, restricted band |
+| `gradual_heat` | The plugin wants a heating target more than 2°F above the room | Hold on, target paced to the restricted band or outage band (shedding engaged) or to the comfort target |
+| `load_shedding` | Load shedding is engaged (from red until green or white, and at yellow while the grid is down) | Hold on, restricted band or outage band |
 | `preconditioning` | The thermal battery shifts the setpoints | Hold on, setpoints shifted in steps |
 | `preconditioning_coast` | The thermal battery is in hysteresis after a green dip | Hold on; widen the band in `heat_cool`/`auto` or restore the saved target in `heat`/`cool` |
 | `schedule` | No controller has a recorded claim | Hold off, the thermostat follows its own schedule |
 
 The claims are listed from highest priority to lowest. Load shedding ends the thermal battery before it takes
-the zones, and the thermal battery does not start while load shedding is engaged. A zone with a windows claim is
+the zones, and the thermal battery does not start while load shedding is engaged. A zone with a windows claim or a `gradual_heat` claim is
 invisible to the other two controllers: their commands skip it, and windows-open mode applies their policy to it
 (see [Priority](#priority-default-can-be-changed)).
 `GET /api/shadow/loadshedding` exposes the last recorded policy claim keyed by climate entity ID in
@@ -377,6 +429,35 @@ taken while `mu` is held, never the other way round.
 A timer that has already fired cannot be stopped. The deferred load shedding action therefore checks, under
 the lock, that it is still the pending action. If a newer energy level cancelled or replaced it while it
 waited for the lock, it does nothing.
+
+## Gradual Heat
+
+A heating target far above the room can start auxiliary heat, which uses much more energy than the heat pump. This
+matters most after an outage: the room can be near 55°F, and the schedule can want 70°F. So the plugin never asks for
+that jump at once. When a heating target would be more than 2°F above the room, the plugin hands the zone to the paced
+recovery of [windows-open mode](#windows-open-mode). The target moves at most 2°F ahead of the room until it reaches
+the goal. If the room is below 53°F, the 55°F heating minimum takes priority over the 2°F limit.
+
+| Situation | What the plugin does |
+|-----------|----------------------|
+| Load shedding ends | It keeps the hold and walks to the target from before shedding |
+| Shedding moves to a warmer band, for example when the grid returns at red | It walks to that band and stays there |
+| The plugin released a hold, and within 5 minutes the schedule reports a target far above the room | It takes the hold back and walks to that target. This covers a restart, and a schedule that moved on |
+| Preconditioning would start while a room is far below its target | It walks to the normal target first, then evaluates preconditioning again |
+
+- **A schedule target applies for a moment.** While a hold is on, the thermostat does not report the target of its
+  schedule. So in the third case the full target applies from the release until the thermostat reports it and the
+  plugin reacts. That is normally seconds. Auxiliary heat can start in that time. If the thermostat cannot be reached
+  after the release, the full target stays.
+- **Less heat is never delayed.** If a new outage starts during the walk, the outage target applies at once.
+- **Other loads do not wait.** The EV charger is restored when shedding ends, not when the walk ends.
+- **Not covered: changes that the plugin did not make.** A target that a person sets, or a step in the thermostat's own
+  schedule, applies as usual. The exception is the 5 minutes after the plugin released a hold.
+- **A mode change ends the walk.** If someone turns the zone off or picks another mode, the plugin gives the zone back.
+- **Cooling is not covered.** It has no auxiliary heat. Recovery after open windows still paces it.
+- **Preconditioning can add 1°F.** Its steps are 1°F, so its target can be 3°F above the room for a short time.
+- **Needs the two helpers** of [windows-open mode](#setup), because the goal is stored there for a restart. Without them,
+  or without a room temperature, targets apply in one move.
 
 ## Windows-Open Mode
 
@@ -418,7 +499,7 @@ flowchart TD
     goal -->|yes| restricted["Goal = restricted band"]
     goal -->|no| comfort["Goal = saved comfort target"]
     restricted --> step
-    comfort --> step["Resume with a target at most<br/>2°F beyond the room"]
+    comfort --> step["Pace to the goal within 2°F of the room,<br/>with a 55°F heating minimum"]
     step --> reached{"At goal and no<br/>pause report pending?"}
     reached -->|no| wait["Wait for the room,<br/>then the next step"]
     reached -->|yes, shedding engaged| stay["Stay held at the restricted band"]
@@ -434,8 +515,8 @@ flowchart TD
   if they fit that mode. A zone already off is left alone.
   A zone that the mode skips stays unclaimed, under ordinary control.
 - **Recovery.** With a room reading, a target is at most 2°F beyond that reading in the direction that makes the
-  equipment run. Targets are whole degrees, rounded toward the room, and they follow the room until they reach
-  the goal. Heating and cooling are paced independently, so a room already between the two targets gets its
+  equipment run. Heating targets never step below 55°F. Targets use whole degrees, rounded toward the room.
+  They follow the room until they reach the goal. Heating and cooling are paced independently, so a room already between the two targets gets its
   comfort targets at once. To change the limit, change `windowsRecoveryMaxGap` in `windows.go`.
 - **Mode change.** After the zone resumes, switching to a different setpoint mode kind, such as `heat` to `cool`,
   stops further paced target writes. Recovery releases the zone in the chosen mode once it settles, no pause is
@@ -467,7 +548,7 @@ the diagram. A pass reads the current inputs: the helper, whether load shedding 
 reports, and the room temperature. Then it sends what is missing. So a late thermostat report, a missed event or a
 failed command is corrected by a later pass.
 
-- The only saved data is the comfort target of each paused zone. After a restart, everything else is computed
+- The only saved data is the comfort target of each owned zone, and a mark if gradual heat owns it. After a restart, everything else is computed
   again from the current inputs.
 - Thermostats can report a command late. The pass remembers the last target it commanded, and
   sends it again if the thermostat does not report it. When the windows close, the pass always sends the mode, even if the thermostat still reports the
@@ -483,15 +564,17 @@ failed command is corrected by a later pass.
 
 ### Known limits
 
-- After a restart, load shedding is engaged only at red, as before this mode existed. If the app restarts at
-  yellow while shedding was engaged, a recovery goes to the comfort target and not to the restricted band.
+- After a restart, load shedding is engaged only at red, or at yellow while the grid is down. If the app restarts at
+  yellow with the grid up while shedding was engaged, a recovery goes to the comfort target and not to the restricted band.
 - If the app restarted while load shedding was engaged, and the windows open during the same shedding period, the
-  comfort target is not known. When shedding ends, the zone is turned on and released without paced steps.
+  comfort target is not known. When shedding ends, the zone is turned on and released. If the schedule target is far
+  above the room, [gradual heat](#gradual-heat) takes the zone back.
 - If the windows open, or load shedding engages, within a few seconds after another controller changed the
   targets of a zone, the thermostat can still report the old targets. They are then saved as the comfort target,
-  and the recovery paces to them. The schedule sets the right targets in one move when the hold is released.
+  and the recovery paces to them. The schedule sets the right targets when the hold is released.
 - The saved comfort target is the one from the start of the pause. If the thermostat's schedule has moved to a
-  different target since then, the last move to it, at the release of the hold, is not paced.
+  different target since then, the thermostat moves to it when the hold is released. Gradual heat takes the zone back if
+  that target is far above the room. Cooling is not paced here.
 - If the windows close and open again before the thermostat reports the first pause, no second pause is sent. If the
   resume cancelled the first one, the zone runs for up to 30 minutes until the pause is sent again.
 - During a recovery the plugin turns a zone on again if someone turns it off. To keep heating and cooling off,
@@ -517,6 +600,7 @@ failed command is corrected by a later pass.
 |------|-----|------|-------------|
 | Normal | (schedule) | (schedule) | Follow programmed schedule |
 | Load Shedding | 65°F | 80°F | Wider range = less HVAC runtime |
+| Load Shedding, grid down | 55°F | 80°F | Protect the pipes and make the battery last |
 
 The 65-80°F range allows:
 - Winter: Let home cool to 65°F before heating
@@ -524,7 +608,7 @@ The 65-80°F range allows:
 
 ## Rate Limiting
 
-A 1-hour minimum interval between actions prevents:
+A 1-hour minimum interval between actions (except the start of the outage band) prevents:
 - Rapid toggling from energy level fluctuations
 - Excessive wear on HVAC equipment
 - User frustration from constant changes

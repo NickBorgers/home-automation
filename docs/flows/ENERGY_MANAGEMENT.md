@@ -57,6 +57,20 @@ Energy states are ordered from lowest to highest availability:
 | `green` | Green | 60% | 1.0 kW / 5 kWh remaining | Good - energy available |
 | `white` | White | 80% | 4.0 kW / 20 kWh remaining | Abundant solar / stored energy |
 
+### Grid Availability
+
+`isGridAvailable` does not change the energy level. It changes what load shedding does at yellow and red (see
+[LOAD_SHEDDING.md](./LOAD_SHEDDING.md#grid-outage--freeze-protection-band)).
+
+The Tesla plugin sets it from the grid state of each Powerwall system, on every live-status read. One system without the
+grid is an outage. The grid is up only when every system was read and reports it up. In every other case the value
+stays as it is. So when one system cannot be read, another can still report an outage, but nothing can report that the
+grid is back. With local proxies a read runs every 60 seconds
+by default and needs no internet. On the Fleet path it runs every 15 minutes by default and needs the internet, so an
+outage can be seen late or not at all. The value is also written to `input_boolean.grid_available`, in read-only
+mode too, like the energy levels. Without
+Powerwall live status, someone or something else must set that helper.
+
 ### Overall Level Algorithm
 
 ```mermaid

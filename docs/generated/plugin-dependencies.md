@@ -97,6 +97,7 @@ graph LR
     currentEnergyLevel -.-> loadshedding
     isAnyoneHome -.-> loadshedding
     isEveryoneAsleep -.-> loadshedding
+    isGridAvailable -.-> loadshedding
     audioReset -.-> music
     isFadeOutInProgress -.-> music
     musicPlaybackType -.-> music
@@ -147,6 +148,7 @@ graph LR
     statetracking --> didOwnerJustReturnHome
     statetracking --> isGuestAsleep
     statetracking --> isMasterAsleep
+    tesla --> isGridAvailable
     tv --> isAppleTVPlaying
     tv --> isTVPlaying
     tv --> isTVon

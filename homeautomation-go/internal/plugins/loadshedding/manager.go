@@ -38,6 +38,12 @@ const (
 	tempLowRestricted  = 65.0
 	tempHighRestricted = 80.0
 
+	// tempLowOutage is the low target while the grid is down and the battery is at yellow or
+	// red. It protects the pipes, not comfort. 55 is the lowest target that the thermostats
+	// accept (their min_temp); a lower one makes Home Assistant reject the whole command.
+	// The thermostats enforce it themselves, so it holds even if this app stops.
+	tempLowOutage = 55.0
+
 	// Thermal battery: setpoint offset in degrees F
 	thermalBatteryOffset = 2.0
 
@@ -113,9 +119,15 @@ type Manager struct {
 	// thermostats is the only writer of the climate entities and their hold switches.
 	thermostats *thermostatArbiter
 
-	lastAction       time.Time
-	loadSheddingOn   bool
-	nonHVACLoadsShed bool // Whether the EV charger is shed
+	lastAction     time.Time
+	loadSheddingOn bool
+	// shedLow is the low target that load shedding last applied. It is only valid while
+	// loadSheddingOn is true.
+	shedLow float64
+	// redShed is true from red until green or white. At yellow with the grid up, only
+	// shedding that red started continues.
+	redShed          bool
+	nonHVACLoadsShed bool // Whether the last successful command turned the EV charger off, or a restore is due
 	// evChargerSwitch is the EV charger switch entity. Empty means no EV charger is configured,
 	// so load shedding skips the EV charger step.
 	evChargerSwitch string
@@ -297,8 +309,9 @@ func (m *Manager) Start() error {
 
 	// Restart safety: if a previous process left thermostat holds enabled (mid-thermal-battery
 	// or mid-hysteresis), clear them so the climate schedule resumes. Skip when current
-	// energy is red — load shedding may legitimately have those holds enabled, and
-	// the energy-change handler below will re-evaluate and re-establish them as needed.
+	// energy is red, or yellow without the grid — load shedding may legitimately have
+	// those holds enabled, and the energy-change handler below will re-evaluate and
+	// re-establish them as needed.
 	// Zones that windows-open mode owns keep their holds: the saved comfort targets are
 	// read first, and the arbiter then leaves those zones out.
 	m.mu.Lock()
@@ -306,7 +319,7 @@ func (m *Manager) Start() error {
 		m.loadWindowsRecord()
 	}
 	if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil &&
-		level != energyStateRed {
+		level != energyStateRed && !m.outageShedding(level) {
 		m.clearStaleThermostatHolds()
 	}
 	m.mu.Unlock()
@@ -314,6 +327,11 @@ func (m *Manager) Start() error {
 	// Subscribe to energy level changes (shadow inputs captured automatically)
 	if err := m.subHelper.SubscribeToState("currentEnergyLevel", m.handleEnergyChange); err != nil {
 		return fmt.Errorf("failed to subscribe to energy level: %w", err)
+	}
+
+	// Subscribe to grid availability: without the grid, yellow sheds too
+	if err := m.subHelper.SubscribeToState("isGridAvailable", m.handleGridChange); err != nil {
+		return fmt.Errorf("failed to subscribe to isGridAvailable: %w", err)
 	}
 
 	// Subscribe to presence/sleep states for thermal battery guard conditions
@@ -420,15 +438,18 @@ func (m *Manager) handleEnergyChangeWithTrigger(key string, oldValue, newValue i
 	// Determine action based on new state.
 	// Red triggers full load shedding (HVAC band + EV charger off) — battery is below the
 	// arbitrage floor (<15%) and we need to conserve aggressively.
-	// Yellow is the wide hysteresis band covering normal arbitrage operation: no change
-	// to HVAC or EV charger load-shed state (carry whatever red/green set), thermal
-	// battery off. The dehumidifier runs only at white, so every other level turns it off.
+	// Yellow with the grid up is the wide hysteresis band covering normal arbitrage
+	// operation: no change to HVAC or EV charger load-shed state (carry whatever red/green
+	// set), thermal battery off. Yellow without the grid sheds like red, because the battery
+	// is all there is. The dehumidifier runs only at white, so every other level turns it off.
 	switch newLevel {
 	case energyStateRed:
 		m.deactivateThermalBattery("energy level dropped to red")
 		m.shedDehumidifier(newLevel)
+		m.redShed = true
 		m.enableLoadShedding(newLevel, trigger)
 	case energyStateGreen:
+		m.redShed = false
 		m.shedDehumidifier(newLevel)
 		// Green is still a healthy state. Don't snap thermostats back — entering
 		// hysteresis widens the setpoint band so HVAC stays idle, avoiding counter-runs
@@ -438,6 +459,7 @@ func (m *Manager) handleEnergyChangeWithTrigger(key string, oldValue, newValue i
 		m.restoreNonHVACLoads(newLevel)
 		m.disableLoadShedding(newLevel, trigger)
 	case energyStateWhite:
+		m.redShed = false
 		m.restoreDehumidifier(newLevel)
 		m.restoreNonHVACLoads(newLevel)
 		m.disableLoadShedding(newLevel, trigger)
@@ -445,14 +467,28 @@ func (m *Manager) handleEnergyChangeWithTrigger(key string, oldValue, newValue i
 	case energyStateYellow:
 		m.deactivateThermalBattery("energy level dropped to yellow")
 		m.shedDehumidifier(newLevel)
-		m.logger.Info("Energy state is yellow - dehumidifier off, hysteresis carry on other load-shed state, thermal battery off",
-			zap.String("reason", "Wide hysteresis band covering normal arbitrage operation"))
+		m.applyYellowShedding(trigger)
 	default:
 		m.logger.Warn("Unknown energy state",
 			zap.String("state", newLevel))
 	}
 
 	// The energy policy may have changed the goal of a zone that windows-open mode owns.
+	m.reconcileWindows()
+}
+
+// handleGridChange is called when isGridAvailable changes. Only yellow and red depend on the grid.
+func (m *Manager) handleGridChange(key string, _, newValue interface{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	level, err := m.stateManager.GetString("currentEnergyLevel")
+	if err != nil {
+		m.logger.Warn("Failed to read the energy level after a grid change", zap.Error(err))
+		return
+	}
+	m.logger.Info("Grid availability changed", zap.Any("available", newValue), zap.String("energy_level", level))
+	m.applyGridDependentShedding(level, key)
 	m.reconcileWindows()
 }
 

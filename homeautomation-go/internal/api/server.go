@@ -376,9 +376,15 @@ var pluginRegistry = []PluginMetadata{
 		Writes:      []string{"batteryEnergyLevel", "thisHourSolarGeneration", "remainingSolarGeneration", "solarProductionEnergyLevel", "currentEnergyLevel", "isFreeEnergyAvailable"},
 	},
 	{
+		Name:        "tesla",
+		Description: "Charges the car, and reports Powerwall power and grid state",
+		Reads:       []string{"currentEnergyLevel"},
+		Writes:      []string{"isGridAvailable"},
+	},
+	{
 		Name:        "loadshedding",
 		Description: "Controls thermostat based on available energy",
-		Reads:       []string{"currentEnergyLevel"},
+		Reads:       []string{"currentEnergyLevel", "isGridAvailable"},
 		Writes:      []string{},
 	},
 	{

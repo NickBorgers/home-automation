@@ -356,7 +356,7 @@ func (s *MockHAServer) InitializeStates() {
 		"master_asleep", "guest_asleep", "anyone_asleep", "everyone_asleep",
 		"guest_bedroom_door_open", "have_guests",
 		"apple_tv_playing", "tv_playing", "tv_on",
-		"fade_out_in_progress", "free_energy_available", "grid_available",
+		"fade_out_in_progress", "free_energy_available",
 		"expecting_someone", "reset", "lighting_reset", "audio_reset",
 		"music_hold",                    // Manual music hold (isMusicHoldActive)
 		"wake_sequence_active",          // Added for wake sequence user story tests
@@ -372,6 +372,9 @@ func (s *MockHAServer) InitializeStates() {
 			"friendly_name": name,
 		})
 	}
+
+	// A normal house has the grid up. Grid-outage tests turn this off.
+	s.SetState("input_boolean.grid_available", "on", map[string]interface{}{"friendly_name": "grid_available"})
 
 	// Number states
 	s.SetState("input_number.alarm_time", "0", map[string]interface{}{})
