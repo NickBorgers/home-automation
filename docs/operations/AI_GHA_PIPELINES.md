@@ -1379,7 +1379,7 @@ The model for each path is overridable per-workflow via env vars passed into the
 | Pipeline/Job | Tool | Model | Rationale |
 |-------------|------|-------|-----------|
 | `agent-assistant.yml` resolve-issue | codex | `gpt-6.2-sol` | Issue resolution is open-ended |
-| `agent-assistant.yml` resolve-issue, design note review and pre-review | claude | `claude-opus-5-5` | A model other than the implementer |
+| `agent-assistant.yml` resolve-issue, design note review and pre-review | claude | `claude-opus-5-6` | A model other than the implementer |
 | `agent-code-review.yml` combined, code and design review, Merge Decision, both fix jobs | codex | `gpt-6.2-sol` | Judging behavior, intent and severity, and writing code, need the top tier |
 | `agent-code-review.yml` test, concurrency and docs review | codex | `gpt-6.1-terra` | Each checks a narrow domain against written rules, and the Merge Decision judges its findings. In the small tier an escalated one uses `gpt-6.2-sol`, because the first pass found the question hard |
 | Both conflict resolvers | codex | `gpt-6.1-terra` | A conflict is a bounded, focused task |
