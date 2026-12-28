@@ -73,12 +73,12 @@ reviewed, and its push starts the next round. No round is spent on a head that s
    BLOCKING BAR to your own findings. A finding worth keeping below that bar is a merge note.
 4b. EVIDENCE CHECK (production bug fixes): Query Loki and InfluxDB for the incident window yourself and
    find the first wrong event. Confirm the fix guards the path that produced it and the scenario test replays
-   that sequence. If either does not match the evidence, the verdict is NO-GO even if every reviewer approved.
+   that sequence. If either does not match the evidence, the mismatch is a blocker subject to step 3.
    If the evidence is unreachable or expired, disclose the gap in the decision comment without exposing
-   private details. GO remains available when the code and regression test independently establish the
-   failing path and verify the fix. If they leave that path unverified, decide NO-GO.
+   private details. The code and regression test must independently establish the failing path and verify
+   the fix. If they leave that path unverified, the gap is a blocker subject to step 3.
    The replay needs the first wrong event and the code path the fix changes, not the whole incident.
-   In round 2 or 3, LATER ROUNDS also limits what this check may block on.
+   Apply all blocker rules in step 3 to these findings, including LATER ROUNDS in round 2 or 3.
    Skip the replay part for a config-only change (its only runtime change is values in `configs/`).
 5. CROSS-PR CHECK: Read the recent context above. Does this PR conflict with or
    undermine recently merged changes? (e.g., tests still exercising a removed feature)
@@ -98,10 +98,10 @@ reviewed, and its push starts the next round. No round is spent on a head that s
 
 **DECISION CRITERIA:**
 Decide on the head you reviewed. In round 2 or 3, only blockers that LATER ROUNDS allows count.
-Count the blockers from the reviews and from the spot check, including applicable explicit blocking rules
+Count the blockers from the reviews, the spot check and the evidence check. Apply explicit blocking rules
 and their exceptions.
-- GO: No blocker remains, and step 4b passed when applicable.
-- NO-GO: A blocker remains, step 4b failed, or tests are failing.
+- GO: No blocker remains.
+- NO-GO: A blocker remains, or tests are failing.
 
 **IF NO-GO:** List every blocker that you kept, under the heading `### Unfixed blockers`, one numbered
 item each, worst first. The implementation agent gets this section as its whole task and reads nothing

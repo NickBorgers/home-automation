@@ -1738,11 +1738,20 @@ class ReviewGateWiringTest(unittest.TestCase):
                 self.assertIn(rule, bar)
         decision = " ".join(prompt_text("merge-decision").split())
         for rule in ("apply LATER ROUNDS from the BLOCKING BAR to every finding, your own included",
-                     '"Downgraded: new in a later round"', "LATER ROUNDS also limits what this check may block on",
+                     '"Downgraded: new in a later round"',
+                     "Apply all blocker rules in step 3 to these findings, including LATER ROUNDS in round 2 or 3.",
                      '[from round 2: "Carried over." or "Regression."]',
                      "only blockers that LATER ROUNDS allows count"):
             with self.subTest(rule):
                 self.assertIn(rule, decision)
+
+    def test_evidence_findings_cannot_veto_the_verdict_on_their_own(self):
+        decision = " ".join(prompt_text("merge-decision").split())
+        evidence = decision.split("4b. EVIDENCE CHECK", 1)[1].split("5. CROSS-PR CHECK", 1)[0]
+        self.assertNotRegex(evidence, r"\b(?:NO-)?GO\b")
+        criteria = decision.split("**DECISION CRITERIA:**", 1)[1].split("**IF NO-GO:**", 1)[0]
+        self.assertEqual(criteria[criteria.index("- GO:"):].strip(),
+                         "- GO: No blocker remains. - NO-GO: A blocker remains, or tests are failing.")
 
     def test_every_kept_blocker_gets_a_base_check(self):
         decision = " ".join(prompt_text("merge-decision").split())

@@ -943,8 +943,10 @@ The bar is generic. What a repository tolerates is in its `.github/ci/repo-rules
 
 **Decision criteria** apply to the reviewed head.
 
-- **GO** when no blocker remains and any required evidence check passed.
-- **NO-GO** when a blocker remains, a required evidence check fails or tests fail.
+- **GO** when no blocker remains.
+- **NO-GO** when a blocker remains or tests fail.
+
+An evidence check finding can block only if it meets the blocker rules for the current round.
 
 **Replay rule scope**: Reviewers ask a code bug fix to replay the first wrong production event and the path the fix changes, not the whole incident. They do not ask a config-only change for a replay.
 
