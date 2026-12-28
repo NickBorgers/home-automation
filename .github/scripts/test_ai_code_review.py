@@ -65,7 +65,7 @@ MALFORMED = ("", "no line", "text ESCALATE: code = x", "ESCALATE:", "ESCALATE: t
              "ESCALATE: docs = d || security = x", "ESCALATE: docs = d || code", "ESCALATE: docs = d ||",
              "ESCALATE: none || code = x", "ESCALATE: none, but look at the docs", "ESCALATE: code, docs = x",
              "ESCALATE: code = a, tests = b", "ESCALATE: code = a; tests = b", "ESCALATE: code = a | tests = b",
-             "ESCALATE: code = a || docs: b", "ESCALATE: [none | the facets]")
+             "ESCALATE: code = a || docs: b", "ESCALATE: code = x\n\nESCALATE: none", "ESCALATE: [none | the facets]")
 
 GUARD = load("issue_resolve_guard")
 ESCALATION = load("parse_escalation")
@@ -2067,8 +2067,7 @@ class ParseEscalationTest(unittest.TestCase):
                 "code": "a.go: `if a || b == c` is odd", "docs": "y"},
             "ESCALATE: code = a || b": {"code": "a || b"},
             "ESCALATE: code = the tests for code paths, see docs": {"code": "the tests for code paths, see docs"},
-            # The last line counts: the comment may quote the format earlier.
-            "ESCALATE: code = x\n\nESCALATE: none\n": {},
+            "ESCALATE: code = x\n\nESCALATE: code = x\n": one,
             "ESCALATE: code = " + "x" * 600: {"code": "x" * 500},
         }
         for body, expected in cases.items():

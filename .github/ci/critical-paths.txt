@@ -16,3 +16,5 @@ homeautomation-go/internal/plugins/sensorhealth/
 homeautomation-go/internal/plugins/evcharger/
 # Controls the thermostats. Heating or cooling left off is severe.
 homeautomation-go/internal/plugins/loadshedding/
+# Starts and stops EV charging. EV charging left off is severe.
+homeautomation-go/internal/plugins/tesla/

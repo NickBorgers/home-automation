@@ -429,6 +429,8 @@ A PR is `small` when all of these hold:
   lock line changed. The combined reviewer is told to look for these.
 - **No critical path.** No file is under a prefix in the repository's `.github/ci/critical-paths.txt`. The file has
   one prefix per line and is read from the default branch. Without the file there are no critical paths.
+  Here the list holds the plugins `security`, `environmental`, `waterflow`, `infrastructure`, `sensorhealth`,
+  `evcharger`, `loadshedding` and `tesla`. The file gives the reason for each.
   Each repository needs its own list. A downstream repository without one gets no protection for its private
   plugins: a short change to a security plugin there can be `small`.
 - **No merge commit** since the last reviewed commit. Such a commit is a conflict resolution, or hides one. In
@@ -441,11 +443,14 @@ specific worries it and it cannot settle the question, it ends its comment with 
 ESCALATE: concurrency = manager.go: the new callback reads the zone map || docs = <concern>
 ```
 
-`parse_escalation.py` reads the last such line. The specialist of each named facet then runs as in the full
+`parse_escalation.py` reads this line. The specialist of each named facet then runs as in the full
 tier, with its own context and prompt, and always with the top model. It gets the concern as a lead, and it also
 reviews its whole domain, so one concern does not narrow the review. The parser accepts other letter case, bold and
 backticks. It accepts nothing else than `none` or known facets that each have a concern: any other line, or no line,
-fails the job. So a badly written escalation cannot get lost.
+fails the job, and so do two lines that differ. The parser fails closed on the malformed forms that it can recognize.
+Some others still lose a facet: `code = a and tests = b` reads as one concern, and an entry on the next line is not
+read. The backstop is the Merge Decision, which reads the whole combined comment. The strict check can also reject a
+valid concern, for example one that contains `; docs:`. That fails the job and costs a `/review`.
 
 **What the gate needs.** A skipped specialist is fine in the small tier only when `combined-review` succeeded
 and did not escalate that facet. If `combined-review` fails, is cancelled, posts no comment in this run or posts no

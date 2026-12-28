@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read the escalation line from the combined reviewer's comment.
 
-Input:  the comment body on stdin. The last line that starts with `ESCALATE:` counts:
+Input:  the comment body on stdin, with one line that starts with `ESCALATE:`:
           ESCALATE: none
           ESCALATE: concurrency = <concern> || docs = <concern>
 Output: two lines for $GITHUB_OUTPUT:
@@ -9,8 +9,9 @@ Output: two lines for $GITHUB_OUTPUT:
           concerns=<JSON object: facet -> concern>
 
 Letter case, bold and backticks around the line or a facet do not matter. Anything else that is not
-exactly `none` or a list of known facets with a concern is an error (exit 1): the combined review is the
-only review of a small PR, so an escalation must never get lost.
+exactly `none` or a list of known facets with a concern is an error (exit 1), because the combined review
+is the only review of a small PR. This catches the malformed forms that it can recognize, not all of them:
+`code = a and tests = b` is one concern. The Merge Decision reads the whole comment as the backstop.
 """
 
 import json
@@ -36,6 +37,8 @@ def parse(body):
     lines = [match for line in body.splitlines() if (match := LINE.fullmatch(line))]
     if not lines:
         raise ValueError("the comment has no ESCALATE line")
+    if len({match[0].strip() for match in lines}) > 1:
+        raise ValueError("the comment has ESCALATE lines that differ")
     markup, text = lines[-1].groups()
     text = text.strip()
     if markup:
