@@ -200,6 +200,14 @@ For periodic/timer-based plugins that don't use subscriptions (e.g., `dayphase`,
 
 **Concurrency:** Protect shared state with mutexes, use `sync.RWMutex` for read-heavy ops, **serialize WebSocket writes with `writeMu`**.
 
+### Design Step for Large Changes
+
+When you work on a filed issue, decide before you write code whether the change is large. The list of criteria and
+the questions for the note are under "DESIGN STEP" in `.github/ci/prompts/resolve-issue.md`. The CI issue agent
+follows the same text. A small change skips the step. For a large change, write the short design note, have a model
+from a different family review it, and fix or rebut each finding before you implement. In a Claude session, use the
+`codex-review` skill for the review if it is available. Put the note under `## Design` in the PR body.
+
 ### Scenario Tests First
 
 **Every code change that alters behavior starts with a failing scenario test.** This applies to bug fixes

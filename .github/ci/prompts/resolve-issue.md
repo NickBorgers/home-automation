@@ -14,7 +14,7 @@ YOUR TASK:
    code (see "Check the Story Against Production Evidence" in AGENTS.md). Find the first event that went
    wrong. Treat the issue's explanation of the cause as a lead to check, not a fact. If the logs disagree
    with the issue, fix what the logs show. Say in the PR description that the cause differs from the issue.
-3. Explore the codebase to find the code path that produced that event
+3. Explore the codebase to find the code path that produced that event. Then do the DESIGN STEP below.
 4. Implement the fix or feature. For a bug, the scenario test replays the logged sequence.
 5. Run `make unit-tests` to verify your changes work
 6. Create a branch, commit your changes, and open a PR
@@ -28,6 +28,41 @@ RULES:
 - If three similar lines work, don't extract a function.
 - PR text with GitHub Actions syntax (dollar-brace expressions): keep it in single quotes or in a file for
   `--body-file`, so the shell does not expand it.
+
+DESIGN STEP (before you write code):
+Decide whether the change is large. It is large if any of these is true:
+- It changes behavior in more than one plugin, or changes a package that several plugins share.
+- It adds a state variable or a group of config keys, or changes what an existing one means.
+- It adds or changes a component that commands a device which another component also commands.
+- It relies on an external signal that production code does not read yet: an entity, an event, an API field, or a
+  new value of a known one.
+- You expect more than about 300 lines of production code.
+Otherwise it is small. A change to docs or config values only is always small. For a small change, skip this step
+and write "Design step: skipped (small change)" under `## Design` in the PR body. If a small change becomes large
+while you work, stop and do this step.
+
+For a large change:
+a. Write a note of at most 40 lines to a file outside the work tree. Describe mechanisms only, because the note
+   becomes public PR text. Answer:
+   - What does the issue ask for, and what is out of scope?
+   - Which component owns the behavior?
+   - Which existing mechanism does it extend? If none, why is a new one needed?
+   - Which external signals does it rely on, and how did you verify each one? Valid answers are production evidence,
+     an existing reader in the code, or "unverified". A test or the issue text is not evidence.
+   - What else controls the same device or state, and which component decides between them?
+   - Which scenario test will you write first?
+   - About how many lines of production code?
+b. Verify every external signal against the evidence in the note, including the exact value the code will use.
+   If any signal is unverified, stop. Comment on the issue with what you could not verify, and open no PR.
+c. Run `bash .git/ci-pipeline/.github/scripts/review_design_note.sh <note-file>`. Another model reviews the note.
+   This can take 10 minutes, or 20 if the first reviewer fails. Wait for it.
+d. Check each finding. Fix the note, or write one line that says why the finding is wrong. Reapply step b to the
+   revised note before any second review. If the owner component or a signal changed, run the review once more.
+   Never run it a third time. After handling the last review (including a fallback), reapply step b to the final
+   design before writing any code, even if no review succeeded. Do not implement or open a PR if this check fails.
+e. Put the final note under `## Design` in the PR body. Add the `Reviewer:` line that the script printed and one line
+   for each finding: fixed or rejected, and why. Leave out the evidence values that the review quotes. If the script
+   failed, write "Design review: not available".
 
 DOWNSTREAM CONFIG (only when REPOSITORY RULES say deployment config lives in another repository):
 When your change needs deployment config, do not put its values in this repository. Make the feature opt-in and
@@ -74,6 +109,9 @@ gh pr create --title 'Fix #${ISSUE_NUMBER}: <brief description>' \
 
 ## Summary
 <describe what you changed>
+
+## Design
+<the design note and its review, or "Design step: skipped (small change)">
 
 ## Test Plan
 <how to verify the fix>
