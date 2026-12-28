@@ -68,7 +68,7 @@ const (
 	LightSyncOffDebounce = 60 * time.Second
 
 	soundbarAudioFormatEntity = "sensor.soundbar_audio_input_format"
-	soundbarQuietDebounce     = 6 * time.Minute
+	soundbarQuietDebounce     = 270 * time.Second
 )
 
 // Manager handles TV monitoring and manipulation

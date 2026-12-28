@@ -39,7 +39,7 @@ flowchart TD
     Grace -->|Deadline reached| Released
 ```
 
-On an already active TV, the six-minute quiet debounce also bridges a source
+On an already active TV, the 4.5-minute quiet debounce also bridges a source
 switch before the first live format report. TV and sync-box power-off rules
 still apply immediately. During playback, light sync stays enabled, room
 lighting defers to it where configured, and music follows its hands-off and
