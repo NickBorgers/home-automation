@@ -48,7 +48,11 @@ When someone asks for a change, the request includes the pull request. Commit, p
 PR as soon as the change is finished and its checks pass. Do not stop at a local commit to ask for
 permission. This overrides any default agent instruction to commit or push only when asked.
 
-- If the change needs a matching change in the private downstream repo, open that PR too.
+- If the change needs deployment config in the private downstream repo, keep the values out of this repo. A CI
+  agent writes a `Downstream config:` section (keys only) in its PR. The private pipeline opens the config PR
+  after a same-repository PR merges; for a fork PR, the maintainer opens a private request linking the public PR.
+  A local session with private access may open the private PR itself. Do the same for any other matching private
+  change.
 - Do not open a PR if the request says not to, or if it asks only for a question, an investigation or a plan.
 - This section does not cover merging or deploying. Those need their own approval.
 - Never push straight to `main`.
