@@ -19,7 +19,8 @@ inputs:
     description: >
       Path (relative to workspace) to the envsubst-templated prompt file. Only
       variables from `env` and variables that `pre_script` exports are
-      expanded. Any other $NAME in the prompt stays as it is.
+      expanded. Any other $NAME in the prompt stays as it is. A line
+      `@include NAME` is replaced by the file NAME in the prompt's directory.
     required: true
   output_file:
     description: >
@@ -229,7 +230,18 @@ runs:
           "$PIPELINE_ROOT/.devcontainer/ai-tool.env" "$PIPELINE_ROOT/.devcontainer/configure-ai.sh" \
           "$PIPELINE_ROOT/.devcontainer/run-ai.sh" "$PIPELINE_ROOT/.github/ci/prompts/_preamble.md" \
           "$TOOLS_DIR/"
-        cp "$PROMPT_FILE" "$TOOLS_DIR/prompt.md"
+        # A prompt line `@include NAME` stands for the file NAME next to the
+        # prompt. Prompts share rule text this way. A missing file fails the step.
+        awk -v dir="$(dirname "$PROMPT_FILE")" '
+          /^@include [A-Za-z0-9._-]+$/ {
+            file = dir "/" $2
+            while ((status = (getline line < file)) > 0) print line
+            if (status < 0) { print "::error::cannot read the prompt include " file > "/dev/stderr"; exit 1 }
+            close(file)
+            next
+          }
+          { print }
+        ' "$PROMPT_FILE" > "$TOOLS_DIR/prompt.md"
         git show "refs/remotes/origin/${DEFAULT_BRANCH:-main}:${RULES_FILE}" > "$TOOLS_DIR/repo-rules.md" 2>/dev/null \
           || : > "$TOOLS_DIR/repo-rules.md"
         chmod -R a+rX "$TOOLS_DIR"

@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 import unittest
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPTS = ROOT / ".github/scripts"
 PROMPTS = ROOT / ".github/ci/prompts"
@@ -22,6 +24,15 @@ REVIEW_WORKFLOW = (ROOT / ".github/workflows/agent-code-review.yml").read_text()
 REVIEW_CALLER = (ROOT / ".github/workflows/ai-code-review.yml").read_text()
 ASSISTANT_WORKFLOW = (ROOT / ".github/workflows/agent-assistant.yml").read_text()
 ACTION = (ROOT / ".github/actions/run-ci-agent/action.yml").read_text()
+REVIEWER_ACTION = (ROOT / ".github/actions/run-reviewer/action.yml").read_text()
+# job -> prompt, comment heading, agent log, agent deadline, job deadline
+REVIEWERS = {
+    "ai-review": ("review-code", "Code Review", "ai-review-output.jsonl", 50, 80),
+    "design-review": ("review-design", "Design Review", "design-review-output.jsonl", 30, 60),
+    "test-review": ("review-test", "Test Review", "test-review-output.jsonl", 30, 60),
+    "concurrency-review": ("review-concurrency", "Concurrency Review", "concurrency-review-output.jsonl", 30, 60),
+    "docs-review": ("review-docs", "Documentation Review", "docs-review-output.jsonl", 30, 60),
+}
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 SHA_C = "c" * 40
@@ -45,6 +56,12 @@ def load(name):
 
 
 GUARD = load("issue_resolve_guard")
+
+
+def prompt_text(name):
+    """The prompt as the agent gets it: run-ci-agent replaces each `@include FILE` line with the file."""
+    return re.sub(r"(?m)^@include (\S+)\n", lambda m: (PROMPTS / m.group(1)).read_text(),
+                  (PROMPTS / f"{name}.md").read_text())
 
 
 def workflow_step(name, workflow=REVIEW_WORKFLOW):
@@ -783,9 +800,13 @@ class ReviewLoopWiringTest(unittest.TestCase):
                    "merge-decision"]
         for name in prompts:
             with self.subTest(name):
-                self.assertIn("${REVIEW_SCOPE}", (PROMPTS / f"{name}.md").read_text())
+                self.assertIn("${REVIEW_SCOPE}", prompt_text(name))
                 call = REVIEW_WORKFLOW.split(f"prompt_file: .git/ci-pipeline/.github/ci/prompts/{name}.md", 1)[1]
-                call = call.split("\n      - name: ", 1)[0]
+                call = call.split("\n      - name: ", 1)[0].split("\n  # ", 1)[0]
+                if name != "merge-decision":
+                    self.assertIn("review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}", call)
+                    call = REVIEWER_ACTION
+                    self.assertIn("REVIEW_SCOPE_B64=${{ inputs.review_scope_b64 }}", call)
                 self.assertIn("REVIEW_SCOPE_B64=", call)
                 self.assertIn("export REVIEW_SCOPE", call)
 
@@ -806,11 +827,98 @@ class ReviewLoopWiringTest(unittest.TestCase):
         self.assertIn("<!-- ai-review-loop-restart reopened_at=${REOPENED_AT:-none} -->", restart)
 
     def test_merge_decision_prompt_writes_the_lines_the_parser_reads(self):
-        prompt = (PROMPTS / "merge-decision.md").read_text()
+        prompt = prompt_text("merge-decision")
         parser = workflow_step("Parse merge decision from PR comments")
         for line in ("**Unfixed blockers:**", "**Needs owner decision:**"):
             self.assertIn(line, prompt)
             self.assertIn(line.replace("*", r"\*"), parser)
+
+
+class ReviewerActionTest(unittest.TestCase):
+    """The five reviewers stay five jobs. Each runs its own agent through run-reviewer."""
+
+    JOBS = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
+    INPUTS = yaml.load(REVIEWER_ACTION, Loader=yaml.BaseLoader)["inputs"]
+    AGENT, FALLBACK = yaml.load(REVIEWER_ACTION, Loader=yaml.BaseLoader)["runs"]["steps"]
+
+    def test_each_job_calls_the_action_with_its_own_prompt_and_heading(self):
+        callers = {name for name, job in self.JOBS.items()
+                   if any(s.get("uses", "").endswith("/run-reviewer") for s in job["steps"])}
+        self.assertEqual(callers, set(REVIEWERS))
+        for name, (prompt, heading, output, agent_minutes, job_minutes) in REVIEWERS.items():
+            with self.subTest(name):
+                job = self.JOBS[name]
+                self.assertNotIn("strategy", job)
+                self.assertEqual(job["timeout-minutes"], str(job_minutes))
+                call = job["steps"][-1]
+                self.assertEqual(call["uses"], "./.git/ci-pipeline/.github/actions/run-reviewer")
+                self.assertEqual(call["if"], "steps.verify-tests.outputs.verified == 'true'")
+                given = call["with"]
+                self.assertEqual(given["prompt_file"], f".git/ci-pipeline/.github/ci/prompts/{prompt}.md")
+                self.assertEqual(given["heading"], heading)
+                self.assertEqual(given["output_file"], "${{ github.workspace }}/" + output)
+                self.assertEqual(given["timeout_minutes"], str(agent_minutes))
+                # The agent must post the heading that the fallback check looks for.
+                self.assertIn(f"--body '## {heading}\n", prompt_text(prompt))
+
+    def test_each_job_verifies_the_tests_and_checks_out_before_the_agent(self):
+        for name in REVIEWERS:
+            with self.subTest(name):
+                self.assertEqual([s["name"] for s in self.JOBS[name]["steps"][:-1]],
+                                 ["Verify tests passed on current commit", "Checkout PR branch",
+                                  "Checkout pipeline files"])
+                # Reviewers comment only: the PR checkout must not hold a token that can push.
+                self.assertEqual(self.JOBS[name]["steps"][1]["with"]["token"], "${{ github.token }}")
+                self.assertEqual(self.JOBS[name]["permissions"]["contents"], "read")
+
+    def test_calls_match_the_inputs_of_the_action(self):
+        # GitHub only warns about an unknown or a missing input of an action.
+        required = {name for name, spec in self.INPUTS.items() if spec["required"] == "true"}
+        for name in REVIEWERS:
+            with self.subTest(name):
+                given = set(self.JOBS[name]["steps"][-1]["with"])
+                self.assertLessEqual(required, given)
+                self.assertLessEqual(given, set(self.INPUTS))
+        self.assertEqual(set(re.findall(r"\$\{\{ inputs\.(\w+) \}\}", REVIEWER_ACTION)), set(self.INPUTS))
+
+    def test_every_prompt_variable_reaches_the_reviewer(self):
+        shared = self.AGENT["with"]
+        for name, (prompt, *_) in REVIEWERS.items():
+            with self.subTest(name):
+                given = self.JOBS[name]["steps"][-1]["with"]
+                env = shared["env"] + given.get("env", "")
+                pre_script = shared["pre_script"] + given.get("pre_script", "")
+                known = set(re.findall(r"(?m)^([A-Z0-9_]+)=", env)) | {"SETUP_COMMAND"}
+                for exported in re.findall(r"(?m)^export (.+)$", pre_script):
+                    known |= set(exported.split())
+                text = prompt_text(prompt)
+                self.assertEqual(set(re.findall(r"\$\{([A-Z0-9_]+)\}", text)) - known, set())
+
+    def run_fallback(self, heading, comments):
+        script = re.sub(r"\$\{\{.*?\}\}", "x", self.FALLBACK["run"])
+        with tempfile.TemporaryDirectory() as tmp:
+            comments_file, posted = Path(tmp, "comments.json"), Path(tmp, "posted")
+            comments_file.write_text(json.dumps({"comments": [{"body": body} for body in comments]}))
+            # gh pr view <n> --json comments --jq <filter>, or gh pr comment <n> --body <text>
+            bin_dir = fake_bin(tmp, 'if [ "$2" = view ]; then jq -r "$7" "$COMMENTS"; '
+                                    'else printf "%s" "$5" > "$POSTED"; fi\n')
+            subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], check=True,
+                           capture_output=True, text=True, timeout=30,
+                           env=dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", COMMENTS=str(comments_file),
+                                    POSTED=str(posted), PR_NUMBER="7", HEADING=heading))
+            return posted.read_text() if posted.exists() else ""
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_fallback_comment_only_when_this_reviewer_posted_none(self):
+        self.assertEqual(self.FALLBACK["if"], "always()")
+        headings = [heading for _, heading, *_ in REVIEWERS.values()]
+        for heading in headings:
+            others = [f"## {h}\n\n✅ Approved" for h in headings if h != heading]
+            with self.subTest(heading):
+                self.assertEqual(self.run_fallback(heading, [*others, f"## {heading}\n\n✅ Approved"]), "")
+                posted = self.run_fallback(heading, others)
+                self.assertTrue(posted.startswith(f"## {heading}\n\n⚠️ Review agent completed"), posted)
+                self.assertIn(f"The {heading.lower()} job completed successfully", posted)
 
 
 class ParseMergeDecisionTest(unittest.TestCase):
@@ -1322,7 +1430,7 @@ class ReviewGateWiringTest(unittest.TestCase):
 
     def test_merge_decision_names_the_head_the_run_reviewed(self):
         self.assertIn("REVIEWED_SHA=${{ needs.get-context.outputs.head_sha }}", job_text("merge-decision"))
-        prompt = (PROMPTS / "merge-decision.md").read_text()
+        prompt = prompt_text("merge-decision")
         self.assertIn("**Reviewed head:** `${REVIEWED_SHA}`", prompt)
 
     def test_agents_get_a_set_up_checkout_and_do_not_rerun_tests(self):
@@ -1331,7 +1439,7 @@ class ReviewGateWiringTest(unittest.TestCase):
             with self.subTest(job):
                 self.assertIn("setup_command: ${{ inputs.setup_command }}", job_text(job))
                 self.assertNotIn("setup_required", job_text(job))
-                text = (PROMPTS / f"{prompt}.md").read_text()
+                text = prompt_text(prompt)
                 self.assertNotIn("Run `make unit-tests`", text)
                 self.assertIn("PR Tests already", text)
 
@@ -1339,26 +1447,33 @@ class ReviewGateWiringTest(unittest.TestCase):
         blocks = set()
         for prompt in ("review-code", "review-concurrency", "review-design", "review-docs",
                        "review-test", "merge-decision", "implement-blockers"):
-            text = (PROMPTS / f"{prompt}.md").read_text()
+            text = prompt_text(prompt)
             with self.subTest(prompt):
                 self.assertEqual(text.count("=== BLOCKING BAR"), 1)
                 self.assertEqual(text.count("=== END BLOCKING BAR ==="), 1)
             blocks.add(text.split("=== BLOCKING BAR", 1)[1].split("=== END BLOCKING BAR ===", 1)[0])
         self.assertEqual(len(blocks), 1, "the BLOCKING BAR text differs between prompts")
 
+    def test_shared_rule_text_has_one_copy(self):
+        for opening in ("=== BLOCKING BAR", "Keep severity stable.", "RECENT PROJECT CONTEXT (last 10 merged PRs and "
+                        "recent changes to files you are reviewing)", "For line-specific findings, also post",
+                        "[Optional. Non-blocking observations"):
+            with self.subTest(opening):
+                self.assertEqual(len([p for p in PROMPTS.glob("*.md") if opening in p.read_text()]), 1)
+
     def test_merge_decision_pushes_only_with_a_go(self):
         # A push with a NO-GO is a new head that its own last editor calls not mergeable.
-        prompt = (PROMPTS / "merge-decision.md").read_text()
+        prompt = prompt_text("merge-decision")
         for rule in ("**PUSH ONLY WITH A GO.**", "**A NO-GO pushes nothing.**",
                      "`git reset --hard ${REVIEWED_SHA}`", "After a successful push with a GO"):
             with self.subTest(rule):
                 self.assertIn(rule, prompt)
         self.assertNotIn("ON GO AND ON NO-GO", prompt)
         self.assertIn("A Merge\nDecision that rules NO-GO pushes nothing",
-                      (PROMPTS / "implement-blockers.md").read_text())
+                      prompt_text("implement-blockers"))
 
     def test_blocking_bar_asks_for_a_story_and_sets_edge_cases_aside(self):
-        bar = (PROMPTS / "review-code.md").read_text().split("=== BLOCKING BAR", 1)[1]
+        bar = prompt_text("review-code").split("=== BLOCKING BAR", 1)[1]
         bar = " ".join(bar.split("=== END BLOCKING BAR ===", 1)[0].split())
         for rule in (
                 "Find the few things that make it wrong.",
@@ -1392,17 +1507,17 @@ class ReviewGateWiringTest(unittest.TestCase):
                 self.assertNotIn(old, bar)
 
     def test_specialty_rules_do_not_override_the_bar_for_edge_cases(self):
-        test_review = " ".join((PROMPTS / "review-test.md").read_text().split())
+        test_review = " ".join(prompt_text("review-test").split())
         self.assertIn("Do not ask for extra scenario coverage for an accepted, non-blocking edge case.", test_review)
         self.assertIn("Flag as BLOCKING a test that replays a sequence production did not record or fails to cover "
                       "the first wrong event.", test_review)
-        self.assertIn("so it is an edge case under the BLOCKING BAR", (PROMPTS / "review-concurrency.md").read_text())
-        design = (PROMPTS / "review-design.md").read_text()
+        self.assertIn("so it is an edge case under the BLOCKING BAR", prompt_text("review-concurrency"))
+        design = prompt_text("review-design")
         self.assertIn("How a call behaves while its service is down is an edge case", design)
         self.assertIn("A small one-use helper\n   function is Worth Considering.", design)
 
     def test_merge_decision_edits_the_reviews(self):
-        prompt = (PROMPTS / "merge-decision.md").read_text()
+        prompt = prompt_text("merge-decision")
         for rule in ("You are the editor of the\nreviews, not one more reviewer.",
                      "Keep it only when you can write its story in one line",
                      "When in doubt, downgrade.",
@@ -1415,7 +1530,7 @@ class ReviewGateWiringTest(unittest.TestCase):
             with self.subTest(rule):
                 self.assertIn(rule, prompt)
         self.assertNotIn("last line of defense", prompt)
-        implementation = " ".join((PROMPTS / "implement-blockers.md").read_text().split())
+        implementation = " ".join(prompt_text("implement-blockers").split())
         self.assertIn("If recovery cannot prevent that consequence, build and test the fix that prevents it instead.",
                       implementation)
 
@@ -1425,6 +1540,13 @@ class ReviewGateWiringTest(unittest.TestCase):
                      "- Accepted:"):
             with self.subTest(line):
                 self.assertIn(line, rules)
+
+    def test_downstream_config_policy_names_merge_note_and_pr_section(self):
+        rules = (ROOT / ".github/ci/repo-rules.md").read_text()
+        self.assertIn("is a merge note, not a blocker and not an alignment or scope FAIL", rules)
+        for path in (ROOT / ".github/ci/repo-rules.md", PROMPTS / "resolve-issue.md"):
+            with self.subTest(path.name):
+                self.assertIn("`Downstream config:`", path.read_text())
 
     def test_status_is_published_only_for_the_verified_ready_head(self):
         script = step_run_block("Create commit status for reviews")
@@ -1487,7 +1609,7 @@ class PublicFailureOutputTest(unittest.TestCase):
 class FixTestFailuresScopeTest(unittest.TestCase):
     """The test fixer leaves failures that the PR did not cause to an issue and a re-run."""
 
-    PROMPT = (PROMPTS / "fix-test-failures.md").read_text()
+    PROMPT = prompt_text("fix-test-failures")
 
     def test_every_prompt_variable_is_expanded(self):
         # run-ci-agent expands only the env names, the exports of pre_script and SETUP_COMMAND.
@@ -1534,7 +1656,7 @@ class OutOfScopeTriageTest(unittest.TestCase):
     """A commit whose failure the test fixer already called out of scope does not start the fixer again."""
 
     script = step_run_block("Check for out-of-scope triage on this commit")
-    PROMPT = (PROMPTS / "fix-test-failures.md").read_text()
+    PROMPT = prompt_text("fix-test-failures")
     GH = (
         'case "$*" in\n'
         '  *"/comments"*)\n'
@@ -1675,7 +1797,7 @@ def evaluate(condition, ctx):
 class ImplementBlockersTest(unittest.TestCase):
     """A NO-GO with blockers that no owner must decide goes to an implementation agent."""
 
-    PROMPT = (PROMPTS / "implement-blockers.md").read_text()
+    PROMPT = prompt_text("implement-blockers")
     # The intended case: a current NO-GO of a ready, same-repository PR whose rule step handed off.
     HAND_OFF = {
         "needs.get-context.outputs.pr_number": "7",
@@ -1803,10 +1925,10 @@ class ImplementBlockersTest(unittest.TestCase):
 
     def test_fix_out_of_proportion_goes_to_the_owner(self):
         # The implementation agent does not build it, and the Merge Decision asks the owner.
-        implement = (PROMPTS / "implement-blockers.md").read_text()
+        implement = prompt_text("implement-blockers")
         self.assertIn('report\n   "Not fixed: too large"', implement)
         self.assertIn("changes code that other features share, adds stored state", implement)
-        decision = (PROMPTS / "merge-decision.md").read_text()
+        decision = prompt_text("merge-decision")
         self.assertIn("- The fix is out of proportion.", decision)
         self.assertIn('reported the blocker as "too large"', decision)
         self.assertNotIn("whatever its size", decision)

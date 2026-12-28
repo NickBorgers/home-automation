@@ -153,7 +153,6 @@ sequenceDiagram
     participant Music as Music Plugin
     participant Lead as Lead Speaker
     participant Followers as Follower Speakers
-    participant HA as Home Assistant
 
     SM->>Music: musicPlaybackType changed
 
@@ -181,8 +180,6 @@ sequenceDiagram
     else Leave muted
         Music->>Lead: Set target volume (stays muted)
     end
-
-    Music->>HA: Update currentlyPlayingMusicUri
 
     Note over Music,Followers: Step 6.5 — Pre-mute followers whose mute<br/>conditions are already met (synchronous,<br/>before async join — issue #998)
     Music->>Followers: Set target volume + mute (if leave_muted_if matches)
@@ -371,7 +368,8 @@ participants:
 
 When `isTVPlaying` changes from `true` to `false`:
 1. Music plugin detects the mute condition variable change
-2. Re-evaluates the speaker's mute conditions
+2. Re-evaluates the speaker's mute conditions. It does this in every active zone, because several zones can play
+   at once
 3. Unmutes the Sitting speaker (already at target volume)
 
 The Soundbar is configured in every playback zone that contains Kitchen, but its mute policy is independent:

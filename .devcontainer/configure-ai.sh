@@ -13,7 +13,7 @@ export PATH="$HOME/.local/bin:$PATH"
 # default lets local devcontainer work without a workflow context.
 write_codex_config() {
   local base_url="$1"
-  local codex_model="${CODEX_MODEL:-gpt-5.6-sol}"
+  local codex_model="${CODEX_MODEL:-gpt-6.2-sol}"
   mkdir -p "$HOME/.codex"
   cat > "$HOME/.codex/config.toml" <<EOF
 model = "${codex_model}"

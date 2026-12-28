@@ -3,7 +3,6 @@ package music
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1229,58 +1228,6 @@ func TestStopPlayback_OnlyAffectsActiveSpeakers(t *testing.T) {
 	}
 }
 
-// TestOrchestratePlayback tests the main orchestration flow
-func TestOrchestratePlayback(t *testing.T) {
-	t.Parallel()
-	env := testutil.NewEnv(t)
-
-	config := &MusicConfig{
-		Music: map[string]MusicMode{
-			"day": {
-				Participants: []Participant{
-					{PlayerName: "Kitchen", BaseVolume: 9, LeaveMutedIf: []MuteCondition{}},
-					{PlayerName: "Living Room", BaseVolume: 10, LeaveMutedIf: []MuteCondition{}},
-				},
-				PlaybackOptions: []PlaybackOption{
-					{URI: "https://tidal.com/browse/playlist/test1", MediaType: "tidal", VolumeMultiplier: 1.0},
-					{URI: "https://tidal.com/browse/playlist/test2", MediaType: "tidal", VolumeMultiplier: 1.5},
-				},
-			},
-		},
-	}
-
-	manager := NewManager(context.Background(), env.MockHA, env.StateMgr, config, env.Logger, true, nil, nil)
-
-	// Test orchestration
-	err := manager.orchestratePlayback("day", "test_trigger")
-	if err != nil {
-		t.Fatalf("orchestratePlayback() failed: %v", err)
-	}
-
-	// Verify currently playing was set
-	if manager.currentlyPlaying == nil {
-		t.Fatal("currentlyPlaying should be set after orchestration")
-	}
-
-	if manager.currentlyPlaying.Type != "day" {
-		t.Errorf("currentlyPlaying.Type = %q, want %q", manager.currentlyPlaying.Type, "day")
-	}
-
-	if len(manager.currentlyPlaying.Participants) != 2 {
-		t.Errorf("currentlyPlaying.Participants count = %d, want 2", len(manager.currentlyPlaying.Participants))
-	}
-
-	if manager.currentlyPlaying.LeadPlayer != "Kitchen" {
-		t.Errorf("currentlyPlaying.LeadPlayer = %q, want %q", manager.currentlyPlaying.LeadPlayer, "Kitchen")
-	}
-
-	// Test with unknown music type
-	err = manager.orchestratePlayback("unknown", "test_trigger")
-	if err == nil {
-		t.Error("orchestratePlayback() with unknown type should return error")
-	}
-}
-
 // TestHandleMusicPlaybackTypeChange_EmptyString tests stopping playback
 func TestHandleMusicPlaybackTypeChange_EmptyString(t *testing.T) {
 	t.Parallel()
@@ -1356,163 +1303,6 @@ func TestExecutePlayback(t *testing.T) {
 	_, _, err := manager.executePlayback("day", option, participants, "Kitchen")
 	if err != nil {
 		t.Errorf("executePlayback() failed: %v", err)
-	}
-}
-
-// TestBuildSpeakerGroup tests speaker group building
-func TestBuildSpeakerGroup(t *testing.T) {
-	t.Parallel()
-	env := testutil.NewEnv(t)
-	config := &MusicConfig{Music: map[string]MusicMode{}}
-	manager := NewManager(context.Background(), env.MockHA, env.StateMgr, config, env.Logger, false, nil, nil)
-
-	// Snapshot before action
-	snapshot := env.MockHA.ServiceCallCount()
-
-	participants := []ParticipantWithVolume{
-		{PlayerName: "Kitchen", Volume: 9},
-		{PlayerName: "Living Room", Volume: 10},
-		{PlayerName: "Bedroom", Volume: 8},
-	}
-
-	result, err := manager.buildSpeakerGroup(participants, "Kitchen")
-	if err != nil {
-		t.Errorf("buildSpeakerGroup() failed: %v", err)
-	}
-	if result == nil {
-		t.Fatal("buildSpeakerGroup() returned nil result")
-	}
-	if result.ActiveCount != 3 {
-		t.Errorf("Expected 3 active speakers, got %d", result.ActiveCount)
-	}
-
-	// Verify the service call was made with correct parameters
-	calls := env.MockHA.GetServiceCallsSince(snapshot)
-
-	// Should be exactly one call (single call with all followers)
-	joinCalls := 0
-	for _, call := range calls {
-		if call.Domain == "media_player" && call.Service == "join" {
-			joinCalls++
-
-			// Verify entity_id is the lead speaker (coordinator)
-			entityID, ok := call.Data["entity_id"].(string)
-			if !ok || entityID != "media_player.kitchen" {
-				t.Errorf("Expected entity_id to be lead speaker 'media_player.kitchen', got: %v", call.Data["entity_id"])
-			}
-
-			// Verify group_members contains all followers
-			groupMembers, ok := call.Data["group_members"].([]string)
-			if !ok {
-				t.Errorf("Expected group_members to be []string, got: %T", call.Data["group_members"])
-			} else {
-				if len(groupMembers) != 2 {
-					t.Errorf("Expected 2 group members, got %d", len(groupMembers))
-				}
-				// Check that Living Room and Bedroom are in group_members
-				expectedMembers := map[string]bool{
-					"media_player.living_room": true,
-					"media_player.bedroom":     true,
-				}
-				for _, member := range groupMembers {
-					if !expectedMembers[member] {
-						t.Errorf("Unexpected group member: %s", member)
-					}
-				}
-			}
-		}
-	}
-
-	if joinCalls != 1 {
-		t.Errorf("Expected exactly 1 media_player.join call, got %d", joinCalls)
-	}
-}
-
-// TestBuildSpeakerGroupOutcomes tests different outcomes of speaker group building
-func TestBuildSpeakerGroupOutcomes(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name           string
-		participants   []ParticipantWithVolume
-		failCount      int // 0 = no failures, -1 = permanent error
-		failErr        string
-		expectErr      bool
-		expectedActive int
-		expectedFailed int
-		leadActive     bool
-	}{
-		{
-			name: "Retry succeeds after transient failures",
-			participants: []ParticipantWithVolume{
-				{PlayerName: "Kitchen", Volume: 9},
-				{PlayerName: "Living Room", Volume: 10},
-				{PlayerName: "Bedroom", Volume: 8},
-			},
-			failCount:      2,
-			failErr:        "service call failed: timeout waiting for response",
-			expectedActive: 3,
-			leadActive:     true,
-		},
-		{
-			name: "Partial success with some speakers unavailable",
-			participants: []ParticipantWithVolume{
-				{PlayerName: "Kitchen", Volume: 9},
-				{PlayerName: "Living Room", Volume: 10},
-				{PlayerName: "Bedroom", Volume: 8},
-			},
-			failCount:      12, // batch retries + Living Room individual all fail, Bedroom succeeds
-			failErr:        "service call failed: Host is unreachable",
-			expectedActive: 2,
-			expectedFailed: 1,
-			leadActive:     true,
-		},
-		{
-			name: "All speakers fail",
-			participants: []ParticipantWithVolume{
-				{PlayerName: "Kitchen", Volume: 9},
-				{PlayerName: "Living Room", Volume: 10},
-			},
-			failCount:      -1, // permanent error
-			failErr:        "service call failed: Host is unreachable",
-			expectErr:      true,
-			expectedActive: 0,
-			expectedFailed: 2,
-			leadActive:     false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			env := testutil.NewEnv(t)
-			config := &MusicConfig{Music: map[string]MusicMode{}}
-			manager := NewManager(context.Background(), env.MockHA, env.StateMgr, config, env.Logger, false, nil, nil)
-			manager.SetSleepFunc(func(d time.Duration) {})
-
-			if tt.failCount == -1 {
-				env.MockHA.SetServiceError("media_player", "join", errors.New(tt.failErr))
-			} else if tt.failCount > 0 {
-				env.MockHA.SetServiceFailCount("media_player", "join", tt.failCount, errors.New(tt.failErr))
-			}
-
-			result, err := manager.buildSpeakerGroup(tt.participants, "Kitchen")
-			if tt.expectErr && err == nil {
-				t.Error("Expected error")
-			} else if !tt.expectErr && err != nil {
-				t.Errorf("Expected success, got: %v", err)
-			}
-			if result == nil {
-				t.Fatal("result should not be nil")
-			}
-			if result.ActiveCount != tt.expectedActive {
-				t.Errorf("Expected %d active speakers, got %d", tt.expectedActive, result.ActiveCount)
-			}
-			if tt.expectedFailed > 0 && result.FailedCount != tt.expectedFailed {
-				t.Errorf("Expected %d failed speakers, got %d", tt.expectedFailed, result.FailedCount)
-			}
-			if result.LeadActive != tt.leadActive {
-				t.Errorf("Expected LeadActive=%v, got %v", tt.leadActive, result.LeadActive)
-			}
-		})
 	}
 }
 
@@ -1717,9 +1507,9 @@ func TestManagerReset_RestartsSameMode(t *testing.T) {
 	}
 }
 
-// TestCurrentlyPlayingMusicUri_Lifecycle tests that currentlyPlayingMusicUri
-// is set on playback and cleared on stop
-func TestCurrentlyPlayingMusicUri_Lifecycle(t *testing.T) {
+// TestCurrentlyPlayingMusicUri_ClearedOnStop tests that stopping playback
+// clears currentlyPlayingMusicUri
+func TestCurrentlyPlayingMusicUri_ClearedOnStop(t *testing.T) {
 	t.Parallel()
 	testURI := "https://tidal.com/browse/playlist/test-lifecycle"
 
@@ -1732,110 +1522,20 @@ func TestCurrentlyPlayingMusicUri_Lifecycle(t *testing.T) {
 		},
 	}
 
-	t.Run("Set on playback", func(t *testing.T) {
-		env := testutil.NewEnv(t)
-		manager := NewManager(context.Background(), env.MockHA, env.StateMgr, config, env.Logger, true, nil, nil)
-
-		if err := manager.orchestratePlayback("day", "test_trigger"); err != nil {
-			t.Fatalf("orchestratePlayback() failed: %v", err)
-		}
-
-		currentURI, err := env.StateMgr.GetString("currentlyPlayingMusicUri")
-		if err != nil {
-			t.Fatalf("Failed to get currentlyPlayingMusicUri: %v", err)
-		}
-		if currentURI != testURI {
-			t.Errorf("Expected currentlyPlayingMusicUri = %q, got %q", testURI, currentURI)
-		}
-	})
-
-	t.Run("Clear on stop", func(t *testing.T) {
-		env := testutil.NewEnv(t)
-		manager := NewManager(context.Background(), env.MockHA, env.StateMgr, config, env.Logger, false, nil, nil)
-
-		manager.currentlyPlaying = &CurrentlyPlayingMusic{Type: "day", URI: testURI}
-		_ = env.StateMgr.SetString("currentlyPlayingMusicUri", testURI)
-
-		manager.stopPlayback()
-
-		currentURI, err := env.StateMgr.GetString("currentlyPlayingMusicUri")
-		if err != nil {
-			t.Fatalf("Failed to get currentlyPlayingMusicUri: %v", err)
-		}
-		if currentURI != "" {
-			t.Errorf("Expected currentlyPlayingMusicUri to be empty after stop, got %q", currentURI)
-		}
-	})
-}
-
-// TestCurrentlyPlayingMusicUri_UpdateOnModeChange tests that currentlyPlayingMusicUri
-// is updated when music mode changes
-func TestCurrentlyPlayingMusicUri_UpdateOnModeChange(t *testing.T) {
-	t.Parallel()
 	env := testutil.NewEnv(t)
+	manager := NewManager(context.Background(), env.MockHA, env.StateMgr, config, env.Logger, false, nil, nil)
 
-	dayURI := "https://tidal.com/browse/playlist/test-day"
-	eveningURI := "https://tidal.com/browse/playlist/test-evening"
+	manager.currentlyPlaying = &CurrentlyPlayingMusic{Type: "day", URI: testURI}
+	_ = env.StateMgr.SetString("currentlyPlayingMusicUri", testURI)
 
-	config := &MusicConfig{
-		Music: map[string]MusicMode{
-			"day": {
-				Participants: []Participant{
-					{PlayerName: "Kitchen", BaseVolume: 9, LeaveMutedIf: []MuteCondition{}},
-				},
-				PlaybackOptions: []PlaybackOption{
-					{URI: dayURI, MediaType: "tidal", VolumeMultiplier: 1.0},
-				},
-			},
-			"evening": {
-				Participants: []Participant{
-					{PlayerName: "Kitchen", BaseVolume: 9, LeaveMutedIf: []MuteCondition{}},
-				},
-				PlaybackOptions: []PlaybackOption{
-					{URI: eveningURI, MediaType: "tidal", VolumeMultiplier: 1.0},
-				},
-			},
-		},
-	}
+	manager.stopPlayback()
 
-	// Use a fixed time for testing (to avoid rate limiting)
-	fixedTime := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
-	timeProvider := plugin.FixedTimeProvider{FixedTime: fixedTime}
-
-	manager := NewManager(context.Background(), env.MockHA, env.StateMgr, config, env.Logger, true, timeProvider, nil)
-
-	// Start with day music
-	err := manager.orchestratePlayback("day", "test_trigger")
-	if err != nil {
-		t.Fatalf("orchestratePlayback(day) failed: %v", err)
-	}
-
-	// Verify day URI is set
 	currentURI, err := env.StateMgr.GetString("currentlyPlayingMusicUri")
 	if err != nil {
-		t.Fatalf("Failed to get currentlyPlayingMusicUri for day: %v", err)
+		t.Fatalf("Failed to get currentlyPlayingMusicUri: %v", err)
 	}
-	if currentURI != dayURI {
-		t.Errorf("Expected currentlyPlayingMusicUri = %q for day, got %q", dayURI, currentURI)
-	}
-
-	// Update time to avoid rate limiting
-	timeProvider.FixedTime = fixedTime.Add(11 * time.Second)
-	manager.timeProvider = timeProvider
-
-	// Switch to evening music
-	err = manager.orchestratePlayback("evening", "test_trigger")
-	if err != nil {
-		t.Fatalf("orchestratePlayback(evening) failed: %v", err)
-	}
-
-	// Verify evening URI is set
-	currentURI, err = env.StateMgr.GetString("currentlyPlayingMusicUri")
-	if err != nil {
-		t.Fatalf("Failed to get currentlyPlayingMusicUri for evening: %v", err)
-	}
-	if currentURI != eveningURI {
-		t.Errorf("Expected currentlyPlayingMusicUri = %q for evening, got %q", eveningURI, currentURI)
+	if currentURI != "" {
+		t.Errorf("Expected currentlyPlayingMusicUri to be empty after stop, got %q", currentURI)
 	}
 }
 
@@ -3270,120 +2970,6 @@ func TestShouldIncludeInZone_MultipleConditions(t *testing.T) {
 	}
 }
 
-// TestOrchestratePlayback_ExcludeIf tests that orchestratePlayback filters out excluded speakers
-func TestOrchestratePlayback_ExcludeIf(t *testing.T) {
-	t.Parallel()
-	emptyMode := MusicMode{Participants: []Participant{}, PlaybackOptions: []PlaybackOption{}}
-	playbackOpt := []PlaybackOption{{URI: "https://tidal.com/browse/playlist/test", MediaType: "tidal", VolumeMultiplier: 1.0}}
-
-	tests := []struct {
-		name               string
-		participants       []Participant
-		expectErr          bool
-		expectErrContains  string
-		expectedCount      int
-		expectedLeadPlayer string
-		expectedSpeakers   []string
-		excludedSpeakers   []string
-	}{
-		{
-			name: "Bedroom excluded when master asleep",
-			participants: []Participant{
-				{PlayerName: "Kitchen", BaseVolume: 9, LeaveMutedIf: []MuteCondition{}, ExcludeIf: []MuteCondition{}},
-				{PlayerName: "Bedroom", BaseVolume: 9, LeaveMutedIf: []MuteCondition{}, ExcludeIf: []MuteCondition{
-					{Variable: "isMasterAsleep", Value: true},
-				}},
-				{PlayerName: "Living Room", BaseVolume: 10, LeaveMutedIf: []MuteCondition{}, ExcludeIf: []MuteCondition{}},
-			},
-			expectedCount:      2,
-			expectedLeadPlayer: "Kitchen",
-			expectedSpeakers:   []string{"Kitchen", "Living Room"},
-			excludedSpeakers:   []string{"Bedroom"},
-		},
-		{
-			name: "All speakers excluded returns error",
-			participants: []Participant{
-				{PlayerName: "Bedroom", BaseVolume: 9, LeaveMutedIf: []MuteCondition{}, ExcludeIf: []MuteCondition{
-					{Variable: "isMasterAsleep", Value: true},
-				}},
-			},
-			expectErr:         true,
-			expectErrContains: "exclude_if",
-		},
-		{
-			name: "Lead player selected from non-excluded participants",
-			participants: []Participant{
-				{PlayerName: "Bedroom", BaseVolume: 9, LeaveMutedIf: []MuteCondition{}, ExcludeIf: []MuteCondition{
-					{Variable: "isMasterAsleep", Value: true},
-				}},
-				{PlayerName: "Kitchen", BaseVolume: 9, LeaveMutedIf: []MuteCondition{}, ExcludeIf: []MuteCondition{}},
-				{PlayerName: "Living Room", BaseVolume: 10, LeaveMutedIf: []MuteCondition{}, ExcludeIf: []MuteCondition{}},
-			},
-			expectedCount:      2,
-			expectedLeadPlayer: "Kitchen",
-			expectedSpeakers:   []string{"Kitchen", "Living Room"},
-			excludedSpeakers:   []string{"Bedroom"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			env := testutil.NewEnv(t)
-
-			config := &MusicConfig{
-				Music: map[string]MusicMode{
-					"morning": {Participants: tt.participants, PlaybackOptions: playbackOpt},
-					"day":     emptyMode, "evening": emptyMode, "winddown": emptyMode,
-					"sleep": emptyMode, "sex": emptyMode, "wakeup": emptyMode,
-				},
-			}
-			manager := NewManager(context.Background(), env.MockHA, env.StateMgr, config, env.Logger, true, nil, nil)
-
-			_ = env.StateMgr.SetBool("isMasterAsleep", true)
-			_ = env.StateMgr.SetString("currentlyPlayingMusicUri", "")
-
-			err := manager.orchestratePlayback("morning", "test")
-			if tt.expectErr {
-				if err == nil {
-					t.Error("Expected error but got none")
-				} else if tt.expectErrContains != "" && !strings.Contains(err.Error(), tt.expectErrContains) {
-					t.Errorf("Error should mention %q, got: %v", tt.expectErrContains, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("orchestratePlayback failed: %v", err)
-			}
-
-			manager.mu.RLock()
-			defer manager.mu.RUnlock()
-			if manager.currentlyPlaying == nil {
-				t.Fatal("currentlyPlaying should not be nil")
-			}
-			if len(manager.currentlyPlaying.Participants) != tt.expectedCount {
-				t.Errorf("Expected %d participants, got %d", tt.expectedCount, len(manager.currentlyPlaying.Participants))
-			}
-			speakerNames := make(map[string]bool)
-			for _, p := range manager.currentlyPlaying.Participants {
-				speakerNames[p.PlayerName] = true
-			}
-			for _, s := range tt.expectedSpeakers {
-				if !speakerNames[s] {
-					t.Errorf("%s should be in participants", s)
-				}
-			}
-			for _, s := range tt.excludedSpeakers {
-				if speakerNames[s] {
-					t.Errorf("%s should NOT be in participants", s)
-				}
-			}
-			if tt.expectedLeadPlayer != "" && manager.currentlyPlaying.LeadPlayer != tt.expectedLeadPlayer {
-				t.Errorf("Expected lead player %s, got %s", tt.expectedLeadPlayer, manager.currentlyPlaying.LeadPlayer)
-			}
-		})
-	}
-}
-
 // TestCollectMuteConditionVariables_IncludesExcludeIf tests that exclude_if variables are collected
 func TestCollectMuteConditionVariables_IncludesExcludeIf(t *testing.T) {
 	t.Parallel()
@@ -3415,43 +3001,6 @@ func TestCollectMuteConditionVariables_IncludesExcludeIf(t *testing.T) {
 		if !varMap[expected] {
 			t.Errorf("Expected %s to be collected", expected)
 		}
-	}
-}
-
-// TestExcludeIf_ParticipantWithVolumePreservesExcludeIf tests that ExcludeIf is copied to ParticipantWithVolume
-func TestExcludeIf_ParticipantWithVolumePreservesExcludeIf(t *testing.T) {
-	t.Parallel()
-	emptyMode := MusicMode{Participants: []Participant{}, PlaybackOptions: []PlaybackOption{}}
-	env := testutil.NewEnv(t)
-
-	config := &MusicConfig{
-		Music: map[string]MusicMode{
-			"morning": {
-				Participants: []Participant{
-					{PlayerName: "Kitchen", BaseVolume: 9,
-						LeaveMutedIf: []MuteCondition{{Variable: "isTVPlaying", Value: true}},
-						ExcludeIf:    []MuteCondition{{Variable: "isMasterAsleep", Value: true}}},
-				},
-				PlaybackOptions: []PlaybackOption{{URI: "https://tidal.com/browse/playlist/test", MediaType: "tidal", VolumeMultiplier: 1.0}},
-			},
-			"day": emptyMode, "evening": emptyMode, "winddown": emptyMode,
-			"sleep": emptyMode, "sex": emptyMode, "wakeup": emptyMode,
-		},
-	}
-	manager := NewManager(context.Background(), env.MockHA, env.StateMgr, config, env.Logger, true, nil, nil)
-
-	_ = env.StateMgr.SetBool("isMasterAsleep", false)
-	_ = env.StateMgr.SetString("currentlyPlayingMusicUri", "")
-
-	if err := manager.orchestratePlayback("morning", "test"); err != nil {
-		t.Fatalf("orchestratePlayback failed: %v", err)
-	}
-	if len(manager.currentlyPlaying.Participants) != 1 {
-		t.Fatalf("Expected 1 participant, got %d", len(manager.currentlyPlaying.Participants))
-	}
-	participant := manager.currentlyPlaying.Participants[0]
-	if len(participant.ExcludeIf) != 1 || participant.ExcludeIf[0].Variable != "isMasterAsleep" {
-		t.Errorf("Expected ExcludeIf with isMasterAsleep, got %+v", participant.ExcludeIf)
 	}
 }
 

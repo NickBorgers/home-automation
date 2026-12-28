@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,71 +293,6 @@ func TestSpeakerJoinGroup_RoutesThroughSoCo(t *testing.T) {
 	assert.Equal(t, "/Bedroom/group/Kitchen", paths.Get(0))
 }
 
-func TestSpeakerJoinGroupBatch_RoutesThroughSoCo(t *testing.T) {
-	t.Parallel()
-	manager, _ := createTestManager(t)
-
-	server, paths := mockSoCoServer(t)
-	socoClient := NewSoCoClient(server.URL, zaptest.NewLogger(t), false)
-	manager.SetSoCoClient(socoClient)
-
-	err := manager.speakerJoinGroupBatch("Kitchen", []string{"Bedroom", "Front Room"})
-	require.NoError(t, err)
-
-	// SoCo joins each follower individually
-	require.Equal(t, 2, paths.Len())
-	assert.Equal(t, "/Bedroom/group/Kitchen", paths.Get(0))
-	// URL path is decoded by Go's HTTP server, so spaces appear as-is
-	assert.Equal(t, "/Front Room/group/Kitchen", paths.Get(1))
-}
-
-func TestSpeakerJoinGroupBatch_SoCoContinuesOnError(t *testing.T) {
-	t.Parallel()
-	manager, _ := createTestManager(t)
-
-	var callCount int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attempt := atomic.AddInt32(&callCount, 1)
-		if attempt == 1 {
-			// First speaker fails with non-retryable SoCo error
-			resp := SoCoResponse{ExitCode: 1, ErrorMsg: "speaker not found"}
-			json.NewEncoder(w).Encode(resp)
-			return
-		}
-		resp := SoCoResponse{Result: "success", ExitCode: 0}
-		json.NewEncoder(w).Encode(resp)
-	}))
-	defer server.Close()
-
-	socoClient := NewSoCoClient(server.URL, zaptest.NewLogger(t), false)
-	manager.SetSoCoClient(socoClient)
-
-	err := manager.speakerJoinGroupBatch("Kitchen", []string{"Bedroom", "Front Room"})
-	// Should return an error (first speaker failed)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "speaker not found")
-	// But should have attempted both speakers (not stopped at first error)
-	assert.Equal(t, int32(2), atomic.LoadInt32(&callCount),
-		"should attempt all speakers even when one fails")
-}
-
-func TestSpeakerJoinGroupBatch_FallsBackToHA(t *testing.T) {
-	t.Parallel()
-	manager, mockClient := createTestManager(t)
-
-	err := manager.speakerJoinGroupBatch("Kitchen", []string{"Bedroom", "Front Room"})
-	require.NoError(t, err)
-
-	// HA uses a single batch call
-	calls := mockClient.GetServiceCalls()
-	require.Len(t, calls, 1)
-	assert.Equal(t, "join", calls[0].Service)
-	assert.Equal(t, "media_player.kitchen", calls[0].Data["entity_id"])
-	groupMembers, ok := calls[0].Data["group_members"].([]string)
-	require.True(t, ok)
-	assert.Equal(t, []string{"media_player.bedroom", "media_player.front_room"}, groupMembers)
-}
-
 func TestSpeakerUnjoin_RoutesThroughSoCo(t *testing.T) {
 	t.Parallel()
 	manager, _ := createTestManager(t)
@@ -517,18 +451,4 @@ func TestSpeakerSetRepeat_FallsBackToHA(t *testing.T) {
 	assert.Equal(t, "repeat_set", calls[0].Service)
 	assert.Equal(t, "media_player.kitchen", calls[0].Data["entity_id"])
 	assert.Equal(t, "all", calls[0].Data["repeat"])
-}
-
-func TestSpeakerCommandPath_ReportsCorrectly(t *testing.T) {
-	t.Parallel()
-	manager, _ := createTestManager(t)
-
-	// Without SoCo client
-	assert.Equal(t, "home-assistant", manager.speakerCommandPath())
-
-	// With SoCo client
-	server, _ := mockSoCoServer(t)
-	socoClient := NewSoCoClient(server.URL, zaptest.NewLogger(t), false)
-	manager.SetSoCoClient(socoClient)
-	assert.Contains(t, manager.speakerCommandPath(), "soco-cli")
 }

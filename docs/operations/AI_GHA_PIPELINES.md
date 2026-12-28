@@ -60,6 +60,7 @@ repository calls them and passes a few inputs. A pipeline change then happens on
 | Review jobs | `.github/workflows/agent-code-review.yml` (`workflow_call`) | shared |
 | Assistant jobs | `.github/workflows/agent-assistant.yml` (`workflow_call`) | shared |
 | Agent runner, hook gate | `.github/actions/run-ci-agent/` | shared |
+| Shared steps of the five reviewer jobs | `.github/actions/run-reviewer/` | shared |
 | Agent CLI setup | `.devcontainer/ai-tool.env`, `configure-ai.sh`, `run-ai.sh` | shared |
 | Prompts | `.github/ci/prompts/` | shared |
 | Helper scripts | `.github/scripts/` | shared |
@@ -109,6 +110,24 @@ which the pipeline posts itself.
 **Permissions.** The caller's `permissions` are the upper limit. A called job that asks for more fails the whole
 run at startup. `make test-ai-pipeline` checks this repository's callers.
 
+### Downstream Config Hand-Off
+
+Deployment config lives in a private downstream repository, so a PR here cannot supply it. The hand-off is:
+
+1. The public PR adds an opt-in feature that is inert without the config. Its body has a `Downstream config:`
+   section that names the keys and what each controls, with no values. `.github/ci/repo-rules.md` states when
+   reviewers treat the missing config as a merge note.
+2. A same-repository PR merges. `notify-pr-merged.yml` notifies the private repository.
+3. The private repository's sync review files an `[Upstream Sync]` issue.
+4. Its issue agent opens the private config PR. It takes values only from private sources, and asks the owner
+   when a value is missing.
+
+Fork PR merges do not send the notification. When merging a fork PR with a `Downstream config:` section,
+the maintainer must open a private config request manually and link the public PR.
+
+**The feature is merged but off until the private PR merges and is deployed.** A local session with private
+access may open the private PR itself. It links the public PR, so the sync review files no second request.
+
 ### Changing the Pipeline Safely
 
 `workflow_run` and `issue_comment` events run the workflow file from `main`. A broken merge to `main` therefore
@@ -150,6 +169,7 @@ breaks the review of the PR that would fix it. Two rules limit the damage.
 | AI Code Review | `ai-code-review.yml` | PR Tests completion, PR reopened, `/review` comment | Multi-agent code review, fix failures, merge decision |
 | PR Tests | `pr-tests.yml` | PRs, pushes to all branches | Run tests, trigger review pipeline |
 | AI Diagnose Workflow Failure | `ai-diagnose-workflow-failure.yml` | Any workflow failure | Diagnose Actions config problems (not test failures) |
+| Update AI CLI Versions | `update-ai-clis.yml` | Weekly schedule, manual dispatch | Open PRs for newer CLI versions and newer models |
 | HA Deprecation Check | `ha-deprecation-check.yml` | Monthly schedule, manual dispatch | Scan HA release notes for deprecated APIs, create issues |
 
 ---
@@ -665,6 +685,13 @@ General code quality review. Runs in parallel with other reviews. Includes cross
 
 **All reviewers**: They do not run tests, because PR Tests already passed on the head. After each reviewer, a "Verify comment was posted" step posts a fallback comment if the PR has none from that reviewer.
 
+**Shared steps.** The five reviewers are five jobs, and each runs its own agent in its own container. They share their steps in two ways:
+
+- `.github/actions/run-reviewer` runs the agent through `run-ci-agent`, then runs the fallback check. Its inputs hold what differs: the prompt file, the comment heading, the log file, the deadline, and the extra `env` and `pre_script` lines that the prompt needs.
+- The steps before that (the test check and the two checkouts) cannot be in the action, because the second checkout brings the action. `ai-review` defines them with YAML anchors (`&verify-tests`), and the other four jobs repeat them with aliases (`*verify-tests`). Edit them in `ai-review`.
+
+If a checkout fails, the action cannot start, so the PR gets no fallback comment. The job fails and the review summary shows it.
+
 #### 2.5 `test-review`
 
 QA-focused test review.
@@ -750,7 +777,7 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 6. Resolves merge conflicts if the PR should be merged
 7. Makes a GO/NO-GO decision based on all review results and its own verification
 
-**Blocking bar.** The five review prompts, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. Edit the block in all seven prompts together. Its frame:
+**Blocking bar.** The five review prompts, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. It has one copy, `_blocking-bar.md`, which each prompt includes. Its frame:
 
 - **The reviewer's job** is to find the few things that make the PR wrong to merge, not everything that could go wrong.
 - **A blocker is a story.** The reviewer writes: who does what, the wrong result, and what ends it. The story must pass three tests: the PR causes it, the steps are ordinary use (a normal day with everything running), and the result costs something.
@@ -1195,7 +1222,7 @@ gh workflow run "AI Code Review" \
 
 The shared pipeline runs the Codex CLI through the self-hosted LiteLLM OpenAI-compatible passthrough. The workflow files set the model for each job. The other two agent workflows set no tool, so they use the default in `ai-tool.env`: Claude Code.
 
-The model for each path is overridable per-workflow via env vars passed into the run-ci-agent composite action: `CODEX_MODEL` (codex path) and `CLAUDE_MODEL` (claude path). Defaults live in `.devcontainer/configure-ai.sh` (codex) and `.devcontainer/run-ai.sh` (claude).
+The model for each path is overridable per-workflow via env vars passed into the run-ci-agent composite action: `CODEX_MODEL` (codex path) and `CLAUDE_MODEL` (claude path). Defaults live in `.devcontainer/configure-ai.sh` (codex) and `.devcontainer/run-ai.sh` (claude). Jobs that set no model use these defaults, in this repository and in repositories that call the shared pipeline.
 
 | Pipeline/Job | Tool | Model | Rationale |
 |-------------|------|-------|-----------|
@@ -1203,10 +1230,21 @@ The model for each path is overridable per-workflow via env vars passed into the
 | `agent-assistant.yml` resolve-issue, design note review | claude | `claude-opus-5-5` | A model other than the implementer |
 | `agent-code-review.yml` review, fix and merge jobs | codex | `gpt-6.2-sol` | Consistent review quality across the pipeline |
 | Both conflict resolvers | codex | `gpt-6.1-terra` | A conflict is a bounded, focused task |
-| `ai-diagnose-workflow-failure.yml` | claude | `claude-sonnet-4-6` | Failure triage and classification |
-| `ha-deprecation-check.yml` | claude | `claude-sonnet-4-6` | Release-note scanning and issue creation |
+| `ai-diagnose-workflow-failure.yml` | claude | `claude-sonnet-5-6` | Failure triage and classification |
+| `ha-deprecation-check.yml` | claude | `claude-sonnet-5-6` | Release-note scanning and issue creation |
 
 The workflow display names are `AI Assistant`, `AI Code Review`, and `AI Diagnose Workflow Failure`, with filenames `ai-assistant.yml`, `ai-code-review.yml`, and `ai-diagnose-workflow-failure.yml`. Plumbing is tool-agnostic so the underlying CLI can be swapped without renaming anything.
+
+### Weekly Model Updates
+
+The `update-ai-models` job of `update-ai-clis.yml` runs each Monday. It reads the gateway's model lists: the Anthropic route for Claude names, the OpenAI route for GPT names. `.github/scripts/update_model_pins.py` then finds each `*_MODEL` pin in `.github/` and `.devcontainer/`, by its shape and not by its file. If the list has a higher version of the same family and tier, the job opens a PR with old → new for each pin, and updates the table above.
+
+- It never changes the tier, never proposes a preview for a stable pin, and never merges. CLI versions get their own PR.
+- It sees only models that the gateway lists. A model name outside a `*_MODEL` variable is not checked.
+- A closed PR comes back the next week while a newer model is listed.
+- Repositories that call the pipeline at a tag get the new models when the tag moves (see [Changing the Pipeline Safely](#changing-the-pipeline-safely)).
+
+To see the result without a change, save both `GET /v1/models` answers and run the script without `--write`.
 
 ### Swapping the Backing AI Tool
 
@@ -1272,8 +1310,21 @@ The review jobs run in parallel (after context gathering) to reduce wall-clock t
        needs.get-context.outputs.loop_stopped != 'true' &&
        needs.get-context.outputs.same_head_no_go != 'true' &&
        needs.get-context.outputs.tests_passed == 'true'
-     # ... steps ...
+     # ... runs-on, timeout-minutes and permissions as in the other reviewers ...
+     steps:
+       - *verify-tests
+       - *checkout-pr
+       - *checkout-pipeline
+
+       - name: New review
+         if: steps.verify-tests.outputs.verified == 'true'
+         uses: ./.git/ci-pipeline/.github/actions/run-reviewer
+         with:
+           heading: New Review
+           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-new.md
+           # ... the other inputs as in the other reviewers ...
    ```
+   Add the job to `REVIEWERS` in `.github/scripts/test_ai_code_review.py`.
 3. Add to `merge-decision` needs to include the new reviewer's result
 4. Add to `all-reviews-passed` needs and check
 5. Add to the summary comment in `all-reviews-passed`
@@ -1291,9 +1342,22 @@ Agent-specific prompts follow the preamble and have three key sections:
 - `RULES`: Constraints for this agent in every repository
 - Post-task actions: How to report results
 
+Text that several prompts share, but not all, has its own file. A prompt includes it with a line `@include <file>`,
+and `run-ci-agent` puts the file's text there. The step fails if the file is missing.
+
+| File | Text | Included by |
+|------|------|-------------|
+| `_blocking-bar.md` | The BLOCKING BAR, with the rule to keep severity stable | Five reviewers, `merge-decision.md`, `implement-blockers.md` |
+| `_recent-changes.md` | Recently merged PRs and what to check against them | `review-code.md`, `review-design.md` |
+| `_comment-only.md` | Do not push; describe each fix precisely | `review-code.md`, `review-concurrency.md`, `review-test.md` |
+| `_inline-comments.md` | How to post line-specific findings | All reviewers except `review-design.md` |
+| `_worth-considering.md` | The end of the summary comment | Five reviewers |
+
+`review-design.md` and `review-docs.md` have their own wording where their rules differ.
+
 To add an instruction that applies to ALL agents, edit `_preamble.md`.
 To add one that holds for this repository only, edit `repo-rules.md`.
-To change one agent's behaviour, edit its own `.md` file.
+To change one agent's behaviour, edit its own `.md` file. To change shared text, edit the included file.
 
 ---
 
