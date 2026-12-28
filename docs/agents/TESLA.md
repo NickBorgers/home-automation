@@ -114,8 +114,10 @@ statistics carry over when the Fleet entities use the same site names.
 ### Local Powerwall detail
 
 Each proxy has its own GET worker for `/vitals`. The power and charge poll does not wait for it.
-`POWERWALL_DETAIL_POLL_SECONDS` defaults to 10 seconds and accepts values of at least 5 seconds.
-Set it to `0` to stop fast reads. The worker still reads alerts and temperatures at the core poll interval.
+`POWERWALL_DETAIL_POLL_SECONDS` defaults to 10 seconds. It accepts whole numbers from 5 to 39 seconds.
+The limit leaves time for a slow read and a fast read before the 60-second freshness window closes.
+Set it to `0` to stop fast reads. Retained fast readings still expire.
+The worker still reads alerts and temperatures at the core poll interval.
 Without proxy URLs, the plugin does not read or publish local detail.
 
 For one site, add the suffix below to `sensor.tesla_fleet_powerwall_`.

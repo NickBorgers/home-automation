@@ -115,6 +115,13 @@ func TestPowerwallEnergyCountersRequireGatewayDisclaimer(t *testing.T) {
 	}
 }
 
+func TestPowerwallDetailRejectsIntervalBeyondFreshnessWindow(t *testing.T) {
+	t.Setenv("POWERWALL_PROXY_URLS", "http://example.invalid")
+	t.Setenv("POWERWALL_DETAIL_POLL_SECONDS", "90")
+	_, err := proxyPowerwallFromEnv()
+	require.ErrorContains(t, err, "POWERWALL_DETAIL_POLL_SECONDS")
+}
+
 func TestPowerwallDetailExpiresOnlyMissingValuesAndKeepsSmallEnergyDrop(t *testing.T) {
 	t.Setenv("POWERWALL_PROXY_URLS", "http://example.invalid")
 	t.Setenv("TESLA_CLIENT_ID", "")

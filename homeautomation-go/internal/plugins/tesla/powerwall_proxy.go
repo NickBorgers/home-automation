@@ -24,6 +24,9 @@ const (
 	proxyCapacity   = "/api/system_status"
 	proxyGrid       = "/api/system_status/grid_status"
 	proxyName       = "/api/site_info/site_name"
+
+	proxyRequestTimeout  = 10 * time.Second
+	maxDetailPollSeconds = int64((detailStaleAfter-2*proxyRequestTimeout)/time.Second) - 1
 )
 
 type proxyPowerwall struct {
@@ -44,7 +47,7 @@ func proxyPowerwallFromEnv() (*proxyPowerwall, error) {
 		interval:       time.Minute,
 		detailInterval: 10 * time.Second,
 		client: &http.Client{
-			Timeout:       10 * time.Second,
+			Timeout:       proxyRequestTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
@@ -57,8 +60,9 @@ func proxyPowerwallFromEnv() (*proxyPowerwall, error) {
 	}
 	if raw := strings.TrimSpace(os.Getenv("POWERWALL_DETAIL_POLL_SECONDS")); raw != "" {
 		seconds, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || seconds != 0 && seconds < 5 || seconds > (1<<63-1)/int64(time.Second) {
-			return nil, fmt.Errorf("POWERWALL_DETAIL_POLL_SECONDS must be 0 or a whole number of seconds of at least 5")
+		if err != nil || seconds != 0 && (seconds < 5 || seconds > maxDetailPollSeconds) {
+			return nil, fmt.Errorf("POWERWALL_DETAIL_POLL_SECONDS must be 0 or a whole number from 5 to %d",
+				maxDetailPollSeconds)
 		}
 		p.detailInterval = time.Duration(seconds) * time.Second
 	}

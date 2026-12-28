@@ -37,10 +37,6 @@ func (m *Manager) offerDetail(sample detailSample) {
 
 func (m *Manager) powerwallVitalsLoop(ctx context.Context, siteID int64) {
 	proxy := m.proxyPowerwall
-	interval := proxy.interval
-	if proxy.detailInterval > 0 {
-		interval = min(interval, proxy.detailInterval)
-	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	var nextFast, nextSlow time.Time
@@ -63,7 +59,11 @@ func (m *Manager) powerwallVitalsLoop(ctx context.Context, siteID int64) {
 				m.offerDetail(detailSample{siteID, detailSlowVitals, at, values})
 				nextSlow = started.Add(proxy.interval)
 			}
-			timer.Reset(max(0, interval-time.Since(started)))
+			nextRead := nextSlow
+			if proxy.detailInterval > 0 && nextFast.Before(nextRead) {
+				nextRead = nextFast
+			}
+			timer.Reset(time.Until(nextRead))
 		}
 	}
 }
@@ -111,9 +111,8 @@ func (m *Manager) loadRetainedDetail(entries map[string]detailEntry) {
 	}
 	for _, state := range states {
 		id := strings.TrimPrefix(state.EntityID, powerwallEntityPrefix)
-		for suffix, spec := range detailSpecs {
-			if id != suffix && !strings.HasSuffix(id, "_"+suffix) ||
-				spec.phase == detailFast && m.proxyPowerwall.detailInterval == 0 {
+		for suffix := range detailSpecs {
+			if id != suffix && !strings.HasSuffix(id, "_"+suffix) {
 				continue
 			}
 			number, _ := strconv.ParseFloat(state.State, 64)
