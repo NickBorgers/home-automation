@@ -321,6 +321,9 @@ class ImplementPushStepTest(PushStepHarness):
 
     def test_merged_or_closed_pr_gets_no_push_and_no_failure(self):
         self.assert_ends_cleanly_when_the_pr_is_over({})
+        report = WORKFLOW.split("- name: Post the implementation report", 1)[1].split("env:", 1)[0]
+        self.assertEqual(report.strip(),
+                         "if: always() && steps.head-check.outputs.proceed == 'true' && steps.push.outputs.open != 'false'")
 
     def test_missing_state_script_does_not_block_the_push(self):
         (self.tmp / "pr_open.sh").unlink()
@@ -363,6 +366,9 @@ class FixJobOrderTest(unittest.TestCase):
         self.assertIn("if: steps.head-check.outputs.proceed == 'true'", agent.split("uses:", 1)[0])
         trigger = self.job.split("- name: Trigger PR Tests and reviews after fix", 1)[1]
         self.assertIn("if: steps.push-fix.outputs.pushed == 'true'", trigger.split("run:", 1)[0])
+        self.assertIn("id: test-followup", trigger.split("run:", 1)[0])
+        self.assertIn("pr_open: ${{ steps.test-followup.outputs.open || steps.push-fix.outputs.open || "
+                      "steps.pr-open.outputs.open }}", self.job)
 
 
 MERGE_GH_STUB = """#!/usr/bin/env bash

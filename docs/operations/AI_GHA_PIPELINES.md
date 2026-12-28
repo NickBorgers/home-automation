@@ -419,8 +419,10 @@ Agents review only an open PR. A PR can merge or close at any point of a run, so
   `.github/scripts/pr_open.sh`. If the PR is not open, the job skips all its work and succeeds with the output
   `pr_open=false`. No later agent job starts.
 - **Before each push.** `fix-test-failures` and `implement-blockers` check again after the agent finishes. They push
-  nothing to a merged or closed PR. A branch that is gone also ends the job cleanly. The conflict resolver makes
-  the same check before its own push.
+  nothing to a merged or closed PR. `implement-blockers` also skips its report when this check stops the push.
+  A branch that is gone also ends the job cleanly. The conflict resolver makes the same check before its own push.
+- **After waiting for PR Tests.** `fix-test-failures` checks the PR before acting on the test result.
+  If the PR merged or closed, the job ends without posting a status or comment or starting another review.
 - **At the end.** `all-reviews-passed` reports nothing: no commit status, no round marker, no label, no summary and
   no failure. The run ends as a success, so no workflow-failure issue is filed.
 

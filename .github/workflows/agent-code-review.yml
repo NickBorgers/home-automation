@@ -988,8 +988,8 @@ jobs:
       statuses: write  # Required to create commit status after tests pass
 
     outputs:
-      # 'false': the PR merged or closed before the agent started or before the push.
-      pr_open: ${{ steps.push-fix.outputs.open || steps.pr-open.outputs.open }}
+      # 'false': the job confirmed the PR merged or closed.
+      pr_open: ${{ steps.test-followup.outputs.open || steps.push-fix.outputs.open || steps.pr-open.outputs.open }}
 
     steps:
       # The first step of every agent job. The PR can merge or close while the
@@ -1242,6 +1242,7 @@ jobs:
           gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/fix-comment.md" || true
 
       - name: Trigger PR Tests and reviews after fix
+        id: test-followup
         if: steps.push-fix.outputs.pushed == 'true'
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
@@ -1294,6 +1295,11 @@ jobs:
               sleep $POLL_INTERVAL
               ELAPSED=$((ELAPSED + POLL_INTERVAL))
             done
+
+            if [ "$(bash "$RUNNER_TEMP/pr_open.sh" || true)" = "open=false" ]; then
+              echo "open=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
 
             if [ $ELAPSED -ge $MAX_WAIT ]; then
               echo "Timed out waiting for PR Tests - reviews will not run automatically"
@@ -2466,11 +2472,11 @@ jobs:
       # posts it once the push result is known, so the comment never claims
       # a fix that did not reach the branch.
       - name: Post the implementation report
-        if: always() && steps.head-check.outputs.proceed == 'true'
+        if: always() && steps.head-check.outputs.proceed == 'true' && steps.push.outputs.open != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
-          OUTCOME: ${{ steps.push.outputs.open == 'false' && 'pr-closed' || steps.push.outputs.outcome }}
+          OUTCOME: ${{ steps.push.outputs.outcome }}
           PUSHED_SHA: ${{ steps.push.outputs.pushed_sha }}
           START_SHA: ${{ steps.head-check.outputs.start_sha }}
           REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
@@ -2480,7 +2486,6 @@ jobs:
           case "$OUTCOME" in
             pushed) STATUS="Pushed \`${PUSHED_SHA:0:7}\` on top of \`${START_SHA:0:7}\`. PR Tests and review round $((${REVIEW_ROUND:-1} + 1)) start from this push." ;;
             head-moved) STATUS="New commits reached the PR branch while the agent worked, so nothing was pushed. Those commits get their own review round." ;;
-            pr-closed) STATUS="The PR merged or closed while the agent worked, so nothing was pushed." ;;
             nothing) STATUS="The agent made no commit, so nothing was pushed. The review loop stops." ;;
             *) STATUS="The agent, the hook gate or the push failed, so nothing was pushed. The job log names the step. The review loop stops." ;;
           esac

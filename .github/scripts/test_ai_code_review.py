@@ -335,7 +335,14 @@ class FixPrTestsRunTest(unittest.TestCase):
     GH = """echo "$*" >> "$CALLS"
 case "$*" in
   "api --method POST repos/o/r/actions/workflows/pr-tests.yml/dispatches -F return_run_details=true "*) printf '%s' "$FAKE_DISPATCH_ID" ;;
-  "api repos/o/r/actions/runs/"*) printf '%s\\n' "$FAKE_RUN" ;;
+  "api repos/o/r/actions/runs/"*)
+    if [ "$CLOSE_DURING_WAIT" = true ] && [ ! -f "$RUNNER_TEMP/closed" ]; then
+      echo '{"status":"in_progress"}'
+    else
+      printf '%s\\n' "$FAKE_RUN"
+    fi ;;
+  "api repos/o/r/pulls/7 --jq "*)
+    if [ -f "$RUNNER_TEMP/closed" ]; then echo closed; else echo open; fi ;;
 esac
 """
 
@@ -345,26 +352,31 @@ esac
                 "conclusion": conclusion, "repository": {"full_name": "o/r"},
                 "head_repository": {"full_name": head_repo}}
 
-    def run_step(self, run=None, head_repo="o/r", dispatch_id="55"):
+    def run_step(self, run=None, head_repo="o/r", dispatch_id="55", close_during_wait=False, fix_attempts="0"):
         script = step_run_block("Trigger PR Tests and reviews after fix", {"github.repository": "o/r"})
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = fake_bin(tmp, self.GH)
-            (bin_dir / "sleep").write_text("#!/bin/sh\n")
+            sleep_body = 'touch "$RUNNER_TEMP/closed"\n' if close_during_wait else ""
+            (bin_dir / "sleep").write_text(f"#!/bin/sh\n{sleep_body}")
             (bin_dir / "sleep").chmod(0o755)
+            shutil.copy(ROOT / ".github/scripts/pr_open.sh", tmp)
             calls = Path(tmp, "calls")
             calls.touch()
+            output = Path(tmp, "output")
+            output.touch()
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls),
-                       GITHUB_REPOSITORY="o/r", GH_TOKEN="x", FIX_ATTEMPTS="0", HEAD_REPO=head_repo,
+                       GITHUB_REPOSITORY="o/r", GH_TOKEN="x", FIX_ATTEMPTS=fix_attempts, HEAD_REPO=head_repo,
                        HEAD_REF="feature", DEFAULT_BRANCH="trunk", PR_NUMBER="7", PUSHED_SHA=SHA_A,
-                       FAKE_RUN=json.dumps(run or {}), FAKE_DISPATCH_ID=dispatch_id)
+                       FAKE_RUN=json.dumps(run or {}), FAKE_DISPATCH_ID=dispatch_id,
+                       RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output), CLOSE_DURING_WAIT=str(close_during_wait).lower())
             result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True,
                                     timeout=30)
-            return result, calls.read_text()
+            return result, calls.read_text(), output.read_text()
 
     def test_uses_the_run_id_returned_by_the_dispatch(self):
         for conclusion, passed in (("success", "true"), ("failure", "false")):
             with self.subTest(conclusion):
-                result, calls = self.run_step(self.run_json(SHA_A, conclusion))
+                result, calls, _ = self.run_step(self.run_json(SHA_A, conclusion))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("pr-tests.yml/dispatches -F return_run_details=true -f ref=feature", calls)
                 self.assertIn("--ref trunk", calls)
@@ -375,7 +387,7 @@ esac
                 self.assertNotIn("--method GET", calls)
 
     def test_no_run_id_from_the_dispatch_fails_and_reports_nothing(self):
-        result, calls = self.run_step(self.run_json(SHA_A), dispatch_id="")
+        result, calls, _ = self.run_step(self.run_json(SHA_A), dispatch_id="")
         self.assertEqual(result.returncode, 1)
         self.assertIn("returned no run ID", result.stdout)
         self.assertEqual(calls.count("/dispatches"), 1)
@@ -386,7 +398,7 @@ esac
     def test_run_for_another_sha_or_repository_is_not_reported(self):
         for run in (self.run_json(SHA_B), self.run_json(SHA_A, head_repo="fork/r")):
             with self.subTest(run["head_sha"][:1] + run["head_repository"]["full_name"]):
-                result, calls = self.run_step(run)
+                result, calls, _ = self.run_step(run)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("Nothing is reported", result.stdout)
                 self.assertNotIn("statuses", calls)
@@ -395,14 +407,26 @@ esac
     def test_cancelled_run_reports_nothing_and_starts_no_fix(self):
         for conclusion in ("cancelled", "skipped"):
             with self.subTest(conclusion):
-                result, calls = self.run_step(self.run_json(SHA_A, conclusion))
+                result, calls, _ = self.run_step(self.run_json(SHA_A, conclusion))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertNotIn("statuses", calls)
                 self.assertNotIn("AI Code Review", calls)
                 self.assertNotIn("pr comment", calls)
 
+    def test_pr_closed_during_wait_reports_nothing_and_starts_no_review(self):
+        for conclusion, attempts in (("success", "0"), ("failure", "0"), ("failure", "2")):
+            with self.subTest(conclusion=conclusion, attempts=attempts):
+                result, calls, output = self.run_step(self.run_json(SHA_A, conclusion),
+                                                      close_during_wait=True, fix_attempts=attempts)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(calls.splitlines().count("api repos/o/r/actions/runs/55"), 2)
+                self.assertNotIn("statuses/", calls)
+                self.assertNotIn("workflow run", calls)
+                self.assertNotIn("pr comment", calls)
+                self.assertEqual(output, "open=false\n")
+
     def test_fix_pushed_to_another_repository_is_not_dispatched(self):
-        result, calls = self.run_step(head_repo="fork/r")
+        result, calls, _ = self.run_step(head_repo="fork/r")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(calls, "")
 
@@ -2384,8 +2408,6 @@ class ImplementBlockersTest(unittest.TestCase):
         body = self.run_report("", OUTCOME="nothing")
         self.assertIn("made no commit, so nothing was pushed. The review loop stops.", body)
         self.assertIn("The agent wrote no report.", body)
-        body = self.run_report("**Blocker 1: cancel.** Fixed.\n", OUTCOME="pr-closed")
-        self.assertIn("merged or closed while the agent worked, so nothing was pushed", body)
         body = self.run_report("**Blocker 1: cancel.** Fixed.\n", OUTCOME="")
         self.assertIn("failed, so nothing was pushed", body)
 
