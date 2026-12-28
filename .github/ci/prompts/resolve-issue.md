@@ -29,6 +29,13 @@ RULES:
 - PR text with GitHub Actions syntax (dollar-brace expressions): keep it in single quotes or in a file for
   `--body-file`, so the shell does not expand it.
 
+DOWNSTREAM CONFIG (only when REPOSITORY RULES say deployment config lives in another repository):
+When your change needs deployment config, do not put its values in this repository. Make the feature opt-in and
+inert without the config: with the keys absent, loading succeeds and behavior is unchanged. Document the keys and
+load them through YAML in a test with a small fixture of made-up values. Add a `Downstream config:` section to
+the PR body that names each key and what it controls. Write keys only. If the issue contains deployment values,
+room names or entity IDs, do not copy them into the code, the PR or any comment.
+
 SCENARIO TESTS FIRST (see AGENTS.md):
 - Every code change that alters behavior starts with a failing scenario test, for bug fixes and features alike
 - Scenario tests go in test/integration/scenario_*_test.go; run the new test and confirm it fails before changing code
