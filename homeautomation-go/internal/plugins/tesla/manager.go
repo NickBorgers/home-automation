@@ -354,6 +354,9 @@ func (m *Manager) Start() error {
 	if m.enabled {
 		go m.pollLoop(stop, pollChanged)
 	}
+	if m.proxyPowerwall != nil {
+		go m.powerwallDetailLoop(stop)
+	}
 	if powerwallInterval > 0 && (m.powerwall != nil || m.proxyPowerwall != nil) {
 		go m.powerwallLoop(stop, powerwallInterval)
 	}

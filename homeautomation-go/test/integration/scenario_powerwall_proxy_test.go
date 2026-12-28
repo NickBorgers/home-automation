@@ -39,6 +39,7 @@ func TestScenario_PowerwallProxyPublishesOnlyCompleteReadings(t *testing.T) {
 	t.Setenv("TESLA_CLIENT_ID", "")
 	t.Setenv("POWERWALL_PROXY_URLS", eastServer.URL+","+westServer.URL)
 	t.Setenv("TESLA_ENERGY_POLL_MINUTES", "0")
+	t.Setenv("POWERWALL_DETAIL_POLL_SECONDS", "0")
 
 	var mu sync.Mutex
 	states := map[string]string{}
@@ -52,11 +53,16 @@ func TestScenario_PowerwallProxyPublishesOnlyCompleteReadings(t *testing.T) {
 			http.Error(w, "invalid state write", http.StatusBadRequest)
 			return
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		states[entity] = body.State
-		writes++
 		w.WriteHeader(http.StatusCreated)
+		for _, suffix := range []string{"solar_power", "home_power", "battery_power", "grid_power", "charge"} {
+			if strings.HasSuffix(entity, "_"+suffix) {
+				mu.Lock()
+				states[entity] = body.State
+				writes++
+				mu.Unlock()
+				return
+			}
+		}
 	}))
 	defer server.Close()
 	logger := testlogger.New()

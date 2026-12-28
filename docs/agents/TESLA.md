@@ -111,6 +111,44 @@ Duplicate names or names with the same entity slug are startup errors. A collisi
 after startup counts as a failed poll. The existing entity IDs, units and
 statistics carry over when the Fleet entities use the same site names.
 
+### Local electrical detail
+
+Detail suffixes below use `sensor.tesla_fleet_powerwall_<site_slug>_<suffix>` with several proxies
+and `sensor.tesla_fleet_powerwall_<suffix>` with one. With several proxies, the six energy counters
+and `grid_status` also use the unqualified prefix for the whole property. Each energy total requires
+the corresponding counter from every site in the same poll. The total grid status shows the first
+non-`Active` status when every site reports. Other readings are per site only.
+
+| Suffix | Source or meaning | Unit | Cadence |
+|---|---|---|---|
+| `grid_voltage_l1`, `grid_voltage_l2`, `home_voltage_l1`, `home_voltage_l2` | Grid and load sides of the backup switch | V | Fast |
+| `meter_voltage_l1`, `meter_voltage_l2` | Meter leg voltages | V | Fast |
+| `inverter_voltage_l1`, `inverter_voltage_l2`, `inverter_voltage` | Leader inverter leg and total voltage | V | Fast |
+| `grid_frequency`, `home_frequency`, `inverter_frequency` | Grid, load and leader inverter frequency | Hz | Fast |
+| `meter_current_l1`, `meter_current_l2` | Meter current magnitudes | A | Fast |
+| `meter_real_power_l1`, `meter_real_power_l2` | Signed real power | W | Fast |
+| `meter_reactive_power_l1`, `meter_reactive_power_l2` | Signed reactive power | var | Fast |
+| `grid_state`, `grid_connection`, `inverter_state` | Backup switch and leader inverter states | Text | Fast |
+| `string_<a–f>_voltage`, `string_<a–f>_current`, `string_<a–f>_power` | Individual PV string telemetry | V, A, W | Fast |
+| `string_<a–f>_state`, `string_<a–f>_connected` | String state and connection flag | Text | Fast |
+| `grid_status` | Normalized gateway grid status | Text | Slow |
+| `alerts` | Distinct alert count with sorted names in the `alerts` attribute | Count | Slow |
+| `ambient_temperature`, `heatsink_temperature`, `pack_temperature_min`, `pack_temperature_max` | Leader inverter and battery pack | °C | Slow |
+| `grid_energy_imported`, `grid_energy_exported`, `solar_energy`, `battery_energy_discharged`, `battery_energy_charged`, `home_energy` | Cumulative meter counters | kWh | Slow |
+
+Set `POWERWALL_DETAIL_POLL_SECONDS` to change the fast `/vitals` sampling interval (default 10,
+minimum 5, `0` disables the fast entities). Slow detail uses the existing local interval (default 60 seconds).
+Fast entities have no changing `last_reading` attribute. Missing values are skipped individually and old
+detail values become unavailable after 60 seconds without a good read. A failed `/vitals` read does not affect
+the core power, charge or charging logic. Grid/inverter transitions and alert changes are logged with voltage context.
+
+The proxy exposes leader detail only. An active or connected flag alone does not establish a working or installed
+string. Zero is valid at night, and parallel strings are not merged. In daylight, check for nonzero string voltages and
+compare the sum of string power with the site's solar power.
+
+This is sampled telemetry, not a power-quality recorder. A dip shorter than one interval can be missed completely:
+`/vitals` provides no minimum, maximum or waveform. A flat chart is not evidence that no brief sag occurred.
+
 ### Simulator
 
 From `homeautomation-go/`, run this example with two made-up site names.
@@ -130,8 +168,11 @@ curl -X POST http://localhost:18676/_sim/fault -H 'Content-Type: application/jso
 
 Use `stale`, `missing_value`, `slow` or `gateway_lost` to test a failed read and `clear` to recover.
 The `refused` fault closes the site's listener. Restart the simulator to reopen that port.
+Use `grid_sag` to lower voltage while staying grid-connected, and `string_open` to zero one string while the others
+still produce in daylight. With `-curve`, both aggregate and string production follow the simulated sun.
 From the repository root, run `scripts/powerwall-contract-check.sh <base-url>` on a machine that can reach a
 real proxy to compare response keys against the sample fixtures. The samples are trimmed, so extra keys are expected.
+For `/vitals`, only device types and field names are shown; part and serial numbers are removed.
 
 ## Checking the logs
 

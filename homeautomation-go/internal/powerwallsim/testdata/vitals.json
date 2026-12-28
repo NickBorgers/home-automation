@@ -1,0 +1,33 @@
+{
+  "PVAC--1707000-11-L--SIM0001": {
+    "PVAC_PVMeasuredVoltage_A": 0, "PVAC_PVCurrent_A": 0, "PVAC_PVMeasuredPower_A": 0, "PVAC_PvState_A": "Pv_Active",
+    "PVAC_PVMeasuredVoltage_B": 0, "PVAC_PVCurrent_B": 0, "PVAC_PVMeasuredPower_B": 0, "PVAC_PvState_B": "Pv_Active_Parallel",
+    "PVAC_PVMeasuredVoltage_C": 0, "PVAC_PVCurrent_C": 0, "PVAC_PVMeasuredPower_C": 0, "PVAC_PvState_C": "Pv_Active",
+    "PVAC_PVMeasuredVoltage_D": 0, "PVAC_PVCurrent_D": 0, "PVAC_PVMeasuredPower_D": 0, "PVAC_PvState_D": "Pv_Active",
+    "PVAC_PVMeasuredVoltage_E": 0, "PVAC_PVCurrent_E": 0, "PVAC_PVMeasuredPower_E": 0, "PVAC_PvState_E": "Pv_Active",
+    "PVAC_PVMeasuredVoltage_F": 0, "PVAC_PVCurrent_F": 0, "PVAC_PVMeasuredPower_F": 0, "PVAC_PvState_F": "Pv_Active"
+  },
+  "PVS--1707000-11-L--SIM0001": {
+    "PVS_StringA_Connected": true, "PVS_StringB_Connected": true, "PVS_StringC_Connected": true,
+    "PVS_StringD_Connected": true, "PVS_StringE_Connected": true, "PVS_StringF_Connected": true
+  },
+  "STSTSM--1707000-11-L--SIM0001": {"alerts": ["SystemConnectedToGrid"]},
+  "TEMSA--1841000-01-C--SIM0002": {
+    "METER_Z_VL1N": 125.94, "METER_Z_VL2N": 124.46, "METER_Z_VL3N": null,
+    "METER_Z_CTA_I": 8.805, "METER_Z_CTA_InstRealPower": -741, "METER_Z_CTA_InstReactivePower": -21,
+    "METER_Z_CTB_I": 7.115, "METER_Z_CTB_InstRealPower": 604, "METER_Z_CTB_InstReactivePower": -558
+  },
+  "TEPINV--1707000-11-L--SIM0001": {
+    "PINV_VSplit1": 126.2, "PINV_VSplit2": 124.6, "PINV_Vout": 250.8, "PINV_Fout": 59.995,
+    "PINV_State": "AcMode_GridFollowing", "PCH_AmbientTemp": 39.2, "PCH_heatsinkTemp": 45.45
+  },
+  "TEPOD--1707000-11-L--SIM0001": {
+    "HVP_PackTempMax": 29.6, "HVP_PackTempMin": 24.7, "alerts": ["BMS_a023_SW_Assertion"]
+  },
+  "TESYNC----": {
+    "ISLAND_VL1N_Main": 126, "ISLAND_VL2N_Main": 124.5, "ISLAND_VL1N_Load": 126, "ISLAND_VL2N_Load": 124.5,
+    "ISLAND_FreqL1_Main": 60.01, "ISLAND_FreqL1_Load": 60.01,
+    "ISLAND_GridState": "ISLAND_GridState_Grid_Compliant",
+    "ISLAND_GridConnected": "ISLAND_GridConnected_Connected"
+  }
+}

@@ -257,7 +257,20 @@ use `site_<id>` slugs. Switching those sites to proxies uses name-derived slugs,
 keep referencing the old IDs and new per-site readings start separate histories.
 
 Local charge uses the scaled state of energy and each site's full pack capacity. Every system must
-report a complete reading within the 30-minute freshness window before the plugin publishes any
-values. After three consecutive failed polls the sensors become
-`unavailable`. The [Tesla agent guide](../agents/TESLA.md#simulator) shows how to run the simulator and
-exercise these failures locally.
+report a complete reading within the 30-minute freshness window before the plugin publishes core power
+and charge. After three consecutive failed core polls those sensors become `unavailable`.
+
+```mermaid
+flowchart LR
+    Proxy[Local Powerwall proxies] --> Core[Core poll: power and charge]
+    Core --> Energy[Energy state and charging]
+    Core --> HA[Home Assistant sensors]
+    Proxy --> Fast[Fast poll: voltage, frequency, states and PV strings]
+    Proxy --> Slow[Slow detail: grid status, temperatures, alerts and energy]
+    Fast --> HA
+    Slow --> HA
+```
+
+Detail failures stay separate from core polling. The fast path samples at 10 seconds by default and can
+miss brief sags; there are no minimum, maximum or waveform readings to recover missed events. The
+[Tesla agent guide](../agents/TESLA.md#local-electrical-detail) lists the entities and simulator faults.

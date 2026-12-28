@@ -221,6 +221,11 @@ func TestPowerwallProxyStartup(t *testing.T) {
 	t.Setenv("POWERWALL_PROXY_POLL_SECONDS", "9")
 	m = NewManager(context.Background(), testlogger.New(), false, nil, nil, 0, 0)
 	require.ErrorContains(t, m.Start(), "POWERWALL_PROXY_POLL_SECONDS")
+
+	t.Setenv("POWERWALL_PROXY_POLL_SECONDS", "60")
+	t.Setenv("POWERWALL_DETAIL_POLL_SECONDS", "4")
+	m = NewManager(context.Background(), testlogger.New(), false, nil, nil, 0, 0)
+	require.ErrorContains(t, m.Start(), "POWERWALL_DETAIL_POLL_SECONDS")
 }
 
 func TestPowerwallProxyKeepsFleetCapabilitiesAndReadOnly(t *testing.T) {

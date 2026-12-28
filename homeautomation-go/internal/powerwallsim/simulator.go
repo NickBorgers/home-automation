@@ -2,6 +2,7 @@
 package powerwallsim
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -9,6 +10,9 @@ import (
 	"sync"
 	"time"
 )
+
+//go:embed testdata/vitals.json
+var vitalsFixture []byte
 
 // Site serves one simulated Powerwall system. Set its configuration before serving.
 type Site struct {
@@ -33,7 +37,7 @@ func New(name string) *Site {
 // SetFault selects a failure mode, or restores normal responses with "clear".
 func (s *Site) SetFault(fault string) error {
 	switch fault {
-	case "clear", "gateway_lost", "stale", "missing_value", "slow":
+	case "clear", "gateway_lost", "stale", "missing_value", "slow", "grid_sag", "string_open":
 		s.mu.Lock()
 		s.fault = fault
 		s.faultSince = time.Now()
@@ -90,17 +94,21 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if fault == "stale" {
 		now = now.Add(-45 * time.Minute)
 	}
+	solar := 2548.0
+	if s.Curve {
+		hour := float64(now.Hour()) + float64(now.Minute())/60 + float64(now.Second())/3600
+		solar = 3700 * math.Max(0, math.Sin((hour-6)*math.Pi/12))
+	}
 
 	var value any
 	if r.Method == http.MethodGet {
 		switch r.URL.Path {
 		case "/aggregates":
-			grid, load, solar, battery := 10.0, 873.25, 2548.0, -1684.75
-			if s.Curve {
-				hour := float64(now.Hour()) + float64(now.Minute())/60 + float64(now.Second())/3600
-				solar = 3700 * math.Max(0, math.Sin((hour-6)*math.Pi/12))
-				battery = load - grid - solar
+			grid, load := 10.0, 873.25
+			if fault == "string_open" {
+				solar *= 5.0 / 6
 			}
+			battery := load - grid - solar
 			stamp := now.Format(time.RFC3339)
 			value = map[string]meter{
 				"site":    {stamp, grid, 6100000, 14200000, 250.5, 1, 60, "Simulated data"},
@@ -108,6 +116,8 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"load":    {stamp, load, 0, 27300000, 250.5, 1, 60, "Simulated data"},
 				"solar":   {stamp, solar, 19400000, 0, 250.5, 1, 60, "Simulated data"},
 			}
+		case "/vitals":
+			value = simulatedVitals(solar, fault, s.GridStatus)
 		case "/api/system_status/soe":
 			charge := s.Charge
 			if s.Curve {
@@ -161,6 +171,43 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func simulatedVitals(solar float64, fault, grid string) map[string]map[string]any {
+	var vitals map[string]map[string]any
+	if err := json.Unmarshal(vitalsFixture, &vitals); err != nil {
+		return nil
+	}
+	stringsDevice := vitals["PVAC--1707000-11-L--SIM0001"]
+	for _, letter := range "ABCDEF" {
+		key := string(letter)
+		power, voltage, current := solar/6, 0.0, 0.0
+		if fault == "string_open" && letter == 'A' {
+			power = 0
+		}
+		if power > 0 {
+			voltage = 320 + power/30
+			current = power / voltage
+		}
+		stringsDevice["PVAC_PVMeasuredVoltage_"+key] = voltage
+		stringsDevice["PVAC_PVCurrent_"+key] = current
+		stringsDevice["PVAC_PVMeasuredPower_"+key] = power
+	}
+	syncDevice := vitals["TESYNC----"]
+	if grid != "SystemGridConnected" {
+		syncDevice["ISLAND_GridConnected"] = "ISLAND_GridConnected_Disconnected"
+		syncDevice["ISLAND_GridState"] = "ISLAND_GridState_Grid_Not_Compliant"
+		vitals["STSTSM--1707000-11-L--SIM0001"]["alerts"] = []string{}
+	}
+	if fault == "grid_sag" {
+		syncDevice["ISLAND_VL1N_Main"], syncDevice["ISLAND_VL2N_Main"] = 95, 94
+		syncDevice["ISLAND_VL1N_Load"], syncDevice["ISLAND_VL2N_Load"] = 95, 94
+		meter := vitals["TEMSA--1841000-01-C--SIM0002"]
+		meter["METER_Z_VL1N"], meter["METER_Z_VL2N"] = 95, 94
+		inverter := vitals["TEPINV--1707000-11-L--SIM0001"]
+		inverter["PINV_VSplit1"], inverter["PINV_VSplit2"], inverter["PINV_Vout"] = 95, 94, 189
+	}
+	return vitals
 }
 
 type meter struct {
