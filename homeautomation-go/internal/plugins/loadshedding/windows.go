@@ -237,25 +237,16 @@ func (m *Manager) reconcileWindows() {
 			m.logger.Warn("Windows-open helper has no usable state; paused and recovering zones wait for it",
 				zap.String("helper", windowsOpenHelper))
 		}
-		return
+	} else {
+		m.windowsHelperWarned = false
 	}
-	m.windowsHelperWarned = false
-	if !m.loadWindowsRecord() {
-		if open && !m.windowsStorageWarned {
-			m.windowsStorageWarned = true
-			m.logger.Warn("Windows-open mode is off: the helper that stores the comfort targets is missing",
-				zap.String("helper", windowsComfortHelper))
-		}
-		return
+	windowsReady := known && m.loadWindowsRecord()
+	if !windowsReady && open && !m.windowsStorageWarned {
+		m.windowsStorageWarned = true
+		m.logger.Warn("Windows-open mode is off: the helper that stores the comfort targets is missing",
+			zap.String("helper", windowsComfortHelper))
 	}
-	if !open {
-		m.startGradualHeatAfterRelease()
-	}
-	if !open && len(m.windows) == 0 {
-		return
-	}
-
-	if open {
+	if windowsReady && open {
 		// The pause outranks preconditioning. Keep the comfort targets that the other
 		// controllers know, then end preconditioning.
 		comfort := make(map[string]shadowstate.SavedSetpoint, len(thermostatZones))
@@ -272,11 +263,14 @@ func (m *Manager) reconcileWindows() {
 		return
 	}
 
-	for _, zone := range thermostatZones {
-		m.recoverZone(zone)
+	reportedSchedule, waitingForSchedule := m.startGradualHeatAfterRelease()
+	recovering := windowsReady && len(m.windows) > 0
+	if recovering {
+		for _, zone := range thermostatZones {
+			m.recoverZone(zone)
+		}
 	}
-	if len(m.windows) == 0 {
-		// The last zone is back. Preconditioning was blocked, so evaluate it again.
+	if !waitingForSchedule && (reportedSchedule || recovering) && len(m.windows) == 0 {
 		if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil && level == energyStateWhite {
 			m.activateThermalBattery()
 		}

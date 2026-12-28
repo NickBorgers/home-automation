@@ -17,14 +17,9 @@ import (
 	"go.uber.org/zap"
 )
 
-const (
-	// releaseWatch is how long after a hold release a high heating target counts as a result
-	// of that release. The thermostat reports its schedule targets seconds after the release.
-	releaseWatch = 5 * time.Minute
-
-	// releaseClockSlack allows for a clock difference between Home Assistant and this app.
-	releaseClockSlack = 2 * time.Second
-)
+// releaseWatch is how long after a hold release a high heating target counts as a result
+// of that release. The thermostat reports its schedule targets seconds after the release.
+const releaseWatch = 5 * time.Minute
 
 // heatGap returns how far the target that starts heating is above the room. It is 0 when
 // the mode does not heat, or when a target or the room temperature is not known.
@@ -118,22 +113,24 @@ func (m *Manager) walkColdRooms(targets map[string]shadowstate.SavedSetpoint) bo
 // startGradualHeatAfterRelease takes the zones whose hold this app just released to a
 // schedule target far above the room. The target from before shedding can be unknown after a
 // restart, and the schedule can have moved on. The thermostat reports the right target here.
-func (m *Manager) startGradualHeatAfterRelease() {
+func (m *Manager) startGradualHeatAfterRelease() (reportedSchedule, waitingForSchedule bool) {
 	for _, zone := range thermostatZones {
 		releasedAt, ok := m.thermostats.releasedAt[zone.climate]
 		if !ok || m.thermostats.owner[zone.climate] != claimSchedule {
 			continue
 		}
-		if time.Since(releasedAt) > releaseWatch {
-			delete(m.thermostats.releasedAt, zone.climate)
-			continue
-		}
 		reported, state, err := m.thermostats.readSetpoint(zone.climate)
-		if err != nil || state.LastUpdated.Before(releasedAt.Add(-releaseClockSlack)) {
+		if err != nil || !state.LastUpdated.After(releasedAt) || state.State == "unavailable" || state.State == "unknown" {
+			waitingForSchedule = true
 			continue // a report from before the release still has the old targets
 		}
-		m.startGradualHeat(zone, reported, reported)
+		delete(m.thermostats.releasedAt, zone.climate)
+		reportedSchedule = true
+		if time.Since(releasedAt) <= releaseWatch {
+			m.startGradualHeat(zone, reported, reported)
+		}
 	}
+	return reportedSchedule, waitingForSchedule
 }
 
 // abandonGradualHeat gives a zone back after someone turned it off or picked another mode.

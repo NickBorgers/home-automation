@@ -120,7 +120,10 @@ flowchart TD
     checkHold -->|Yes| skipHold
     checkHold -->|No| rateLimit
     rateLimit -->|Yes| skipRate
-    skipRate -->|Release succeeds, energy still white| retryPreconditioning["Reconcile window recovery<br/>Then reevaluate preconditioning"]
+    skipRate -->|Release succeeds, energy still white| readOnly{"Read-only?"}
+    readOnly -->|Yes| retryPreconditioning["Reevaluate preconditioning"]
+    readOnly -->|No| waitForSchedule["Wait for fresh climate reports<br/>from released zones"]
+    waitForSchedule -->|No paced recovery needed, energy still white| retryPreconditioning
     rateLimit -->|No| turnOffHold
     turnOffHold --> turnOnEV
 
@@ -134,6 +137,10 @@ flowchart TD
 ## Thermal Battery (Energy Level White)
 
 When energy is abundant (white level), the plugin pre-conditions the house by shifting HVAC setpoints, storing thermal energy in the building mass. This reduces HVAC demand later if energy levels drop.
+
+After a deferred release, a hold switch can report off before the climate entity reports its schedule targets.
+The plugin waits for fresh climate reports before it checks for preconditioning. Paced recovery takes priority.
+In read-only mode, the plugin checks for preconditioning right away because it does not release any holds.
 
 ### Activation Guards
 

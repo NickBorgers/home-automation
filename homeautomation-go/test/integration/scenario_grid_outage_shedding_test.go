@@ -487,6 +487,9 @@ func checkOutageRecovery(t *testing.T, recoveryLevel string, readOnly bool) {
 	t.Helper()
 	f := newOutageFixture(t, "yellow", true)
 	f.sim.setSchedule(comfortLow)
+	if !readOnly {
+		f.server.SetState("sensor.weather_station_temperature", "30.0", nil)
+	}
 	stateManager := f.state
 	if readOnly {
 		stateManager = state.NewManager(f.client, testlogger.New(), true)
@@ -494,6 +497,7 @@ func checkOutageRecovery(t *testing.T, recoveryLevel string, readOnly bool) {
 	}
 	f.ls = loadshedding.NewManager(context.Background(), f.client, stateManager, testlogger.New(), readOnly,
 		shadowstate.NewSubscriptionRegistry(), nil, f.ev)
+	f.ls.SetThermalBatteryPollIntervalForTesting(windowsPoll)
 	f.ls.SetThermalBatteryHoldRevertDelayForTesting(0)
 	f.ls.SetRateLimitIntervalForTesting(0)
 	deferred := make(chan func(), 1)
@@ -536,9 +540,25 @@ func checkOutageRecovery(t *testing.T, recoveryLevel string, readOnly bool) {
 			return outputs.Active && outputs.ThermalBattery.SkipReason == "load shedding active"
 		}, "shedding must block preconditioning while release is pending")
 
-		t.Log("THEN: The deferred release allows preconditioning while energy stays white")
+		beforeRelease := f.server.ServiceCallCount()
+		if !readOnly {
+			t.Log("WHEN: The hold switches report off before the climate entities report their schedules")
+			f.sim.setSchedule(0)
+		}
 		release()
 		if !readOnly {
+			t.Log("THEN: No hold or target is reapplied while the outage targets are still visible")
+			f.never(func() bool {
+				return !f.sim.all(func(zone hvacSimZone) bool { return !zone.holdOn && zone.low == outageLow })
+			}, "released zones must wait for schedule targets")
+			for _, call := range f.server.GetServiceCallsSince(beforeRelease) {
+				assert.False(t, call.Domain == "climate" && call.Service == "set_temperature",
+					"the deferred release must not write a target before the schedule report")
+			}
+			t.Log("WHEN: The climate entities report their schedules, THEN: preconditioning starts at steady white")
+			f.sim.changeAtThermostat(func(zone *hvacSimZone) { zone.low = comfortLow })
+			f.eventually(func() bool { return f.ls.GetShadowState().Outputs.ThermalBattery.Active },
+				"the schedule reports must trigger preconditioning")
 			f.requireHeld(comfortLow+1, "preconditioning must raise both heating targets above their schedules")
 		}
 		require.True(t, f.ls.GetShadowState().Outputs.ThermalBattery.Active,

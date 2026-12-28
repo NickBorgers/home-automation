@@ -474,7 +474,7 @@ func (m *Manager) executeDeferredAction(action *deferredAction) {
 		released = m.executeDisableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
 	}
 	m.reconcileWindows()
-	if released {
+	if released && m.readOnly {
 		if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil && level == energyStateWhite {
 			m.activateThermalBattery()
 		}
