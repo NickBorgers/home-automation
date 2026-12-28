@@ -222,7 +222,7 @@ flowchart TD
 
 1. **Hourly forecast** (primary) — `weather.get_forecasts` with `type=hourly`. Scans forward from now for the first hour where outdoor temp falls outside the comfort band ± 5°F margin.
    - **No stress in window** → skip entirely.
-   - **Stress found, remaining solar > 28 kWh** → defer activation; re-check every 15 min until solar tail is reached.
+   - **Stress found, remaining solar > 28 kWh** → defer activation; re-check every 15 min while activation remains deferred.
    - **Solar tail reached (remaining ≤ 28 kWh)** → activate now.
    - Direction: temp below band → pre-heat (shift **up**); temp above band → pre-cool (shift **down**).
    - Note: the hourly comfort margin (±5°F) is intentionally tighter than the daily skip margin (±20°F); the two paths use different thresholds by design.
@@ -259,7 +259,7 @@ When energy dips white→green while the thermal battery is active, the plugin e
 - If energy drops to yellow/red, hard deactivation runs immediately (hysteresis timer cancelled, setpoints reverted)
 - If the window expires without recovery, holds are released and the climate schedule resumes (no explicit setpoint revert — the schedule is more correct than a stale saved value)
 
-Any in-progress stepping goroutine and any deferred-activation recheck timer are cancelled on deactivation.
+Any in-progress stepping goroutine and any deferred-activation recheck timer are cancelled on deactivation. The recheck timer also stops when preconditioning starts, whichever forecast source or thermostat mode started it.
 
 ## Yellow State — Hysteresis Carry
 

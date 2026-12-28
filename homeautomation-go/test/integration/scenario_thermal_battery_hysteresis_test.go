@@ -2,6 +2,8 @@ package integration
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -215,4 +217,116 @@ func TestScenario_ThermalBatteryHysteresis_YellowDropHardDeactivates(t *testing.
 
 	shadow := ls.GetShadowState()
 	assert.False(t, shadow.Outputs.ThermalBattery.HysteresisActive)
+}
+
+// TestScenario_ThermalBatteryHysteresis_StaleDeferralDoesNotEndCoasting validates the user
+// story: when the sun fades I want the house to coast, even if preconditioning first waited
+// for the solar tail and then started for another reason.
+//
+// INVARIANT: once preconditioning has started, by any path, no re-check of the earlier
+// deferral may end the coasting period or shift the setpoints. Only white energy may.
+func TestScenario_ThermalBatteryHysteresis_StaleDeferralDoesNotEndCoasting(t *testing.T) {
+	t.Parallel()
+	const recheck = 200 * time.Millisecond
+	zones := []string{arbiterHouseClimate, arbiterSuiteClimate}
+	forecast := func(call testutil.ServiceCall, entry map[string]interface{}) (interface{}, error) {
+		entity, _ := call.ServiceData["entity_id"].(string)
+		return map[string]interface{}{
+			entity: map[string]interface{}{"forecast": []map[string]interface{}{entry}},
+		}, nil
+	}
+
+	tests := []struct {
+		name string
+		// dailyForecast is whether the daily forecast still answers when the hourly one fails.
+		dailyForecast bool
+		// singleMode switches the zones to heat, which needs no weather data.
+		singleMode bool
+	}{
+		{name: "started from the daily forecast", dailyForecast: true},
+		{name: "started from the outdoor temperature"},
+		{name: "started because the zones changed to a single mode", singleMode: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server, client, manager, cleanup := setupTest(t)
+			defer cleanup()
+
+			// GIVEN: white energy with a lot of sun left, so the activation is deferred
+			t.Log("GIVEN: Cold stress is forecast, but the solar tail is far away")
+			server.SetState("switch.most_of_house_thermostat_hold", "off", nil)
+			server.SetState("switch.primary_suite_thermostat_hold", "off", nil)
+			for _, zone := range zones {
+				server.SetState(zone, "heat_cool", map[string]interface{}{
+					"target_temp_low": 69.0, "target_temp_high": 72.0, "current_temperature": 70.0,
+				})
+			}
+			server.SetState("sensor.weather_station_temperature", "35.0", nil)
+			var hourlyDown atomic.Bool
+			server.SetServiceResponder("weather", "get_forecasts", func(call testutil.ServiceCall) (interface{}, error) {
+				if call.ServiceData["type"] == "hourly" && !hourlyDown.Load() {
+					return forecast(call, map[string]interface{}{
+						"datetime": time.Now().Add(8 * time.Hour).UTC().Format(time.RFC3339), "temperature": 37.0,
+					})
+				}
+				if call.ServiceData["type"] == "daily" && tt.dailyForecast {
+					return forecast(call, map[string]interface{}{"temperature": 45.0, "templow": 25.0})
+				}
+				return nil, errors.New("forecast unavailable")
+			})
+			require.NoError(t, manager.SyncFromHA())
+			require.NoError(t, manager.SetBool("isAnyoneHome", true))
+			require.NoError(t, manager.SetBool("isEveryoneAsleep", false))
+			require.NoError(t, manager.SetNumber("remainingSolarGeneration", 99))
+			require.NoError(t, manager.SetString("currentEnergyLevel", "green"))
+
+			ls := loadshedding.NewManager(context.Background(), client, manager, testlogger.New(), false,
+				shadowstate.NewSubscriptionRegistry(), nil, config.EVChargerConfig{})
+			ls.SetThermalBatteryDeferredRecheckIntervalForTesting(recheck)
+			ls.SetThermalBatteryHysteresisDurationForTesting(30 * time.Second)
+			require.NoError(t, ls.Start())
+			defer ls.Stop()
+			battery := func() shadowstate.ThermalBatteryState { return ls.GetShadowState().Outputs.ThermalBattery }
+
+			require.NoError(t, manager.SetString("currentEnergyLevel", "white"))
+			require.True(t, battery().Deferred, "activation must wait for the solar tail")
+			require.False(t, ls.IsThermalBatteryActive())
+
+			// WHEN: a later re-check starts preconditioning without the hourly forecast
+			t.Log("WHEN: A re-check starts preconditioning by another path")
+			if tt.singleMode {
+				for _, zone := range zones {
+					server.SetState(zone, "heat", map[string]interface{}{
+						"temperature": 68.0, "current_temperature": 70.0,
+					})
+				}
+			} else {
+				hourlyDown.Store(true)
+			}
+			require.Eventually(t, ls.IsThermalBatteryActive, 10*time.Second, 10*time.Millisecond,
+				"a re-check should start preconditioning")
+
+			// AND: energy drops to green, so the zones coast
+			t.Log("WHEN: Energy drops to green")
+			require.NoError(t, manager.SetString("currentEnergyLevel", "green"))
+			coastSnapshot := server.ServiceCallCount()
+
+			// THEN: the zones still coast after the next re-checks would have run
+			t.Log("THEN: The zones coast, with no second shift")
+			assert.Never(t, func() bool { return !battery().HysteresisActive }, 5*recheck, 10*time.Millisecond,
+				"INVARIANT: a stale deferral must not end the coasting period")
+			for _, zone := range zones {
+				assert.Nil(t, climateSetpointForEntity(server.GetServiceCallsSince(coastSnapshot), zone),
+					"INVARIANT: no setpoint command while %s coasts at green", zone)
+				assert.Equal(t, "preconditioning_coast", ls.GetShadowState().Outputs.ThermostatOwners[zone])
+			}
+
+			// AND: white energy still resumes preconditioning
+			t.Log("THEN: White energy ends the coasting period")
+			require.NoError(t, manager.SetString("currentEnergyLevel", "white"))
+			assert.False(t, battery().HysteresisActive)
+			assert.True(t, ls.IsThermalBatteryActive())
+		})
+	}
 }
