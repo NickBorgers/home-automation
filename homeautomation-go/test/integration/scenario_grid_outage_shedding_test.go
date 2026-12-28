@@ -256,6 +256,55 @@ func TestScenario_LoadShedding_ExistingHoldStillShedsEV(t *testing.T) {
 	f.eventually(f.evCharger(false), "red must turn the charger off")
 }
 
+func TestScenario_LoadShedding_ExistingHoldReleasesWithoutDelay(t *testing.T) {
+	for _, mode := range []struct {
+		name     string
+		readOnly bool
+	}{
+		{name: "write-enabled"},
+		{name: "read-only", readOnly: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			f := newOutageFixture(t, "yellow", true)
+			f.ls = loadshedding.NewManager(context.Background(), f.client, f.state, testlogger.New(), mode.readOnly,
+				shadowstate.NewSubscriptionRegistry(), nil, f.ev)
+			f.ls.SetRateLimitIntervalForTesting(time.Hour)
+			require.NoError(t, f.ls.Start())
+
+			t.Log("GIVEN: The grid is up and the thermostats are held before any shedding action")
+			require.NoError(t, f.client.CallService(context.Background(), "switch", "turn_on", map[string]interface{}{
+				"entity_id": []string{"switch.most_of_house_thermostat_hold", "switch.primary_suite_thermostat_hold"},
+			}))
+			f.eventually(func() bool { return f.held(comfortLow) }, "someone holds the thermostats")
+			snapshot := f.server.ServiceCallCount()
+
+			t.Log("WHEN: Energy falls to red and then returns to green")
+			f.level("red")
+			f.eventually(f.ls.IsLoadSheddingOn, "red must adopt the existing hold")
+			if mode.readOnly {
+				outputs := f.ls.GetShadowState().Outputs
+				assert.True(t, outputs.Active, "shadow state must show active shedding")
+				assert.True(t, outputs.ThermostatSettings.HoldMode, "shadow state must show the adopted hold")
+				assert.Zero(t, outputs.ThermostatSettings.TempLow, "adopting the hold must not propose a new band")
+			}
+			f.level("green")
+
+			t.Log("THEN: Shedding ends without waiting for the rate limit")
+			f.eventually(func() bool {
+				return !f.ls.IsLoadSheddingOn() && f.ls.GetShadowState().Outputs.LastActionType == "disable"
+			}, "adopting the hold must not delay release")
+			if mode.readOnly {
+				assert.True(t, f.held(comfortLow), "read-only mode must leave the holds unchanged")
+				for _, call := range f.server.GetServiceCallsSince(snapshot) {
+					assert.Equal(t, "input_text", call.Domain, "read-only mode must not command a device")
+				}
+			} else {
+				assert.True(t, f.released(), "write-enabled mode must release the holds")
+			}
+		})
+	}
+}
+
 func TestScenario_GridOutage_FailedReleaseIsRetried(t *testing.T) {
 	t.Parallel()
 	f := newOutageFixture(t, "yellow", false)
@@ -419,12 +468,24 @@ func TestScenario_GridOutage_PowerwallsDriveShedding(t *testing.T) {
 // Powerwalls. It sends no command to a device. It sets an environment variable, so it cannot
 // run in parallel.
 func TestScenario_GridOutage_ReadOnlyDecisionFollowsPowerwalls(t *testing.T) {
+	for _, recoveryLevel := range []string{"yellow", "white"} {
+		t.Run(recoveryLevel, func(t *testing.T) { checkReadOnlyOutageRecovery(t, recoveryLevel) })
+	}
+}
+
+func checkReadOnlyOutageRecovery(t *testing.T, recoveryLevel string) {
+	t.Helper()
 	f := newOutageFixture(t, "yellow", true)
 	readOnly := state.NewManager(f.client, testlogger.New(), true)
 	require.NoError(t, readOnly.SyncFromHA())
 	f.ls = loadshedding.NewManager(context.Background(), f.client, readOnly, testlogger.New(), true,
 		shadowstate.NewSubscriptionRegistry(), nil, f.ev)
 	f.ls.SetRateLimitIntervalForTesting(0)
+	deferred := make(chan func(), 1)
+	if recoveryLevel == "white" {
+		f.ls.SetRateLimitIntervalForTesting(time.Hour)
+		f.ls.SetDeferredActionTimerForTesting(func(run func()) { deferred <- run })
+	}
 	require.NoError(t, f.ls.Start())
 	site := powerwallsim.New("Example A")
 	server := httptest.NewServer(site)
@@ -443,14 +504,38 @@ func TestScenario_GridOutage_ReadOnlyDecisionFollowsPowerwalls(t *testing.T) {
 	f.eventually(func() bool { return f.ls.GetShadowState().Outputs.ThermostatSettings.TempLow == outageLow },
 		"the read-only decision must follow the grid")
 
-	t.Log("WHEN: The grid returns while yellow stays steady, THEN: the read-only decision clears")
-	require.NoError(t, site.SetFault("clear"))
-	powerwalls.PollPowerwall()
+	if recoveryLevel == "white" {
+		t.Log("WHEN: Energy reaches white before the delayed release")
+		require.NoError(t, readOnly.SetString("currentEnergyLevel", "white"))
+		var release func()
+		select {
+		case release = <-deferred:
+		case <-time.After(3 * time.Second):
+			t.Fatal("expected a deferred release")
+		}
+		f.eventually(func() bool {
+			outputs := f.ls.GetShadowState().Outputs
+			return outputs.Active && outputs.ThermalBattery.SkipReason == "load shedding active"
+		}, "shedding must block preconditioning while release is pending")
+
+		t.Log("THEN: The deferred release allows preconditioning while energy stays white")
+		release()
+		require.True(t, f.ls.GetShadowState().Outputs.ThermalBattery.Active,
+			"the deferred release must reevaluate preconditioning")
+	} else {
+		t.Log("WHEN: The grid returns while yellow stays steady, THEN: the read-only decision clears")
+		require.NoError(t, site.SetFault("clear"))
+		powerwalls.PollPowerwall()
+	}
 	f.eventually(func() bool {
 		output := f.ls.GetShadowState().Outputs
 		return !output.Active && !output.ThermostatSettings.HoldMode && output.ThermostatSettings.TempLow == 0
-	}, "the read-only decision must clear when the grid returns")
+	}, "the read-only shedding decision must clear on recovery")
 	for _, call := range f.server.GetServiceCallsSince(snapshot) {
+		if recoveryLevel == "white" &&
+			(call.Domain == "input_text" || (call.Domain == "weather" && call.Service == "get_forecasts")) {
+			continue
+		}
 		assert.Equal(t, "input_boolean", call.Domain, "read-only mode must not command a device")
 	}
 }

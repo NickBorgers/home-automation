@@ -52,6 +52,9 @@ flowchart TD
 
 ### Enable Load Shedding (Low Energy)
 
+With the grid up, both modes adopt existing holds unless a zone still has the outage low target.
+Adopting a hold does not start a new delay. Read-only mode records the decision without sending device commands.
+
 ```mermaid
 flowchart TD
     subgraph Check["Pre-Action Checks"]
@@ -63,7 +66,7 @@ flowchart TD
 
     subgraph Skip["Skip Actions"]
         skipOn["Change the band if the grid<br/>state changed, else skip"]
-        skipHold["Skip<br/>(holds already on)"]
+        skipHold["Adopt existing holds<br/>without starting a delay"]
         skipRate["Skip<br/>(rate limited)"]
     end
 
@@ -77,8 +80,8 @@ flowchart TD
     alreadyOn -->|No| outage
     outage -->|Yes: skip the other checks| turnOnHold
     outage -->|No| checkHold
-    checkHold -->|Yes| skipHold
-    checkHold -->|No| rateLimit
+    checkHold -->|Yes, no outage target| skipHold
+    checkHold -->|No, or outage target still set| rateLimit
     rateLimit -->|Yes| skipRate
     rateLimit -->|No| turnOnHold
     turnOnHold --> setTemp
@@ -104,7 +107,7 @@ flowchart TD
     subgraph Skip["Skip Actions"]
         skipOff["Skip<br/>(already disabled)"]
         skipHold["Skip<br/>(holds already off)"]
-        skipRate["Skip<br/>(rate limited)"]
+        skipRate["Defer release until the delay ends"]
     end
 
     subgraph Actions["Disable Actions"]
@@ -117,6 +120,7 @@ flowchart TD
     checkHold -->|Yes| skipHold
     checkHold -->|No| rateLimit
     rateLimit -->|Yes| skipRate
+    skipRate -->|Read-only release, energy still white| retryPreconditioning["Reevaluate preconditioning"]
     rateLimit -->|No| turnOffHold
     turnOffHold --> turnOnEV
 

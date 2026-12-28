@@ -184,12 +184,17 @@ func (m *Manager) enableLoadShedding(energyLevel string, trigger string) {
 	if err != nil {
 		m.logger.Warn("Failed to check thermostat hold state, proceeding with action",
 			zap.Error(err))
-	} else if !m.readOnly && holdOn && !m.anyZoneAtOutageLow() {
+	} else if holdOn && !m.anyZoneAtOutageLow() {
 		m.logger.Info("⏭  Action skipped: Thermostat holds already enabled",
 			zap.String("reason", "Thermostats already in desired state"))
 		// Update our state tracking to match reality
 		m.loadSheddingOn = true
 		m.shedLow = tempLowRestricted
+		if m.readOnly {
+			reason := m.sheddingReason(energyLevel) + " - adopting existing thermostat holds"
+			m.recordAction(true, "enable", reason, true, 0, 0, trigger)
+			return
+		}
 		m.thermostats.assign(claimLoadShedding)
 		m.shedEVCharger()
 		return
@@ -466,6 +471,11 @@ func (m *Manager) executeDeferredAction(action *deferredAction) {
 		m.executeEnableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
 	case "disable":
 		m.executeDisableLoadShedding(action.energyLevel, action.trigger+" (deferred)")
+		if m.readOnly {
+			if level, err := m.stateManager.GetString("currentEnergyLevel"); err == nil && level == energyStateWhite {
+				m.activateThermalBattery()
+			}
+		}
 	}
 	m.reconcileWindows()
 	m.mu.Unlock()
