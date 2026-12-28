@@ -15,17 +15,27 @@ the energy level controls charging:
 | `red` | Stop |
 | `yellow` | Stop |
 | `green` | Charge slowly, at 8 A, when measured energy supports it |
-| `white` | Charge at full speed when measured energy supports it |
+| `white` | Charge in 8 A steps as fast as the measured surplus covers, up to full speed |
 | unknown | Leave the car alone |
 
 Above the vehicle reserve, green and white require a fresh aggregate Powerwall reading with enough solar surplus for
-the selected current. The policy budgets `240 W` per amp for a nominal 240 V home charger. While the vehicle is
+at least 8 A, or for the charger's maximum if that is lower. White then rounds the covered current down to a multiple
+of 8 A, or uses the maximum when the surplus covers it. For example, a 5 kW surplus covers 20 A, so white charges at
+16 A. White never charges slower than green on the same surplus. The policy budgets `240 W` per amp for a nominal 240 V home charger. While the vehicle is
 charging, it estimates the draw from measured charger voltage and actual current and subtracts it from home load
 before comparing the remaining load to solar production. If either reading is missing, it subtracts nothing. This lets
 charging continue when its own draw consumes the surplus that started it. House-battery charge does not authorize or
-block charging. A disabled, missing, or stale Powerwall reading holds charging above reserve; so does an unknown
-maximum current when the plan calls for full speed. When surplus first covers the rate, a stopped vehicle last seen
+block charging. A disabled, missing, or stale Powerwall reading holds charging above reserve. When the maximum current
+is unknown, white charges at 8 A. When surplus first covers the slowest rate, a stopped vehicle last seen
 plugged in at home can be rechecked even if the forecast stays the same.
+
+White changes the current with the sun, within two limits:
+
+- A lower surplus lowers the current, or stops charging, at the next poll. A higher surplus raises the current only
+  15 minutes or more after the plugin last set the current or started charging. This limits billed commands when
+  clouds pass. It also applies when green turns white.
+- After a change, the plugin keeps the new current until a Powerwall reading at least 15 seconds newer than the change
+  arrives. An older reading still contains the car's old draw, so it would give a wrong surplus.
 
 The configured polling interval is preserved. If it is 30 minutes or longer, readings can expire between polls
 and hold above-reserve charging until a fresh reading arrives.
@@ -87,9 +97,10 @@ flowchart TD
     Floor -->|No| Plan{Plan from<br/>energy level}
     Plan -->|Hold| Stop[Stop if charging]
     Stop --> Verify[Poll after 15 s and verify stopped]
-    Plan -->|Green or white| Measured{Fresh solar surplus covers planned amps<br/>after removing vehicle draw from load?}
+    Plan -->|Green or white| Measured{Fresh solar surplus covers 8 A<br/>after removing vehicle draw from load?}
     Measured -->|No| Stop
-    Measured -->|Yes| Amps[Set amps if different]
+    Measured -->|Yes| Pick[Green: 8 A<br/>White: highest covered 8 A step, up to maximum<br/>Raise at most every 15 min]
+    Pick --> Amps[Set amps if different]
     Amps --> VerifyCharge[Poll after 15 s and verify current]
     VerifyCharge --> Start[Start if stopped]
     Start --> VerifyStart[Poll after 15 s and verify charging]
@@ -140,7 +151,7 @@ sequenceDiagram
 
 ## Cost
 
-Every command, wake, and poll is billed by Tesla. Commands go out only when the car's state differs from the plan. After a charging command, the plugin polls after 15 seconds and treats the command as pending until fresh telemetry agrees. Contradictory telemetry causes the policy command to be retried and verified again.
+Every command, wake, and poll is billed by Tesla. Commands go out only when the car's state differs from the plan. At white, 8 A steps and the 15-minute wait before a raise limit how often the current changes. After a charging command, the plugin polls after 15 seconds and treats the command as pending until fresh telemetry agrees. Contradictory telemetry causes the policy command to be retried and verified again.
 
 The normal poll interval defaults to five minutes. While charging or waiting for command verification, the plugin polls every minute (or the configured interval when it is already shorter). An online poll normally spends two Fleet API requests, so continuous charging costs about 120 requests per hour instead of about 24. Startup reconciliation and any car not known to be plugged in at home (unknown, away, or at home unplugged) poll at least every five minutes so an arrival or a plug-in is detected. A verified hold while plugged in at home uses the configured interval.
 
