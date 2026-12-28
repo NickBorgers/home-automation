@@ -86,6 +86,10 @@ func (c *fakeCar) VehicleData(context.Context, string) (*teslaapi.VehicleData, e
 	case c.charging:
 		state = "Charging"
 	}
+	var volts, actualAmps int
+	if state == "Charging" {
+		volts, actualAmps = chargingSupplyVolts, c.amps
+	}
 	lat := homeLat + 0.0005
 	if !c.atHome {
 		lat = homeLat + 1 // about 110 km away
@@ -97,6 +101,8 @@ func (c *fakeCar) VehicleData(context.Context, string) (*teslaapi.VehicleData, e
 			ChargingState:           state,
 			ChargeCurrentRequest:    c.amps,
 			ChargeCurrentRequestMax: c.maxAmps,
+			ChargerVoltage:          volts,
+			ChargerActualCurrent:    actualAmps,
 		},
 		DriveState: teslaapi.DriveState{Latitude: lat, Longitude: homeLon},
 	}, nil

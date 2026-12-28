@@ -213,8 +213,8 @@ while the windows are open or while a zone recovers.
 
 The Tesla plugin also reads `currentEnergyLevel`. Below 50%, it charges at full speed. At 50%, green and white
 also charge at full speed, while red and yellow hold.
-Above 50%, red and yellow hold. Green permits 8 A and white permits full speed, but both require fresh measured solar
-surplus covering the selected rate after removing the car's draw from home load. See
+Above 50%, red and yellow hold. Green permits 8 A. White permits the highest 8 A step that the surplus covers, up to
+full speed. Both require fresh measured solar surplus after removing the car's draw from home load. See
 [TESLA_ENERGY_CHARGING.md](./TESLA_ENERGY_CHARGING.md).
 
 ## State Variables

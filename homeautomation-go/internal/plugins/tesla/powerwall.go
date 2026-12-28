@@ -309,8 +309,8 @@ func (m *Manager) PollPowerwall() {
 		plan := planCharging(m.energyLevel(), c.battery, c.limit, vehicle.ChargeAmpsMax)
 		m.chargeMu.Unlock()
 		if recheck && vehicle.ChargingState == "Stopped" && plan.action == chargeNow &&
-			!supportsCharging(previous, record.LastUpdate, plan.amps, 0) &&
-			supportsCharging(record, record.LastUpdate, plan.amps, 0) {
+			surplusAmps(previous, record.LastUpdate, plan.amps, 0) == 0 &&
+			surplusAmps(record, record.LastUpdate, plan.amps, 0) > 0 {
 			m.schedulePollAfter(commandVerificationDelay)
 		}
 	}

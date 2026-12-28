@@ -11,7 +11,12 @@ The load shedding plugin controls thermostats, the EV charger, and the dehumidif
 4. Run the dehumidifier only at white, independently of both EV charging policies
 5. **Windows-open mode**: Pause heating and cooling while an optional helper is on, then return to the target in small steps
 
-The EV charger is optional. Its switch comes from the `ev_charger` block in `configs/ev_charger_config.yaml`, which the `evcharger` safety plugin reads too. With no EV charger configured, load shedding skips the EV charger step and runs every other step. This plugin controls no other EV. Tesla charging is controlled separately through the Tesla Fleet API: it stops at red/yellow, charges slowly at green, and charges at full speed at white. The dehumidifier policy does not change either charger policy.
+The EV charger is optional. Its switch comes from the `ev_charger` block in `configs/ev_charger_config.yaml`, which the `evcharger` safety plugin reads too. With no EV charger configured, load shedding skips the EV charger step and runs every other step. This plugin controls no other EV.
+
+Tesla charging is controlled separately through the Tesla Fleet API. Above the vehicle reserve, red and yellow hold.
+Green uses the minimum charging current when fresh solar surplus covers it. White uses the highest 8 A step the fresh
+surplus covers, or the vehicle maximum when fully covered. See [Tesla energy charging](./TESLA_ENERGY_CHARGING.md)
+for the reserve rules. The dehumidifier policy does not change either charger policy.
 
 ## Energy Level Response
 
