@@ -9,6 +9,13 @@ import (
 	"go.uber.org/zap"
 )
 
+// strandState follows a robot that stands idle or paused away from the dock with no run tracked. since is when
+// it was first seen so; homeAt is when it was last sent home for that. Both are zero otherwise.
+type strandState struct {
+	since  time.Time
+	homeAt time.Time
+}
+
 // checkStranded sends home a robot that stands idle or paused away from the dock while no run is tracked, for
 // longer than stranded_after. Such a robot was left behind: a run that ended while the robot was stopped, or
 // a job someone stopped by hand. Nothing else would ever send it home, and the planner starts nothing while
@@ -22,17 +29,17 @@ func (s *Scheduler) checkStranded(now time.Time, st *valetudo.State) {
 	stopped := (st.Status == valetudo.StatusIdle || st.Status == valetudo.StatusPaused) &&
 		st.DockStatus != valetudo.DockStatusCleaning
 	if s.cfg.Mode != ModeActive || !stopped {
-		s.strandSince, s.strandHomeAt = time.Time{}, time.Time{}
+		s.strand = strandState{}
 		return
 	}
-	if s.strandSince.IsZero() {
-		s.strandSince = now
+	if s.strand.since.IsZero() {
+		s.strand.since = now
 	}
-	stood := now.Sub(s.strandSince)
+	stood := now.Sub(s.strand.since)
 	if stood < s.cfg.StrandedAfter {
 		return
 	}
-	if !s.strandHomeAt.IsZero() && now.Sub(s.strandHomeAt) < s.cfg.StrandedAfter {
+	if !s.strand.homeAt.IsZero() && now.Sub(s.strand.homeAt) < s.cfg.StrandedAfter {
 		return
 	}
 	// The map is read only when the robot may be sent home now.
@@ -66,6 +73,6 @@ func (s *Scheduler) checkStranded(now time.Time, st *valetudo.State) {
 	s.logger.Warn("Vacuum robot left standing away from the dock; sending it home", zap.String("room", at),
 		zap.String("status", st.Status), zap.String("flag", st.Flag), zap.Duration("stood", stood))
 	if s.command(valetudo.ActionHome, why) == nil {
-		s.strandHomeAt = now
+		s.strand.homeAt = now
 	}
 }

@@ -48,7 +48,7 @@ func TestWaterLatchSurvivesArrivalAndIdleSensorClears(t *testing.T) {
 	assert.True(t, e.sched().WaterEmpty)
 
 	e.setError("unavailable")
-	assert.True(t, e.s.waterErrorNow, "a blip says nothing about the water")
+	assert.True(t, e.s.water.errorNow, "a blip says nothing about the water")
 
 	e.setError("No error")
 	assert.Equal(t, "on", e.state(waterEntity), "a nominal sensor does not clear the latch")
