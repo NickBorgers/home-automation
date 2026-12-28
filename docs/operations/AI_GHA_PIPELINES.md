@@ -917,7 +917,7 @@ Standard test workflow that gates merging and triggers AI reviews. Jobs run on G
 | `changes` | Classifies changed files into a tier (docs/scoped/full), detects code/docker paths, and runs the AI Code Review workflow-step tests for every eligible tier |
 | `style-checks` | Go formatting, linting (`make ci-style-checks`) |
 | `unit-tests` | Unit tests with coverage (`make unit-tests-impl`) |
-| `integration-tests` | Integration test suite (`make integration-tests-impl`) |
+| `integration-tests` | Integration test suite (`make integration-tests-impl`), with a 12-minute timeout to allow for real polling intervals |
 | `config-tests` | YAML validation, Spotify URI checks |
 | `diagram-validation` | Generated diagram freshness for PRs matching the code filter (`make validate-diagrams`) |
 | `docker-build` | Build validation + smoke test (DEV_MODE) |

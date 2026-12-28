@@ -467,7 +467,7 @@ unit-tests-impl: ## Run unit tests with coverage (implementation target, prefer 
 
 integration-tests-impl: ## Run integration tests with race detector (implementation target, prefer 'integration-tests')
 	@echo "🧪 Running integration tests..."
-	@cd homeautomation-go && go test ./test/integration/... -race -timeout=10m
+	@cd homeautomation-go && go test ./test/integration/... -race -timeout=12m
 	@echo "✅ Integration tests passed"
 
 ci-style-checks: pre-commit ## Run style/lint checks (used by CI style-checks job)
