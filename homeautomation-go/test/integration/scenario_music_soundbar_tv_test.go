@@ -217,6 +217,16 @@ func TestScenario_TVStartsDuringMusic_ZoneChangeLeavesSoundbarAlone(t *testing.T
 
 func TestScenario_AppleTVAudioKeepsMusicOffSoundbar(t *testing.T) {
 	t.Parallel()
+	t.Run("already quiet at switch", func(t *testing.T) {
+		testAppleTVAudioKeepsMusicOffSoundbar(t, "No input")
+	})
+	t.Run("old source still reports live audio at switch", func(t *testing.T) {
+		testAppleTVAudioKeepsMusicOffSoundbar(t, "Dolby Digital 5.1")
+	})
+}
+
+func testAppleTVAudioKeepsMusicOffSoundbar(t *testing.T, oldSourceFormat string) {
+	t.Helper()
 	env := setupSoundbarTVTest(t)
 	tvManager := tv.NewManager(context.Background(), env.client, env.stateManager, testlogger.New(), false, nil)
 	const audioFormatEntity = "sensor.soundbar_audio_input_format"
@@ -231,7 +241,7 @@ func TestScenario_AppleTVAudioKeepsMusicOffSoundbar(t *testing.T) {
 	env.server.SetState(tv.TVRemoteEntity, "on", nil)
 	env.server.SetState(tv.SyncBoxSoftwarePowerEntity, "on", nil)
 	env.server.SetState(tv.SyncBoxHDMIInputEntity, "Other", nil)
-	env.server.SetState(audioFormatEntity, "No input", nil)
+	env.server.SetState(audioFormatEntity, oldSourceFormat, nil)
 	require.NoError(t, tvManager.Start())
 	t.Cleanup(tvManager.Stop)
 	waitForBoolState(t, env.stateManager, "isTVPlaying", true)
@@ -248,6 +258,20 @@ func TestScenario_AppleTVAudioKeepsMusicOffSoundbar(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, playing)
 	assert.False(t, tvManager.IsLightSyncOffPending())
+
+	if oldSourceFormat != "No input" {
+		t.Log("WHEN: the soundbar first reports quiet after switching away from the audible source")
+		mockClock.Advance(5 * time.Second)
+		env.server.SetState(audioFormatEntity, "No input", nil)
+		waitForCondition(t, func() bool {
+			return tvManager.GetShadowState().Inputs.Current[audioFormatEntity] == "No input"
+		})
+		env.client.WaitForHandlers()
+		playing, err = env.stateManager.GetBool("isTVPlaying")
+		require.NoError(t, err)
+		require.True(t, playing, "the first quiet report must not release TV ownership")
+		assert.False(t, tvManager.IsLightSyncOffPending())
+	}
 
 	t.Log("WHEN: the first audio reading takes longer than the after-playback hold")
 	mockClock.Advance(afterPlaybackHold + 30*time.Second)

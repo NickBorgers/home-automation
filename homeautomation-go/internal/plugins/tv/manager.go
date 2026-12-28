@@ -538,7 +538,7 @@ func (m *Manager) handleSyncBoxPowerChange(entityID string, oldState, newState *
 			return
 		}
 		if hdmiInputState != nil {
-			m.calculateTVPlaying(hdmiInputState.State, soundbarQuietDebounce)
+			m.calculateTVPlaying(hdmiInputState, soundbarQuietDebounce)
 		}
 	}
 
@@ -594,7 +594,7 @@ func (m *Manager) handleHDMIInputChange(entityID string, oldState, newState *ha.
 	}
 
 	// Calculate isTVPlaying based on HDMI input
-	m.calculateTVPlaying(hdmiInput, quietHold)
+	m.calculateTVPlaying(newState, quietHold)
 
 	// A sync box dropout is not an input change.
 	if hdmiInput != "unavailable" && hdmiInput != "unknown" && (oldState == nil || oldState.State != hdmiInput) {
@@ -620,15 +620,16 @@ func (m *Manager) recalculateTVPlaying(appleTVOnly bool) {
 	}
 
 	if hdmiInputState != nil && (!appleTVOnly || strings.Contains(hdmiInputState.State, "AppleTV")) {
-		m.calculateTVPlaying(hdmiInputState.State, soundbarQuietDebounce)
+		m.calculateTVPlaying(hdmiInputState, soundbarQuietDebounce)
 	}
 }
 
 // calculateTVPlaying determines isTVPlaying based on HDMI input and Apple TV state.
-// quietHold is how long a quiet Apple TV input keeps playing, if this call starts the hold.
-func (m *Manager) calculateTVPlaying(hdmiInput string, quietHold time.Duration) {
+// quietHold is how long the Apple TV input keeps playing if this call starts a hold.
+func (m *Manager) calculateTVPlaying(hdmiInputState *ha.State, quietHold time.Duration) {
 	m.playbackMu.Lock()
 	defer m.playbackMu.Unlock()
+	hdmiInput := hdmiInputState.State
 
 	// First check if TV is on - if not, nothing is playing
 	isTVOn, err := m.stateManager.GetBool("isTVon")
@@ -712,6 +713,7 @@ func (m *Manager) calculateTVPlaying(hdmiInput string, quietHold time.Duration) 
 			m.logger.Error("Failed to get isAppleTVPlaying", zap.Error(err))
 			return
 		}
+		var formatUpdatedSinceSwitch bool
 		formatState, err := m.haClient.GetState(soundbarAudioFormatEntity)
 		if err != nil {
 			m.logger.Debug("Failed to get soundbar audio format", zap.Error(err))
@@ -719,24 +721,27 @@ func (m *Manager) calculateTVPlaying(hdmiInput string, quietHold time.Duration) 
 			format := strings.ToLower(strings.TrimSpace(formatState.State))
 			if format != "" && format != "unknown" && format != "unavailable" {
 				m.soundbarAudioFormat = format
+				formatUpdatedSinceSwitch = formatState.LastChanged.After(hdmiInputState.LastChanged)
 			}
 		}
 		format := m.soundbarAudioFormat
 		quiet := format == "no input" || format == "no input connected" || strings.HasSuffix(format, "no audio")
 		isTVPlaying = isAppleTVPlaying || (format != "" && !quiet)
-		if isTVPlaying {
-			m.resetSoundbarQuiet()
-		} else if quiet && wasTVPlaying {
+		switchGrace := quietHold == soundbarSwitchQuietDebounce || !m.soundbarQuietUntil.IsZero()
+		if wasTVPlaying && !isAppleTVPlaying && (quiet || (isTVPlaying && switchGrace && !formatUpdatedSinceSwitch)) {
 			if m.soundbarQuietUntil.IsZero() {
 				m.soundbarQuietUntil = m.clock.Now().Add(quietHold)
 				m.soundbarQuietTimer = m.clock.AfterFunc(quietHold, func() {
 					m.recalculateTVPlaying(true)
 				})
 			}
-			isTVPlaying = m.clock.Now().Before(m.soundbarQuietUntil)
-			if !isTVPlaying {
+			if m.clock.Now().Before(m.soundbarQuietUntil) {
+				isTVPlaying = true
+			} else {
 				m.resetSoundbarQuiet()
 			}
+		} else if isTVPlaying {
+			m.resetSoundbarQuiet()
 		}
 	} else {
 		m.resetSoundbarQuiet()
