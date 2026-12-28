@@ -118,6 +118,12 @@ class WiringTest(unittest.TestCase):
                 self.assertIn(text, gate)
         self.assertIn("\n## Design\n", prompt.split("PR CREATION:", 1)[1])
 
+    def test_issue_prompt_rechecks_signals_before_rereview_and_implementation(self):
+        prompt = (PROMPTS / "resolve-issue.md").read_text()
+        revisions = prompt.split("\nd. Check each finding.", 1)[1].split("\ne. Put the final note", 1)[0]
+        self.assertRegex(revisions, r"Reapply step b to the\s+revised note before any second review")
+        self.assertRegex(revisions, r"reapply step b to the final\s+design before writing any code")
+
     def test_design_reviewer_reads_the_note_and_the_one_list_of_criteria(self):
         prompt = (PROMPTS / "review-design.md").read_text()
         self.assertIn("under `## Design`", prompt)

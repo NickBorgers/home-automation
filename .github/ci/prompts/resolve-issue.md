@@ -52,11 +52,14 @@ a. Write a note of at most 40 lines to a file outside the work tree. Describe me
    - What else controls the same device or state, and which component decides between them?
    - Which scenario test will you write first?
    - About how many lines of production code?
-b. If a signal stays unverified, stop. Comment on the issue with what you could not verify, and open no PR.
+b. Verify every external signal against the evidence in the note, including the exact value the code will use.
+   If any signal is unverified, stop. Comment on the issue with what you could not verify, and open no PR.
 c. Run `bash .git/ci-pipeline/.github/scripts/review_design_note.sh <note-file>`. Another model reviews the note.
    This can take 10 minutes, or 20 if the first reviewer fails. Wait for it.
-d. Check each finding. Fix the note, or write one line that says why the finding is wrong. If the owner component or
-   a signal changed, run the review once more. Never run it a third time.
+d. Check each finding. Fix the note, or write one line that says why the finding is wrong. Reapply step b to the
+   revised note before any second review. If the owner component or a signal changed, run the review once more.
+   Never run it a third time. After handling the last review (including a fallback), reapply step b to the final
+   design before writing any code, even if no review succeeded. Do not implement or open a PR if this check fails.
 e. Put the final note under `## Design` in the PR body. Add the `Reviewer:` line that the script printed and one line
    for each finding: fixed or rejected, and why. Leave out the evidence values that the review quotes. If the script
    failed, write "Design review: not available".

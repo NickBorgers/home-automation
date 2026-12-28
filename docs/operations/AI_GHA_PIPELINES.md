@@ -262,9 +262,10 @@ Automatically resolves newly opened issues and re-runs on explicit retry request
 > **Note:** The 5-minute delay (step 2) only fires when `action == opened`. Retries triggered via `assigned` or by removing the `ai-started` label skip the wait entirely.
 
 **Design step.** `resolve-issue.md` lists what makes a change large. For a small change the agent skips the step and
-says so in the PR body. For a large change it writes a short design note before any code, and stops with a comment on
-the issue if it cannot verify an external signal. It then runs `.github/scripts/review_design_note.sh`, which has
-another model review the note. The agent fixes or rebuts each finding, with at most two reviews. The note, the
+says so in the PR body. For a large change it writes a short design note before any code and verifies its external
+signals. It then runs `.github/scripts/review_design_note.sh`, which has another model review the note. The agent
+fixes or rebuts each finding, with at most two reviews. It checks the signals again before a second review and before
+implementing the final design. If any signal is unverified, it comments on the issue and opens no PR. The note, the
 reviewer's name and the answers go under `## Design` in the PR body, where `design-review` compares the code with them.
 
 - `DESIGN_REVIEW_TOOL` and `DESIGN_REVIEW_MODEL` in the job's `env` choose the reviewer. The tool is `claude` or
@@ -273,7 +274,9 @@ reviewer's name and the answers go under `## Design` in the PR body, where `desi
   `Reviewer:` line says so. To use one model for both roles on purpose, set the implementer's values or leave them empty.
 - The implementer waits for the reviewer, so only one model runs at a time.
 - Each attempt stops after 10 minutes and counts against the job's 90-minute agent deadline.
-- The reviewer works in a temporary worktree without `GH_TOKEN`. This prevents accidents. It is not a security boundary.
+- The reviewer works in a temporary worktree without `GH_TOKEN`. Unsetting that variable does not remove credentials
+  persisted in the checkout's shared Git config, so authenticated Git commands may still work. The worktree is not a
+  security boundary.
 
 **`ai-started` is sticky.** Once added, the workflow never automatically removes it. Its only consumer is the retry trigger itself: if you want the AI to try again on the same issue, hand-remove the label and a new `resolve-issue` run fires.
 
