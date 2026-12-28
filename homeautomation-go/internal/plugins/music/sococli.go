@@ -514,12 +514,8 @@ func (c *SoCoClient) setRepeat(ctx context.Context, speakerName string, mode str
 // HTTP helpers
 // =============================================================================
 
-// doGetWithRetry performs a GET request and retries only when the failed attempt
+// doGetWithRetryCtx performs a GET request and retries only when the failed attempt
 // surely did not run (see isRetryableError). Each attempt uses attemptTimeout.
-func (c *SoCoClient) doGetWithRetry(endpoint, action, speaker string, attemptTimeout time.Duration) error {
-	return c.doGetWithRetryCtx(context.Background(), endpoint, action, speaker, attemptTimeout)
-}
-
 func (c *SoCoClient) doGetWithRetryCtx(
 	ctx context.Context, endpoint, action, speaker string, attemptTimeout time.Duration,
 ) error {
@@ -646,7 +642,7 @@ func (c *SoCoClient) doGetResultCtx(
 	return &socoResp, nil
 }
 
-// getResult performs a GET, retrying as doGetWithRetry does, and returns the SoCo-CLI
+// getResult performs a GET, retrying as doGetWithRetryCtx does, and returns the SoCo-CLI
 // result string. Used by state reads, which are safe in READ_ONLY mode.
 func (c *SoCoClient) getResult(endpoint, action, speaker string) (string, error) {
 	var lastErr error

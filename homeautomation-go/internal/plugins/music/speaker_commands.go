@@ -2,7 +2,6 @@ package music
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"go.uber.org/zap"
@@ -173,49 +172,6 @@ func (m *Manager) speakerJoinGroup(followerName, leadName string) error {
 	})
 }
 
-// speakerJoinGroupBatch adds multiple follower speakers to the lead speaker's group.
-// For SoCo-CLI, each follower joins individually; errors are logged but do not
-// prevent remaining speakers from being attempted. For HA, uses a single batch call.
-func (m *Manager) speakerJoinGroupBatch(leadName string, followerNames []string) error {
-	if m.skipHandsOff(leadName, "join") {
-		return nil
-	}
-	var allowed []string
-	for _, follower := range followerNames {
-		if !m.skipHandsOff(follower, "join") {
-			allowed = append(allowed, follower)
-		}
-	}
-	if len(allowed) == 0 {
-		return nil
-	}
-	followerNames = allowed
-	if m.socoClient != nil {
-		var firstErr error
-		for _, follower := range followerNames {
-			if err := m.socoClient.GroupSpeaker(follower, leadName); err != nil {
-				m.logger.Warn("Failed to join speaker to group, continuing with remaining speakers",
-					zap.String("follower", follower),
-					zap.String("lead", leadName),
-					zap.Error(err))
-				if firstErr == nil {
-					firstErr = err
-				}
-			}
-		}
-		return firstErr
-	}
-	leadEntityID := m.getSpeakerEntityID(leadName)
-	var groupMembers []string
-	for _, f := range followerNames {
-		groupMembers = append(groupMembers, m.getSpeakerEntityID(f))
-	}
-	return m.callServiceWithRetry("media_player", "join", map[string]interface{}{
-		"entity_id":     leadEntityID,
-		"group_members": groupMembers,
-	})
-}
-
 // speakerUnjoin removes a speaker from its current group.
 // Routes to SoCo-CLI for direct UPnP control when available.
 func (m *Manager) speakerUnjoin(speakerName string) error {
@@ -357,13 +313,4 @@ func (m *Manager) logSpeakerCommandPath() {
 	} else {
 		m.logger.Info("Speaker commands routed via Home Assistant (WebSocket → Sonos integration)")
 	}
-}
-
-// speakerCommandPath returns a string describing the current command routing.
-// Used for shadow state reporting.
-func (m *Manager) speakerCommandPath() string {
-	if m.socoClient != nil {
-		return fmt.Sprintf("soco-cli (%s)", m.socoClient.baseURL)
-	}
-	return "home-assistant"
 }

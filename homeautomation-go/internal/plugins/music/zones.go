@@ -21,8 +21,7 @@ func (m *Manager) orchestrateZonePlayback(zone *Zone, playbackOption PlaybackOpt
 		zap.String("trigger", trigger))
 
 	// Update currently playing state to reflect the zone's music type.
-	// This is critical for consistency with the non-zone orchestratePlayback path
-	// and for any code that checks currentlyPlaying.Type.
+	// This is critical for any code that checks currentlyPlaying.Type.
 	m.mu.Lock()
 	m.currentlyPlaying = &CurrentlyPlayingMusic{
 		Type:         zone.MusicType,

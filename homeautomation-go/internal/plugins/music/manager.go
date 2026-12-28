@@ -43,10 +43,7 @@ type SpeakerResult struct {
 
 // SpeakerGroupResult holds the results of building a speaker group
 type SpeakerGroupResult struct {
-	Results     []SpeakerResult // All speakers with their join status
-	ActiveCount int             // Number of speakers that successfully joined
-	FailedCount int             // Number of speakers that failed to join
-	LeadActive  bool            // Whether the lead speaker is available
+	Results []SpeakerResult // All speakers with their join status
 }
 
 // SleepFunc is a function type for sleeping (allows test injection)
@@ -68,10 +65,9 @@ type Manager struct {
 	sleepFunc    SleepFunc      // Injectable sleep function for testing
 
 	// Playback state
-	playlistNumbers    map[string]int // Tracks playlist rotation per music type
-	currentlyPlaying   *CurrentlyPlayingMusic
-	playbackInProgress bool
-	mu                 sync.RWMutex // Protects playback state
+	playlistNumbers  map[string]int // Tracks playlist rotation per music type
+	currentlyPlaying *CurrentlyPlayingMusic
+	mu               sync.RWMutex // Protects playback state
 
 	// Shadow state tracking
 	shadowState *shadowstate.MusicShadowState
@@ -142,24 +138,23 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 		timezone = time.Local
 	}
 	return &Manager{
-		ctx:                ctx,
-		stopped:            make(chan struct{}),
-		haClient:           haClient,
-		stateManager:       stateManager,
-		config:             config,
-		logger:             logger.Named("music"),
-		readOnly:           readOnly,
-		timeProvider:       timeProvider,
-		timezone:           timezone,
-		sleepFunc:          time.Sleep,
-		playlistNumbers:    make(map[string]int),
-		shadowState:        shadowstate.NewMusicShadowState(),
-		subscriptions:      make([]state.Subscription, 0),
-		playbackInProgress: false,
-		availableSpeakers:  make(map[string]bool),
-		fadeInContexts:     make(map[string]context.CancelFunc),
-		m3uCache:           make(map[string]map[string]struct{}),
-		tidalQueues:        make(map[string]string),
+		ctx:               ctx,
+		stopped:           make(chan struct{}),
+		haClient:          haClient,
+		stateManager:      stateManager,
+		config:            config,
+		logger:            logger.Named("music"),
+		readOnly:          readOnly,
+		timeProvider:      timeProvider,
+		timezone:          timezone,
+		sleepFunc:         time.Sleep,
+		playlistNumbers:   make(map[string]int),
+		shadowState:       shadowstate.NewMusicShadowState(),
+		subscriptions:     make([]state.Subscription, 0),
+		availableSpeakers: make(map[string]bool),
+		fadeInContexts:    make(map[string]context.CancelFunc),
+		m3uCache:          make(map[string]map[string]struct{}),
+		tidalQueues:       make(map[string]string),
 	}
 }
 

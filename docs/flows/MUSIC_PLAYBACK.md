@@ -153,7 +153,6 @@ sequenceDiagram
     participant Music as Music Plugin
     participant Lead as Lead Speaker
     participant Followers as Follower Speakers
-    participant HA as Home Assistant
 
     SM->>Music: musicPlaybackType changed
 
@@ -181,8 +180,6 @@ sequenceDiagram
     else Leave muted
         Music->>Lead: Set target volume (stays muted)
     end
-
-    Music->>HA: Update currentlyPlayingMusicUri
 
     Note over Music,Followers: Step 6.5 — Pre-mute followers whose mute<br/>conditions are already met (synchronous,<br/>before async join — issue #998)
     Music->>Followers: Set target volume + mute (if leave_muted_if matches)

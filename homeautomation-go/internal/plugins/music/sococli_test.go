@@ -730,7 +730,8 @@ func TestSoCoClient_NoRetryAfterClientTimeout(t *testing.T) {
 	defer server.Close()
 
 	client := NewSoCoClient(server.URL, logger, false)
-	err := client.doGetWithRetry(server.URL+"/Pantry/volume/0", "volume_write", "Pantry", 50*time.Millisecond)
+	err := client.doGetWithRetryCtx(
+		context.Background(), server.URL+"/Pantry/volume/0", "volume_write", "Pantry", 50*time.Millisecond)
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
