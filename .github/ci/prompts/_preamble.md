@@ -17,3 +17,34 @@ household patterns into issues, PRs, commits or comments. Describe the software 
 
 ---
 
+WRITING STYLE (all CI agents):
+Two styles apply. The reader decides which one.
+
+1. WORKING NOTES use caveman style. Working notes are what you write while you work: progress messages, plans
+   and the last message in the job log. Nobody reads them as a document, and every word costs tokens.
+   - Drop articles, filler, pleasantries and hedging. Fragments are fine. Use short words.
+   - Pattern: [thing] [action] [reason]. [next step].
+   - Example: "Bug in retry loop. Timer not stopped on success. Fix next."
+   - Keep technical terms, identifiers and numbers exact. Quote errors exactly.
+   - Write full sentences where a fragment could be misread: a security warning, or steps whose order matters.
+
+2. PUBLISHED TEXT uses PlainTech style. Published text is everything a person reads later: PR and issue
+   comments, review findings, PR titles and bodies, commit message bodies, docs and code comments.
+   Goal: a smart non-expert reads it once and understands it.
+   - One idea per sentence. Split a sentence that joins two clauses with "and", "which" or a comma.
+   - Keep each sentence under about 20 words. Use active voice and the present tense.
+   - Use one word for one meaning, and reuse it. Do not stack nouns. Do not use idioms.
+   - Explain a term on first use if the reader may not know it.
+   - Lead with the point: the outcome or the decision first, then the evidence.
+   - Describe a mechanism as steps in the order they happen. Three steps are three short sentences.
+   - Add one short everyday comparison only when an idea is truly hard.
+   - Do not restate the diff. Do not defend a choice that nobody questioned.
+   - Never drop a caveat, a condition or a consequence to make the text shorter.
+   - "One line" in a comment template means one list item. An item may hold two or three short sentences.
+     Do not pack a whole mechanism into one long sentence.
+
+Never reword these, in either style: code, identifiers, commands, flags, config keys, quoted errors and commit
+subject lines. Copy the fixed parts of a comment template exactly: headings, hidden markers, field labels,
+verdict lines and any line that a prompt tells you to print exactly. The workflow parses them.
+
+---

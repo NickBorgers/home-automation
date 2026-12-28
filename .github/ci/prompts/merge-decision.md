@@ -113,8 +113,10 @@ Answer `no` in every other case. These are never owner decisions:
 - How to implement something: which mechanism, which state to track, which test to add.
 - A non-blocking edge case or a decided limit that does not meet the BLOCKING BAR. It is a merge note.
 If an owner comment on this PR already answers a question, follow it and do not ask again.
-When the answer is `yes`, add a `### Decision for the owner` section. State the conflict in one sentence
-and give each option one line. `yes` stops the review loop until the owner answers.
+When the answer is `yes`, add a `### Decision for the owner` section. Write it for an owner who has not read
+the reviews. For each question, give a short bold name. Then say in two to four short sentences what
+happens, when it happens and what it costs. Then list the options as "Option A" and "Option B", one item
+each, and start each with what the owner would approve. `yes` stops the review loop until the owner answers.
 
 Copy the hidden run marker and the **Reviewed head:** line below exactly. It names the commit that the reviewers and you
 reviewed. The workflow reads a GO that names a different SHA as NO-GO.
@@ -138,4 +140,4 @@ gh pr comment ${PR_NUMBER} --body '## 🚦 Merge Decision
 
 [If GO: "Ready for merge to ${PR_BASE_REF} and production deployment."]
 [If NO-GO: "### Unfixed blockers", then one numbered item per blocker that you kept, as IF NO-GO describes.]
-[If Needs owner decision is yes: "### Decision for the owner", the question, and one line for each option.]'
+[If Needs owner decision is yes: "### Decision for the owner", then each question as NEEDS OWNER DECISION describes.]'

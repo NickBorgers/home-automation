@@ -230,6 +230,17 @@ class ContainerScriptTest(unittest.TestCase):
                     self.assertIn((prompts / name).read_text(), staged)
         self.assertEqual({p.name for p in prompts.glob("_*.md")}, included | {"_preamble.md"})
 
+    def test_preamble_sets_the_writing_style_for_every_agent(self):
+        # Every agent gets the preamble, so the style rules live there and nowhere else.
+        preamble = (ROOT / ".github/ci/prompts/_preamble.md").read_text()
+        self.assertIn("WRITING STYLE (all CI agents):", preamble)
+        self.assertIn("WORKING NOTES use caveman style", preamble)
+        self.assertIn("PUBLISHED TEXT uses PlainTech style", preamble)
+        # The workflow parses markers and verdict lines, so no style may reword them.
+        self.assertIn("Copy the fixed parts of a comment template exactly", preamble)
+        # envsubst fills prompt variables. A stray "$" in the preamble could be read as one.
+        self.assertNotIn("$", preamble.split("WRITING STYLE (all CI agents):")[1])
+
     def test_conversation_goes_to_the_output_file_and_not_to_the_job_log(self):
         # The job log of a public repository is public. The conversation can quote production logs.
         result = self.run_action(setup="echo setup says hello")
