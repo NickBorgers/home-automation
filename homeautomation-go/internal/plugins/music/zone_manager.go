@@ -1,7 +1,6 @@
 package music
 
 import (
-	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -25,9 +24,6 @@ type Zone struct {
 	VolumeMultiplier float64 // from active PlaybackOption; used when speakers are added dynamically
 	StartedAt        time.Time
 	PlaybackStatus   ZonePlaybackStatus
-
-	// Playback monitoring (managed by Manager)
-	monitorCancel context.CancelFunc
 }
 
 // ZonePlaybackStatus says whether a zone's lead speaker is known to be playing.
@@ -382,15 +378,10 @@ func (zm *ZoneManager) StopAllZones(reason string) {
 func (zm *ZoneManager) clearActiveZones(reason string) {
 	zm.logger.Info("Stopping all zones", zap.String("reason", reason))
 
-	for name, zone := range zm.activeZones {
+	for name := range zm.activeZones {
 		zm.logger.Info("Stopping zone",
 			zap.String("zone", name),
 			zap.String("reason", reason))
-
-		// Cancel playback monitor if running
-		if zone.monitorCancel != nil {
-			zone.monitorCancel()
-		}
 	}
 
 	// Clear all state
@@ -1300,11 +1291,6 @@ func (zm *ZoneManager) executeSeamlessTransition(st seamlessTransition, newSpeak
 
 	// Now atomically swap zones in tracking
 	zm.mu.Lock()
-	// Cancel old zone's monitor
-	if oldZone.monitorCancel != nil {
-		oldZone.monitorCancel()
-	}
-
 	// Remove old zone from tracking
 	for _, p := range oldZone.Participants {
 		delete(zm.speakerZone, p.PlayerName)
@@ -1641,11 +1627,6 @@ func (zm *ZoneManager) stopZone(zoneName string, reason string) error {
 	if !exists {
 		zm.mu.Unlock()
 		return nil // Already stopped
-	}
-
-	// Cancel monitor
-	if zone.monitorCancel != nil {
-		zone.monitorCancel()
 	}
 
 	// Remove from tracking

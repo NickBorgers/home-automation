@@ -962,7 +962,7 @@ func TestScenario_CancelWake_ForcesSleepMusicRestart(t *testing.T) {
 	musicType, _ = stateManager.GetString("musicPlaybackType")
 	assert.Equal(t, "sleep", musicType, "Final musicPlaybackType should be 'sleep'")
 
-	// 3. Verify currentlyPlaying is populated (proves orchestratePlayback was called)
+	// 3. Verify currentlyPlaying is populated (proves orchestrateZonePlayback was called)
 	manager.mu.RLock()
 	currentlyPlaying := manager.currentlyPlaying
 	finalPlaylistNumber := manager.playlistNumbers["sleep"]
@@ -973,7 +973,7 @@ func TestScenario_CancelWake_ForcesSleepMusicRestart(t *testing.T) {
 	assert.Equal(t, "sleep", currentlyPlaying.Type,
 		"currentlyPlaying type should be 'sleep'")
 
-	// 4. Verify playlist rotation occurred (proves orchestratePlayback actually ran)
+	// 4. Verify playlist rotation occurred (proves playback was started again)
 	// With only one playlist option, rotation wraps: 0 -> 1 -> 0
 	// Initial play used index 0, restart should use index 1 (stored), so now it's 0 again
 	// Actually: getNextPlaylistIndex returns current then increments, so:
