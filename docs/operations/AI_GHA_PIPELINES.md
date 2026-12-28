@@ -1184,8 +1184,8 @@ The model for each path is overridable per-workflow via env vars passed into the
 | `agent-assistant.yml` resolve-issue | codex | `gpt-6.2-sol` | Issue resolution is open-ended |
 | `agent-code-review.yml` review, fix and merge jobs | codex | `gpt-6.2-sol` | Consistent review quality across the pipeline |
 | Both conflict resolvers | codex | `gpt-6.1-terra` | A conflict is a bounded, focused task |
-| `ai-diagnose-workflow-failure.yml` | claude | `claude-sonnet-4-6` | Failure triage and classification |
-| `ha-deprecation-check.yml` | claude | `claude-sonnet-4-6` | Release-note scanning and issue creation |
+| `ai-diagnose-workflow-failure.yml` | claude | `claude-sonnet-5-6` | Failure triage and classification |
+| `ha-deprecation-check.yml` | claude | `claude-sonnet-5-6` | Release-note scanning and issue creation |
 
 The workflow display names are `AI Assistant`, `AI Code Review`, and `AI Diagnose Workflow Failure`, with filenames `ai-assistant.yml`, `ai-code-review.yml`, and `ai-diagnose-workflow-failure.yml`. Plumbing is tool-agnostic so the underlying CLI can be swapped without renaming anything.
 
