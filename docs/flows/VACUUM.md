@@ -34,20 +34,26 @@ before an empty-water alert is considered resolved. Future conditions use the sa
 
 ## Rules
 
-Every rule must hold.
+These rules apply when planning and launching a scheduled run.
 
-1. The robot never cleans a room a person would hear. A person hears their own open space, every room one door
-   from it, and every room that lists their area in `quiet_for`, minus `ignore_for`. A sleeper also hears the
-   rooms in its `near` list, for example a room across a hall. See [Proximity model](#proximity-model).
-2. The robot never cleans or drives through an off-limits room: the room of a sleeper who is asleep, and the
-   `off_limits` rooms of the household state. It may drive through a room a person is in, unless
-   `presence.transit_through_occupied` is false.
+1. The scheduler does not plan to clean a room a listener would hear. A person hears their own open space,
+   every room one door from it, and every room that lists their area in `quiet_for`, minus `ignore_for`.
+   A sleeper also hears the rooms in its `near` list, for example a room across a hall. See
+   [Proximity model](#proximity-model).
+2. The planner excludes off-limits rooms (sleepers' rooms and the household state's `off_limits` rooms) from
+   cleaning and transit. When `presence.transit_through_occupied` is false, it also excludes occupied rooms
+   from transit. [Fencing](#fencing) applies those transit restrictions at launch. Setting that option to
+   false does not install live walls or prohibit passage when someone enters a transit room after launch.
 3. A run starts only at or above `battery.start_min` (70 % in the example), and only when battery minus
    `battery.floor` (30 %) is at least `battery.cost_margin` (2) times trip plus room costs. Costs are learned
    from real runs.
 
-A room or area name in the config that is not in the house map stops the scheduler with a config error: see
-[A scheduler that cannot run](#a-scheduler-that-cannot-run).
+An unmatched `scheduler.rooms` target is logged and skipped. Invalid map references such as
+`household.*.off_limits` can [stop the scheduler at startup](#a-scheduler-that-cannot-run). To stop all
+scheduling, set `mode: off` under `scheduler`; an unmatched target does not stop the remaining targets.
+
+See the [in-run rules](#in-run-rules) for how a running job reacts to changes and the
+[manual-run exemption](#manual-runs-and-runs-found-in-progress) for jobs started by hand.
 
 ## Inputs and outputs
 
@@ -137,7 +143,7 @@ flowchart TD
     B -- no --> X[No run, reason recorded]
     B -- yes --> C{Dock room clear?}
     C -- no --> X
-    C -- yes --> D[no_enter: off-limits rooms<br/>no_clean: rooms the proximity model refuses<br/>+ rooms not yet eligible for settle]
+    C -- yes --> D[no_enter: off-limits rooms + occupied rooms if transit is disabled<br/>no_clean: rooms the proximity model refuses<br/>+ rooms not yet eligible for settle]
     D --> E[Drop items in no_clean]
     E --> F[Drop items whose shortest way from the dock enters no_enter]
     F --> F2[Drop items whose room waits in a backoff]
@@ -348,6 +354,7 @@ sequenceDiagram
 
 - The saved set survives a restart in the helper. At startup, once no run is tracked, a saved set is put back.
   If the robot is on a job, such as the run from before the restart, its walls stay until that job ends.
+  An [active scheduler that cannot run](#a-scheduler-that-cannot-run) waits for safe docking before restoring.
 - If the helper is empty at startup, every wall that matches a wall the scheduler would draw across a house-map
   door, to the centimetre, is taken away. Every other wall and every zone stays. So a lost save still leaves no
   scheduler wall behind. An owner's wall drawn exactly on a scheduler wall would be taken away too.
@@ -679,22 +686,26 @@ stateDiagram-v2
 ### Stranded robot
 
 With no run tracked, a robot that stands `idle` or `paused` away from the dock for `stranded_after` (5 minutes)
-is sent home, if its shortest way home enters no `no_enter` room. Its room comes from the map, else from the last
-run. A robot whose room is not known stays where it is, with a warning. If it still stands there
+is sent home if its shortest way home enters no `no_enter` room and the dock room is not reported occupied.
+Permission to cross occupied rooms does not let it return to an occupied dock room. Its room comes from the map,
+else from the last run. A robot whose room is not known stays where it is, with a warning. If it still stands there
 `stranded_after` later, it is sent home again. `error`, `docked`, `returning` and a washing dock are left alone.
 Only `active` mode sends anything. This covers a run that ended while the robot was stopped, and a job someone
 stopped by hand.
 
 ### A scheduler that cannot run
 
-The config is checked against the house map when the service starts. A name that does not fit, such as an
-`off_limits` room that is not in the map, stops the scheduler: `configured` is false, `reason` says which key is
-wrong, and the log has the error "Vacuum scheduler not running".
+The config is checked against the house map when the service starts. An invalid reference such as a
+`household.*.off_limits` room that is not in the map stops the scheduler: `configured` is false, `reason` says
+which key is wrong, and the log has the error "Vacuum scheduler not running". An unmatched `scheduler.rooms`
+target, by contrast, is logged and skipped; the remaining targets are still scheduled. Set `mode: off` under
+`scheduler` to stop all scheduling.
 
 Nothing then watches a run that was already going, so nothing would pause it for a person or stop it for a
-sleeper. So in `active` mode the scheduler reads the robot once at startup, and sends it home when it is
-cleaning. A run that fails to go home is not followed up. A robot on the dock gets no command, also when it is
-only washing its mop in the middle of a job.
+sleeper. So an active, writable scheduler sends a cleaning robot home once at startup. It does not retry that
+command or start any jobs, but it checks for safe docking for up to `stall_timeout` so it can restore the owner's
+restrictions. It can also restore them if the robot is already docked with no job in progress. A robot at the
+dock for a mid-job visit, such as for a mop wash, is not sent home or treated as done.
 
 An invalid value in the `scheduler:` section itself, such as a bad duration, also stops the scheduler. The
 robot is then not contacted at all, because its address comes from the same section.

@@ -367,9 +367,10 @@ func (s *Scheduler) Start() error {
 
 // sendUnwatchedHome sends the robot home when it is cleaning while the scheduler cannot run, such as after a
 // restart with a config that does not fit the house map. Nothing would pause that run for a person or stop it
-// for a sleeper. It asks once. Without a valid scheduler section there is no robot to ask.
+// for a sleeper. It asks once, then checks for docking to recover the fence without running the scheduler.
+// Without a valid scheduler section there is no robot to ask.
 func (s *Scheduler) sendUnwatchedHome() {
-	if s.robot == nil {
+	if s.cfg.Err != nil || s.robot == nil {
 		return
 	}
 	var st *valetudo.State
@@ -383,6 +384,47 @@ func (s *Scheduler) sendUnwatchedHome() {
 	}
 	if st.Status == valetudo.StatusCleaning {
 		_ = s.command(valetudo.ActionHome, "the scheduler cannot run, so nothing watches this run: "+s.reason)
+	}
+	if s.cfg.Mode != ModeActive || s.readOnly {
+		return
+	}
+	switch st.Status {
+	case valetudo.StatusCleaning, valetudo.StatusReturning, valetudo.StatusDocked:
+		s.wg.Add(1)
+		go s.recoverFenceAtDock(st)
+	}
+}
+
+func (s *Scheduler) recoverFenceAtDock(st *valetudo.State) {
+	defer s.wg.Done()
+	ctx, cancel := context.WithTimeout(s.ctx, s.cfg.StallTimeout)
+	defer cancel()
+	ticker := time.NewTicker(s.cfg.TrackInterval)
+	defer ticker.Stop()
+	for st == nil || st.Status != valetudo.StatusDocked || st.Flag == valetudo.FlagResumable ||
+		st.DockStatus == valetudo.DockStatusCleaning {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pollCtx, cancelPoll := context.WithTimeout(ctx, commandTimeout)
+			var err error
+			st, err = s.robot.State(pollCtx)
+			cancelPoll()
+			if err != nil {
+				s.logger.Debug("Cannot check for docking to recover the vacuum fence", zap.Error(err))
+			}
+		}
+	}
+	select {
+	case <-s.stopCh:
+	case <-ctx.Done():
+	default:
+		s.tickMu.Lock()
+		defer s.tickMu.Unlock()
+		s.settleFence()
 	}
 }
 

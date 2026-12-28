@@ -173,3 +173,29 @@ func TestScenario_Vacuum_StrandedRobotIsSentHome(t *testing.T) {
 	t.Log("THEN: it is sent home")
 	assert.Equal(t, []string{"home"}, v.basicActions())
 }
+
+func TestScenario_Vacuum_StrandedRobotWaitsForOccupiedDock(t *testing.T) {
+	v := setupVacuumScenario(t, nil, nil)
+
+	t.Log("GIVEN: someone stops a manual run away from the dock and stays in the dock room")
+	v.startManualRun("hall", 80, "4")
+	v.occupy("lounge")
+	v.robot.SetStatus("idle", "none")
+	v.tick()
+	v.tick()
+	require.Nil(t, v.out().Run)
+	v.tick()
+
+	t.Log("WHEN: ten minutes pass with the dock room still occupied")
+	v.advance(10 * time.Minute)
+
+	t.Log("THEN: it stays put even though transit through occupied rooms is allowed by default")
+	assert.Empty(t, v.basicActions())
+
+	t.Log("WHEN: the occupant moves to the kitchen on the way home")
+	v.occupy("kitchen")
+	v.tick()
+
+	t.Log("THEN: it is sent home; the occupied intermediate room does not block transit")
+	assert.Equal(t, []string{"home"}, v.basicActions())
+}
