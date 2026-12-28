@@ -865,12 +865,12 @@ class ReviewerActionTest(unittest.TestCase):
     def test_each_job_verifies_the_tests_and_checks_out_before_the_agent(self):
         for name in REVIEWERS:
             with self.subTest(name):
-                self.assertIs(self.JOBS[name]["steps"][3], self.call(name))
-                self.assertEqual([s["name"] for s in self.JOBS[name]["steps"][:3]],
-                                 ["Verify tests passed on current commit", "Checkout PR branch",
-                                  "Checkout pipeline files"])
+                self.assertIs(self.JOBS[name]["steps"][4], self.call(name))
+                self.assertEqual([s["name"] for s in self.JOBS[name]["steps"][:4]],
+                                 ["Check the PR is still open", "Verify tests passed on current commit",
+                                  "Checkout PR branch", "Checkout pipeline files"])
                 # Reviewers comment only: the PR checkout must not hold a token that can push.
-                self.assertEqual(self.JOBS[name]["steps"][1]["with"]["token"], "${{ github.token }}")
+                self.assertEqual(self.JOBS[name]["steps"][2]["with"]["token"], "${{ github.token }}")
                 self.assertEqual(self.JOBS[name]["permissions"]["contents"], "read")
 
     def test_calls_match_the_inputs_of_the_action(self):
@@ -1879,6 +1879,10 @@ def job_condition(name):
 
 def evaluate(condition, ctx):
     """Evaluate a job `if`: comparisons, contains(), always(), !cancelled(), && || ( ). Other syntax fails the test."""
+    # `!contains(needs.*.outputs.NAME, 'x')`: no needed job has that output value.
+    condition = re.sub(r"!contains\(needs\.\*\.outputs\.(\w+), '(\w+)'\)", lambda m: "never == 'x'" if any(
+        value == m[2] and re.fullmatch(rf"needs\.[\w-]+\.outputs\.{m[1]}", key) for key, value in ctx.items())
+        else "always()", condition)
     token = r"\s*(?:(&&)|(\|\|)|([()])|(always\(\)|!cancelled\(\))|contains\(([\w.-]+), '([^']*)'\)" \
             r"|([\w.-]+) (==|!=) (?:'([^']*)'|([\w.-]+)))"
     python, position = [], 0
@@ -1908,8 +1912,10 @@ class ReviewTierWiringTest(unittest.TestCase):
                "head_sha": SHA_A}
     ORDER = ("combined-review", *FACETS.values(), "resolve-merge-conflicts", "merge-decision")
 
-    def simulate(self, tier, escalate="ESCALATE: none", results=None, context=None):
-        """Return (agent jobs that ran, exit code of the gate, outputs of the gate)."""
+    def simulate(self, tier, escalate="ESCALATE: none", results=None, context=None, closed_in=None):
+        """Return (agent jobs that ran, exit code of the gate, outputs of the gate).
+
+        closed_in names the job that finds the PR merged or closed. It succeeds without an agent."""
         jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
         ctx = {"github.repository": "o/r", "needs.get-context.result": "success",
                "needs.fix-test-failures.result": "skipped"}
@@ -1928,6 +1934,9 @@ class ReviewTierWiringTest(unittest.TestCase):
                 ctx[f"needs.{name}.result"] = "skipped"
                 continue
             ran.append(name)
+            if name == closed_in:
+                ctx |= {f"needs.{name}.result": "success", f"needs.{name}.outputs.pr_open": "false"}
+                continue
             result = (results or {}).get(name, "success")
             if result == "success" and name == "combined-review":
                 try:
@@ -1954,7 +1963,8 @@ class ReviewTierWiringTest(unittest.TestCase):
 
     def test_combined_job_publishes_what_the_escalation_step_writes(self):
         job = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]["combined-review"]
-        self.assertEqual(job["outputs"], {"escalated": "${{ steps.escalation.outputs.escalated }}",
+        self.assertEqual(job["outputs"], {"pr_open": "${{ steps.pr-open.outputs.open }}",
+                                          "escalated": "${{ steps.escalation.outputs.escalated }}",
                                           "concerns": "${{ steps.escalation.outputs.concerns }}"})
         self.assertEqual([s["name"] for s in job["steps"] if s.get("id") == "escalation"], ["Read the escalated facets"])
 
@@ -2043,6 +2053,17 @@ class ReviewTierWiringTest(unittest.TestCase):
         self.assertEqual(self.simulate("small", context=dirty, results={"combined-review": "failure"})[0],
                          ["combined-review"])
         self.assertEqual(self.simulate("full", context=dirty)[0], [*FACETS.values(), "resolve-merge-conflicts"])
+
+    def test_pr_that_closes_during_the_run_starts_no_later_job(self):
+        for tier, closed_in, dirty in (("small", "combined-review", "CLEAN"), ("small", "combined-review", "DIRTY"),
+                                       ("full", "ai-review", "CLEAN"), ("full", "docs-review", "DIRTY"),
+                                       ("full", "resolve-merge-conflicts", "DIRTY")):
+            with self.subTest(tier=tier, closed_in=closed_in, merge_state=dirty):
+                ran = self.simulate(tier, closed_in=closed_in, context={"merge_state_status": dirty})[0]
+                expected = ["combined-review"] if tier == "small" else [*FACETS.values()]
+                if closed_in == "resolve-merge-conflicts":
+                    expected.append(closed_in)
+                self.assertEqual(ran, expected)
 
     def test_failed_context_starts_no_agent(self):
         jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
@@ -2363,6 +2384,8 @@ class ImplementBlockersTest(unittest.TestCase):
         body = self.run_report("", OUTCOME="nothing")
         self.assertIn("made no commit, so nothing was pushed. The review loop stops.", body)
         self.assertIn("The agent wrote no report.", body)
+        body = self.run_report("**Blocker 1: cancel.** Fixed.\n", OUTCOME="pr-closed")
+        self.assertIn("merged or closed while the agent worked, so nothing was pushed", body)
         body = self.run_report("**Blocker 1: cancel.** Fixed.\n", OUTCOME="")
         self.assertIn("failed, so nothing was pushed", body)
 

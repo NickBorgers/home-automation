@@ -16,9 +16,12 @@ PR HEAD BRANCH: ${HEAD_REF}
 BASE BRANCH:    ${BASE_REF}
 TRIGGERING SHA: ${TRIGGERING_SHA}
 
-CRITICAL: BEFORE PUSHING ANY CHANGES, verify the PR head SHA has not moved
-since this workflow started. Run:
+CRITICAL: BEFORE PUSHING ANY CHANGES, verify that the PR is still open and that its head SHA has not
+moved since this workflow started. A push after a merge can bring back the deleted branch. Run:
 
+  case "$(gh pr view ${PR_NUMBER} --json state --jq '.state')" in
+    MERGED|CLOSED) git merge --abort 2>/dev/null || true; echo "The PR is no longer open - nothing to push"; exit 0 ;;
+  esac
   git fetch origin ${HEAD_REF}
   CURRENT_HEAD=$(git rev-parse origin/${HEAD_REF})
   if [ "$CURRENT_HEAD" != "${TRIGGERING_SHA}" ]; then

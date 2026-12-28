@@ -329,6 +329,13 @@ jobs:
               }
             }
 
+            // A run can start or leave the queue after the merge. Without a PR
+            // number no other job starts, and the run ends as a success.
+            if (pr && pr.state !== 'open') {
+              core.notice(`PR #${pr.number} is ${pr.merged ? 'merged' : pr.state}. Agent reviews run only on an open PR.`);
+              pr = null;
+            }
+
             if (pr) {
               console.log(`Found PR #${pr.number}: ${pr.title}`);
               console.log(`PR draft status: ${pr.draft}`);
@@ -344,7 +351,7 @@ jobs:
               core.setOutput('head_repo', pr.head.repo.full_name);
               core.setOutput('is_draft', pr.draft ? 'true' : 'false');
             } else {
-              console.log('No open PR found for this workflow run');
+              console.log('No open PR for this run');
               core.setOutput('pr_number', '');
               core.setOutput('is_draft', 'false');
             }
@@ -980,8 +987,36 @@ jobs:
       actions: write  # Required to trigger PR Tests workflow via workflow_dispatch
       statuses: write  # Required to create commit status after tests pass
 
+    outputs:
+      # 'false': the PR merged or closed before the agent started or before the push.
+      pr_open: ${{ steps.push-fix.outputs.open || steps.pr-open.outputs.open }}
+
     steps:
+      # The first step of every agent job. The PR can merge or close while the
+      # job waits for a runner. The script comes from the pipeline revision. It
+      # goes to RUNNER_TEMP: the PR branch may be gone, and an agent cannot
+      # change a file there before a later step runs it with a push token. A
+      # failed download counts as open. Every step after this one is skipped
+      # on 'false', and the job's pr_open output stops the later jobs.
+      - &check-pr-open
+        name: Check the PR is still open
+        id: pr-open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          PIPELINE_REPO: ${{ needs.get-context.outputs.pipeline_repo }}
+          PIPELINE_SHA: ${{ needs.get-context.outputs.pipeline_sha }}
+        run: |
+          SCRIPT="$RUNNER_TEMP/pr_open.sh"
+          if ! gh api -H "Accept: application/vnd.github.raw" \
+              "repos/$PIPELINE_REPO/contents/.github/scripts/pr_open.sh?ref=$PIPELINE_SHA" > "$SCRIPT"; then
+            echo "::warning::Could not load pr_open.sh. The job continues as if the PR is open."
+            echo 'echo "open=true"' > "$SCRIPT"
+          fi
+          bash "$SCRIPT" >> "$GITHUB_OUTPUT"
+
       - name: Checkout PR branch
+        if: steps.pr-open.outputs.open != 'false'
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.get-context.outputs.head_ref }}
@@ -996,6 +1031,7 @@ jobs:
       # its own PR Tests run and review cycle. Stop without using an attempt.
       - name: Check PR head is still the tested commit
         id: head-check
+        if: steps.pr-open.outputs.open != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
@@ -1127,6 +1163,17 @@ jobs:
             exit 1
           fi
 
+          # A merge or a close ends the work. A push could then bring back a
+          # deleted branch, or fail with "stale info".
+          stop_closed() {
+            echo "::notice::$1 Nothing is pushed. This is not a failure."
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [ "$(bash "$RUNNER_TEMP/pr_open.sh" || true)" = "open=false" ]; then
+            stop_closed "PR #$PR_NUMBER merged or closed while the agent worked."
+          fi
+
           # Check again just before pushing. The push below also refuses a
           # non-fast-forward update, which covers a push in between.
           REMOTE_HEAD=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.head.sha')
@@ -1148,7 +1195,11 @@ jobs:
           if [ "$PUSH_OK" != "true" ]; then
             # Ask git, not the API, so a just-rejected push sees the new head.
             if [ "$REMOTE_HEAD" = "$TRIGGERING_SHA" ]; then
-              REMOTE_HEAD=$(git -c "$AUTH_HEADER" ls-remote origin "refs/heads/$HEAD_REF" | cut -f1) || REMOTE_HEAD=""
+              if REMOTE_HEAD=$(git -c "$AUTH_HEADER" ls-remote origin "refs/heads/$HEAD_REF" | cut -f1); then
+                [ -n "$REMOTE_HEAD" ] || stop_closed "The branch of PR #$PR_NUMBER is gone."
+              else
+                REMOTE_HEAD=""
+              fi
             fi
             if [ -z "$REMOTE_HEAD" ] || [ "$REMOTE_HEAD" = "$TRIGGERING_SHA" ]; then
               echo "::error::Push failed although the PR head did not move"
@@ -1348,6 +1399,8 @@ jobs:
     runs-on: [self-hosted, homelab]
     # A large PR can take the code review 35 minutes or more.
     timeout-minutes: 80
+    outputs:
+      pr_open: ${{ steps.pr-open.outputs.open }}
     permissions:
       contents: read  # Read-only: reviewers only comment
       pull-requests: write
@@ -1356,12 +1409,14 @@ jobs:
       checks: read  # Required to verify test status on private repos
 
     steps:
-      # The other reviewers repeat the three anchored steps (`&`) below through
+      - *check-pr-open
+      # The other reviewers repeat the anchored steps (`&`) below through
       # aliases (`*`). They cannot move into run-reviewer: they run before the
       # checkout that brings that action.
       - &verify-tests
         name: Verify tests passed on current commit
         id: verify-tests
+        if: steps.pr-open.outputs.open != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1466,6 +1521,8 @@ jobs:
        contains(needs.combined-review.outputs.escalated, 'design'))
     runs-on: [self-hosted, homelab]
     timeout-minutes: 60
+    outputs:
+      pr_open: ${{ steps.pr-open.outputs.open }}
     permissions:
       contents: read  # Read-only: reviewers only comment
       pull-requests: write
@@ -1474,6 +1531,7 @@ jobs:
       checks: read  # Required to verify test status on private repos
 
     steps:
+      - *check-pr-open
       - *verify-tests
       - *checkout-pr
       - *checkout-pipeline
@@ -1533,6 +1591,8 @@ jobs:
        contains(needs.combined-review.outputs.escalated, 'tests'))
     runs-on: [self-hosted, homelab]
     timeout-minutes: 60
+    outputs:
+      pr_open: ${{ steps.pr-open.outputs.open }}
     permissions:
       contents: read  # Read-only: reviewers only comment
       pull-requests: write
@@ -1541,6 +1601,7 @@ jobs:
       checks: read  # Required to verify test status on private repos
 
     steps:
+      - *check-pr-open
       - *verify-tests
       - *checkout-pr
       - *checkout-pipeline
@@ -1586,6 +1647,8 @@ jobs:
        contains(needs.combined-review.outputs.escalated, 'concurrency'))
     runs-on: [self-hosted, homelab]
     timeout-minutes: 60
+    outputs:
+      pr_open: ${{ steps.pr-open.outputs.open }}
     permissions:
       contents: read  # Read-only: reviewers only comment
       pull-requests: write
@@ -1594,6 +1657,7 @@ jobs:
       checks: read  # Required to verify test status on private repos
 
     steps:
+      - *check-pr-open
       - *verify-tests
       - *checkout-pr
       - *checkout-pipeline
@@ -1639,6 +1703,8 @@ jobs:
        contains(needs.combined-review.outputs.escalated, 'docs'))
     runs-on: [self-hosted, homelab]
     timeout-minutes: 60
+    outputs:
+      pr_open: ${{ steps.pr-open.outputs.open }}
     permissions:
       contents: read  # Read-only: reviewers only comment
       pull-requests: write
@@ -1647,6 +1713,7 @@ jobs:
       checks: read  # Required to verify test status on private repos
 
     steps:
+      - *check-pr-open
       - *verify-tests
       - *checkout-pr
       - *checkout-pipeline
@@ -1697,6 +1764,7 @@ jobs:
     runs-on: [self-hosted, homelab]
     timeout-minutes: 60
     outputs:
+      pr_open: ${{ steps.pr-open.outputs.open }}
       escalated: ${{ steps.escalation.outputs.escalated }}
       concerns: ${{ steps.escalation.outputs.concerns }}
     permissions:
@@ -1707,6 +1775,7 @@ jobs:
       checks: read  # Required to verify test status on private repos
 
     steps:
+      - *check-pr-open
       - *verify-tests
       - *checkout-pr
       - *checkout-pipeline
@@ -1734,6 +1803,7 @@ jobs:
       # comment, or no escalation line that parse_escalation.py understands.
       - name: Read the escalated facets
         id: escalation
+        if: steps.pr-open.outputs.open != 'false'
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
@@ -1763,6 +1833,7 @@ jobs:
       always() &&
       needs.get-context.result == 'success' &&
       needs.get-context.outputs.pr_number != '' &&
+      !contains(needs.*.outputs.pr_open, 'false') &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.go_carried_over != 'true' &&
       needs.get-context.outputs.loop_stopped != 'true' &&
@@ -1785,8 +1856,13 @@ jobs:
       issues: write
       packages: read
 
+    outputs:
+      pr_open: ${{ steps.verify-push.outputs.open || steps.pr-open.outputs.open }}
+
     steps:
+      - *check-pr-open
       - name: Checkout repository
+        if: steps.pr-open.outputs.open != 'false'
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -1796,6 +1872,7 @@ jobs:
       # workflow's own revision. The path is inside .git, so the PR's work
       # tree stays clean.
       - name: Checkout pipeline files
+        if: steps.pr-open.outputs.open != 'false'
         uses: actions/checkout@v4
         with:
           repository: ${{ needs.get-context.outputs.pipeline_repo }}
@@ -1810,6 +1887,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Add ai-resolving label
+        if: steps.pr-open.outputs.open != 'false'
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
         run: |
@@ -1820,6 +1898,7 @@ jobs:
             --repo ${{ github.repository }}
 
       - name: Resolve PR conflicts with AI assistant
+        if: steps.pr-open.outputs.open != 'false'
         uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
         with:
           image: ${{ inputs.ci_image }}
@@ -1869,6 +1948,8 @@ jobs:
             export PR_TITLE PR_BODY BASE_REF TRIGGERING_SHA ISSUE_NUMBER ISSUE_TITLE ISSUE_BODY PR_REVIEW_CONTEXT
 
       - name: Verify resolver pushed new PR head
+        id: verify-push
+        if: steps.pr-open.outputs.open != 'false'
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_PAT }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
@@ -1876,6 +1957,11 @@ jobs:
         run: |
           CURRENT_HEAD=$(gh api "repos/${{ github.repository }}/pulls/${PR_NUMBER}" --jq '.head.sha')
           if [ "$CURRENT_HEAD" = "$TRIGGERING_SHA" ]; then
+            # The agent does not push to a PR that merged or closed.
+            if [ "$(bash "$RUNNER_TEMP/pr_open.sh" || true)" = "open=false" ]; then
+              echo "open=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "::error::Conflict resolver completed without pushing a new PR head."
             echo "::error::Leaving this review run failed instead of marking reviews passed without a fresh test/review cycle."
             exit 1
@@ -1898,6 +1984,7 @@ jobs:
       always() &&
       needs.get-context.result == 'success' &&
       needs.get-context.outputs.pr_number != '' &&
+      !contains(needs.*.outputs.pr_open, 'false') &&
       needs.get-context.outputs.is_draft != 'true' &&
       needs.get-context.outputs.go_carried_over != 'true' &&
       needs.get-context.outputs.loop_stopped != 'true' &&
@@ -1914,6 +2001,7 @@ jobs:
     runs-on: [self-hosted, homelab]
     timeout-minutes: 90
     outputs:
+      pr_open: ${{ steps.pr-open.outputs.open }}
       decision: ${{ steps.parse-decision.outputs.decision }}
       decision_current: ${{ steps.parse-decision.outputs.current }}
       needs_owner: ${{ steps.parse-decision.outputs.needs_owner }}
@@ -1933,8 +2021,10 @@ jobs:
       statuses: read  # `gh pr view` lists the commit statuses
 
     steps:
+      - *check-pr-open
       - name: Verify tests passed on current commit
         id: verify-tests
+        if: steps.pr-open.outputs.open != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1991,6 +2081,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Make merge decision
+        id: decide
         if: steps.verify-tests.outputs.verified == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
         with:
@@ -2040,7 +2131,12 @@ jobs:
 
       - name: Parse merge decision from PR comments
         id: parse-decision
-        if: always() && steps.verify-tests.outputs.verified == 'true'
+        # No agent, no verdict: after a failed checkout the decision stays
+        # empty. The gate then fails as incomplete, not as a NO-GO.
+        if: |
+          always() &&
+          steps.verify-tests.outputs.verified == 'true' &&
+          steps.decide.outcome != 'skipped'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
@@ -2171,6 +2267,7 @@ jobs:
       issues: write
       packages: read
     outputs:
+      pr_open: ${{ steps.push.outputs.open || steps.pr-open.outputs.open }}
       # pushed: a new head starts the next round. head-moved: another push
       # did, and that push gets its own round. nothing, or empty after a
       # failure: the stop step stops the loop.
@@ -2178,7 +2275,9 @@ jobs:
       pushed_sha: ${{ steps.push.outputs.pushed_sha }}
 
     steps:
+      - *check-pr-open
       - name: Checkout PR branch
+        if: steps.pr-open.outputs.open != 'false'
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.get-context.outputs.head_ref }}
@@ -2191,6 +2290,7 @@ jobs:
 
       - name: Check the PR head before the agent starts
         id: head-check
+        if: steps.pr-open.outputs.open != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
@@ -2317,6 +2417,17 @@ jobs:
             exit 1
           fi
 
+          # A merge or a close ends the work. A push could then bring back a
+          # deleted branch, or fail with "stale info".
+          stop_closed() {
+            echo "::notice::$1 Nothing is pushed. This is not a failure."
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [ "$(bash "$RUNNER_TEMP/pr_open.sh" || true)" = "open=false" ]; then
+            stop_closed "PR #$PR_NUMBER merged or closed while the agent worked."
+          fi
+
           REMOTE_HEAD=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.head.sha')
           AUTH=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
           echo "::add-mask::$AUTH"
@@ -2333,7 +2444,11 @@ jobs:
           if [ "$PUSH_OK" != "true" ]; then
             # Ask git, not the API, so a just-rejected push sees the new head.
             if [ "$REMOTE_HEAD" = "$START_SHA" ]; then
-              REMOTE_HEAD=$(git -c "$AUTH_HEADER" ls-remote origin "refs/heads/$HEAD_REF" | cut -f1) || REMOTE_HEAD=""
+              if REMOTE_HEAD=$(git -c "$AUTH_HEADER" ls-remote origin "refs/heads/$HEAD_REF" | cut -f1); then
+                [ -n "$REMOTE_HEAD" ] || stop_closed "The branch of PR #$PR_NUMBER is gone."
+              else
+                REMOTE_HEAD=""
+              fi
             fi
             if [ -z "$REMOTE_HEAD" ] || [ "$REMOTE_HEAD" = "$START_SHA" ]; then
               echo "::error::Push failed although the PR head did not move"
@@ -2355,7 +2470,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
-          OUTCOME: ${{ steps.push.outputs.outcome }}
+          OUTCOME: ${{ steps.push.outputs.open == 'false' && 'pr-closed' || steps.push.outputs.outcome }}
           PUSHED_SHA: ${{ steps.push.outputs.pushed_sha }}
           START_SHA: ${{ steps.head-check.outputs.start_sha }}
           REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
@@ -2365,6 +2480,7 @@ jobs:
           case "$OUTCOME" in
             pushed) STATUS="Pushed \`${PUSHED_SHA:0:7}\` on top of \`${START_SHA:0:7}\`. PR Tests and review round $((${REVIEW_ROUND:-1} + 1)) start from this push." ;;
             head-moved) STATUS="New commits reached the PR branch while the agent worked, so nothing was pushed. Those commits get their own review round." ;;
+            pr-closed) STATUS="The PR merged or closed while the agent worked, so nothing was pushed." ;;
             nothing) STATUS="The agent made no commit, so nothing was pushed. The review loop stops." ;;
             *) STATUS="The agent, the hook gate or the push failed, so nothing was pushed. The job log names the step. The review loop stops." ;;
           esac
@@ -2407,8 +2523,28 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/scripts
 
+      # A merged or closed PR gets no result: no status, no round marker, no
+      # label, no comment and no failure. An earlier job of this run may have
+      # skipped its agent for a PR that is open again. That run approves
+      # nothing either: the reopen starts its own review.
+      - name: Check the PR is still open
+        if: needs.get-context.outputs.pr_number != ''
+        id: pr-open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
+          STOPPED: ${{ contains(needs.*.outputs.pr_open, 'false') }}
+        run: |
+          if [ "$STOPPED" = "true" ]; then
+            echo "::notice::PR #$PR_NUMBER merged or closed during this run. The run reports no result."
+            echo "open=false" >> "$GITHUB_OUTPUT"
+          else
+            bash .github/scripts/pr_open.sh >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check review results
         id: check-results
+        if: steps.pr-open.outputs.open != 'false'
         run: |
           check_result() {
             local result=$1
@@ -2563,7 +2699,7 @@ jobs:
               echo "merge_decision_nogo=true" >> $GITHUB_OUTPUT
               failed=true
             elif [ -z "$MERGE_DECISION" ]; then
-              echo "⚠️ Could not determine merge decision - treating as NO-GO"
+              echo "⚠️ No merge decision from this run - the review is incomplete"
               echo "merge_decision_nogo=true" >> $GITHUB_OUTPUT
               failed=true
             fi
@@ -2704,6 +2840,7 @@ jobs:
       - name: Restart the review loop
         if: |
           always() &&
+          steps.pr-open.outputs.open != 'false' &&
           needs.get-context.outputs.pr_number != '' &&
           needs.get-context.outputs.restart_loop == 'true'
         env:
@@ -2727,6 +2864,7 @@ jobs:
         # Skip for draft PRs (no reviews ran)
         if: |
           always() &&
+          steps.pr-open.outputs.open != 'false' &&
           needs.get-context.outputs.pr_number != '' &&
           needs.get-context.outputs.is_draft != 'true' &&
           needs.get-context.outputs.go_carried_over != 'true' &&
@@ -2897,6 +3035,7 @@ jobs:
       - name: Stop the review loop
         if: |
           always() &&
+          steps.pr-open.outputs.open != 'false' &&
           needs.get-context.outputs.pr_number != '' &&
           needs.get-context.outputs.loop_stopped != 'true' &&
           needs.get-context.outputs.same_head_no_go != 'true' &&
