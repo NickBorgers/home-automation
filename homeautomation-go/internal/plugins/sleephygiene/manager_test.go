@@ -2,6 +2,7 @@ package sleephygiene
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -2314,6 +2315,7 @@ func TestHandleMasterAsleepChange_TurnsOffEightSleepOnWake(t *testing.T) {
 	snapshot := mockHA.ServiceCallCount()
 
 	manager.handleMasterAsleepChange("isMasterAsleep", true, false)
+	manager.bedOffWG.Wait()
 
 	calls := mockHA.GetServiceCallsSince(snapshot)
 
@@ -2355,6 +2357,7 @@ func TestHandleMasterAsleepChange_NoEightSleepTurnOffInReadOnly(t *testing.T) {
 	snapshot := env.MockHA.ServiceCallCount()
 
 	manager.handleMasterAsleepChange("isMasterAsleep", true, false)
+	manager.bedOffWG.Wait()
 
 	calls := env.MockHA.GetServiceCallsSince(snapshot)
 	for _, c := range calls {
@@ -2374,11 +2377,35 @@ func TestHandleMasterAsleepChange_NoEightSleepTurnOffWhenFallingAsleep(t *testin
 
 	// isMasterAsleep becomes true (person going to sleep) — no climate turn_off expected
 	manager.handleMasterAsleepChange("isMasterAsleep", false, true)
+	manager.bedOffWG.Wait()
 
 	calls := mockHA.GetServiceCallsSince(snapshot)
 	for _, c := range calls {
 		if c.Domain == "climate" {
 			t.Errorf("Unexpected climate service call when going to sleep: %s.%s", c.Domain, c.Service)
 		}
+	}
+}
+
+// A failed call for one bed side must not stop the call for the other side.
+func TestHandleMasterAsleepChange_EightSleepTurnOffContinuesAfterError(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2024, 1, 15, 7, 30, 0, 0, time.UTC)
+	manager, mockHA, _, _ := setupTest(t, now)
+	mockHA.SetServiceFailCount("climate", "turn_off", 1, errors.New("bed service unavailable"))
+	snapshot := mockHA.ServiceCallCount()
+
+	manager.handleMasterAsleepChange("isMasterAsleep", true, false)
+	manager.bedOffWG.Wait()
+
+	var entities []interface{}
+	for _, c := range mockHA.GetServiceCallsSince(snapshot) {
+		if c.Domain == "climate" && c.Service == "turn_off" {
+			entities = append(entities, c.Data["entity_id"])
+		}
+	}
+	// The mock records only successful calls, so only the second side appears.
+	if len(entities) != 1 || entities[0] != bedClimateEntities[1] {
+		t.Errorf("Expected a turn-off for %s after the first side failed, got %v", bedClimateEntities[1], entities)
 	}
 }
