@@ -3,6 +3,7 @@ package vacuum
 import (
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -50,7 +51,11 @@ type ClearAnnouncementConfig struct {
 	Message              string                `yaml:"message"`
 	ConfirmationDelayRaw string                `yaml:"confirmation_delay"`
 	ResolutionConditions []ResolutionCondition `yaml:"resolution_conditions"`
-	ConfirmationDelay    time.Duration         `yaml:"-"`
+	// SelfClearingErrors lists the error texts that the robot drops by itself, for example when it gives up and
+	// drives home. They clear without a confirmation. An absent key means defaultSelfClearingErrors; an empty
+	// list means none.
+	SelfClearingErrors []string      `yaml:"self_clearing_errors"`
+	ConfirmationDelay  time.Duration `yaml:"-"`
 }
 
 // ResolutionCondition is an HA entity whose state must match ResolvedValue
@@ -69,6 +74,9 @@ const (
 	defaultClearMessage   = "You have satisfied Casper"
 	defaultClearDelay     = 30 * time.Second
 )
+
+// defaultSelfClearingErrors applies when self_clearing_errors is absent.
+var defaultSelfClearingErrors = []string{"Cannot reach target"}
 
 // LoadConfig reads the vacuum plugin config from a YAML file. Missing fields
 // fall back to conservative defaults so a partially-specified config still works.
@@ -111,6 +119,9 @@ func (c *Config) applyDefaultsAndValidate() error {
 				c.Vacuum.ClearAnnouncement.ConfirmationDelayRaw)
 		}
 		c.Vacuum.ClearAnnouncement.ConfirmationDelay = d
+	}
+	if c.Vacuum.ClearAnnouncement.SelfClearingErrors == nil {
+		c.Vacuum.ClearAnnouncement.SelfClearingErrors = slices.Clone(defaultSelfClearingErrors)
 	}
 	for _, condition := range c.Vacuum.ClearAnnouncement.ResolutionConditions {
 		if condition.EntityID == "" || condition.ResolvedValue == "" {

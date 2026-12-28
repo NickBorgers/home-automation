@@ -6,7 +6,8 @@ A finding is BLOCKING only when you can write its story, and the story is true:
   "<Who or what> does <steps>. Then <wrong result>. It stays wrong until <what ends it>."
 Write the story in the finding. It must pass all three tests:
 1. The PR causes it. The story goes wrong on this branch and not on the base branch, or it is in
-   behavior the PR adds. A problem that the base branch already has is Worth Considering.
+   behavior the PR adds. A problem that the base branch already has is Worth Considering, unless the
+   issue or the PR description says that this PR fixes that problem.
 2. The steps are ordinary use: what the people, devices and services do on a normal day, with
    everything running. For a finding about a test or CI, ordinary use is the CI run.
 3. The result costs something: the feature the PR exists for does not work, something that works
@@ -22,6 +23,10 @@ intentional handling on the base branch count as evidence of support even if the
 REPOSITORY RULES are silent. If the PR exists to handle such an event, its main path is ordinary use:
 the event happens once and the feature does what the PR description says. Any further condition
 makes an edge case.
+COUNT THE CONDITIONS before you write "ordinary use". List each thing that the story needs beyond normal
+operation. The event that the PR exists to handle does not count. If the list is empty, the story is
+ordinary use. One condition makes it an edge case, in every round.
+"Each step can happen on a normal day" is not enough: the story needs all of its steps together.
 An edge case is Worth Considering. This holds when the base branch handles the case, and when the
 wrong state lasts until the next ordinary event ends it. It is BLOCKING only when the result is
 severe: REPOSITORY RULES name the path as critical or the result as severe, it exposes private
@@ -59,8 +64,17 @@ shadow or log_only feature, a wrong value that a later decision or the soak conc
 
 Keep severity stable. Do not raise a finding to BLOCKING when an earlier round listed it as Worth
 Considering, or a Merge Decision accepted, downgraded or deferred it, unless the code that the
-finding is about changed. A finding that passes this bar inside the REVIEW SCOPE is BLOCKING even
-if earlier rounds missed it. Outside the REVIEW SCOPE, follow the scope block: open an issue.
+finding is about changed. In round 1, a finding that passes this bar inside the REVIEW SCOPE is BLOCKING
+even if an earlier review missed it. Outside the REVIEW SCOPE, follow the scope block: open an issue.
+
+LATER ROUNDS. The REVIEW SCOPE names the round. In round 2 or later, a finding is BLOCKING only when it
+passes this bar and is one of these two:
+1. CARRIED OVER: the previous Merge Decision kept this blocker, and its story still goes wrong. A new story
+   about the fix is not the old blocker.
+2. REGRESSION: a change after the last reviewed commit broke ordinary use. That use worked on the last
+   reviewed commit, or it works on the base branch. Name which one.
+Everything else that a later round finds is Worth Considering, also when it is true and new. This limit
+also covers severe edge cases and every rule in this prompt that says BLOCKING.
 
 One mistake is one finding: list every call site that has it. Ask for the smallest fix for a blocker.
 For a non-blocking edge case, at most document the limit in one sentence: not a new mechanism,

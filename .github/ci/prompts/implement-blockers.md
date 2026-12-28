@@ -57,6 +57,7 @@ HOW TO WORK:
    if it prevents the severe consequence. If recovery cannot prevent that consequence, build and
    test the fix that prevents it instead.
    Do not substitute a statement of the limit for a required fix or regression replay.
+   When every blocker is a documentation finding, change only docs and comments. The next round is then small.
 7. Update the docs and Mermaid diagrams that your change makes wrong ("Documentation and Diagram
    Maintenance" in AGENTS.md).
 8. If a blocker cannot be built as named, because the named fix does not work or it needs a decision that

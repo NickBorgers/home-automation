@@ -278,7 +278,8 @@ Automatically resolves newly opened issues and re-runs on explicit retry request
 5. Runs the design step if the change is large (see below)
 6. Implements fixes or features
 7. Creates a branch (`issue_branch_prefix` plus the number, here `ai/issue-{number}`)
-8. Opens a PR with the solution
+8. Runs the pre-review if the change is large (see below)
+9. Opens a PR with the solution
 
 > **Note:** The 5-minute delay (step 2) only fires when `action == opened`. Retries triggered via `assigned` or by removing the `ai-started` label skip the wait entirely.
 
@@ -298,6 +299,28 @@ reviewer's name and the answers go under `## Design` in the PR body, where `desi
 - The reviewer works in a temporary worktree without `GH_TOKEN`. Unsetting that variable does not remove credentials
   persisted in the checkout's shared Git config, so authenticated Git commands may still work. The worktree is not a
   security boundary.
+
+**Pre-review.** Before `gh pr create`, the agent runs `.github/scripts/pre_review.sh` once. A blocker found here costs
+one agent run, not a review round.
+
+1. The script asks `review_tier.py` which [tier](#review-tiers) CI would pick for round 1. For `small` or a config-only
+   change it stops there.
+2. For `full`, one reviewer reads the diff, the issue and the blocking bar. It does not see the agent's conversation.
+3. The agent fixes the findings that meet the bar, or declines them with a reason. There is no second pass.
+4. The PR body gets a `## Pre-review` section with the script's first line and the answers.
+
+- The prompt is `pre-review.md`. Interactive sessions use the same prompt; see
+  [PRE_REVIEW.md](../agents/PRE_REVIEW.md).
+- `DESIGN_REVIEW_TOOL` and `DESIGN_REVIEW_MODEL` choose the reviewer, as in the design step. There is no other model
+  pin. If that model fails, the implementer's own model reviews with a fresh context.
+- All attempts together stop after 15 minutes. They count against the 90-minute agent deadline.
+- **It fails open.** If no reviewer answers, the script prints `Pre-review: did not run (<reason>)` and exits 0. The
+  agent opens the PR.
+- **Enforcement is weak on purpose.** Only the prompt makes the agent run the script and fix the findings. After the
+  agent, the step `Check the pre-review record` compares the script's saved line with the PR body. A missing run or a
+  missing line gives a warning on the workflow run. It never fails the job or blocks the PR. Nothing checks that
+  a finding was really fixed. The CI review is the gate.
+- The script itself holds the one-pass limit: a second run on the branch prints the first answer again.
 
 **`ai-started` is sticky.** Once added, the workflow never automatically removes it. Its only consumer is the retry trigger itself: if you want the AI to try again on the same issue, hand-remove the label and a new `resolve-issue` run fires.
 
@@ -330,6 +353,7 @@ Security checks applied before the command takes effect:
 - The comment must **start with** `/review`. Any other comment gets its own concurrency group and ends as skipped, so a reviewer comment cannot replace a pending review
 - The `/review` token must appear as **plain text** — not inside a fenced code block, inline code, or HTML `<code>` tag (enforced by `has_plain_token.py`)
 - The comment author must be a repository **OWNER**, **MEMBER**, or **COLLABORATOR**
+- The PR must be **open** (see [Merged or Closed PRs](#merged-or-closed-prs))
 
 `/review` always forces a full review. It also restarts a stopped review loop at round 1; see "Review Rounds and the Stop Rule".
 
@@ -350,6 +374,8 @@ concurrency:
 
 ```
 get-context
+     │
+     ├─── (PR merged or closed) ──► STOP (no agent, no status, no failure)
      │
      ├─── (go_carried_over = true) ──► SKIP (post the carried-over GO and the status)
      │
@@ -406,6 +432,29 @@ Draft PRs are completely skipped by the review pipeline to support TDD workflows
 3. Implement the feature
 4. Mark ready for review when tests pass
 
+### Merged or Closed PRs
+
+Agents review only an open PR. A PR can merge or close at any point of a run, so the pipeline checks more than once:
+
+- **At the start.** `get-context` gives no `pr_number` for a PR that is not open. No other job starts. This covers
+  `/review` on a merged PR and a run that left the queue after the merge.
+- **At the start of each agent job.** A job can wait a long time for a runner. Its first step runs
+  `.github/scripts/pr_open.sh`. If the PR is not open, the job skips all its work and succeeds with the output
+  `pr_open=false`. No later agent job starts.
+- **Before each push.** `fix-test-failures` and `implement-blockers` check again after the agent finishes. They push
+  nothing to a merged or closed PR. `implement-blockers` also skips its report when this check stops the push.
+  A branch that is gone also ends the job cleanly. The conflict resolver makes the same check before its own push.
+- **After waiting for PR Tests.** `fix-test-failures` checks the PR before acting on the test result.
+  If the PR merged or closed, the job ends without posting a status or comment or starting another review.
+- **At the end.** `all-reviews-passed` reports nothing: no commit status, no round marker, no label, no summary and
+  no failure. The run ends as a success, so no workflow-failure issue is filed.
+
+Once a job reported `pr_open=false`, the run approves nothing, even if the PR is open again. The reopen starts its
+own full review.
+
+An API failure counts as open. An open PR therefore never loses its review or its required status to a failed
+lookup. A small gap stays: if the branch disappears in the seconds between the check and the checkout, the job fails.
+
 ### Config-Only PR Optimization
 
 PRs that only modify files in `configs/` receive streamlined review:
@@ -423,7 +472,8 @@ The summary comment indicates the PR type and shows reviews as "⏭️ Skipped (
 
 ### Review Tiers
 
-`get-context` picks a tier from the diff of the whole PR, in every round. A PR that grows becomes `full`.
+`get-context` picks a tier for each round. In round 1 it judges the diff of the whole PR. In rounds 2 and 3 it
+judges only the changes since the last reviewed commit (see "Fix rounds" below).
 `.github/scripts/review_tier.py` decides, and any doubt means `full`. A config-only PR has no tier.
 
 | Tier | Agents in a round |
@@ -431,20 +481,34 @@ The summary comment indicates the PR type and shows reviews as "⏭️ Skipped (
 | `small` | `combined-review`, the specialists that it escalates (often none), `merge-decision` |
 | `full` | Five specialists (four without Go code), `merge-decision` |
 
-A PR is `small` when all of these hold:
+A round is `small` when all of these hold:
 
 - **One plugin.** Every file is a doc (Markdown, or a diagram source under `docs/`), a test (`_test.go`, or a data
   file under `testdata/`), a YAML file in `configs/`, or Go code in one `internal/plugins/<name>/`.
-  All other code is shared by plugins, builds the image or runs the pipeline. That includes `internal/state`,
-  `internal/ha`, `internal/shadowstate`, `pkg/`, `cmd/`, the Makefile, `AGENTS.md` and every dot-directory.
+  The low-risk files below are the only addition.
+- **Few low-risk files.** A `Makefile`, or a Go test helper under `test/`, may also change. The limit is 20 changed
+  lines in at most 2 such files. A reviewer can check that many lines one by one.
+- **No shared code and no pipeline.** These are always `full`: all other code under `internal/` (such as
+  `internal/state` and `internal/ha`), `pkg/`, `cmd/`, `go.mod`, `go.sum`, a Dockerfile, `AGENTS.md`, `CLAUDE.md` and
+  every dot-directory. So the pipeline never reviews its own change in the small tier. A file of an unknown kind,
+  such as a script, is also `full`.
 - **Few lines.** At most 60 changed lines outside docs and tests, and at most 250 in all. Added and removed
   lines both count. One agent can trace a change of that size through its callers in one pass. The total leaves
   room for the scenario test that a small fix needs.
-- **No concurrency.** No changed Go line in production code starts, stops or guards concurrent work: a goroutine,
-  channel, lock, timer, wait, `sync` or `context`. A removed lock counts. In tests only a line that starts
-  concurrent work or adds a primitive counts, because every scenario test passes a context and locks its mock.
+- **No change of concurrent structure.** Each added or removed Go line in production code is searched. These give `full`:
+  - a goroutine, a channel, a channel operation or a `select`;
+  - a `sync` type, an `atomic.` type or call, a compare-and-swap, or a wait;
+  - a `.Load(` or `.Store(` call, even if the receiver is not atomic;
+  - a timer, a ticker or a sleep, and context cancellation;
+  - a lifecycle line: `Start(`, `Stop(`, `Shutdown(`, `Close(`, `close(`, `Reset(` or a `cancel` call;
+  - a subscription that is added or removed. A changed handler in an existing subscription does not count;
+  - a lock call that is removed or changed. Examples are `Lock` that becomes `RLock`, and a dropped `defer`.
+
+  A line that only adds `Lock()` or `Unlock()` does not count. Plugin code locks everywhere, so that line alone says
+  little. The combined reviewer is told to check each changed lock call, and it can escalate.
+  In tests, only a line that starts concurrent work or adds a primitive counts.
   This is a text search. It cannot see a `range` over a channel, or an access that moved out of a lock when no
-  lock line changed. The combined reviewer is told to look for these.
+  lock line changed. It compares lock calls per file, so it also misses a lock call that moved inside the file.
 - **No critical path.** No file is under a prefix in the repository's `.github/ci/critical-paths.txt`. The file has
   one prefix per line and is read from the default branch. Without the file there are no critical paths.
   Here the list holds the plugins `security`, `environmental`, `waterflow`, `infrastructure`, `sensorhealth`,
@@ -453,6 +517,33 @@ A PR is `small` when all of these hold:
   plugins: a short change to a security plugin there can be `small`.
 - **No merge commit** since the last reviewed commit. Such a commit is a conflict resolution, or hides one. In
   round 1 nothing was reviewed yet, so any merge commit in the PR gives `full`.
+
+**Fix rounds.** Rounds 2 and 3 usually review a fix for named blockers. An earlier round already reviewed the code
+around the fix. So the rules above apply to the changes since the last reviewed commit, with two differences:
+
+- Several plugins may change.
+- The limits are 100 changed lines outside docs and tests, and 300 in all. A fix for a few blockers with its
+  scenario test fits. A larger change is new work, so it gets `full`.
+
+A critical path, shared code, a pipeline file, concurrent structure or a merge commit in those changes still gives
+`full`. There is one exception.
+
+**A fix round that changes only prose is `small`.** This holds also under a critical path and in shared code. One reader
+can check a few sentences. Prose is a doc, and a Go line that is blank or a `// ` comment. These are not prose, so the
+normal rules judge them:
+
+- a comment in any other file type, and a `/* */` block;
+- a compiler directive such as `//go:build`, a cgo line, and an `// Output:` line of an example;
+- a renamed Go file, or one with no changed line;
+- agent prompts, `AGENTS.md`, `CLAUDE.md` and every file in a dot-directory.
+
+The limit of 300 lines and the merge commit rule still apply. When every blocker of a round is a documentation finding,
+the implementation agent still fixes it, and its push normally gets this small round. The check is a text search: a line
+in a Go raw string that starts with `// ` counts as a comment.
+
+If the branch was rewritten, the whole PR is judged again. A push after a GO starts at round 1, so it is also
+judged by the whole PR. The combined reviewer gets the same review scope as the specialists. It reads the unfixed
+blockers in the last Merge Decision, says whether each is fixed, and checks that the fix broke nothing nearby.
 
 **Escalation.** The combined reviewer covers design, code, tests, concurrency and docs in one pass. When something
 specific worries it and it cannot settle the question, it ends its comment with that facet and its concern:
@@ -482,7 +573,8 @@ small PRs escalate most facets, the tier saves nothing: a PR that escalates all 
 **What a small PR gives up.** Five independent readings become one. A defect that the first pass neither reports nor
 finds worrying gets no second look, except for the spot check of the Merge Decision. When a PR changes from `small` to
 `full` in a later round, the specialists review only the changes since the last round. The earlier lines keep only
-the review of the first pass. `/review` gives the whole PR a review in its current tier.
+the review of the first pass. In a small fix round, one agent instead of five checks the fix. It can miss a defect that
+the fix adds, such as a wrong lock order. `/review` gives the whole PR a review in its current tier.
 
 ### Approval Carry-Over
 
@@ -520,7 +612,7 @@ ancestor. `make test-ai-pipeline` covers each case with a real git repository.
 ### Review Rounds and the Stop Rule
 
 A round is one pass of the reviewers and the merge decision. When the implementation agent pushes after a
-NO-GO, PR Tests run on the new head and start the next round. Five rules keep that loop short.
+NO-GO, PR Tests run on the new head and start the next round. Six rules keep that loop short.
 
 **1. Follow-up reviews use the last reviewed commit.** The first review and an explicit restart cover the
 whole PR. A push after a GO starts at round 1 with the previously reviewed SHA as its scope anchor.
@@ -596,14 +688,32 @@ How this stays bounded:
   label and names the reason. A push by someone else during the run (outcome `head-moved`) starts its own
   round, so the loop goes on.
 
-To stop the loop, the job adds the `needs-owner-decision` label and posts a "Review Loop Stopped" comment.
-While the label is on the PR, a push starts no reviewer, no merge decision, no test repair and no conflict
-resolution. The `All Required Agent Reviews` job fails with a message that points to the comment. The fixes
+**6. Later rounds may block on two things only.** In round 2 or 3 a finding blocks only when it is one of these:
+
+- **Carried over.** The previous Merge Decision kept the blocker, and its story still goes wrong.
+- **A regression.** A change after the last reviewed commit broke ordinary use. That use worked on that commit, or it
+  works on the base branch.
+
+Everything else becomes a merge note, also a severe edge case and a finding under an explicit blocking rule. Without
+this rule, each fix gave the next round something new to block on. The text is `LATER ROUNDS` in `_blocking-bar.md`. The
+REVIEW SCOPE of round 2 and 3 points to it, and the Merge Decision enforces it. A push after a GO is round 1, so the
+rule does not apply there. The cost: a severe edge case that a fix adds, or that round 1 missed, no longer blocks. Read
+the merge notes before you merge. `/review` starts at round 1 with the full bar.
+
+To stop the loop, the job adds a label and posts a "Review Loop Stopped" comment. The label says what the owner faces:
+
+| Label | When | What the owner does |
+|-------|------|---------------------|
+| `review-round-limit` | Round 3 ended in NO-GO, and the Merge Decision says `**Needs owner decision:** no` | Merge with the known gaps that the comment lists, or push a fix and comment `/review` |
+| `needs-owner-decision` | Every other stop | Answer the question in the Merge Decision, or act on the reason in the comment |
+
+The workflow creates a missing label. While either label is on the PR, a push starts no reviewer, no merge
+decision, no test repair and no conflict resolution. The `All Required Agent Reviews` job fails with a message that points to the comment. The fixes
 that the implementation agent pushed stay on the branch.
 
-**To start again**, the owner comments `/review` or reopens the PR. Both remove the label and post a short
-"Review loop restarted" comment. The next round is round 1 and reviews the whole PR. The comment saves the
-restart, because the reviews can run in a later workflow run, after PR Tests finish.
+**To start again**, the owner comments `/review` or reopens the PR. Both remove either label and post a short
+"Review loop restarted" comment. Round 1 reviews the whole PR. The comment says whether round 1 already ran in the
+same run or comes next. It saves the restart, because the reviews can run in a later workflow run, after PR Tests finish.
 
 **Where the state lives.** The Agent Review Summary comment of a complete round carries a hidden marker with
 the round number, the reviewed commit, the count of unfixed blockers and the verdict. A round is complete when every
@@ -633,7 +743,7 @@ Extracts PR and issue context for downstream jobs.
 - `triggering_sha`: SHA that triggered the workflow (for conflict detection)
 - `go_carried_over`, `go_reviewed_head`: Whether the last GO covers the current head, and the commit it names (see [Approval Carry-Over](#approval-carry-over))
 - `same_head_no_go`: Whether this commit already got a NO-GO. A test re-run on it starts no new round
-- `loop_stopped`: Whether the `needs-owner-decision` label stops the review loop for this run
+- `loop_stopped`: Whether the `needs-owner-decision` or `review-round-limit` label stops the review loop for this run
 - `review_round`, `prev_blockers`, `head_sha`: Round number, the last round's count of unfixed blockers, and the PR head
 - `review_scope_b64`: The REVIEW SCOPE block that every review prompt and `merge-decision.md` includes
 - `is_draft`: Whether the PR is a draft (skips auto-fix and all reviews for TDD support)
@@ -812,7 +922,7 @@ Documentation synchronization review.
 
 **Actions**: Comments on needed documentation updates. Does not push fixes (comment-only).
 
-The job `combined-review` replaces these five for a small PR; see [2.11](#211-combined-review).
+The job `combined-review` replaces these five in the small tier; see [2.11](#211-combined-review).
 
 #### 2.8 `merge-decision`
 
@@ -837,30 +947,35 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 - **The reviewer's job** is to find the few things that make the PR wrong to merge, not everything that could go wrong.
 - **A blocker is a story.** The reviewer writes: who does what, the wrong result, and what ends it. The story must pass three tests: the PR causes it, the steps are ordinary use (a normal day with everything running), and the result costs something.
 - **An edge case is not a blocker.** A story is an edge case when it needs a restart, a reconnect or an outage, a call that fails or stalls, two separate events that must coincide, a hand edit of stored state, malformed input, device or service behavior outside the feature's supported contract, or a change by hand while the feature is part way through an action. Existing contracts, docs, tests and intentional handling on the base branch count as evidence of support even if the PR description and repository rules are silent. An edge case stays Worth Considering when the base branch handles the case, and when the wrong state lasts until the next ordinary event. For a PR that exists to handle such an event, the main path is ordinary use and every further condition makes an edge case.
+- **Count the conditions.** The reviewer lists each thing the story needs beyond normal operation. The event that the PR exists to handle does not count. One condition makes it an edge case, in every round. "Each step can happen on a normal day" is not enough.
 - **A severe result is the exception.** An edge case blocks when the repository rules name its path as critical or its result as severe, when it exposes private data, or when it leaves a device or a stored value wrong where nobody would notice and ordinary use does not put it right.
 - **A recoverable severe race gets one backstop.** If a bounded check can end the wrong state before the severe consequence, ask for that check rather than a guard on each order. Another order is Worth Considering only if the backstop prevents the severe consequence in that order; cleaning up after a disclosure does not count. If recovery cannot prevent the consequence, require prevention instead. The regression scenario tests the actual fix, whether that is a backstop or prevention.
 - **Decided limits stay decided.** The PR description can document a non-blocking edge case. Only explicit owner acceptance or a repository rule can waive an ordinary-use regression, and neither waives a severe result or an applicable explicit blocking rule.
 - **Explicit blocking rules** still apply, with their exceptions, to what they name and no more. Test the behavior the PR adds or fixes, including any required first-event replay. Accepted, non-blocking edge cases do not need extra scenario coverage.
 - **Two rules block only in named cases.** Scenario coverage blocks when a runtime change has no scenario test on the changed path at all, when an assertion was weakened or deleted to pass, or when a new test cannot fail for its bug. One more variant, ordering, boundary or negative case is Worth Considering. Documentation blocks when a doc that the PR changed or had to update says something false that leads an operator to a wrong action or config. An omission, an incomplete diagram, imprecise wording or a hypothetical contributor workflow is Worth Considering. If such a finding hides a wrong behavior, the reviewer reports the behavior, and the normal bar judges it.
 
-From round 2 the finding must also be inside the REVIEW SCOPE. The specialty prompts follow the bar: the concurrency prompt calls an ordering problem between two events an edge case, and the design prompt treats behavior during an outage of a service as an edge case. Only non-blocking edge cases get documentation instead of a fix. The implementation agent fixes every blocker the Merge Decision kept; it does not reclassify findings or skip a required regression replay.
+From round 2 the finding must also be inside the REVIEW SCOPE and pass rule 6 under [Review Rounds and the Stop Rule](#review-rounds-and-the-stop-rule). The specialty prompts follow the bar: the concurrency prompt calls an ordering problem between two events an edge case, and the design prompt treats behavior during an outage of a service as an edge case. Only non-blocking edge cases get documentation instead of a fix. The implementation agent fixes every blocker the Merge Decision kept; it does not reclassify findings or skip a required regression replay.
 
 The bar is generic. What a repository tolerates is in its `.github/ci/repo-rules.md` risk profile.
 
 **Kept blockers name their test.** Each "Kept" line of a Merge Decision starts with the test the blocker passes: `ordinary use`, `severe edge case`, or `rule:` and the explicit rule. A blocker that fits none of the three is downgraded. For a severe edge case the agent names the severe result and the missing fix. It reads the earlier Merge Decisions and downgrades another order of the same race only if the backstop prevents the severe consequence in that order.
 
+**Every kept blocker has a base check.** Each "Kept" line ends with a sentence that starts with "Base check:". It says whether the base branch behaves the same way, and how the agent checked. If the base branch has the same problem, the finding becomes a merge note: "Downgraded: the base branch has it". The one exception is a problem that the issue or the PR description says this PR fixes. Without the exception, a bug fix that does not work could pass.
+
 **Override rule.** The merge-decision agent applies the same bar and explicit rules to its own findings. A blocker that it keeps requires NO-GO regardless of individual approvals.
 
 **Decision criteria** apply to the reviewed head.
 
-- **GO** when no blocker remains and any required evidence check passed.
-- **NO-GO** when a blocker remains, a required evidence check fails or tests fail.
+- **GO** when no blocker remains.
+- **NO-GO** when a blocker remains or tests fail.
+
+An evidence check finding can block only if it meets the blocker rules for the current round.
 
 **Replay rule scope**: Reviewers ask a code bug fix to replay the first wrong production event and the path the fix changes, not the whole incident. They do not ask a config-only change for a replay.
 
 **Actions**: Posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes nothing. On NO-GO it names the blockers under `### Unfixed blockers`. `implement-blockers` runs only when the stop rule permits a hand-off (rules 3–5 under "Review Rounds and the Stop Rule").
 
-**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from `github-actions[bot]`. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason` and `hand_off`. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
+**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from `github-actions[bot]`. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. If the agent never started, for example after a failed checkout, there is no verdict. The required check then fails as incomplete, not as a NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason`, `stop_label` and `hand_off`. The "Kept" lines go into the comment of a round-limit stop. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
 
 #### Agent containers and timeouts
 
@@ -994,13 +1109,13 @@ A GO verdict alone is not enough. If any review job failed or was cancelled, the
 1. Creates the `All Required Agent Reviews` commit status on the commit that this run reviewed, only after a GO. A later push gets its own round
 2. Records a carried-over GO as a short Merge Decision comment for the new head
 3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO), the review tier with the escalated facets, the round number and the hidden round marker. After a hand-off it says that an implementation run started and shows its result. The job waits for `implement-blockers`, so the summary comes after that run
-4. Removes the `needs-owner-decision` label on `/review` or reopen
+4. Removes the `needs-owner-decision` and `review-round-limit` labels on `/review` or reopen
 5. Posts the stop after a NO-GO under the conditions in [Review Rounds and the Stop Rule](#review-rounds-and-the-stop-rule)
 6. With `merge_issue_prs_on_go`, squash-merges a PR of the issue agent. The newest GO must name the current head, both required checks must pass on it and the merge state must be `CLEAN`
 
 #### 2.11 `combined-review`
 
-The only reviewer that always runs for a small PR (see [Review Tiers](#review-tiers)). It covers design, code, tests,
+The only reviewer that always runs in the small tier (see [Review Tiers](#review-tiers)). It covers design, code, tests,
 concurrency and docs in one pass.
 
 **Condition**: Tests passed, `review_tier = small`, and the same draft, carry-over and stop checks as the other reviewers.
@@ -1260,11 +1375,12 @@ Use job results, fixed status messages and workflow summaries to diagnose public
 | "Detected newer commits - aborting" | Author pushed while AI was fixing | Normal - AI yields to human |
 | Max fix attempts reached | Tests keep failing after 3 tries | Human intervention needed (PR will have a comment) |
 | "Automated Fix Failed" comment | All 3 fix attempts exhausted | Review the linked test run, fix manually |
+| Run succeeds but reviews nothing | The PR merged or closed before or during the run | Expected. See [Merged or Closed PRs](#merged-or-closed-prs) |
 | Review job skipped | Tests haven't passed on current commit | Wait for tests to pass or fix them first |
 | Reviews skipped with "GO carried over" | The last GO covers the current head | Comment `/review` or reopen the PR to force a full review |
 | Run fails at startup with no job | The caller grants fewer permissions than a called job asks for, or the pinned tag does not exist | Compare the caller with "Shared Pipeline" |
 | Reviews skipped (draft PR) | PR is marked as draft | Mark PR as "Ready for review" to enable reviews |
-| Only a Combined Review ran | The PR is in the small tier and nothing was escalated | Expected. The summary comment shows the tier and its reason |
+| Only a Combined Review ran | The round is in the small tier and nothing was escalated | Expected. The summary comment shows the tier and its reason |
 | Reviews skipped (config-only) | PR only modifies `configs/` files | Expected - config PRs use streamlined review |
 | AI doesn't respond on a comment | Body missing a plain-text `/autoresolve` token, or token is inside a code block / link | Post a comment with `/autoresolve` as plain text (not inside backticks or a markdown link) |
 | AI didn't run on a newly opened issue | Issue author is not an OWNER / MEMBER / COLLABORATOR | Check the `authorize` job logs — external contributors' issues are intentionally skipped |
@@ -1301,7 +1417,7 @@ The model for each path is overridable per-workflow via env vars passed into the
 | Pipeline/Job | Tool | Model | Rationale |
 |-------------|------|-------|-----------|
 | `agent-assistant.yml` resolve-issue | codex | `gpt-6.2-sol` | Issue resolution is open-ended |
-| `agent-assistant.yml` resolve-issue, design note review | claude | `claude-opus-5-5` | A model other than the implementer |
+| `agent-assistant.yml` resolve-issue, design note review and pre-review | claude | `claude-opus-5-6` | A model other than the implementer |
 | `agent-code-review.yml` combined, code and design review, Merge Decision, both fix jobs | codex | `gpt-6.2-sol` | Judging behavior, intent and severity, and writing code, need the top tier |
 | `agent-code-review.yml` test, concurrency and docs review | codex | `gpt-6.1-terra` | Each checks a narrow domain against written rules, and the Merge Decision judges its findings. In the small tier an escalated one uses `gpt-6.2-sol`, because the first pass found the question hard |
 | Both conflict resolvers | codex | `gpt-6.1-terra` | A conflict is a bounded, focused task |
@@ -1416,6 +1532,14 @@ Prompts live in `.github/ci/prompts/`, and every calling repository uses them. E
 The preamble sets up production-log tools (Loki, InfluxDB) and the
 "Check the Story Against Production Evidence" instruction for all agents.
 
+The preamble also sets the writing style for all agents, under `WRITING STYLE`:
+
+- **Working notes use caveman style.** These are progress messages and the last message in the job log. Short
+  fragments cost fewer output tokens.
+- **Published text uses PlainTech style.** This is every comment, PR body, commit message body, doc and code
+  comment. The rules are short sentences with one idea each, active voice, and the point first.
+- **Fixed template parts stay exact.** Headings, hidden markers and verdict lines are parsed by the workflow.
+
 Agent-specific prompts follow the preamble and have three key sections:
 - `YOUR TASK`: What the agent should do
 - `RULES`: Constraints for this agent in every repository
@@ -1426,7 +1550,7 @@ and `run-ci-agent` puts the file's text there. The step fails if the file is mis
 
 | File | Text | Included by |
 |------|------|-------------|
-| `_blocking-bar.md` | The BLOCKING BAR, with the rule to keep severity stable | All reviewers, `merge-decision.md`, `implement-blockers.md` |
+| `_blocking-bar.md` | The BLOCKING BAR, with the rule to keep severity stable | All reviewers, `pre-review.md`, `merge-decision.md`, `implement-blockers.md` |
 | `_recent-changes.md` | Recently merged PRs and what to check against them | `review-combined.md`, `review-code.md`, `review-design.md` |
 | `_comment-only.md` | Do not push; describe each fix precisely | `review-combined.md`, `review-code.md`, `review-concurrency.md`, `review-test.md` |
 | `_inline-comments.md` | How to post line-specific findings | All reviewers except `review-design.md` |

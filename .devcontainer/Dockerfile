@@ -19,11 +19,12 @@ RUN rm -f /etc/apt/sources.list.d/yarn.list \
     fonts-liberation fonts-noto-color-emoji \
     # Playwright host dependencies (recommended)
     libcairo2 libpango-1.0-0 \
-    # Utilities used by Claude Code and OpenCode
-    bc ripgrep fzf tmux \
-    # YAML validation
-    yamllint \
     && rm -rf /var/lib/apt/lists/*
+
+# Command-line utilities for agents and scripts. The CI agent image installs
+# the same list, so add a tool in agent-tools.txt and not here.
+COPY agent-tools.txt install-agent-tools.sh /opt/agent-tools/
+RUN bash /opt/agent-tools/install-agent-tools.sh install
 
 # Note: zsh is still installed above and oh-my-zsh ships in the base Go
 # devcontainer image; users who want zsh can invoke it explicitly. The
@@ -52,9 +53,9 @@ RUN install -m 0755 -d /etc/apt/keyrings \
     && rm -rf /var/lib/apt/lists/*
 
 # Pin AI CLI versions so Dockerfile, post-create script, and updater workflow stay in sync
-ARG CLAUDE_CODE_VERSION=2.1.353
-ARG CODEX_CLI_VERSION=0.179.0
-ARG CRUSH_CLI_VERSION=1.1.0
+ARG CLAUDE_CODE_VERSION=2.1.358
+ARG CODEX_CLI_VERSION=0.180.0
+ARG CRUSH_CLI_VERSION=1.2.1
 
 # Install Node.js LTS (needed for Claude Code plugins and Playwright build step)
 ARG NODE_VERSION=20
@@ -106,6 +107,9 @@ RUN mkdir -p "$HOME/.local/share/codex" \
     && curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
     "https://github.com/openai/codex/releases/download/rust-v${CODEX_CLI_VERSION}/install.sh" \
     | CODEX_HOME="$HOME/.local/share/codex" sh -s -- --release "${CODEX_CLI_VERSION}"
+
+# Fail the build if a tool in agent-tools.txt is missing.
+RUN bash /opt/agent-tools/install-agent-tools.sh check
 
 # Switch back to root so onCreateCommand can create users dynamically.
 # The devcontainer's remoteUser setting ensures all commands run as the correct

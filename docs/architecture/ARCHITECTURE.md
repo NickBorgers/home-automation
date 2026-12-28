@@ -529,6 +529,7 @@ HA state changes of `input_boolean.hvac_windows_open` and the two `climate` ther
   sensor states for 60 seconds; discard them if Casper recovers inside the window
 - **Clear Confirmation**: A return to "No error" starts silent verification. The sensor must remain
   nominal for `clear_announcement.confirmation_delay` and every configured resolution condition must pass.
+  Errors in `clear_announcement.self_clearing_errors` clear silently, because the robot drops them by itself.
   If someone is home, the verified confirmation uses `notification.default_speakers`.
 - **Quiet Hours**: When `isMasterAsleep=true` *or* while Primary Bed participates in an active `sleep`/`sleep-prep` zone → notifier returns `ErrSuppressedAsleep`; vacuum records in shadow state and preserves repeat cadence
 - **Repeat Cadence**: Background ticker re-announces unresolved errors every `repeat_interval`

@@ -323,6 +323,12 @@ test-ci-agent-hooks: ## Test that every committing CI agent installs the git hoo
 test-ai-pipeline: ## Test the shared agent pipeline: workflow steps, hook gate, run-ci-agent
 	@python3 -m unittest discover -s .github/scripts -p 'test_*.py'
 
+pre-review-tier: ## Print the review tier that CI would pick for this branch: small, full or config-only
+	@.github/scripts/pre_review.sh --tier
+
+pre-review: ## Review a large change once before its PR opens: make pre-review [REQUEST=<file with the request text>]
+	@.github/scripts/pre_review.sh $(if $(REQUEST),--request "$(REQUEST)")
+
 test-ci-draft-review-status: ## Test that draft PRs never get a passing agent-review status
 	@python3 .github/ci/test_draft_review_status.py
 

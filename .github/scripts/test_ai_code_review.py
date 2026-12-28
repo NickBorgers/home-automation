@@ -5,6 +5,7 @@ run it with a fake `gh` on PATH. The rest check the wiring between steps, jobs
 and prompts. Run: make test-ai-pipeline
 """
 
+import base64
 import importlib.util
 import json
 import os
@@ -335,7 +336,14 @@ class FixPrTestsRunTest(unittest.TestCase):
     GH = """echo "$*" >> "$CALLS"
 case "$*" in
   "api --method POST repos/o/r/actions/workflows/pr-tests.yml/dispatches -F return_run_details=true "*) printf '%s' "$FAKE_DISPATCH_ID" ;;
-  "api repos/o/r/actions/runs/"*) printf '%s\\n' "$FAKE_RUN" ;;
+  "api repos/o/r/actions/runs/"*)
+    if [ "$CLOSE_DURING_WAIT" = true ] && [ ! -f "$RUNNER_TEMP/closed" ]; then
+      echo '{"status":"in_progress"}'
+    else
+      printf '%s\\n' "$FAKE_RUN"
+    fi ;;
+  "api repos/o/r/pulls/7 --jq "*)
+    if [ -f "$RUNNER_TEMP/closed" ]; then echo closed; else echo open; fi ;;
 esac
 """
 
@@ -345,26 +353,31 @@ esac
                 "conclusion": conclusion, "repository": {"full_name": "o/r"},
                 "head_repository": {"full_name": head_repo}}
 
-    def run_step(self, run=None, head_repo="o/r", dispatch_id="55"):
+    def run_step(self, run=None, head_repo="o/r", dispatch_id="55", close_during_wait=False, fix_attempts="0"):
         script = step_run_block("Trigger PR Tests and reviews after fix", {"github.repository": "o/r"})
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = fake_bin(tmp, self.GH)
-            (bin_dir / "sleep").write_text("#!/bin/sh\n")
+            sleep_body = 'touch "$RUNNER_TEMP/closed"\n' if close_during_wait else ""
+            (bin_dir / "sleep").write_text(f"#!/bin/sh\n{sleep_body}")
             (bin_dir / "sleep").chmod(0o755)
+            shutil.copy(ROOT / ".github/scripts/pr_open.sh", tmp)
             calls = Path(tmp, "calls")
             calls.touch()
+            output = Path(tmp, "output")
+            output.touch()
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls),
-                       GITHUB_REPOSITORY="o/r", GH_TOKEN="x", FIX_ATTEMPTS="0", HEAD_REPO=head_repo,
+                       GITHUB_REPOSITORY="o/r", GH_TOKEN="x", FIX_ATTEMPTS=fix_attempts, HEAD_REPO=head_repo,
                        HEAD_REF="feature", DEFAULT_BRANCH="trunk", PR_NUMBER="7", PUSHED_SHA=SHA_A,
-                       FAKE_RUN=json.dumps(run or {}), FAKE_DISPATCH_ID=dispatch_id)
+                       FAKE_RUN=json.dumps(run or {}), FAKE_DISPATCH_ID=dispatch_id,
+                       RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output), CLOSE_DURING_WAIT=str(close_during_wait).lower())
             result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True,
                                     timeout=30)
-            return result, calls.read_text()
+            return result, calls.read_text(), output.read_text()
 
     def test_uses_the_run_id_returned_by_the_dispatch(self):
         for conclusion, passed in (("success", "true"), ("failure", "false")):
             with self.subTest(conclusion):
-                result, calls = self.run_step(self.run_json(SHA_A, conclusion))
+                result, calls, _ = self.run_step(self.run_json(SHA_A, conclusion))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("pr-tests.yml/dispatches -F return_run_details=true -f ref=feature", calls)
                 self.assertIn("--ref trunk", calls)
@@ -375,7 +388,7 @@ esac
                 self.assertNotIn("--method GET", calls)
 
     def test_no_run_id_from_the_dispatch_fails_and_reports_nothing(self):
-        result, calls = self.run_step(self.run_json(SHA_A), dispatch_id="")
+        result, calls, _ = self.run_step(self.run_json(SHA_A), dispatch_id="")
         self.assertEqual(result.returncode, 1)
         self.assertIn("returned no run ID", result.stdout)
         self.assertEqual(calls.count("/dispatches"), 1)
@@ -386,7 +399,7 @@ esac
     def test_run_for_another_sha_or_repository_is_not_reported(self):
         for run in (self.run_json(SHA_B), self.run_json(SHA_A, head_repo="fork/r")):
             with self.subTest(run["head_sha"][:1] + run["head_repository"]["full_name"]):
-                result, calls = self.run_step(run)
+                result, calls, _ = self.run_step(run)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("Nothing is reported", result.stdout)
                 self.assertNotIn("statuses", calls)
@@ -395,14 +408,26 @@ esac
     def test_cancelled_run_reports_nothing_and_starts_no_fix(self):
         for conclusion in ("cancelled", "skipped"):
             with self.subTest(conclusion):
-                result, calls = self.run_step(self.run_json(SHA_A, conclusion))
+                result, calls, _ = self.run_step(self.run_json(SHA_A, conclusion))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertNotIn("statuses", calls)
                 self.assertNotIn("AI Code Review", calls)
                 self.assertNotIn("pr comment", calls)
 
+    def test_pr_closed_during_wait_reports_nothing_and_starts_no_review(self):
+        for conclusion, attempts in (("success", "0"), ("failure", "0"), ("failure", "2")):
+            with self.subTest(conclusion=conclusion, attempts=attempts):
+                result, calls, output = self.run_step(self.run_json(SHA_A, conclusion),
+                                                      close_during_wait=True, fix_attempts=attempts)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(calls.splitlines().count("api repos/o/r/actions/runs/55"), 2)
+                self.assertNotIn("statuses/", calls)
+                self.assertNotIn("workflow run", calls)
+                self.assertNotIn("pr comment", calls)
+                self.assertEqual(output, "open=false\n")
+
     def test_fix_pushed_to_another_repository_is_not_dispatched(self):
-        result, calls = self.run_step(head_repo="fork/r")
+        result, calls, _ = self.run_step(head_repo="fork/r")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(calls, "")
 
@@ -547,6 +572,27 @@ esac
         outputs = self.run_step([round_marker(1), comment(STOP_MARKER)], labels="needs-owner-decision")
         self.assertEqual(outputs["loop_stopped"], "true")
 
+    def test_round_limit_label_stops_and_restarts_like_the_owner_label(self):
+        state = [round_marker(3, blockers=1), comment(STOP_MARKER)]
+        self.assertEqual(self.run_step(state, labels="bug\nreview-round-limit")["loop_stopped"], "true")
+        self.assertEqual(self.run_step(state, labels="not-review-round-limit")["loop_stopped"], "false")
+        for restart in (dict(event="issue_comment"), dict(reopened_at="2026-12-24T10:00:00Z")):
+            with self.subTest(restart):
+                outputs = self.run_step(state, labels="review-round-limit", **restart)
+                self.assertEqual((outputs["loop_stopped"], outputs["review_round"]), ("false", "1"))
+
+    def test_only_round_two_and_three_get_the_later_rounds_limit(self):
+        limit = "LATER ROUNDS in the BLOCKING BAR applies"
+        for markers in ([round_marker(1, SHA_A, 2)], [round_marker(1, SHA_C, 2), round_marker(2, SHA_A, 1)]):
+            outputs = self.run_step(markers)
+            with self.subTest(round=outputs["review_round"]):
+                self.assertIn(f"This is round {outputs['review_round']}, so {limit}", outputs["scope"])
+                self.assertIn("\n1. Run `git merge-base", outputs["scope"])
+        # The first round, and a push after a GO: new work gets the full bar.
+        for markers in ([], [round_marker(2, SHA_A, verdict="go")]):
+            with self.subTest(markers=len(markers)):
+                self.assertNotIn(limit, self.run_step(markers)["scope"])
+
     def test_review_command_and_reopen_restart_at_round_one(self):
         for event in ("issue_comment", "pull_request", "workflow_run"):
             with self.subTest(event=event):
@@ -637,7 +683,7 @@ class StopReviewLoopTest(unittest.TestCase):
             return read_outputs(output)
 
     def stop(self, stop_reason="", hand_off="false", unfixed="", implement="pushed", result="success", live_head=None, read_failures=0,
-             round_number=1):
+             round_number=1, label="", kept=""):
         script = step_run_block("Stop the review loop")
         with tempfile.TemporaryDirectory() as tmp:
             gh = """if [ "$1" = api ]; then
@@ -658,6 +704,7 @@ fi
                        UNFIXED_BLOCKERS=unfixed, IMPLEMENT_OUTCOME=implement, IMPLEMENT_RESULT=result,
                        REVIEW_ROUND=str(round_number), REVIEWED_SHA=SHA_A,
                        MOCK_HEAD=SHA_A if live_head is None else live_head,
+                       STOP_LABEL=label, KEPT_B64=base64.b64encode(kept.encode()).decode(),
                        READS=str(reads), READ_FAILURES=str(read_failures))
             run = subprocess.run(["bash", "-e", "-c", script], cwd=ROOT, env=env, capture_output=True,
                                  text=True, stdin=subprocess.DEVNULL, timeout=30)
@@ -668,10 +715,12 @@ fi
                  result="success"):
         """The whole stop path of one NO-GO. By default a hand-off pushes a new head."""
         rule = self.rule(round_number, needs_owner, unfixed, previous)
-        return self.stop(rule["stop_reason"], rule["hand_off"], unfixed, implement, result)
+        return self.stop(rule["stop_reason"], rule["hand_off"], unfixed, implement, result, label=rule["stop_label"])
 
-    def assert_stopped(self, calls, reason=""):
-        self.assertIn("pr edit 7 --add-label needs-owner-decision", calls)
+    def assert_stopped(self, calls, reason="", label="needs-owner-decision"):
+        self.assertIn(f"label create {label} ", calls)
+        self.assertIn(f"pr edit 7 --add-label {label} ", calls)
+        self.assertEqual(calls.count("--add-label"), 1)
         self.assertIn("<!-- ai-review-loop-stopped -->", calls)
         self.assertIn(reason, calls)
 
@@ -694,8 +743,30 @@ fi
     def test_falling_blocker_count_continues(self):
         self.assertEqual(self.run_step(2, unfixed="1", previous="2"), "")
 
-    def test_third_round_no_go_stops(self):
-        self.assert_stopped(self.run_step(3, unfixed="1", previous="2"))
+    def test_third_round_no_go_stops_with_its_own_label(self):
+        calls = self.run_step(3, unfixed="1", previous="2")
+        self.assert_stopped(calls, "The limit is 3 rounds", "review-round-limit")
+        self.assertNotIn("needs-owner-decision", calls)
+
+    def test_third_round_with_an_owner_question_keeps_the_owner_label(self):
+        calls = self.run_step(3, needs_owner="true", unfixed="1", previous="2")
+        self.assert_stopped(calls, "needs the owner's decision")
+        self.assertNotIn("review-round-limit", calls)
+        self.assertNotIn("Choose one", calls)
+
+    def test_round_limit_comment_lists_the_blockers_and_the_two_choices(self):
+        kept = "- Kept (ordinary use): `a.go` drops $(x) & \"y\".\n- Kept (rule: docs): second."
+        calls = self.stop("Round 3 ended in NO-GO.", unfixed="2", label="review-round-limit", kept=kept)
+        self.assertIn("**Remaining blockers:**\n" + kept + "\n", calls)
+        self.assertIn("- Merge the PR with these known gaps.", calls)
+        self.assertIn("comment `/review` to start again at round 1", calls)
+        self.assertNotIn("decide the open", calls)
+        # The marker stays in the first three lines, where the round counter looks for it.
+        body = calls.split("## 🛑 Review Loop Stopped", 1)[1]
+        self.assertEqual(body.split("\n")[2], "<!-- ai-review-loop-stopped -->")
+        # A decision without "Kept" lines still points the owner to the blockers.
+        self.assertIn("- 2 blocker(s). The last Merge Decision comment lists them.",
+                      self.stop("Round 3 ended in NO-GO.", unfixed="2", label="review-round-limit"))
 
     def test_hand_off_only_when_the_rule_lets_the_loop_go_on_and_blockers_remain(self):
         cases = (  # round, needs owner, unfixed, previous, hand off
@@ -823,6 +894,44 @@ class ReviewLoopWiringTest(unittest.TestCase):
         self.assertIn("needs.get-context.outputs.restart_loop == 'true'", restart)
         self.assertIn("<!-- ai-review-loop-restart reopened_at=${REOPENED_AT:-none} -->", restart)
 
+    def restart(self, event, ran, labels=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = fake_bin(tmp, 'if [ "$1" = api ]; then printf "%b" "$LABELS"; exit 0; fi\n'
+                                    'echo "$*" >> "$CALLS"\n[ "$2" != comment ] || cat >> "$CALLS"\n')
+            calls = Path(tmp, "calls")
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls), LABELS=labels,
+                       PR_NUMBER="7", REPO="o/r", REOPENED_AT="", EVENT_NAME=event, ROUND_RAN=ran)
+            subprocess.run(["bash", "-e", "-c", step_run_block("Restart the review loop")], env=env, check=True,
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+            return calls.read_text()
+
+    def test_restart_notice_says_whether_round_one_already_ran(self):
+        later = "🔄 Review loop restarted. The next review is round 1 and covers the whole PR."
+        for event, ran, notice in (
+                ("issue_comment", "true", "🔄 Review loop restarted by /review. Round 1 ran in this run."),
+                ("pull_request", "true", "🔄 Review loop restarted. Round 1 ran in this run."),
+                ("issue_comment", "", later), ("pull_request", "", later)):
+            with self.subTest(event=event, ran=ran):
+                self.assertEqual(self.restart(event, ran).split("\n")[1:],
+                                 [notice, "<!-- ai-review-loop-restart reopened_at=none -->", ""])
+        self.assertIn("ROUND_RAN: ${{ needs.merge-decision.outputs.decision_current }}",
+                      workflow_step("Restart the review loop"))
+
+    def test_restart_removes_both_stop_labels(self):
+        calls = self.restart("issue_comment", "", "bug\\nneeds-owner-decision\\nreview-round-limit\\n")
+        for label in ("needs-owner-decision", "review-round-limit"):
+            self.assertIn(f"pr edit 7 --remove-label {label} --repo o/r", calls)
+        self.assertEqual(self.restart("issue_comment", "", "review-round-limit\\n").count("--remove-label"), 1)
+        self.assertNotIn("--remove-label", self.restart("issue_comment", "", "bug\\n"))
+
+    def test_stop_label_and_blocker_lines_reach_the_stop_step(self):
+        outputs = job_block("merge-decision")
+        self.assertIn("stop_label: ${{ steps.next-step.outputs.stop_label }}", outputs)
+        self.assertIn("kept_b64: ${{ steps.parse-decision.outputs.kept_b64 }}", outputs)
+        stop = workflow_step("Stop the review loop")
+        self.assertIn("STOP_LABEL: ${{ needs.merge-decision.outputs.stop_label }}", stop)
+        self.assertIn("KEPT_B64: ${{ needs.merge-decision.outputs.kept_b64 }}", stop)
+
     def test_merge_decision_prompt_writes_the_lines_the_parser_reads(self):
         prompt = prompt_text("merge-decision")
         parser = workflow_step("Parse merge decision from PR comments")
@@ -865,12 +974,12 @@ class ReviewerActionTest(unittest.TestCase):
     def test_each_job_verifies_the_tests_and_checks_out_before_the_agent(self):
         for name in REVIEWERS:
             with self.subTest(name):
-                self.assertIs(self.JOBS[name]["steps"][3], self.call(name))
-                self.assertEqual([s["name"] for s in self.JOBS[name]["steps"][:3]],
-                                 ["Verify tests passed on current commit", "Checkout PR branch",
-                                  "Checkout pipeline files"])
+                self.assertIs(self.JOBS[name]["steps"][4], self.call(name))
+                self.assertEqual([s["name"] for s in self.JOBS[name]["steps"][:4]],
+                                 ["Check the PR is still open", "Verify tests passed on current commit",
+                                  "Checkout PR branch", "Checkout pipeline files"])
                 # Reviewers comment only: the PR checkout must not hold a token that can push.
-                self.assertEqual(self.JOBS[name]["steps"][1]["with"]["token"], "${{ github.token }}")
+                self.assertEqual(self.JOBS[name]["steps"][2]["with"]["token"], "${{ github.token }}")
                 self.assertEqual(self.JOBS[name]["permissions"]["contents"], "read")
 
     def test_calls_match_the_inputs_of_the_action(self):
@@ -1007,6 +1116,21 @@ class ParseMergeDecisionTest(unittest.TestCase):
             with self.subTest(marker=marker):
                 body = f"## 🚦 Merge Decision\n<!-- ai-review-decision run=2-1 -->\n**Decision: 🟢 GO**{marker}"
                 self.assertEqual(self.run_parse(body, SHA_A), "decision=NO-GO\n")
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_no_go_gives_the_task_and_one_line_for_each_kept_blocker(self):
+        story = "A person does this. Base check: the base branch does not do this, seen in a.go."
+        body = ("## 🚦 Merge Decision\n<!-- ai-review-decision run=2-1 -->\n**Decision: 🔴 NO-GO**\n"
+                "**Unfixed blockers:** 2\n**Needs owner decision:** no\n\n**Blockers:**\n"
+                f"- Kept (ordinary use): Carried over. {story}\nKept (rule: docs): Regression. {story}\n\n"
+                "### Merge notes\n- Downgraded: new in a later round. A note.\n\n"
+                "### Unfixed blockers\n1. **One.** Fix.\n2. **Two.** Fix.")
+        outputs = dict(line.split("=", 1) for line in self.run_parse(body, SHA_A).splitlines())
+        decode = lambda name: base64.b64decode(outputs[name]).decode()
+        self.assertEqual((outputs["unfixed_blockers"], outputs["needs_owner"]), ("2", "false"))
+        self.assertEqual(decode("kept_b64"), f"- Kept (ordinary use): Carried over. {story}\n"
+                                             f"- Kept (rule: docs): Regression. {story}")
+        self.assertEqual(decode("blockers_b64"), "1. **One.** Fix.\n2. **Two.** Fix.")
 
     def test_stale_or_untrusted_decision_cannot_advance_or_stop_the_round(self):
         for login, run in ((BOT, "2-2"), ("someone", "2-1")):
@@ -1485,7 +1609,7 @@ class ReviewGateWiringTest(unittest.TestCase):
     def test_every_reviewer_and_the_merge_decision_share_one_blocking_bar(self):
         blocks = set()
         for prompt in ("review-combined", "review-code", "review-concurrency", "review-design", "review-docs",
-                       "review-test", "merge-decision", "implement-blockers"):
+                       "review-test", "merge-decision", "implement-blockers", "pre-review"):
             text = prompt_text(prompt)
             with self.subTest(prompt):
                 self.assertEqual(text.count("=== BLOCKING BAR"), 1)
@@ -1601,6 +1725,55 @@ class ReviewGateWiringTest(unittest.TestCase):
                     "a case that main handles correctly today"):
             with self.subTest(old):
                 self.assertNotIn(old, bar)
+
+    def test_later_rounds_block_only_on_carried_over_blockers_and_regressions(self):
+        bar = " ".join((PROMPTS / "_blocking-bar.md").read_text().split())
+        for rule in ("In round 2 or later, a finding is BLOCKING only when it passes this bar and is one of these two:",
+                     "1. CARRIED OVER: the previous Merge Decision kept this blocker, and its story still goes wrong.",
+                     "2. REGRESSION: a change after the last reviewed commit broke ordinary use.",
+                     "Everything else that a later round finds is Worth Considering",
+                     "also covers severe edge cases and every rule in this prompt that says BLOCKING",
+                     "In round 1, a finding that passes this bar inside the REVIEW SCOPE is BLOCKING"):
+            with self.subTest(rule):
+                self.assertIn(rule, bar)
+        decision = " ".join(prompt_text("merge-decision").split())
+        for rule in ("apply LATER ROUNDS from the BLOCKING BAR to every finding, your own included",
+                     '"Downgraded: new in a later round"',
+                     "Apply all blocker rules in step 3 to these findings, including LATER ROUNDS in round 2 or 3.",
+                     '[from round 2: "Carried over." or "Regression."]',
+                     "only blockers that LATER ROUNDS allows count"):
+            with self.subTest(rule):
+                self.assertIn(rule, decision)
+
+    def test_evidence_findings_cannot_veto_the_verdict_on_their_own(self):
+        decision = " ".join(prompt_text("merge-decision").split())
+        evidence = decision.split("4b. EVIDENCE CHECK", 1)[1].split("5. CROSS-PR CHECK", 1)[0]
+        self.assertNotRegex(evidence, r"\b(?:NO-)?GO\b")
+        criteria = decision.split("**DECISION CRITERIA:**", 1)[1].split("**IF NO-GO:**", 1)[0]
+        self.assertEqual(criteria[criteria.index("- GO:"):].strip(),
+                         "- GO: No blocker remains. - NO-GO: A blocker remains, or tests are failing.")
+
+    def test_every_kept_blocker_gets_a_base_check(self):
+        decision = " ".join(prompt_text("merge-decision").split())
+        for rule in ("BASE CHECK, for each blocker that you keep, in every round.",
+                     "`git show origin/${PR_BASE_REF}:<file>`", '"Downgraded: the base branch has it"',
+                     "The only exception is a problem that the issue or the PR description says this PR fixes.",
+                     "Base check: [the base branch does not do this |"):
+            with self.subTest(rule):
+                self.assertIn(rule, decision)
+        self.assertIn("unless the issue or the PR description says that this PR fixes that problem",
+                      " ".join((PROMPTS / "_blocking-bar.md").read_text().split()))
+
+    def test_ordinary_use_is_held_to_a_count_of_conditions(self):
+        bar = " ".join((PROMPTS / "_blocking-bar.md").read_text().split())
+        for rule in ("List each thing that the story needs beyond normal operation.",
+                     "The event that the PR exists to handle does not count.",
+                     "One condition makes it an edge case, in every round.",
+                     "It is BLOCKING only when the result is severe"):
+            with self.subTest(rule):
+                self.assertIn(rule, bar)
+        self.assertIn("For `ordinary use`, count the conditions of the story first",
+                      " ".join(prompt_text("merge-decision").split()))
 
     def test_specialty_rules_do_not_override_the_bar_for_edge_cases(self):
         test_review = " ".join(prompt_text("review-test").split())
@@ -1879,6 +2052,10 @@ def job_condition(name):
 
 def evaluate(condition, ctx):
     """Evaluate a job `if`: comparisons, contains(), always(), !cancelled(), && || ( ). Other syntax fails the test."""
+    # `!contains(needs.*.outputs.NAME, 'x')`: no needed job has that output value.
+    condition = re.sub(r"!contains\(needs\.\*\.outputs\.(\w+), '(\w+)'\)", lambda m: "never == 'x'" if any(
+        value == m[2] and re.fullmatch(rf"needs\.[\w-]+\.outputs\.{m[1]}", key) for key, value in ctx.items())
+        else "always()", condition)
     token = r"\s*(?:(&&)|(\|\|)|([()])|(always\(\)|!cancelled\(\))|contains\(([\w.-]+), '([^']*)'\)" \
             r"|([\w.-]+) (==|!=) (?:'([^']*)'|([\w.-]+)))"
     python, position = [], 0
@@ -1908,8 +2085,10 @@ class ReviewTierWiringTest(unittest.TestCase):
                "head_sha": SHA_A}
     ORDER = ("combined-review", *FACETS.values(), "resolve-merge-conflicts", "merge-decision")
 
-    def simulate(self, tier, escalate="ESCALATE: none", results=None, context=None):
-        """Return (agent jobs that ran, exit code of the gate, outputs of the gate)."""
+    def simulate(self, tier, escalate="ESCALATE: none", results=None, context=None, closed_in=None):
+        """Return (agent jobs that ran, exit code of the gate, outputs of the gate).
+
+        closed_in names the job that finds the PR merged or closed. It succeeds without an agent."""
         jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
         ctx = {"github.repository": "o/r", "needs.get-context.result": "success",
                "needs.fix-test-failures.result": "skipped"}
@@ -1928,6 +2107,9 @@ class ReviewTierWiringTest(unittest.TestCase):
                 ctx[f"needs.{name}.result"] = "skipped"
                 continue
             ran.append(name)
+            if name == closed_in:
+                ctx |= {f"needs.{name}.result": "success", f"needs.{name}.outputs.pr_open": "false"}
+                continue
             result = (results or {}).get(name, "success")
             if result == "success" and name == "combined-review":
                 try:
@@ -1954,7 +2136,8 @@ class ReviewTierWiringTest(unittest.TestCase):
 
     def test_combined_job_publishes_what_the_escalation_step_writes(self):
         job = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]["combined-review"]
-        self.assertEqual(job["outputs"], {"escalated": "${{ steps.escalation.outputs.escalated }}",
+        self.assertEqual(job["outputs"], {"pr_open": "${{ steps.pr-open.outputs.open }}",
+                                          "escalated": "${{ steps.escalation.outputs.escalated }}",
                                           "concerns": "${{ steps.escalation.outputs.concerns }}"})
         self.assertEqual([s["name"] for s in job["steps"] if s.get("id") == "escalation"], ["Read the escalated facets"])
 
@@ -2043,6 +2226,17 @@ class ReviewTierWiringTest(unittest.TestCase):
         self.assertEqual(self.simulate("small", context=dirty, results={"combined-review": "failure"})[0],
                          ["combined-review"])
         self.assertEqual(self.simulate("full", context=dirty)[0], [*FACETS.values(), "resolve-merge-conflicts"])
+
+    def test_pr_that_closes_during_the_run_starts_no_later_job(self):
+        for tier, closed_in, dirty in (("small", "combined-review", "CLEAN"), ("small", "combined-review", "DIRTY"),
+                                       ("full", "ai-review", "CLEAN"), ("full", "docs-review", "DIRTY"),
+                                       ("full", "resolve-merge-conflicts", "DIRTY")):
+            with self.subTest(tier=tier, closed_in=closed_in, merge_state=dirty):
+                ran = self.simulate(tier, closed_in=closed_in, context={"merge_state_status": dirty})[0]
+                expected = ["combined-review"] if tier == "small" else [*FACETS.values()]
+                if closed_in == "resolve-merge-conflicts":
+                    expected.append(closed_in)
+                self.assertEqual(ran, expected)
 
     def test_failed_context_starts_no_agent(self):
         jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]

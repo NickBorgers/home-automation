@@ -69,6 +69,8 @@ Automation behavior is configured via YAML files in [`configs/`](configs/):
 2. When prompted, click "Reopen in Container" (or use the Command Palette: `Dev Containers: Reopen in Container`)
 3. Wait for the container to build and initialize
 
+The command-line tools it includes are listed in [docs/agents/CI.md](./docs/agents/CI.md#tools-in-the-container-images).
+
 The devcontainer automatically:
 - Installs Go 1.25 and all required dependencies
 - Sets up Go modules (`go mod tidy && go mod download`)
@@ -174,7 +176,7 @@ After tests pass, a multi-agent AI review pipeline automatically runs:
 | Test Review | Missing tests, test quality |
 | Concurrency Review | Race conditions, mutex usage, goroutine leaks |
 | Docs Review | Documentation updates needed for code changes |
-| Combined Review | All five areas in one pass, for a small PR. It escalates an area to its specialist when needed |
+| Combined Review | All five areas in one pass, for a small PR or a small fix round. It escalates an area to its specialist when needed |
 | Merge Decision | Final go/no-go based on all reviews |
 
 **Important notes:**

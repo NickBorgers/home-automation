@@ -382,9 +382,11 @@ jobs:
             BRANCH_PREFIX=${{ inputs.issue_branch_prefix }}
             AI_TOOL=codex
             CODEX_MODEL=gpt-6.2-sol
-            # Reviews the design note of a large change. Use a model other than the implementer's.
+            # Reviews the design note and, before the PR opens, the diff of a large change.
+            # Use a model other than the implementer's.
             DESIGN_REVIEW_TOOL=claude
-            DESIGN_REVIEW_MODEL=claude-opus-5-5
+            DESIGN_REVIEW_MODEL=claude-opus-5-6
+            PRE_REVIEW_BASE=origin/${{ github.event.repository.default_branch || 'main' }}
           # Fetch the issue body and comments inside the container (gh is available there
           # with GH_TOKEN already injected via --env-file). The prompt can use every
           # variable that this script exports.
@@ -393,6 +395,34 @@ jobs:
             ISSUE_COMMENTS=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" --jq '.[] | "---\n**\(.user.login)** commented at \(.created_at):\n\(.body)\n"' 2>/dev/null | head -c 50000 || echo "")
             export ISSUE_BODY
             export ISSUE_COMMENTS
+            # The runner keeps .git between jobs. An old record would stand in for this attempt's review.
+            rm -rf .git/pre-review
+
+      # Only a warning: the CI review is the gate. See "Pre-review" in
+      # docs/operations/AI_GHA_PIPELINES.md.
+      - name: Check the pre-review record
+        if: steps.check-processing.outputs.skip != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.issue_branch_prefix }}${{ steps.issue-info.outputs.issue_number }}
+        run: |
+          set -euo pipefail
+          PR=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number,body \
+            --jq '.[0] | select(.) | "PR #\(.number)\n\(.body)"')
+          if [ -z "$PR" ]; then
+            echo "The agent opened no PR."
+            exit 0
+          fi
+          LINE=$(head -n 1 ".git/pre-review/${BRANCH//\//_}" 2>/dev/null) || LINE=""
+          if [ -z "$LINE" ]; then
+            echo "::warning title=Pre-review::${PR%%$'\n'*}: the agent did not run pre_review.sh on $BRANCH"
+          elif ! grep -qF -- "$LINE" <<< "$PR"; then
+            echo "::warning title=Pre-review::${PR%%$'\n'*}: the body does not quote the result: $LINE"
+          else
+            echo "${PR%%$'\n'*}: $LINE"
+          fi
 
   # Build the list of PRs that need conflict resolution.
   # Entry paths:

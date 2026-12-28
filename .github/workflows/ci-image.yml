@@ -14,6 +14,8 @@ on:
     branches: [main]
     paths:
       - '.github/ci/**'
+      - '.devcontainer/agent-tools.txt'
+      - '.devcontainer/install-agent-tools.sh'
       - '.github/workflows/ci-image.yml'
   workflow_dispatch:
     inputs:

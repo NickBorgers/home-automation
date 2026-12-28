@@ -5,7 +5,8 @@
     "energy_exported": 6100000,
     "energy_imported": 14200000,
     "instant_average_voltage": 250.5,
-    "num_meters_aggregated": 1
+    "num_meters_aggregated": 1,
+    "disclaimer": "Simulated energy from gateway local API"
   },
   "battery": {
     "last_communication_time": "2026-12-21T11:41:18-07:00",
@@ -13,7 +14,8 @@
     "energy_exported": 7900000,
     "energy_imported": 8050000,
     "instant_average_voltage": 250.8,
-    "num_meters_aggregated": 1
+    "num_meters_aggregated": 1,
+    "disclaimer": "Simulated energy from gateway local API"
   },
   "load": {
     "last_communication_time": "2026-12-21T11:41:18-07:00",
@@ -21,7 +23,8 @@
     "energy_exported": 0,
     "energy_imported": 27300000,
     "instant_average_voltage": 250.5,
-    "num_meters_aggregated": 1
+    "num_meters_aggregated": 1,
+    "disclaimer": "Simulated energy from gateway local API"
   },
   "solar": {
     "last_communication_time": "2026-12-21T11:41:18-07:00",
@@ -29,6 +32,7 @@
     "energy_exported": 19400000,
     "energy_imported": 0,
     "instant_average_voltage": 250.5,
-    "num_meters_aggregated": 1
+    "num_meters_aggregated": 1,
+    "disclaimer": "Simulated energy from gateway local API"
   }
 }

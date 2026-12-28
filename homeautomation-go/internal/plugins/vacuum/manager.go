@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,7 +68,10 @@ type Manager struct {
 	clearTimer      clock.Timer
 	clearGen        uint64
 	recoveryPending bool
-	nominalSince    time.Time // when the error sensor last became nominal; zero while an error is active
+	// conditionResolved is set when a resolution condition resolves while the error sensor is nominal. It
+	// shows that someone fixed something, even if the last error was one the robot clears by itself.
+	conditionResolved bool
+	nominalSince      time.Time // when the error sensor last became nominal; zero while an error is active
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -150,10 +154,15 @@ func (m *Manager) Start() error {
 	}
 	for _, condition := range m.cfg.Vacuum.ClearAnnouncement.ResolutionConditions {
 		condition := condition
-		if err := m.subHelper.SubscribeToEntity(condition.EntityID, func(_ string, _, newState *ha.State) {
+		if err := m.subHelper.SubscribeToEntity(condition.EntityID, func(_ string, oldState, newState *ha.State) {
 			if newState != nil && strings.TrimSpace(newState.State) == condition.ResolvedValue {
 				sensor, getErr := m.haClient.GetState(m.cfg.Vacuum.ErrorSensorID)
 				if getErr == nil && sensor != nil && strings.TrimSpace(sensor.State) == m.cfg.Vacuum.NoErrorValue {
+					if isUnresolved(oldState, condition.ResolvedValue) {
+						m.mu.Lock()
+						m.conditionResolved = true
+						m.mu.Unlock()
+					}
 					m.scheduleClearVerification()
 				}
 			}
@@ -211,7 +220,8 @@ func (m *Manager) Reset() error {
 // handleErrorChange responds to error sensor changes.
 //
 // State transitions:
-//   - real error → "No error":     clear, TTS confirmation when someone is home.
+//   - real error → "No error":     clear, TTS confirmation when someone is home. Silent for an error the
+//     robot clears by itself (self_clearing_errors).
 //   - "No error" → "No error":     no-op.
 //   - "No error" → real error:     announce + arm repeat.
 //   - real error A → real error A: no-op (timer keeps cadence).
@@ -260,12 +270,27 @@ func (m *Manager) handleErrorChange(entityID string, oldState, newState *ha.Stat
 	m.maybeAnnounce(value)
 }
 
+// isUnresolved reports whether a resolution condition held a real, unresolved value. A return from
+// unavailable or unknown is not a fix.
+func isUnresolved(st *ha.State, resolvedValue string) bool {
+	if st == nil {
+		return false
+	}
+	switch value := strings.TrimSpace(st.State); value {
+	case "", "unavailable", "unknown", resolvedValue:
+		return false
+	default:
+		return true
+	}
+}
+
 func (m *Manager) cancelRecoveryLocked() {
 	if m.clearTimer != nil {
 		m.clearTimer.Stop()
 		m.clearTimer = nil
 	}
 	m.recoveryPending = false
+	m.conditionResolved = false
 	m.shadowTracker.SetRecoveryPending(false)
 }
 
@@ -330,13 +355,21 @@ func (m *Manager) verifyClear(gen uint64) {
 		m.mu.Unlock()
 		return
 	}
+	clearedError := m.currentError
+	selfCleared := !m.conditionResolved &&
+		slices.Contains(m.cfg.Vacuum.ClearAnnouncement.SelfClearingErrors, clearedError)
 	m.currentError = ""
 	m.lastAnnouncedAt = time.Time{}
 	m.clearTimer = nil
 	m.recoveryPending = false
+	m.conditionResolved = false
 	m.mu.Unlock()
 	m.shadowTracker.SetCurrentError("")
 	m.shadowTracker.SetRecoveryPending(false)
+	if selfCleared {
+		m.logger.Info("Vacuum cleared its own error; no recovery confirmation", zap.String("error", clearedError))
+		return
+	}
 	m.logger.Info("Vacuum recovery verified")
 	m.maybeAnnounceClear()
 }
