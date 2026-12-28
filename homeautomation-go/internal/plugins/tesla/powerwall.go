@@ -88,10 +88,11 @@ const powerwallEntityPrefix = "sensor.tesla_fleet_powerwall_"
 
 // powerwallEntity is one Home Assistant entity and the reading it shows.
 type powerwallEntity struct {
-	sensor   powerwallSensor
-	entityID string
-	name     string
-	status   teslaapi.SiteLiveStatus
+	sensor      powerwallSensor
+	entityID    string
+	name        string
+	status      teslaapi.SiteLiveStatus
+	curtailment string
 }
 
 // powerwallEntities lists the entities for a set of sites: the whole-house
@@ -106,8 +107,21 @@ func powerwallEntities(sites []teslaapi.EnergySite, total teslaapi.SiteLiveStatu
 	}
 	var entities []powerwallEntity
 	for _, sensor := range powerwallSensors {
-		entities = append(entities, powerwallEntity{sensor, powerwallEntityPrefix + sensor.suffix,
-			"Powerwall " + sensor.label + source, total})
+		entity := powerwallEntity{sensor: sensor, entityID: powerwallEntityPrefix + sensor.suffix,
+			name: "Powerwall " + sensor.label + source, status: total}
+		if sensor.suffix == "solar_power" && len(perSite) > 0 {
+			entity.curtailment = "clear"
+			for _, reading := range perSite {
+				if reading.GridStatus == "Inactive" && reading.PercentageCharged >= 95 {
+					entity.curtailment = "possible"
+					break
+				}
+				if reading.GridStatus != "Active" && reading.GridStatus != "Inactive" {
+					entity.curtailment = "unknown"
+				}
+			}
+		}
+		entities = append(entities, entity)
 	}
 	if len(sites) < 2 {
 		return entities
@@ -135,9 +149,9 @@ func powerwallEntities(sites []teslaapi.EnergySite, total teslaapi.SiteLiveStatu
 			status = perSite[i]
 		}
 		for _, sensor := range powerwallSensors {
-			entities = append(entities, powerwallEntity{sensor,
-				powerwallEntityPrefix + slug + "_" + sensor.suffix,
-				"Powerwall " + siteLabel(site) + " " + sensor.label + source, status})
+			entities = append(entities, powerwallEntity{sensor: sensor,
+				entityID: powerwallEntityPrefix + slug + "_" + sensor.suffix,
+				name:     "Powerwall " + siteLabel(site) + " " + sensor.label + source, status: status})
 		}
 	}
 	return entities
@@ -525,6 +539,9 @@ func (m *Manager) publishPowerwall(ctx context.Context, entities []powerwallEnti
 		}
 		if entity.status.Timestamp != "" {
 			attributes["last_reading"] = entity.status.Timestamp
+		}
+		if entity.curtailment != "" {
+			attributes["solar_curtailment"] = entity.curtailment
 		}
 		if err := m.publisher.PublishState(ctx, entity.entityID, state(entity), attributes); err != nil {
 			m.logger.Warn("Publishing a Powerwall value failed",

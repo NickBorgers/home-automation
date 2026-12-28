@@ -261,3 +261,45 @@ report a complete reading within the 30-minute freshness window before the plugi
 values. After three consecutive failed polls the sensors become
 `unavailable`. The [Tesla agent guide](../agents/TESLA.md#simulator) shows how to run the simulator and
 exercise these failures locally.
+
+### Solar underproduction watch
+
+The environmental plugin can alert when total solar production is much lower than the available
+sunlight suggests. Set `SOLAR_WATCH_IRRADIANCE_ENTITY` to a regularly updated sensor in W/m²;
+without it the watch is off. Confirm the sensor's device is not labeled `monitoring_ignore` before
+enabling the watch. `SOLAR_WATCH_TEMPERATURE_ENTITY` can override the default outdoor temperature
+source (`sensor.weather_station_temperature`); the temperature is used only to suggest a cause.
+
+```mermaid
+flowchart TD
+    inputs[Sun, irradiance and Powerwall solar] --> eligible{Daylight, fresh inputs and no possible curtailment?}
+    eligible -->|No| reset[Discard window and hold incident]
+    eligible -->|Yes| window{Four hours of paired samples?}
+    window -->|Yes| light{Mean irradiance meets minimum?}
+    light -->|No| hold[Hold incident]
+    light -->|Yes| ratio[Divide mean solar watts by mean irradiance]
+    ratio -->|Below alert ratio| alert[Alert or repeat after 24 hours]
+    ratio -->|Above recovery ratio| recover[Recover once if active]
+    ratio -->|Otherwise| hold
+```
+
+The watch samples once a minute. It drops its rolling window at night, on gaps or invalid readings,
+or when curtailment cannot be excluded. Irradiance older than 10 minutes and solar older than 30
+minutes are stale; the watch also checks the Powerwall source timestamp when supplied. Fresh zero
+watts is valid. An outage does not by itself block the watch. The Tesla plugin attaches
+`solar_curtailment` to aggregate solar power using the same poll: any off-grid site at 95% charge or
+higher is treated as possibly curtailing. Missing or unrecognized grid status also suppresses the watch.
+
+| Environment setting | Default | Meaning |
+|---|---:|---|
+| `SOLAR_WATCH_MIN_IRRADIANCE` | 200 | Minimum mean irradiance in W/m² |
+| `SOLAR_WATCH_ALERT_RATIO` | 4 | Alert below this ratio |
+| `SOLAR_WATCH_RECOVERY_RATIO` | 7 | Recover above this ratio |
+| `SOLAR_WATCH_EXPECTED_RATIO` | 14 | Multiply by mean irradiance to estimate expected watts in messages |
+
+Ratios depend on array size and sensor placement; calibrate them with local readings in normal
+operation. Alerts include the measured and expected production. They suggest snow or ice in freezing
+weather, or a possible equipment problem, without diagnosing the cause. Clear panels only if it can
+be done safely from the ground. Inspect the inputs and `outputs.solarWatch` in
+`/api/shadow/environmental` for the window status, averages, and active incident. The rolling window
+and incident are not persisted across restarts.

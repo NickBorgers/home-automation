@@ -1050,6 +1050,7 @@ graph LR
         WaterLeakSensors["binary_sensor.* (device_class moisture, or water_leak when no device_class)"]
         WindowsOpenToggle["input_boolean.hvac_windows_open"]
         FreezeWatchSensors["sensor.* (device_class temperature, device labelled freeze_watch)"]
+        SolarWatchInputs["Solar watch: configured irradiance, outdoor temperature, sun.sun and Powerwall solar"]
         BatteryStateSensors[sensor.*_battery]
         NodeStatusSensors[sensor.*_node_status]
         WaterFlowSensor[sensor.droplet_flow_rate]
@@ -1211,7 +1212,8 @@ graph LR
     WaterLeakSensors --> EnvironmentalPlugin
     FreezeWatchSensors --> EnvironmentalPlugin
     WindowsOpenToggle --> EnvironmentalPlugin
-    EnvironmentalPlugin -.->|"Notifications (leak alerts repeat every 15 min while wet; freeze alerts below 33°F repeat hourly until 36°F; windows-open reminder every 4 h while the toggle is on)"| Ntfy[ntfy.sh]
+    SolarWatchInputs --> EnvironmentalPlugin
+    EnvironmentalPlugin -.->|"Leak, freeze, windows-open, and solar underproduction notifications"| Ntfy[ntfy.sh]
 
     BatteryStateSensors -->|Excludes Fleet Powerwall charge| SensorHealthPlugin
     NodeStatusSensors --> SensorHealthPlugin

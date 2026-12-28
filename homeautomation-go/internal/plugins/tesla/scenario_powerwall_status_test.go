@@ -356,6 +356,40 @@ func TestScenario_PowerwallStatus_TwoSystemsPublishTotalsAndEachSystem(t *testin
 	assert.Empty(t, pw.LastError)
 }
 
+func TestScenario_PowerwallStatus_SolarCurtailmentUsesEachSitesCharge(t *testing.T) {
+	const solar = "sensor.tesla_fleet_powerwall_solar_power"
+	stamp := "2026-06-01T11:59:00Z"
+	cloud := &fakePowerwallCloud{
+		sites: []teslaapi.EnergySite{{ID: 1, ResourceType: "battery"}, {ID: 2, ResourceType: "battery"}},
+		bySite: map[int64]teslaapi.SiteLiveStatus{
+			1: {GridStatus: "Active", PercentageCharged: 20, Timestamp: stamp},
+			2: {GridStatus: "Inactive", PercentageCharged: 80, Timestamp: stamp},
+		},
+	}
+	ha := newFakeHomeAssistant()
+	m, _ := newPowerwallManager(cloud, ha, 0, true, false)
+
+	t.Log("GIVEN: an islanded battery with room to charge, solar production can still be assessed")
+	m.PollPowerwall()
+	reading, ok := ha.get(solar)
+	require.True(t, ok)
+	assert.Equal(t, "clear", reading.attributes["solar_curtailment"])
+
+	t.Log("WHEN: that battery fills, low aggregate charge must not hide its possible curtailment")
+	cloud.bySite[2] = teslaapi.SiteLiveStatus{GridStatus: "Inactive", PercentageCharged: 100, Timestamp: stamp}
+	m.PollPowerwall()
+	reading, ok = ha.get(solar)
+	require.True(t, ok)
+	assert.Equal(t, "possible", reading.attributes["solar_curtailment"])
+
+	t.Log("THEN: when that full battery reconnects, curtailment no longer blocks the watch")
+	cloud.bySite[2] = teslaapi.SiteLiveStatus{GridStatus: "Active", PercentageCharged: 100, Timestamp: stamp}
+	m.PollPowerwall()
+	reading, ok = ha.get(solar)
+	require.True(t, ok)
+	assert.Equal(t, "clear", reading.attributes["solar_curtailment"])
+}
+
 func TestScenario_PowerwallStatus_OneSystemFailingPublishesNothing(t *testing.T) {
 	// GIVEN: two systems, and good values from an earlier read
 	cloud := &fakePowerwallCloud{

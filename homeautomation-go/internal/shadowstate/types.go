@@ -922,7 +922,20 @@ type EnvironmentalOutputs struct {
 	FreezeWatchSensors   []FreezeWatchSensorData `json:"freezeWatchSensors"`             // Temperature sensors on freeze_watch devices
 	LastFreezeNotice     *NotificationRecord     `json:"lastFreezeNotice,omitempty"`     // Last freeze alert or recovery notice sent
 	LastWindowsReminder  *NotificationRecord     `json:"lastWindowsReminder,omitempty"`  // Last windows-open mode reminder
+	SolarWatch           *SolarWatchStatus       `json:"solarWatch,omitempty"`
 	LastUpdate           time.Time               `json:"lastUpdate"`
+}
+
+// SolarWatchStatus describes the current solar watch window and incident.
+type SolarWatchStatus struct {
+	Status         string    `json:"status"`
+	Active         bool      `json:"active"`
+	SampleCount    int       `json:"sampleCount"`
+	MeanIrradiance float64   `json:"meanIrradiance"`
+	MeanSolarPower float64   `json:"meanSolarPower"`
+	ExpectedPower  float64   `json:"expectedPower"`
+	Ratio          float64   `json:"ratio"`
+	LastAlert      time.Time `json:"lastAlert"`
 }
 
 // HumiditySensorData represents a single humidity sensor's state for shadow tracking

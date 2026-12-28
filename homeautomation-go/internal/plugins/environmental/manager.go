@@ -111,6 +111,8 @@ type Manager struct {
 
 	// alertRepeatStopped is true after Stop(), so no repeat or check timer is armed again. Protected by mu.
 	alertRepeatStopped bool
+	solarWatch         *solarWatch
+	solarWatchTimer    clock.Timer
 
 	// Windows-open reminder: the check timer, the last_changed of the "on" toggle being counted, and the
 	// reminder intervals already done for it. Protected by mu.
@@ -249,6 +251,7 @@ func (m *Manager) Start() error {
 
 	// Alert at once for any freeze_watch sensor that is already cold
 	m.evaluateFreezeWatchAtStartup()
+	m.startSolarWatch()
 
 	m.logger.Info("Environmental Monitoring Manager started successfully")
 	return nil
@@ -523,6 +526,9 @@ func (m *Manager) Stop() {
 	// Cancel every repeat timer and keep them from being armed again
 	m.mu.Lock()
 	m.alertRepeatStopped = true
+	if m.solarWatchTimer != nil {
+		m.solarWatchTimer.Stop()
+	}
 	if m.windowsOpenTimer != nil {
 		m.windowsOpenTimer.Stop()
 	}

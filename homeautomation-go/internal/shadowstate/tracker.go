@@ -1589,6 +1589,10 @@ func (et *EnvironmentalTracker) GetState() *EnvironmentalShadowState {
 	copy(stateCopy.Outputs.WaterLeakSensors, s.Outputs.WaterLeakSensors)
 	copy(stateCopy.Outputs.ActiveWaterLeaks, s.Outputs.ActiveWaterLeaks)
 	copy(stateCopy.Outputs.FreezeWatchSensors, s.Outputs.FreezeWatchSensors)
+	if s.Outputs.SolarWatch != nil {
+		solar := *s.Outputs.SolarWatch
+		stateCopy.Outputs.SolarWatch = &solar
+	}
 
 	if s.Outputs.LastNotification != nil {
 		notification := *s.Outputs.LastNotification
