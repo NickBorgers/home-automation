@@ -88,6 +88,7 @@ func (f *outageFixture) requireHeld(low float64, msg string) {
 }
 
 func TestScenario_GridOutage_YellowHoldsFreezeProtectionBand(t *testing.T) {
+	t.Parallel()
 	f := newOutageFixture(t, "yellow", true)
 	f.startWithRateLimit(0)
 
@@ -113,6 +114,7 @@ func TestScenario_GridOutage_YellowHoldsFreezeProtectionBand(t *testing.T) {
 }
 
 func TestScenario_GridOutage_StartsWhenBatteryFallsToYellow(t *testing.T) {
+	t.Parallel()
 	f := newOutageFixture(t, "green", true)
 	f.startWithRateLimit(0)
 
@@ -126,6 +128,7 @@ func TestScenario_GridOutage_StartsWhenBatteryFallsToYellow(t *testing.T) {
 }
 
 func TestScenario_GridOutage_GridReturn(t *testing.T) {
+	t.Parallel()
 	t.Run("at yellow the schedule resumes", func(t *testing.T) {
 		f := newOutageFixture(t, "yellow", false)
 		f.startWithRateLimit(0)
@@ -149,6 +152,7 @@ func TestScenario_GridOutage_GridReturn(t *testing.T) {
 }
 
 func TestScenario_GridOutage_RateLimit(t *testing.T) {
+	t.Parallel()
 	f := newOutageFixture(t, "yellow", true)
 	f.startWithRateLimit(time.Hour)
 
@@ -173,6 +177,7 @@ func TestScenario_GridOutage_RateLimit(t *testing.T) {
 }
 
 func TestScenario_GridOutage_FailedCommandIsRetried(t *testing.T) {
+	t.Parallel()
 	f := newOutageFixture(t, "yellow", true)
 
 	t.Log("GIVEN: The thermostat service rejects commands when the outage starts")
@@ -187,6 +192,7 @@ func TestScenario_GridOutage_FailedCommandIsRetried(t *testing.T) {
 }
 
 func TestScenario_GridOutage_RestartKeepsProtection(t *testing.T) {
+	t.Parallel()
 	f := newOutageFixture(t, "yellow", false)
 	f.startWithRateLimit(time.Hour)
 	require.True(t, f.held(outageLow))
@@ -203,6 +209,7 @@ func TestScenario_GridOutage_RestartKeepsProtection(t *testing.T) {
 }
 
 func TestScenario_GridOutage_RestartAtRedAfterGridReturn(t *testing.T) {
+	t.Parallel()
 	f := newOutageFixture(t, "red", false)
 	f.startWithRateLimit(0)
 	require.True(t, f.held(outageLow))
@@ -217,6 +224,7 @@ func TestScenario_GridOutage_RestartAtRedAfterGridReturn(t *testing.T) {
 }
 
 func TestScenario_GridOutage_ManualHoldDoesNotBlockProtection(t *testing.T) {
+	t.Parallel()
 	f := newOutageFixture(t, "yellow", true)
 	f.startWithRateLimit(0)
 
@@ -232,6 +240,7 @@ func TestScenario_GridOutage_ManualHoldDoesNotBlockProtection(t *testing.T) {
 }
 
 func TestScenario_GridOutage_WindowsRecoveryUsesOutageBand(t *testing.T) {
+	t.Parallel()
 	f := newOutageFixture(t, "yellow", false)
 	f.startWithRateLimit(0)
 	require.True(t, f.held(outageLow))
@@ -249,6 +258,7 @@ func TestScenario_GridOutage_WindowsRecoveryUsesOutageBand(t *testing.T) {
 
 // The grid sensors drive the whole chain: sensor, isGridAvailable, thermostats.
 func TestScenario_GridOutage_GridSensorsDriveShedding(t *testing.T) {
+	t.Parallel()
 	const sensorA, sensorB = "sensor.example_panel_a_grid_state", "sensor.example_panel_b_grid_state"
 	f := &outageFixture{newWindowsFixture(t, "auto")}
 	f.ev = config.EVChargerConfig{}
