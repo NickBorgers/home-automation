@@ -45,6 +45,26 @@ class AgentToolsTest(unittest.TestCase):
                         self.assertEqual(result.returncode, 1, result.stderr)
                         self.assertIn("cannot read a tool list", result.stderr)
 
+    def test_both_modes_reject_a_partial_tool_list(self):
+        script = os.path.join(ROOT, ".devcontainer/install-agent-tools.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in (("sed", "echo 'bash bash'\nexit 1\n"),
+                               ("apt-get", "echo 'unexpected apt-get call' >&2\nexit 99\n")):
+                path = os.path.join(tmp, name)
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write("#!/bin/bash\n" + body)
+                os.chmod(path, 0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}",
+                   "AGENT_TOOLS_LIST": os.path.join(ROOT, ".devcontainer/agent-tools.txt")}
+            for mode in ("install", "check"):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(["bash", script, mode], env=env,
+                                            capture_output=True, text=True, check=False)
+                    self.assertNotIn("unexpected apt-get call", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("cannot read a tool list", result.stderr)
+
     def test_check_passes_with_a_list_whose_tools_exist(self):
         script = os.path.join(ROOT, ".devcontainer/install-agent-tools.sh")
         with tempfile.NamedTemporaryFile("w", suffix=".txt") as handle:
