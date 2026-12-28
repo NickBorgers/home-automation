@@ -385,7 +385,7 @@ jobs:
             # Reviews the design note and, before the PR opens, the diff of a large change.
             # Use a model other than the implementer's.
             DESIGN_REVIEW_TOOL=claude
-            DESIGN_REVIEW_MODEL=claude-opus-5-5
+            DESIGN_REVIEW_MODEL=claude-opus-5-6
             PRE_REVIEW_BASE=origin/${{ github.event.repository.default_branch || 'main' }}
           # Fetch the issue body and comments inside the container (gh is available there
           # with GH_TOKEN already injected via --env-file). The prompt can use every
