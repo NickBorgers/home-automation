@@ -2,6 +2,8 @@ package vacuum
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -390,4 +392,31 @@ func TestVacuum_LoadConfigInvalidDuration(t *testing.T) {
 	cfg.Vacuum.Announcement.RepeatIntervalRaw = "not-a-duration"
 	err := cfg.applyDefaultsAndValidate()
 	assert.Error(t, err)
+}
+
+func TestLoadConfig_SelfClearingErrors(t *testing.T) {
+	tests := map[string]struct {
+		yaml string
+		want []string
+	}{
+		"absent key uses the default": {"vacuum: {}\n", defaultSelfClearingErrors},
+		"empty list means none":       {"vacuum: {clear_announcement: {self_clearing_errors: []}}\n", []string{}},
+		"list replaces the default":   {"vacuum: {clear_announcement: {self_clearing_errors: [A, B]}}\n", []string{"A", "B"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "vacuum_config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.yaml), 0o600))
+			cfg, err := LoadConfig(path)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.Vacuum.ClearAnnouncement.SelfClearingErrors)
+		})
+	}
+}
+
+func TestIsUnresolved(t *testing.T) {
+	assert.False(t, isUnresolved(nil, "off"))
+	for value, want := range map[string]bool{"on": true, "off": false, "unavailable": false, "unknown": false, "": false} {
+		assert.Equal(t, want, isUnresolved(&ha.State{State: value}, "off"), "value %q", value)
+	}
 }

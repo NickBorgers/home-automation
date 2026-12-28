@@ -32,6 +32,13 @@ vacuum:
       - entity_id: "input_boolean.vacuum_water_empty"
         resolved_value: "off"
 
+    # The robot drops these errors by itself when it gives up and drives home.
+    # Nobody fixed anything, so they clear without a confirmation. A resolution
+    # condition that resolves afterwards is still confirmed. Leave the key out
+    # to get this default; use [] to confirm every cleared error.
+    self_clearing_errors:
+      - "Cannot reach target"
+
     # Feel-good recovery confirmation after verified recovery.
     # Uses UrgencyDeferable, so it is skipped while master is asleep.
     # Plays on notification.default_speakers, like every other announcement.

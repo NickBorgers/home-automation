@@ -21,6 +21,11 @@ It sends the distinct "You have satisfied Casper" recovery announcement only whe
 value. Configure the water-empty helper to resolve at `off` so a vacuum-only retry with the latch still on
 cannot trigger a recovery announcement.
 
+The robot drops some errors by itself. For example, it drops "Cannot reach target" when it gives up and drives
+home. Nobody fixed the cause, so errors listed in `clear_announcement.self_clearing_errors` clear without a
+confirmation. If the cause remains, the next failed run announces the error again. The confirmation still plays
+if a resolution condition resolves while the sensor is nominal, for example when someone refills the tank.
+
 A renewed or different error cancels the candidate. Unknown, unavailable, missing, or mismatched condition
 states never count as recovery. The stability window starts when the sensor becomes nominal. When the last
 condition resolves after the window has passed, recovery is verified at once. Presence and sleep protection

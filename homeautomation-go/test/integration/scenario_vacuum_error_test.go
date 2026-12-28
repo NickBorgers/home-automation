@@ -91,6 +91,8 @@ func setupVacuumTestWithDebounce(t *testing.T, fixedTime time.Time, unavailableD
 		{EntityID: "input_boolean.vacuum_water_empty", ResolvedValue: "off"},
 	}
 
+	cfg.Vacuum.ClearAnnouncement.SelfClearingErrors = []string{"Cannot reach target"}
+
 	tp := plugin.FixedTimeProvider{FixedTime: fixedTime}
 	// Use a real notifier with a fake TTS synthesizer so the resulting
 	// media_player.play_media service call flows through the mock HA server
@@ -188,6 +190,83 @@ func TestScenario_VacuumError_TransientClearWhileConditionUnresolved(t *testing.
 	shadow = env.vacuum.GetShadowState().Outputs
 	assert.Empty(t, shadow.CurrentError)
 	assert.False(t, shadow.RecoveryPending)
+}
+
+// Story: "When Casper gives up on a room and drives home, do not thank me. Nobody fixed anything."
+//
+// The robot drops "Cannot reach target" by itself when it starts back to the dock. The blocked route is still
+// blocked, so the nominal sensor proves nothing about a fix.
+//
+// INVARIANT: an error the robot clears by itself NEVER produces the recovery confirmation.
+func TestScenario_VacuumError_GivingUpOnATargetIsNotARecovery(t *testing.T) {
+	t.Parallel()
+	env, clk, cleanup := setupVacuumTestWithDebounce(t, time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC), 0)
+	defer cleanup()
+	env.vacuum.SetClearConfirmationForTest(30*time.Second, clk)
+
+	t.Log("GIVEN: someone is home and awake, and the robot announced that it cannot reach its target")
+	require.NoError(t, env.manager.SetBool("isAnyoneHome", true))
+	require.NoError(t, env.manager.SetBool("isMasterAsleep", false))
+	env.server.SetState(vacuumErrorEntity, "Cannot reach target", nil)
+	require.Eventually(t, func() bool { return len(env.synth.Messages()) == 1 }, stateWaitTimeout, statePollInterval)
+
+	t.Log("WHEN: the robot gives up, clears its own error and stays nominal past the confirmation delay")
+	clk.Advance(80 * time.Second)
+	env.server.SetState(vacuumErrorEntity, "No error", nil)
+	waitForCondition(t, func() bool { return env.vacuum.GetShadowState().Outputs.RecoveryPending },
+		"the nominal edge should begin recovery verification")
+	env.client.WaitForHandlers()
+	clk.Advance(30 * time.Second)
+	waitForCondition(t, func() bool { return env.vacuum.GetShadowState().Outputs.CurrentError == "" },
+		"the error should clear, so that it does not repeat")
+
+	t.Log("AND: the next run fails the same way")
+	env.server.SetState(vacuumErrorEntity, "Cannot reach target", nil)
+
+	t.Log("THEN: the new failure is announced, and no confirmation was spoken before it")
+	require.Eventually(t, func() bool { return len(env.synth.Messages()) >= 2 }, stateWaitTimeout, statePollInterval)
+	assert.Equal(t, []string{
+		"Casper needs attention: Cannot reach target",
+		"Casper needs attention: Cannot reach target",
+	}, env.synth.Messages())
+}
+
+// Story: "When I refill the tank, I still want to hear it, even if Casper got stuck on a route in between."
+//
+// GIVEN the tank ran empty, and a later vacuum-only run failed to reach its target and gave up
+// WHEN someone refills the tank
+// THEN the confirmation plays, because a person resolved a condition
+func TestScenario_VacuumError_RefillAfterGivingUpIsStillConfirmed(t *testing.T) {
+	t.Parallel()
+	env, clk, cleanup := setupVacuumTestWithDebounce(t, time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC), 0)
+	defer cleanup()
+	env.vacuum.SetClearConfirmationForTest(30*time.Second, clk)
+	require.NoError(t, env.manager.SetBool("isAnyoneHome", true))
+	require.NoError(t, env.manager.SetBool("isMasterAsleep", false))
+
+	t.Log("GIVEN: the empty tank was announced, then a run could not reach its target")
+	env.server.SetState("input_boolean.vacuum_water_empty", "on", nil)
+	env.server.SetState(vacuumErrorEntity, "Mop Dock Clean Water Tank empty", nil)
+	require.Eventually(t, func() bool { return len(env.synth.Messages()) == 1 }, stateWaitTimeout, statePollInterval)
+	env.server.SetState(vacuumErrorEntity, "Cannot reach target", nil)
+	require.Eventually(t, func() bool { return len(env.synth.Messages()) == 2 }, stateWaitTimeout, statePollInterval)
+
+	t.Log("AND: the robot gave up while the tank was still empty")
+	env.server.SetState(vacuumErrorEntity, "No error", nil)
+	waitForCondition(t, func() bool { return env.vacuum.GetShadowState().Outputs.RecoveryPending },
+		"the nominal edge should begin recovery verification")
+	env.client.WaitForHandlers()
+	clk.Advance(30 * time.Second)
+	waitForCondition(t, func() bool { return !env.vacuum.GetShadowState().Outputs.RecoveryPending },
+		"the empty tank should block the recovery")
+	assert.Len(t, env.synth.Messages(), 2)
+
+	t.Log("WHEN: someone refills the tank")
+	env.server.SetState("input_boolean.vacuum_water_empty", "off", nil)
+
+	t.Log("THEN: the confirmation plays")
+	require.Eventually(t, func() bool { return len(env.synth.Messages()) == 3 }, stateWaitTimeout, statePollInterval)
+	assert.Equal(t, "You have satisfied Casper", env.synth.Messages()[2])
 }
 
 func vacuumTTSCalls(server *MockHAServer) []ServiceCall {
