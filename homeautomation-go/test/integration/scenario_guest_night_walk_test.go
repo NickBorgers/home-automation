@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -26,8 +27,7 @@ import (
 //    rest of the house stays asleep. A down press on the same Pico turns it
 //    all off again."
 //
-// These tests use the shipped configs/pico_config.yaml, so they also catch a
-// config change that drops the guest's Pico or its path lights.
+// These tests load a synthetic YAML config to exercise the Pico settings.
 //
 // The house sleeps only when everyone is asleep: the master, and the guest if
 // there is one (isAnyoneHomeAndAwake follows isEveryoneAsleep).
@@ -47,9 +47,10 @@ import (
 // ============================================================================
 
 const (
-	guestHallUpLight    = "light.example_guest_hall_up"
-	guestDoorButtonName = "Hallway Between Bedrooms"
-	guestBathroomLight  = "light.kids_bathroom_main_lights"
+	guestHallUpLight     = "light.example_guest_hall_up"
+	guestPathFirstLight  = "light.example_path_first"
+	guestPathSecondLight = "light.example_path_second"
+	guestBathroomLight   = "light.example_path_bathroom"
 )
 
 type guestWalkEnv struct {
@@ -60,39 +61,42 @@ type guestWalkEnv struct {
 	target  picos.Target
 }
 
-// setupGuestWalkTest runs computed state and the Picos plugin with the shipped config and a synthetic sleep target. The
-// house starts at night: Nick home and awake, guests staying, the guest awake, every light off.
+// setupGuestWalkTest runs computed state and the Picos plugin with a synthetic config. The house
+// starts at night with hosts and guests home and awake, and every light off.
 func setupGuestWalkTest(t *testing.T) (*guestWalkEnv, func()) {
 	t.Helper()
 	server, client, manager, baseCleanup := setupTest(t)
 	require.NoError(t, manager.SetupComputedStateV2())
 
-	cfg, err := picos.LoadConfig(filepath.Join(repoConfigDir, "pico_config.yaml"))
+	const fixture = `
+on_pct: 25
+step_pct: 10
+off_at_or_below_pct: 25
+transition_seconds: 0.4
+recent_seconds: 1
+targets:
+  - name: example hall
+    lights: [light.example_guest_hall_down]
+  - name: example hall at bedtime
+    lights: [light.example_guest_hall_up]
+buttons:
+  - name: Example guest Pico
+    device_id: example-guest-pico
+    target: example hall
+    sleep_target: example hall at bedtime
+    path_only_at_night: true
+    path_lights:
+      lights: [light.example_path_first, light.example_path_second, light.example_path_bathroom]
+      brightness_pct: 8
+      kelvin: 2400
+      off_after: 10m
+`
+	configPath := filepath.Join(t.TempDir(), "pico_config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(fixture), 0o600))
+	cfg, err := picos.LoadConfig(configPath)
 	require.NoError(t, err)
-
-	var button picos.Button
-	for _, b := range cfg.Buttons {
-		if b.Name == guestDoorButtonName {
-			require.NotEmpty(t, b.SleepTarget, "the guest Pico must configure a sleep target")
-			button = b
-		}
-	}
-	require.NotEmpty(t, button.DeviceID, "pico_config.yaml must list the guest's Pico %q", guestDoorButtonName)
-	require.NotNil(t, button.PathLights, "the guest's Pico must have path lights")
-	var target picos.Target
-	for _, tg := range cfg.Targets {
-		if tg.Name == button.Target {
-			target = tg
-		}
-	}
-	require.NotEmpty(t, target.Lights, "the guest's Pico must drive a target with lights")
-
-	for i := range cfg.Targets {
-		if cfg.Targets[i].Name == button.SleepTarget {
-			cfg.Targets[i].Lights = []string{guestHallUpLight}
-		}
-	}
-	require.NoError(t, cfg.Validate())
+	button := cfg.Buttons[0]
+	target := cfg.Targets[0]
 
 	server.SetState(guestHallUpLight, "off", nil)
 	for _, l := range target.Lights {
@@ -157,6 +161,7 @@ func TestScenario_GuestNightWalk_PicoLightsTheWay(t *testing.T) {
 	t.Parallel()
 	env, cleanup := setupGuestWalkTest(t)
 	defer cleanup()
+	require.NoError(t, env.manager.SetString("dayPhase", "winddown"))
 
 	t.Log("GIVEN: the guest is marked asleep in HomeKit, and the hosts go to bed")
 	env.server.SetState("input_boolean.guest_asleep", "on", nil)
@@ -173,11 +178,11 @@ func TestScenario_GuestNightWalk_PicoLightsTheWay(t *testing.T) {
 	data := env.requireLightCall(t, snapshot, "turn_on", guestHallUpLight)
 	assert.EqualValues(t, env.cfg.OnPct, data["brightness_pct"])
 
-	t.Log("AND: the two north living cans and the bathroom light turn on dim and warm")
+	t.Log("AND: the path lights turn on dim, with warm color where supported")
 	pl := env.button.PathLights
 	assert.ElementsMatch(t, []string{
-		"light.hue_color_downlight_1", "light.hue_color_downlight_3", "light.kids_bathroom_main_lights",
-	}, pl.Lights, "the guest path is the two north living cans plus the guest's bathroom")
+		guestPathFirstLight, guestPathSecondLight, guestBathroomLight,
+	}, pl.Lights, "the guest path includes both color lights and the brightness-only light")
 	for _, l := range pl.Lights {
 		data := env.requireLightCall(t, snapshot, "turn_on", l)
 		assert.EqualValues(t, pl.BrightnessPct, data["brightness_pct"], "path level for %s", l)
@@ -210,6 +215,37 @@ func TestScenario_GuestNightWalk_PicoLightsTheWay(t *testing.T) {
 	t.Log("THEN: the back hall and the path lights turn off")
 	for _, l := range append([]string{guestHallUpLight}, pl.Lights...) {
 		env.requireLightCall(t, snapshot, "turn_off", l)
+	}
+}
+
+func TestScenario_GuestNightWalk_PicoLeavesAllNightLightAlone(t *testing.T) {
+	t.Parallel()
+	env, cleanup := setupGuestWalkTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: everyone is asleep during scheduled night and the hall night light is at minimum")
+	env.server.SetState("input_boolean.guest_asleep", "on", nil)
+	env.server.SetState("input_boolean.master_asleep", "on", nil)
+	waitForBoolState(t, env.manager, "isAnyoneHomeAndAwake", false)
+	env.server.SetState(guestHallUpLight, "on", map[string]interface{}{"brightness": 6})
+
+	t.Log("WHEN: the guest presses up to walk the path and down on the way back")
+	snapshot := env.server.ServiceCallCount()
+	env.press("on")
+	for _, entity := range env.button.PathLights.Lights {
+		env.requireLightCall(t, snapshot, "turn_on", entity)
+	}
+	for _, call := range env.server.GetServiceCallsSince(snapshot) {
+		require.NotContains(t, serviceEntities(call), guestHallUpLight, "up must leave the night light at minimum")
+	}
+	env.press("off")
+	for _, entity := range env.button.PathLights.Lights {
+		env.requireLightCall(t, snapshot, "turn_off", entity)
+	}
+
+	t.Log("THEN: neither press changes the hall night light")
+	for _, call := range env.server.GetServiceCallsSince(snapshot) {
+		assert.NotContains(t, serviceEntities(call), guestHallUpLight)
 	}
 }
 

@@ -236,6 +236,24 @@ func (m *Manager) step(button Button, target Target, direction string) {
 		if err == nil {
 			m.shadowTracker.UpdateCurrentInputs(map[string]interface{}{"isAnyoneHomeAndAwake": awake})
 		}
+		if err == nil && !awake && button.PathOnlyAtNight {
+			phase, phaseErr := m.stateManager.GetString("dayPhase")
+			if phaseErr == nil {
+				m.shadowTracker.UpdateCurrentInputs(map[string]interface{}{"dayPhase": phase})
+			}
+			if phase == "night" {
+				press.Decision = "Path lights only during night"
+				if !m.readOnly {
+					if direction == directionUp {
+						press.PathLights = m.lightPath(button)
+					} else {
+						press.PathLights = m.clearPath(button.DeviceID, "down press during night")
+					}
+				}
+				m.shadowTracker.RecordPress(target.Name, press)
+				return
+			}
+		}
 	}
 
 	from, err := m.currentPct(target)
