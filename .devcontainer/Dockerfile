@@ -53,9 +53,9 @@ RUN install -m 0755 -d /etc/apt/keyrings \
     && rm -rf /var/lib/apt/lists/*
 
 # Pin AI CLI versions so Dockerfile, post-create script, and updater workflow stay in sync
-ARG CLAUDE_CODE_VERSION=2.1.353
-ARG CODEX_CLI_VERSION=0.179.0
-ARG CRUSH_CLI_VERSION=1.1.0
+ARG CLAUDE_CODE_VERSION=2.1.358
+ARG CODEX_CLI_VERSION=0.180.0
+ARG CRUSH_CLI_VERSION=1.2.1
 
 # Install Node.js LTS (needed for Claude Code plugins and Playwright build step)
 ARG NODE_VERSION=20
