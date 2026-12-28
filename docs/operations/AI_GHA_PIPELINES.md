@@ -423,7 +423,8 @@ The summary comment indicates the PR type and shows reviews as "⏭️ Skipped (
 
 ### Review Tiers
 
-`get-context` picks a tier from the diff of the whole PR, in every round. A PR that grows becomes `full`.
+`get-context` picks a tier for each round. In round 1 it judges the diff of the whole PR. In rounds 2 and 3 it
+judges only the changes since the last reviewed commit (see "Fix rounds" below).
 `.github/scripts/review_tier.py` decides, and any doubt means `full`. A config-only PR has no tier.
 
 | Tier | Agents in a round |
@@ -431,20 +432,33 @@ The summary comment indicates the PR type and shows reviews as "⏭️ Skipped (
 | `small` | `combined-review`, the specialists that it escalates (often none), `merge-decision` |
 | `full` | Five specialists (four without Go code), `merge-decision` |
 
-A PR is `small` when all of these hold:
+A round is `small` when all of these hold:
 
 - **One plugin.** Every file is a doc (Markdown, or a diagram source under `docs/`), a test (`_test.go`, or a data
   file under `testdata/`), a YAML file in `configs/`, or Go code in one `internal/plugins/<name>/`.
-  All other code is shared by plugins, builds the image or runs the pipeline. That includes `internal/state`,
-  `internal/ha`, `internal/shadowstate`, `pkg/`, `cmd/`, the Makefile, `AGENTS.md` and every dot-directory.
+  The low-risk files below are the only addition.
+- **Few low-risk files.** A `Makefile`, or a Go test helper under `test/`, may also change. The limit is 20 changed
+  lines in at most 2 such files. A reviewer can check that many lines one by one.
+- **No shared code and no pipeline.** These are always `full`: all other code under `internal/` (such as
+  `internal/state` and `internal/ha`), `pkg/`, `cmd/`, `go.mod`, `go.sum`, a Dockerfile, `AGENTS.md`, `CLAUDE.md` and
+  every dot-directory. So the pipeline never reviews its own change in the small tier. A file of an unknown kind,
+  such as a script, is also `full`.
 - **Few lines.** At most 60 changed lines outside docs and tests, and at most 250 in all. Added and removed
   lines both count. One agent can trace a change of that size through its callers in one pass. The total leaves
   room for the scenario test that a small fix needs.
-- **No concurrency.** No changed Go line in production code starts, stops or guards concurrent work: a goroutine,
-  channel, lock, timer, wait, `sync` or `context`. A removed lock counts. In tests only a line that starts
-  concurrent work or adds a primitive counts, because every scenario test passes a context and locks its mock.
+- **No change of concurrent structure.** Each added or removed Go line in production code is searched. These give `full`:
+  - a goroutine, a channel, a channel operation or a `select`;
+  - a `sync` type, an `atomic.` type or call, a compare-and-swap, or a wait;
+  - a timer, a ticker or a sleep, and context cancellation;
+  - a lifecycle line: `Start(`, `Stop(`, `Shutdown(`, `Close(`, `close(`, `Reset(` or a `cancel` call;
+  - a subscription that is added or removed. A changed handler in an existing subscription does not count;
+  - a lock call that is removed or changed. Examples are `Lock` that becomes `RLock`, and a dropped `defer`.
+
+  A line that only adds `Lock()` or `Unlock()` does not count. Plugin code locks everywhere, so that line alone says
+  little. The combined reviewer is told to check each changed lock call, and it can escalate.
+  In tests, only a line that starts concurrent work or adds a primitive counts.
   This is a text search. It cannot see a `range` over a channel, or an access that moved out of a lock when no
-  lock line changed. The combined reviewer is told to look for these.
+  lock line changed. It compares lock calls per file, so it also misses a lock call that moved inside the file.
 - **No critical path.** No file is under a prefix in the repository's `.github/ci/critical-paths.txt`. The file has
   one prefix per line and is read from the default branch. Without the file there are no critical paths.
   Here the list holds the plugins `security`, `environmental`, `waterflow`, `infrastructure`, `sensorhealth`,
@@ -453,6 +467,18 @@ A PR is `small` when all of these hold:
   plugins: a short change to a security plugin there can be `small`.
 - **No merge commit** since the last reviewed commit. Such a commit is a conflict resolution, or hides one. In
   round 1 nothing was reviewed yet, so any merge commit in the PR gives `full`.
+
+**Fix rounds.** Rounds 2 and 3 usually review a fix for named blockers. An earlier round already reviewed the code
+around the fix. So the rules above apply to the changes since the last reviewed commit, with two differences:
+
+- Several plugins may change.
+- The limits are 100 changed lines outside docs and tests, and 300 in all. A fix for a few blockers with its
+  scenario test fits. A larger change is new work, so it gets `full`.
+
+A critical path, shared code, a pipeline file, concurrent structure or a merge commit in those changes still gives
+`full`. If the branch was rewritten, the whole PR is judged again. A push after a GO starts at round 1, so it is also
+judged by the whole PR. The combined reviewer gets the same review scope as the specialists. It reads the unfixed
+blockers in the last Merge Decision, says whether each is fixed, and checks that the fix broke nothing nearby.
 
 **Escalation.** The combined reviewer covers design, code, tests, concurrency and docs in one pass. When something
 specific worries it and it cannot settle the question, it ends its comment with that facet and its concern:
@@ -482,7 +508,8 @@ small PRs escalate most facets, the tier saves nothing: a PR that escalates all 
 **What a small PR gives up.** Five independent readings become one. A defect that the first pass neither reports nor
 finds worrying gets no second look, except for the spot check of the Merge Decision. When a PR changes from `small` to
 `full` in a later round, the specialists review only the changes since the last round. The earlier lines keep only
-the review of the first pass. `/review` gives the whole PR a review in its current tier.
+the review of the first pass. In a small fix round, one agent instead of five checks the fix. It can miss a defect that
+the fix adds, such as a wrong lock order. `/review` gives the whole PR a review in its current tier.
 
 ### Approval Carry-Over
 
@@ -812,7 +839,7 @@ Documentation synchronization review.
 
 **Actions**: Comments on needed documentation updates. Does not push fixes (comment-only).
 
-The job `combined-review` replaces these five for a small PR; see [2.11](#211-combined-review).
+The job `combined-review` replaces these five in the small tier; see [2.11](#211-combined-review).
 
 #### 2.8 `merge-decision`
 
@@ -1000,7 +1027,7 @@ A GO verdict alone is not enough. If any review job failed or was cancelled, the
 
 #### 2.11 `combined-review`
 
-The only reviewer that always runs for a small PR (see [Review Tiers](#review-tiers)). It covers design, code, tests,
+The only reviewer that always runs in the small tier (see [Review Tiers](#review-tiers)). It covers design, code, tests,
 concurrency and docs in one pass.
 
 **Condition**: Tests passed, `review_tier = small`, and the same draft, carry-over and stop checks as the other reviewers.
@@ -1264,7 +1291,7 @@ Use job results, fixed status messages and workflow summaries to diagnose public
 | Reviews skipped with "GO carried over" | The last GO covers the current head | Comment `/review` or reopen the PR to force a full review |
 | Run fails at startup with no job | The caller grants fewer permissions than a called job asks for, or the pinned tag does not exist | Compare the caller with "Shared Pipeline" |
 | Reviews skipped (draft PR) | PR is marked as draft | Mark PR as "Ready for review" to enable reviews |
-| Only a Combined Review ran | The PR is in the small tier and nothing was escalated | Expected. The summary comment shows the tier and its reason |
+| Only a Combined Review ran | The round is in the small tier and nothing was escalated | Expected. The summary comment shows the tier and its reason |
 | Reviews skipped (config-only) | PR only modifies `configs/` files | Expected - config PRs use streamlined review |
 | AI doesn't respond on a comment | Body missing a plain-text `/autoresolve` token, or token is inside a code block / link | Post a comment with `/autoresolve` as plain text (not inside backticks or a markdown link) |
 | AI didn't run on a newly opened issue | Issue author is not an OWNER / MEMBER / COLLABORATOR | Check the `authorize` job logs — external contributors' issues are intentionally skipped |
