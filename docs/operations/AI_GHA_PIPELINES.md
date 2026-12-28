@@ -1416,6 +1416,14 @@ Prompts live in `.github/ci/prompts/`, and every calling repository uses them. E
 The preamble sets up production-log tools (Loki, InfluxDB) and the
 "Check the Story Against Production Evidence" instruction for all agents.
 
+The preamble also sets the writing style for all agents, under `WRITING STYLE`:
+
+- **Working notes use caveman style.** These are progress messages and the last message in the job log. Short
+  fragments cost fewer output tokens.
+- **Published text uses PlainTech style.** This is every comment, PR body, commit message body, doc and code
+  comment. The rules are short sentences with one idea each, active voice, and the point first.
+- **Fixed template parts stay exact.** Headings, hidden markers and verdict lines are parsed by the workflow.
+
 Agent-specific prompts follow the preamble and have three key sections:
 - `YOUR TASK`: What the agent should do
 - `RULES`: Constraints for this agent in every repository
