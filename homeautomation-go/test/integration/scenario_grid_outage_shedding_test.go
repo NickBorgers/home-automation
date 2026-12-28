@@ -234,10 +234,12 @@ func TestScenario_GridOutage_EVShedsWithoutThermostats(t *testing.T) {
 	t.Log("THEN: The charger is still turned off")
 	f.eventually(f.evCharger(false), "the charger must not wait for the thermostats")
 	require.False(t, f.held(outageLow))
+	require.True(t, f.held(comfortLow), "both holds took effect even though the band write failed")
 
-	t.Log("WHEN: The grid returns, THEN: the charger is on again")
+	t.Log("WHEN: The grid returns at yellow, THEN: charging and both thermostat schedules resume")
 	f.grid(true)
 	f.eventually(f.evCharger(true), "charging must come back")
+	f.eventually(f.released, "both holds must release even if the band never applied")
 }
 
 func TestScenario_LoadShedding_ExistingHoldStillShedsEV(t *testing.T) {
@@ -317,6 +319,42 @@ func TestScenario_GridOutage_ManualHoldDoesNotBlockProtection(t *testing.T) {
 	assert.True(t, f.held(outageLow))
 }
 
+func TestScenario_GridOutage_ColdRoomAppliesOutageBand(t *testing.T) {
+	t.Parallel()
+	for _, level := range []string{"yellow", "red"} {
+		t.Run(level, func(t *testing.T) {
+			f := newOutageFixture(t, level, true)
+			f.sim.setMinHeatTarget(outageLow)
+			f.startWithRateLimit(0)
+			if level == "red" {
+				require.True(t, f.held(restrictedLow))
+			}
+
+			t.Log("GIVEN: The room is colder than the thermostat's lowest supported heating target")
+			f.sim.setRoom(52)
+			t.Log("WHEN: The grid goes down, THEN: the outage band applies without the room warming")
+			f.grid(false)
+			f.requireHeld(outageLow, "the thermostat must accept the outage band while the room is cold")
+			for _, owner := range f.ls.GetShadowState().Outputs.ThermostatOwners {
+				assert.Equal(t, "load_shedding", owner, "the outage band must not start gradual heat")
+			}
+		})
+	}
+	t.Run("already recovering", func(t *testing.T) {
+		f := newOutageFixture(t, "red", true)
+		f.sim.setMinHeatTarget(outageLow)
+		f.sim.setRoom(52)
+		f.startWithRateLimit(0)
+		for _, owner := range f.ls.GetShadowState().Outputs.ThermostatOwners {
+			require.Equal(t, "gradual_heat", owner)
+		}
+
+		t.Log("WHEN: The grid goes down during paced recovery, THEN: recovery applies the outage band")
+		f.grid(false)
+		f.requireHeld(outageLow, "paced recovery must not request a target below the heating minimum")
+	})
+}
+
 func TestScenario_GridOutage_WindowsRecoveryUsesOutageBand(t *testing.T) {
 	t.Parallel()
 	f := newOutageFixture(t, "yellow", false)
@@ -386,6 +424,7 @@ func TestScenario_GridOutage_ReadOnlyDecisionFollowsPowerwalls(t *testing.T) {
 	require.NoError(t, readOnly.SyncFromHA())
 	f.ls = loadshedding.NewManager(context.Background(), f.client, readOnly, testlogger.New(), true,
 		shadowstate.NewSubscriptionRegistry(), nil, f.ev)
+	f.ls.SetRateLimitIntervalForTesting(0)
 	require.NoError(t, f.ls.Start())
 	site := powerwallsim.New("Example A")
 	server := httptest.NewServer(site)
@@ -403,6 +442,14 @@ func TestScenario_GridOutage_ReadOnlyDecisionFollowsPowerwalls(t *testing.T) {
 	t.Log("THEN: The decision is the outage band, and no device gets a command")
 	f.eventually(func() bool { return f.ls.GetShadowState().Outputs.ThermostatSettings.TempLow == outageLow },
 		"the read-only decision must follow the grid")
+
+	t.Log("WHEN: The grid returns while yellow stays steady, THEN: the read-only decision clears")
+	require.NoError(t, site.SetFault("clear"))
+	powerwalls.PollPowerwall()
+	f.eventually(func() bool {
+		output := f.ls.GetShadowState().Outputs
+		return !output.Active && !output.ThermostatSettings.HoldMode && output.ThermostatSettings.TempLow == 0
+	}, "the read-only decision must clear when the grid returns")
 	for _, call := range f.server.GetServiceCallsSince(snapshot) {
 		assert.Equal(t, "input_boolean", call.Domain, "read-only mode must not command a device")
 	}

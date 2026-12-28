@@ -90,7 +90,8 @@ any other sensor. The `tesla_fleet` prefix keeps them apart from entities a Powe
 - Home Assistant does not keep these entities across its own restart. They come back at the next read.
 - Each read also sets `isGridAvailable` from the sites' grid states. One site without the grid is an outage. Load shedding
   depends on it: see [ENERGY_MANAGEMENT.md](../flows/ENERGY_MANAGEMENT.md#grid-availability).
-- `READ_ONLY=true` publishes nothing. Shadow state still shows the values under `powerwall`.
+- `READ_ONLY=true` suppresses Powerwall sensor writes. It still publishes the computed `input_boolean.grid_available`
+  helper. Shadow state still shows the values under `powerwall`.
 
 ### Local pypowerwall live status
 

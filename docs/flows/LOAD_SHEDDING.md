@@ -287,14 +287,15 @@ the battery last while the pipes stay safe. Comfort is not a goal.
 - **Why 55°F.** It is the lowest target that the controlled thermostats accept (`min_temp`). Home Assistant
   rejects a lower one. The thermostat enforces its own target, so heating continues if this app stops. The plugin
   does not turn the heat off and on to reach a lower temperature, because a stopped app could then freeze the house.
-- **No delay at the start.** The outage band ignores the one-hour rate limit. The rate limit still applies to the
-  return to the schedule, so a grid that flaps does not cycle the equipment.
+- **No delay at the start.** The plugin applies the outage band directly, even in a cold room. It skips the
+  one-hour rate limit. The rate limit still applies when the plugin returns to the schedule.
 - **When the grid returns at yellow,** shedding that only the outage started ends. Shedding that red started
   continues at 65-80°F until green.
 - **Failed commands.** An outage can interrupt the network path to the thermostats. The plugin repeats a failed
   command every 2 minutes, both at the start and at the end of shedding. The EV charger is handled on its own: during an
   outage it turns off even if the thermostats cannot be reached. No command can arrive while that path is down, so the thermostats
   keep their last targets until it works again.
+- **Hold release after a failed band write.** If the holds turn on but the band write fails, recovery still releases them.
 - **A person has the last word.** After the band is applied, the plugin does not overwrite a manual target change
   until the energy level or the grid state changes the policy.
 
@@ -374,7 +375,7 @@ flowchart LR
     shed -->|restricted band, release| owner
     tb -->|shift, coast, revert| owner
     win -->|pause, paced recovery| owner
-    shed -->|cold room| heat
+    shed -->|warmer band or schedule in a cold room| heat
     tb -->|cold room| heat
     heat -->|paced recovery| owner
     owner --> calls
@@ -423,7 +424,8 @@ waited for the lock, it does nothing.
 A heating target far above the room can start auxiliary heat, which uses much more energy than the heat pump. This
 matters most after an outage: the room can be near 55°F, and the schedule can want 70°F. So the plugin never asks for
 that jump at once. When a heating target would be more than 2°F above the room, the plugin hands the zone to the paced
-recovery of [windows-open mode](#windows-open-mode). The target then stays 2°F ahead of the room until it reaches the goal.
+recovery of [windows-open mode](#windows-open-mode). The target moves at most 2°F ahead of the room until it reaches
+the goal. If the room is below 53°F, the 55°F heating minimum takes priority over the 2°F limit.
 
 | Situation | What the plugin does |
 |-----------|----------------------|
@@ -486,7 +488,7 @@ flowchart TD
     goal -->|yes| restricted["Goal = restricted band"]
     goal -->|no| comfort["Goal = saved comfort target"]
     restricted --> step
-    comfort --> step["Resume with a target at most<br/>2°F beyond the room"]
+    comfort --> step["Pace to the goal within 2°F of the room,<br/>with a 55°F heating minimum"]
     step --> reached{"At goal and no<br/>pause report pending?"}
     reached -->|no| wait["Wait for the room,<br/>then the next step"]
     reached -->|yes, shedding engaged| stay["Stay held at the restricted band"]
@@ -502,8 +504,8 @@ flowchart TD
   if they fit that mode. A zone already off is left alone.
   A zone that the mode skips stays unclaimed, under ordinary control.
 - **Recovery.** With a room reading, a target is at most 2°F beyond that reading in the direction that makes the
-  equipment run. Targets are whole degrees, rounded toward the room, and they follow the room until they reach
-  the goal. Heating and cooling are paced independently, so a room already between the two targets gets its
+  equipment run. Heating targets never step below 55°F. Targets use whole degrees, rounded toward the room.
+  They follow the room until they reach the goal. Heating and cooling are paced independently, so a room already between the two targets gets its
   comfort targets at once. To change the limit, change `windowsRecoveryMaxGap` in `windows.go`.
 - **Mode change.** After the zone resumes, switching to a different setpoint mode kind, such as `heat` to `cool`,
   stops further paced target writes. Recovery releases the zone in the chosen mode once it settles, no pause is

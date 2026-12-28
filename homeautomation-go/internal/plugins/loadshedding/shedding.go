@@ -42,13 +42,23 @@ func (m *Manager) wantedShedLow(level string) float64 {
 	return tempLowRestricted
 }
 
+func (m *Manager) hasSheddingHolds() bool {
+	for _, owner := range m.thermostats.owner {
+		if owner == claimLoadShedding {
+			return true
+		}
+	}
+	return false
+}
+
 // applyYellowShedding decides about load shedding at yellow. Without the grid it sheds. With
 // the grid it carries shedding that red started, and ends shedding that only an outage started.
 func (m *Manager) applyYellowShedding(trigger string) {
+	holding := m.loadSheddingOn || m.hasSheddingHolds()
 	switch {
-	case m.outageShedding(energyStateYellow) || (m.redShed && m.loadSheddingOn):
+	case m.outageShedding(energyStateYellow) || (m.redShed && holding):
 		m.enableLoadShedding(energyStateYellow, trigger)
-	case m.loadSheddingOn && !m.redShed:
+	case holding && !m.redShed:
 		m.disableLoadShedding(energyStateYellow, trigger)
 	default:
 		m.logger.Info("Energy state is yellow - dehumidifier off, hysteresis carry on other load-shed state, thermal battery off",
@@ -77,16 +87,17 @@ func (m *Manager) retryShedding() {
 	if err != nil {
 		return
 	}
+	holding := m.loadSheddingOn || m.hasSheddingHolds()
 	switch level {
 	case energyStateGreen, energyStateWhite:
-		if m.loadSheddingOn {
+		if holding {
 			m.disableLoadShedding(level, "retry")
 		}
 	case energyStateYellow, energyStateRed:
 		outage := m.outageShedding(level)
-		missing := outage && !m.loadSheddingOn
+		missing := !m.loadSheddingOn && (outage || (holding && m.redShed))
 		wrongBand := m.loadSheddingOn && m.shedLow != m.wantedShedLow(level)
-		leftOver := m.loadSheddingOn && level == energyStateYellow && !outage && !m.redShed
+		leftOver := holding && level == energyStateYellow && !outage && !m.redShed
 		if missing || wrongBand || leftOver {
 			m.applyGridDependentShedding(level, "retry")
 		}
@@ -115,7 +126,9 @@ func (m *Manager) restoreReason(energyLevel string) string {
 // changeShedBand moves engaged load shedding to another low target. It ignores the rate
 // limit, because it does not start or end shedding.
 func (m *Manager) changeShedBand(low float64, energyLevel, trigger string) {
-	m.startGradualHeatToBand(low)
+	if !m.readOnly && low != tempLowOutage {
+		m.startGradualHeatToBand(low)
+	}
 	if err := m.thermostats.setBand(low, tempHighRestricted); err != nil {
 		m.logger.Error("Failed to change the load shedding band", zap.Float64("temp_low", low), zap.Error(err))
 		return
@@ -161,7 +174,7 @@ func (m *Manager) enableLoadShedding(energyLevel string, trigger string) {
 
 	// During an outage the battery is the only source. Do not trust a hold that is already
 	// on, because its targets may be comfortable, and do not wait for the rate limit.
-	if m.outageShedding(energyLevel) {
+	if m.outageShedding(energyLevel) || m.hasSheddingHolds() {
 		m.executeEnableLoadShedding(energyLevel, trigger)
 		return
 	}
@@ -171,7 +184,7 @@ func (m *Manager) enableLoadShedding(energyLevel string, trigger string) {
 	if err != nil {
 		m.logger.Warn("Failed to check thermostat hold state, proceeding with action",
 			zap.Error(err))
-	} else if holdOn && !m.anyZoneAtOutageLow() {
+	} else if !m.readOnly && holdOn && !m.anyZoneAtOutageLow() {
 		m.logger.Info("⏭  Action skipped: Thermostat holds already enabled",
 			zap.String("reason", "Thermostats already in desired state"))
 		// Update our state tracking to match reality
@@ -206,6 +219,9 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 		m.logger.Info("READ-ONLY: Would enable thermostat hold mode and turn off EV charger",
 			zap.Strings("thermostat_entities", []string{thermostatHoldHouse, thermostatHoldSuite}),
 			zap.String("ev_charger_entity", m.evChargerSwitch))
+		m.loadSheddingOn = true
+		m.shedLow = low
+		m.lastAction = time.Now()
 		// Record shadow state even in read-only mode for consistency
 		reason := m.sheddingReason(energyLevel) + " - would restrict HVAC and disable EV charger"
 		m.recordAction(true, "enable", reason, true, low, tempHighRestricted, trigger)
@@ -235,6 +251,7 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 	}
 
 	m.logger.Info("✓ Successfully enabled thermostat hold mode")
+	m.thermostats.assign(claimLoadShedding)
 
 	// Set wider temperature range
 	m.logger.Info("Executing: Set wider temperature range",
@@ -242,7 +259,9 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 		zap.Float64("temp_high", tempHighRestricted),
 		zap.Strings("entities", []string{climateHouse, climateSuite}))
 
-	m.startGradualHeatToBand(low)
+	if low != tempLowOutage {
+		m.startGradualHeatToBand(low)
+	}
 	if err := m.thermostats.setBand(low, tempHighRestricted); err != nil {
 		m.logger.Error("Failed to set thermostat temperature range",
 			zap.Error(err))
@@ -260,7 +279,6 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 	// Update state tracking and last action time
 	m.loadSheddingOn = true
 	m.shedLow = low
-	m.thermostats.assign(claimLoadShedding)
 
 	m.lastAction = time.Now()
 
@@ -280,7 +298,7 @@ func (m *Manager) disableLoadShedding(energyLevel string, trigger string) {
 	m.cancelDeferredAction()
 
 	// Check if load shedding is already disabled
-	if !m.loadSheddingOn {
+	if !m.loadSheddingOn && !m.hasSheddingHolds() {
 		m.logger.Info("⏭  Action skipped: Load shedding already disabled",
 			zap.String("reason", "Preventing unnecessary thermostat changes"))
 		return
@@ -306,7 +324,7 @@ func (m *Manager) disableLoadShedding(energyLevel string, trigger string) {
 // executeDisableLoadShedding performs the actual disable action (called directly or deferred)
 func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string) {
 	// Re-check if load shedding is already disabled (state may have changed)
-	if !m.loadSheddingOn {
+	if !m.loadSheddingOn && !m.hasSheddingHolds() {
 		m.logger.Info("⏭  Deferred action skipped: Load shedding already disabled",
 			zap.String("reason", "State changed while waiting"))
 		return
@@ -316,6 +334,9 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 		m.logger.Info("READ-ONLY: Would disable thermostat hold mode and turn on EV charger (restore schedule)",
 			zap.Strings("thermostat_entities", []string{thermostatHoldHouse, thermostatHoldSuite}),
 			zap.String("ev_charger_entity", m.evChargerSwitch))
+		m.loadSheddingOn = false
+		m.shedLow = 0
+		m.lastAction = time.Now()
 		// Record shadow state even in read-only mode for consistency
 		reason := m.restoreReason(energyLevel) + " - would return to normal HVAC and re-enable EV charger"
 		m.recordAction(false, "disable", reason, false, 0, 0, trigger)

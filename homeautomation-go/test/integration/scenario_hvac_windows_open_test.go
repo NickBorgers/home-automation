@@ -87,7 +87,8 @@ type hvacSim struct {
 	dropWhileOff   bool
 	rejectCombined bool
 	// rejectAll makes the simulator fail every target command.
-	rejectAll bool
+	rejectAll     bool
+	minHeatTarget float64
 	// ignoreCombined makes the simulator accept a combined mode and target command
 	// without applying it.
 	ignoreCombined bool
@@ -150,6 +151,16 @@ func newHVACSim(server *MockHAServer, mode string) *hvacSim {
 			if sim.rejectAll {
 				modeErr = fmt.Errorf("thermostat service is not reachable")
 				return
+			}
+			if sim.minHeatTarget != 0 {
+				low, ok := call.ServiceData["target_temp_low"].(float64)
+				if !ok && (mode == "heat" || (mode == "" && zone.onMode == "heat")) {
+					low, ok = call.ServiceData["temperature"].(float64)
+				}
+				if ok && low < sim.minHeatTarget {
+					modeErr = fmt.Errorf("heating target %.0f is below minimum %.0f", low, sim.minHeatTarget)
+					return
+				}
 			}
 			if mode != "" && (sim.rejectCombined || !slices.Contains(zone.modes, mode)) {
 				modeErr = fmt.Errorf("unsupported combined command in mode %s", mode)
@@ -307,6 +318,12 @@ func (sim *hvacSim) rejectTargets(reject bool) {
 	sim.mu.Lock()
 	defer sim.mu.Unlock()
 	sim.rejectAll = reject
+}
+
+func (sim *hvacSim) setMinHeatTarget(minimum float64) {
+	sim.mu.Lock()
+	defer sim.mu.Unlock()
+	sim.minHeatTarget = minimum
 }
 
 // setRoom moves the room temperature of every zone.

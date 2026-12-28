@@ -564,7 +564,7 @@ func sameSetpointMode(left, right string) bool {
 }
 
 // pacedSetpoint returns the targets for the current room temperature, on the way to goal.
-// They follow the room, so the gap stays within windowsRecoveryMaxGap. Without a room
+// They follow the room within windowsRecoveryMaxGap, subject to the heating minimum. Without a room
 // temperature there is nothing to pace against, so the result is the goal.
 func pacedSetpoint(goal shadowstate.SavedSetpoint, room float64, hasRoom bool) shadowstate.SavedSetpoint {
 	next := goal
@@ -586,7 +586,7 @@ func pacedSetpoint(goal shadowstate.SavedSetpoint, room float64, hasRoom bool) s
 // pacedHeatTarget limits a target that starts heating. Intermediate targets are whole
 // degrees, rounded toward the room.
 func pacedHeatTarget(goal, room float64) float64 {
-	return math.Min(goal, math.Floor(room+windowsRecoveryMaxGap))
+	return math.Min(goal, math.Max(tempLowOutage, math.Floor(room+windowsRecoveryMaxGap)))
 }
 
 // pacedCoolTarget limits a target that starts cooling.
