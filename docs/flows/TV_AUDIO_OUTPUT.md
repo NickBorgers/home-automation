@@ -31,20 +31,29 @@ flowchart TD
     Power -->|Yes| Source{Apple TV input?}
     Source -->|No| Protected[TV playing]
     Source -->|Yes| Active{Player playing or live audio format?}
-    Active -->|Yes| Protected
+    Active -->|Yes| Cached{Only pre-switch audio during switch grace?}
+    Cached -->|Yes| Grace
+    Cached -->|No| Protected
     Active -->|No| Quiet{Already playing and last valid format is quiet?}
     Quiet -->|No| Released
     Quiet -->|Yes| Grace[Start or continue quiet hold]
     Grace -->|Before deadline| Protected
-    Grace -->|Deadline reached| Released
+    Grace -->|Deadline reached while quiet| Released
+    Grace -->|Deadline reached with live format still cached| Protected
 ```
 
-On an already active TV, the six-minute quiet debounce also bridges a source
-switch before the first live format report. TV and sync-box power-off rules
-still apply immediately. During playback, light sync stays enabled, room
-lighting defers to it where configured, and music follows its hands-off and
-speaker-mute rules. The soundbar becomes eligible at the next music zone start
-after TV playback ends.
+The quiet hold has two deadlines, chosen when the hold starts:
+
+- **4.5 minutes** for quiet after playback on the Apple TV input.
+- **6 minutes** when an already active TV switches to the Apple TV input from
+  another source. A live format left over from the previous source does not
+  prevent the grace from starting, and the first quiet report does not shorten
+  it. Playback reported by the player or a fresh live format ends the grace.
+
+TV and sync-box power-off rules still apply immediately. During playback, light
+sync stays enabled, room lighting defers to it where configured, and music
+follows its hands-off and speaker-mute rules. The soundbar becomes eligible at
+the next music zone start after TV playback ends.
 
 ## Deployment verification
 
