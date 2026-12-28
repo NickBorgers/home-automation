@@ -303,3 +303,59 @@ weather, or a possible equipment problem, without diagnosing the cause. Clear pa
 be done safely from the ground. Inspect the inputs and `outputs.solarWatch` in
 `/api/shadow/environmental` for the window status, averages, and active incident. The rolling window
 and incident are not persisted across restarts.
+
+### Daily solar loss watch
+
+The environmental plugin can also detect smaller losses that last for days. Set
+`SOLAR_DAILY_LEFT_ENTITY` and `SOLAR_DAILY_RIGHT_ENTITY` to solar power sensors in watts that
+together cover the whole array. It reads the same aggregate Powerwall curtailment signal and
+reuses `SOLAR_WATCH_IRRADIANCE_ENTITY` (W/m²). Confirm the source devices are not labeled
+`monitoring_ignore` before enabling the watch.
+
+```mermaid
+flowchart TD
+    Day[Integrate daylight samples once a minute] --> Sunset{Sunset with valid power and no possible curtailment?}
+    Sunset -->|No| Skip[Skip day without changing streaks or baseline]
+    Sunset -->|Yes| Side[Compare sides if either meets minimum daily energy]
+    Sunset -->|Yes| Sunlight{Valid irradiation meets daily minimum?}
+    Sunlight -->|Yes| Yield[Compare 3 qualifying days with preceding 60 calendar days]
+    Yield --> Freeze[Freeze baseline while yield incident is active]
+    Side --> Notice[Send incident notices unless near-zero watch is active]
+    Freeze --> Notice
+```
+
+At sunset, the side check alerts after two qualifying days in the same direction outside the
+alert thresholds. The notice estimates the low side's lost energy for that day using the other
+side and the expected ratio. Two qualifying days within the recovery band clear the incident.
+Skipped days don't count toward either streak. Fresh zero output is valid.
+
+The yield check divides the sum of both sides' daily energy by daily irradiation. It compares
+the median of the latest three qualifying days with the median in the 60 calendar days before
+the oldest of those three (at least 15 qualifying days). The comparison tracks seasonal changes
+but does not detect slow losses like gradual soiling. An irradiation outage skips only this check.
+Missing or stale power, incomplete daylight coverage, or possible curtailment skips both checks.
+Irradiance older than 10 minutes and power older than 30 minutes are stale; a Powerwall source
+timestamp is also checked when present.
+
+Each check sends an opening alert, repeats at most weekly if still below its alert threshold,
+and sends one recovery for a notified incident. The daily checks keep evaluating but do not
+notify while the near-zero watch is active.
+
+Set `SOLAR_DAILY_STATE_FILE` to a path in an existing, writable, persistent directory and mount
+that directory when running in a container. The watch stores qualifying daily yields, incidents,
+and the last sunset evaluation there. It learns from new qualifying days (no history backfill).
+A mid-day restart can skip that day's evaluation without losing completed days. Use a fresh state
+file if changing the array or irradiance sensors. Inspect the inputs and `outputs.dailySolar`
+in `/api/shadow/environmental` for the last evaluation and active incidents.
+
+| Environment setting | Default | Meaning |
+|---|---:|---|
+| `SOLAR_DAILY_MIN_SIDE_KWH` | 5 | Minimum energy on the larger side |
+| `SOLAR_DAILY_EXPECTED_SIDE_RATIO` | 0.925 | Expected left/right ratio for estimating loss |
+| `SOLAR_DAILY_LEFT_ALERT_RATIO` | 0.80 | Alert for the left side below this ratio |
+| `SOLAR_DAILY_RIGHT_ALERT_RATIO` | 1.10 | Alert for the right side above this ratio |
+| `SOLAR_DAILY_SIDE_RECOVERY_LOW` | 0.85 | Lower bound of the side recovery band |
+| `SOLAR_DAILY_SIDE_RECOVERY_HIGH` | 1.05 | Upper bound of the side recovery band |
+| `SOLAR_DAILY_MIN_IRRADIATION` | 2 | Minimum daily irradiation in kWh/m² |
+| `SOLAR_DAILY_SYSTEM_ALERT_RATIO` | 0.88 | Alert below this fraction of the baseline yield |
+| `SOLAR_DAILY_SYSTEM_RECOVERY_RATIO` | 0.93 | Recover above this fraction of the baseline yield |

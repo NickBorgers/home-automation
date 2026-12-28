@@ -33,6 +33,7 @@ func createPlugin(ctx *plugin.Context) (plugin.Plugin, error) {
 	}
 
 	manager := NewManager(haClient, stateManager, ctx.Logger, ctx.ReadOnly, ctx.Registry, ctx.AlertNotifier)
+	manager.solarTimezone = ctx.Timezone
 	return &pluginAdapter{manager: manager}, nil
 }
 

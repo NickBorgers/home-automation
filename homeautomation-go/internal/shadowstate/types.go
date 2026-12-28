@@ -923,6 +923,7 @@ type EnvironmentalOutputs struct {
 	LastFreezeNotice     *NotificationRecord     `json:"lastFreezeNotice,omitempty"`     // Last freeze alert or recovery notice sent
 	LastWindowsReminder  *NotificationRecord     `json:"lastWindowsReminder,omitempty"`  // Last windows-open mode reminder
 	SolarWatch           *SolarWatchStatus       `json:"solarWatch,omitempty"`
+	DailySolar           *DailySolarStatus       `json:"dailySolar,omitempty"`
 	LastUpdate           time.Time               `json:"lastUpdate"`
 }
 
@@ -936,6 +937,24 @@ type SolarWatchStatus struct {
 	ExpectedPower  float64   `json:"expectedPower"`
 	Ratio          float64   `json:"ratio"`
 	LastAlert      time.Time `json:"lastAlert"`
+}
+
+// DailySolarStatus describes the last sunset evaluation and both multi-day incidents.
+type DailySolarStatus struct {
+	Day          string    `json:"day"`
+	SideStatus   string    `json:"sideStatus"`
+	SystemStatus string    `json:"systemStatus"`
+	LeftKWh      float64   `json:"leftKWh"`
+	RightKWh     float64   `json:"rightKWh"`
+	Irradiation  float64   `json:"irradiationKWhPerSquareMeter"`
+	RecentYield  float64   `json:"recentYield"`
+	Baseline     float64   `json:"baseline"`
+	BaselineDays int       `json:"baselineDays"`
+	LowSide      string    `json:"lowSide"`
+	SystemActive bool      `json:"systemActive"`
+	Suppressed   bool      `json:"suppressedByNearZeroWatch"`
+	SideNotice   time.Time `json:"sideNotice"`
+	SystemNotice time.Time `json:"systemNotice"`
 }
 
 // HumiditySensorData represents a single humidity sensor's state for shadow tracking

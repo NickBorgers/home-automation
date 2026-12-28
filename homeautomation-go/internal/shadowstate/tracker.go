@@ -1593,6 +1593,10 @@ func (et *EnvironmentalTracker) GetState() *EnvironmentalShadowState {
 		solar := *s.Outputs.SolarWatch
 		stateCopy.Outputs.SolarWatch = &solar
 	}
+	if s.Outputs.DailySolar != nil {
+		daily := *s.Outputs.DailySolar
+		stateCopy.Outputs.DailySolar = &daily
+	}
 
 	if s.Outputs.LastNotification != nil {
 		notification := *s.Outputs.LastNotification
