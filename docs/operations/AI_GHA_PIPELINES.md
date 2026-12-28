@@ -330,6 +330,7 @@ Security checks applied before the command takes effect:
 - The comment must **start with** `/review`. Any other comment gets its own concurrency group and ends as skipped, so a reviewer comment cannot replace a pending review
 - The `/review` token must appear as **plain text** — not inside a fenced code block, inline code, or HTML `<code>` tag (enforced by `has_plain_token.py`)
 - The comment author must be a repository **OWNER**, **MEMBER**, or **COLLABORATOR**
+- The PR must be **open** (see [Merged or Closed PRs](#merged-or-closed-prs))
 
 `/review` always forces a full review. It also restarts a stopped review loop at round 1; see "Review Rounds and the Stop Rule".
 
@@ -350,6 +351,8 @@ concurrency:
 
 ```
 get-context
+     │
+     ├─── (PR merged or closed) ──► STOP (no agent, no status, no failure)
      │
      ├─── (go_carried_over = true) ──► SKIP (post the carried-over GO and the status)
      │
@@ -405,6 +408,29 @@ Draft PRs are completely skipped by the review pipeline to support TDD workflows
 2. Push to get CI feedback on test structure
 3. Implement the feature
 4. Mark ready for review when tests pass
+
+### Merged or Closed PRs
+
+Agents review only an open PR. A PR can merge or close at any point of a run, so the pipeline checks more than once:
+
+- **At the start.** `get-context` gives no `pr_number` for a PR that is not open. No other job starts. This covers
+  `/review` on a merged PR and a run that left the queue after the merge.
+- **At the start of each agent job.** A job can wait a long time for a runner. Its first step runs
+  `.github/scripts/pr_open.sh`. If the PR is not open, the job skips all its work and succeeds with the output
+  `pr_open=false`. No later agent job starts.
+- **Before each push.** `fix-test-failures` and `implement-blockers` check again after the agent finishes. They push
+  nothing to a merged or closed PR. `implement-blockers` also skips its report when this check stops the push.
+  A branch that is gone also ends the job cleanly. The conflict resolver makes the same check before its own push.
+- **After waiting for PR Tests.** `fix-test-failures` checks the PR before acting on the test result.
+  If the PR merged or closed, the job ends without posting a status or comment or starting another review.
+- **At the end.** `all-reviews-passed` reports nothing: no commit status, no round marker, no label, no summary and
+  no failure. The run ends as a success, so no workflow-failure issue is filed.
+
+Once a job reported `pr_open=false`, the run approves nothing, even if the PR is open again. The reopen starts its
+own full review.
+
+An API failure counts as open. An open PR therefore never loses its review or its required status to a failed
+lookup. A small gap stays: if the branch disappears in the seconds between the check and the checkout, the job fails.
 
 ### Config-Only PR Optimization
 
@@ -860,7 +886,7 @@ The bar is generic. What a repository tolerates is in its `.github/ci/repo-rules
 
 **Actions**: Posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes nothing. On NO-GO it names the blockers under `### Unfixed blockers`. `implement-blockers` runs only when the stop rule permits a hand-off (rules 3–5 under "Review Rounds and the Stop Rule").
 
-**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from `github-actions[bot]`. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason` and `hand_off`. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
+**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from `github-actions[bot]`. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. If the agent never started, for example after a failed checkout, there is no verdict. The required check then fails as incomplete, not as a NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason` and `hand_off`. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
 
 #### Agent containers and timeouts
 
@@ -1260,6 +1286,7 @@ Use job results, fixed status messages and workflow summaries to diagnose public
 | "Detected newer commits - aborting" | Author pushed while AI was fixing | Normal - AI yields to human |
 | Max fix attempts reached | Tests keep failing after 3 tries | Human intervention needed (PR will have a comment) |
 | "Automated Fix Failed" comment | All 3 fix attempts exhausted | Review the linked test run, fix manually |
+| Run succeeds but reviews nothing | The PR merged or closed before or during the run | Expected. See [Merged or Closed PRs](#merged-or-closed-prs) |
 | Review job skipped | Tests haven't passed on current commit | Wait for tests to pass or fix them first |
 | Reviews skipped with "GO carried over" | The last GO covers the current head | Comment `/review` or reopen the PR to force a full review |
 | Run fails at startup with no job | The caller grants fewer permissions than a called job asks for, or the pinned tag does not exist | Compare the caller with "Shared Pipeline" |

@@ -335,7 +335,14 @@ class FixPrTestsRunTest(unittest.TestCase):
     GH = """echo "$*" >> "$CALLS"
 case "$*" in
   "api --method POST repos/o/r/actions/workflows/pr-tests.yml/dispatches -F return_run_details=true "*) printf '%s' "$FAKE_DISPATCH_ID" ;;
-  "api repos/o/r/actions/runs/"*) printf '%s\\n' "$FAKE_RUN" ;;
+  "api repos/o/r/actions/runs/"*)
+    if [ "$CLOSE_DURING_WAIT" = true ] && [ ! -f "$RUNNER_TEMP/closed" ]; then
+      echo '{"status":"in_progress"}'
+    else
+      printf '%s\\n' "$FAKE_RUN"
+    fi ;;
+  "api repos/o/r/pulls/7 --jq "*)
+    if [ -f "$RUNNER_TEMP/closed" ]; then echo closed; else echo open; fi ;;
 esac
 """
 
@@ -345,26 +352,31 @@ esac
                 "conclusion": conclusion, "repository": {"full_name": "o/r"},
                 "head_repository": {"full_name": head_repo}}
 
-    def run_step(self, run=None, head_repo="o/r", dispatch_id="55"):
+    def run_step(self, run=None, head_repo="o/r", dispatch_id="55", close_during_wait=False, fix_attempts="0"):
         script = step_run_block("Trigger PR Tests and reviews after fix", {"github.repository": "o/r"})
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = fake_bin(tmp, self.GH)
-            (bin_dir / "sleep").write_text("#!/bin/sh\n")
+            sleep_body = 'touch "$RUNNER_TEMP/closed"\n' if close_during_wait else ""
+            (bin_dir / "sleep").write_text(f"#!/bin/sh\n{sleep_body}")
             (bin_dir / "sleep").chmod(0o755)
+            shutil.copy(ROOT / ".github/scripts/pr_open.sh", tmp)
             calls = Path(tmp, "calls")
             calls.touch()
+            output = Path(tmp, "output")
+            output.touch()
             env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", CALLS=str(calls),
-                       GITHUB_REPOSITORY="o/r", GH_TOKEN="x", FIX_ATTEMPTS="0", HEAD_REPO=head_repo,
+                       GITHUB_REPOSITORY="o/r", GH_TOKEN="x", FIX_ATTEMPTS=fix_attempts, HEAD_REPO=head_repo,
                        HEAD_REF="feature", DEFAULT_BRANCH="trunk", PR_NUMBER="7", PUSHED_SHA=SHA_A,
-                       FAKE_RUN=json.dumps(run or {}), FAKE_DISPATCH_ID=dispatch_id)
+                       FAKE_RUN=json.dumps(run or {}), FAKE_DISPATCH_ID=dispatch_id,
+                       RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output), CLOSE_DURING_WAIT=str(close_during_wait).lower())
             result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True,
                                     timeout=30)
-            return result, calls.read_text()
+            return result, calls.read_text(), output.read_text()
 
     def test_uses_the_run_id_returned_by_the_dispatch(self):
         for conclusion, passed in (("success", "true"), ("failure", "false")):
             with self.subTest(conclusion):
-                result, calls = self.run_step(self.run_json(SHA_A, conclusion))
+                result, calls, _ = self.run_step(self.run_json(SHA_A, conclusion))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("pr-tests.yml/dispatches -F return_run_details=true -f ref=feature", calls)
                 self.assertIn("--ref trunk", calls)
@@ -375,7 +387,7 @@ esac
                 self.assertNotIn("--method GET", calls)
 
     def test_no_run_id_from_the_dispatch_fails_and_reports_nothing(self):
-        result, calls = self.run_step(self.run_json(SHA_A), dispatch_id="")
+        result, calls, _ = self.run_step(self.run_json(SHA_A), dispatch_id="")
         self.assertEqual(result.returncode, 1)
         self.assertIn("returned no run ID", result.stdout)
         self.assertEqual(calls.count("/dispatches"), 1)
@@ -386,7 +398,7 @@ esac
     def test_run_for_another_sha_or_repository_is_not_reported(self):
         for run in (self.run_json(SHA_B), self.run_json(SHA_A, head_repo="fork/r")):
             with self.subTest(run["head_sha"][:1] + run["head_repository"]["full_name"]):
-                result, calls = self.run_step(run)
+                result, calls, _ = self.run_step(run)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("Nothing is reported", result.stdout)
                 self.assertNotIn("statuses", calls)
@@ -395,14 +407,26 @@ esac
     def test_cancelled_run_reports_nothing_and_starts_no_fix(self):
         for conclusion in ("cancelled", "skipped"):
             with self.subTest(conclusion):
-                result, calls = self.run_step(self.run_json(SHA_A, conclusion))
+                result, calls, _ = self.run_step(self.run_json(SHA_A, conclusion))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertNotIn("statuses", calls)
                 self.assertNotIn("AI Code Review", calls)
                 self.assertNotIn("pr comment", calls)
 
+    def test_pr_closed_during_wait_reports_nothing_and_starts_no_review(self):
+        for conclusion, attempts in (("success", "0"), ("failure", "0"), ("failure", "2")):
+            with self.subTest(conclusion=conclusion, attempts=attempts):
+                result, calls, output = self.run_step(self.run_json(SHA_A, conclusion),
+                                                      close_during_wait=True, fix_attempts=attempts)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(calls.splitlines().count("api repos/o/r/actions/runs/55"), 2)
+                self.assertNotIn("statuses/", calls)
+                self.assertNotIn("workflow run", calls)
+                self.assertNotIn("pr comment", calls)
+                self.assertEqual(output, "open=false\n")
+
     def test_fix_pushed_to_another_repository_is_not_dispatched(self):
-        result, calls = self.run_step(head_repo="fork/r")
+        result, calls, _ = self.run_step(head_repo="fork/r")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(calls, "")
 
@@ -865,12 +889,12 @@ class ReviewerActionTest(unittest.TestCase):
     def test_each_job_verifies_the_tests_and_checks_out_before_the_agent(self):
         for name in REVIEWERS:
             with self.subTest(name):
-                self.assertIs(self.JOBS[name]["steps"][3], self.call(name))
-                self.assertEqual([s["name"] for s in self.JOBS[name]["steps"][:3]],
-                                 ["Verify tests passed on current commit", "Checkout PR branch",
-                                  "Checkout pipeline files"])
+                self.assertIs(self.JOBS[name]["steps"][4], self.call(name))
+                self.assertEqual([s["name"] for s in self.JOBS[name]["steps"][:4]],
+                                 ["Check the PR is still open", "Verify tests passed on current commit",
+                                  "Checkout PR branch", "Checkout pipeline files"])
                 # Reviewers comment only: the PR checkout must not hold a token that can push.
-                self.assertEqual(self.JOBS[name]["steps"][1]["with"]["token"], "${{ github.token }}")
+                self.assertEqual(self.JOBS[name]["steps"][2]["with"]["token"], "${{ github.token }}")
                 self.assertEqual(self.JOBS[name]["permissions"]["contents"], "read")
 
     def test_calls_match_the_inputs_of_the_action(self):
@@ -1879,6 +1903,10 @@ def job_condition(name):
 
 def evaluate(condition, ctx):
     """Evaluate a job `if`: comparisons, contains(), always(), !cancelled(), && || ( ). Other syntax fails the test."""
+    # `!contains(needs.*.outputs.NAME, 'x')`: no needed job has that output value.
+    condition = re.sub(r"!contains\(needs\.\*\.outputs\.(\w+), '(\w+)'\)", lambda m: "never == 'x'" if any(
+        value == m[2] and re.fullmatch(rf"needs\.[\w-]+\.outputs\.{m[1]}", key) for key, value in ctx.items())
+        else "always()", condition)
     token = r"\s*(?:(&&)|(\|\|)|([()])|(always\(\)|!cancelled\(\))|contains\(([\w.-]+), '([^']*)'\)" \
             r"|([\w.-]+) (==|!=) (?:'([^']*)'|([\w.-]+)))"
     python, position = [], 0
@@ -1908,8 +1936,10 @@ class ReviewTierWiringTest(unittest.TestCase):
                "head_sha": SHA_A}
     ORDER = ("combined-review", *FACETS.values(), "resolve-merge-conflicts", "merge-decision")
 
-    def simulate(self, tier, escalate="ESCALATE: none", results=None, context=None):
-        """Return (agent jobs that ran, exit code of the gate, outputs of the gate)."""
+    def simulate(self, tier, escalate="ESCALATE: none", results=None, context=None, closed_in=None):
+        """Return (agent jobs that ran, exit code of the gate, outputs of the gate).
+
+        closed_in names the job that finds the PR merged or closed. It succeeds without an agent."""
         jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
         ctx = {"github.repository": "o/r", "needs.get-context.result": "success",
                "needs.fix-test-failures.result": "skipped"}
@@ -1928,6 +1958,9 @@ class ReviewTierWiringTest(unittest.TestCase):
                 ctx[f"needs.{name}.result"] = "skipped"
                 continue
             ran.append(name)
+            if name == closed_in:
+                ctx |= {f"needs.{name}.result": "success", f"needs.{name}.outputs.pr_open": "false"}
+                continue
             result = (results or {}).get(name, "success")
             if result == "success" and name == "combined-review":
                 try:
@@ -1954,7 +1987,8 @@ class ReviewTierWiringTest(unittest.TestCase):
 
     def test_combined_job_publishes_what_the_escalation_step_writes(self):
         job = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]["combined-review"]
-        self.assertEqual(job["outputs"], {"escalated": "${{ steps.escalation.outputs.escalated }}",
+        self.assertEqual(job["outputs"], {"pr_open": "${{ steps.pr-open.outputs.open }}",
+                                          "escalated": "${{ steps.escalation.outputs.escalated }}",
                                           "concerns": "${{ steps.escalation.outputs.concerns }}"})
         self.assertEqual([s["name"] for s in job["steps"] if s.get("id") == "escalation"], ["Read the escalated facets"])
 
@@ -2043,6 +2077,17 @@ class ReviewTierWiringTest(unittest.TestCase):
         self.assertEqual(self.simulate("small", context=dirty, results={"combined-review": "failure"})[0],
                          ["combined-review"])
         self.assertEqual(self.simulate("full", context=dirty)[0], [*FACETS.values(), "resolve-merge-conflicts"])
+
+    def test_pr_that_closes_during_the_run_starts_no_later_job(self):
+        for tier, closed_in, dirty in (("small", "combined-review", "CLEAN"), ("small", "combined-review", "DIRTY"),
+                                       ("full", "ai-review", "CLEAN"), ("full", "docs-review", "DIRTY"),
+                                       ("full", "resolve-merge-conflicts", "DIRTY")):
+            with self.subTest(tier=tier, closed_in=closed_in, merge_state=dirty):
+                ran = self.simulate(tier, closed_in=closed_in, context={"merge_state_status": dirty})[0]
+                expected = ["combined-review"] if tier == "small" else [*FACETS.values()]
+                if closed_in == "resolve-merge-conflicts":
+                    expected.append(closed_in)
+                self.assertEqual(ran, expected)
 
     def test_failed_context_starts_no_agent(self):
         jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]

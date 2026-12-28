@@ -5,6 +5,7 @@ Each test runs the real step script from the workflow with a stub `gh`.
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -35,6 +36,7 @@ def job_text(name, next_name):
 
 GH_STUB = """#!/usr/bin/env bash
 echo "gh $*" >> "$STUB_DIR/gh.log"
+case "$*" in *.merged*) cat "$STUB_DIR/pr_state" 2>/dev/null || echo open; exit 0 ;; esac
 case "$1 $2" in
   "api repos/"*/pulls/*)
     # The PR head as GitHub reports it.
@@ -42,6 +44,9 @@ case "$1 $2" in
     if [ -f "$STUB_DIR/author_pushes_after_read" ]; then
       rm "$STUB_DIR/author_pushes_after_read"
       bash "$STUB_DIR/author_push.sh"
+    fi
+    if [ -f "$STUB_DIR/branch_deleted_after_read" ]; then
+      git --git-dir="$STUB_DIR/origin.git" update-ref -d "refs/heads/$BRANCH"
     fi ;;
   "pr comment")
     for a in "$@"; do [ -f "$a" ] && cat "$a" >> "$STUB_DIR/comments"; done
@@ -69,6 +74,8 @@ class PushStepHarness(unittest.TestCase):
         gh = self.tmp / "bin/gh"
         gh.write_text(GH_STUB)
         gh.chmod(0o755)
+        # The first step of the job puts the script here.
+        shutil.copy(ROOT / ".github/scripts/pr_open.sh", self.tmp)
         self.origin = self.tmp / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
         self.work = self.tmp / "work"
@@ -99,6 +106,24 @@ class PushStepHarness(unittest.TestCase):
     def read(self, name):
         path = self.tmp / name
         return path.read_text() if path.exists() else ""
+
+    def assert_ends_cleanly_when_the_pr_is_over(self, before):
+        """No failure and no push after a merge, a close, or a deleted branch. `before` holds the earlier outputs."""
+        for case in ("merged", "closed", "branch deleted between the check and the push"):
+            with self.subTest(case):
+                self.setUp()
+                if case in ("merged", "closed"):
+                    (self.tmp / "pr_state").write_text(case)
+                else:
+                    (self.tmp / "branch_deleted_after_read").write_text("")
+                self.agent_commits()
+                result, outputs = self.run_step()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(outputs, {**before, "open": "false"})
+                self.assertIn("This is not a failure.", result.stdout)
+                self.assertEqual(self.read("labels") + self.read("comments"), "")
+                refs = git(self.work, "--git-dir", str(self.origin), "for-each-ref", "--format=%(objectname)")
+                self.assertEqual(refs, self.tested if case in ("merged", "closed") else "")
 
 
 class PushFixStepTest(PushStepHarness):
@@ -178,6 +203,9 @@ class PushFixStepTest(PushStepHarness):
         self.assertEqual(self.read("labels"), "")
 
 
+    def test_merged_or_closed_pr_gets_no_push_and_no_failure(self):
+        self.assert_ends_cleanly_when_the_pr_is_over({"pushed": "false"})
+
     def install_failing_pre_push_hook(self):
         hooks = self.tmp / "hooks"
         hooks.mkdir()
@@ -251,7 +279,7 @@ class ImplementPushStepTest(PushStepHarness):
             os.environ,
             PATH=f"{self.tmp}/bin:{os.environ['PATH']}",
             STUB_DIR=str(self.tmp), BRANCH=BRANCH, HEAD_REF=BRANCH, PR_NUMBER="7",
-            START_SHA=self.tested, GH_TOKEN="x", PUSH_TOKEN="secret",
+            START_SHA=self.tested, GH_TOKEN="x", PUSH_TOKEN="secret", RUNNER_TEMP=str(self.tmp),
             GITHUB_REPOSITORY="o/r", GITHUB_OUTPUT=str(out),
             GATE_OUTCOME=outcome, VALIDATED_SHA=validated,
         )
@@ -291,6 +319,17 @@ class ImplementPushStepTest(PushStepHarness):
                               self.remote_head())
                 self.assertEqual(subject, "author")
 
+    def test_merged_or_closed_pr_gets_no_push_and_no_failure(self):
+        self.assert_ends_cleanly_when_the_pr_is_over({})
+        report = WORKFLOW.split("- name: Post the implementation report", 1)[1].split("env:", 1)[0]
+        self.assertEqual(report.strip(),
+                         "if: always() && steps.head-check.outputs.proceed == 'true' && steps.push.outputs.open != 'false'")
+
+    def test_missing_state_script_does_not_block_the_push(self):
+        (self.tmp / "pr_open.sh").unlink()
+        fix = self.agent_commits()
+        self.assertEqual(self.run_step()[1], {"outcome": "pushed", "pushed_sha": fix})
+
     def test_unvalidated_or_changed_commits_are_refused(self):
         # A failed job has no outcome, and the stop step stops the loop.
         validated = self.agent_commits()
@@ -327,6 +366,9 @@ class FixJobOrderTest(unittest.TestCase):
         self.assertIn("if: steps.head-check.outputs.proceed == 'true'", agent.split("uses:", 1)[0])
         trigger = self.job.split("- name: Trigger PR Tests and reviews after fix", 1)[1]
         self.assertIn("if: steps.push-fix.outputs.pushed == 'true'", trigger.split("run:", 1)[0])
+        self.assertIn("id: test-followup", trigger.split("run:", 1)[0])
+        self.assertIn("pr_open: ${{ steps.test-followup.outputs.open || steps.push-fix.outputs.open || "
+                      "steps.pr-open.outputs.open }}", self.job)
 
 
 MERGE_GH_STUB = """#!/usr/bin/env bash
