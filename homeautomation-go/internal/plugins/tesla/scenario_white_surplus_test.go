@@ -38,6 +38,13 @@ func newSunnyHouse() *sunnyHouse {
 // the plugin asks for. Those polls see the same Powerwall reading, which
 // predates the command they verify. surplus excludes the car's own draw.
 func (h *sunnyHouse) minute(surplus float64) {
+	h.readPowerwall(surplus)
+	h.scheduled = nil
+	h.m.Poll()
+	h.runScheduledPolls()
+}
+
+func (h *sunnyHouse) readPowerwall(surplus float64) {
 	const otherLoad = 1000.0
 	h.clock.advance(time.Minute)
 	draw := 0.0
@@ -50,8 +57,9 @@ func (h *sunnyHouse) minute(surplus float64) {
 	}
 	h.cloud.mu.Unlock()
 	h.m.PollPowerwall()
-	h.scheduled = nil
-	h.m.Poll()
+}
+
+func (h *sunnyHouse) runScheduledPolls() {
 	for i := 0; i < 3 && len(h.scheduled) > 0; i++ {
 		h.clock.advance(h.scheduled[0])
 		h.scheduled = nil
@@ -62,9 +70,14 @@ func (h *sunnyHouse) minute(surplus float64) {
 func TestScenario_TeslaCharging_WhiteUsesPartialSurplus(t *testing.T) {
 	t.Log("GIVEN: energy is white and a 32 A car is plugged in, stopped, above its reserve")
 	h := newSunnyHouse()
+	h.minute(1000)
+	require.True(t, h.m.charge.heldVerified, "surplus below the floor must leave a verified hold")
+	require.Empty(t, h.car.sent(), "the forecast alone must not start charging")
 
-	t.Log("WHEN: the surplus is 5 kW, more than the 8 A floor needs and less than 32 A needs")
-	h.minute(5000)
+	t.Log("WHEN: a Powerwall update reports 5 kW of surplus without a forecast change")
+	h.readPowerwall(5000)
+	require.Len(t, h.scheduled, 1, "partial surplus must schedule a vehicle recheck")
+	h.runScheduledPolls()
 
 	t.Log("THEN: the car charges at the highest 8 A step that the surplus covers")
 	require.True(t, h.car.isCharging(), "white must not charge less than green under the same surplus")

@@ -97,9 +97,9 @@ flowchart TD
     Floor -->|No| Plan{Plan from<br/>energy level}
     Plan -->|Hold| Stop[Stop if charging]
     Stop --> Verify[Poll after 15 s and verify stopped]
-    Plan -->|Green or white| Measured{Fresh solar surplus covers 8 A<br/>after removing vehicle draw from load?}
+    Plan -->|Green or white| Measured{Fresh solar surplus covers minimum charging current<br/>after removing vehicle draw from load?}
     Measured -->|No| Stop
-    Measured -->|Yes| Pick[Green: 8 A<br/>White: highest covered 8 A step, up to maximum<br/>Raise at most every 15 min]
+    Measured -->|Yes| Pick[Green: minimum charging current<br/>White: highest covered 8 A step or maximum if covered<br/>Raise at most every 15 min]
     Pick --> Amps[Set amps if different]
     Amps --> VerifyCharge[Poll after 15 s and verify current]
     VerifyCharge --> Start[Start if stopped]
