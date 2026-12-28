@@ -18,6 +18,7 @@ recurring class of host-vs-runner-filesystem-namespace bugs.
 | `test_agent_hooks.py` | Guard test (`make test-ci-agent-hooks`): every agent that can commit activates the git hooks in its container, and the runner pushes only the fix that the hook gate validated. |
 | `test_draft_review_status.py` | Guard test (`make test-ci-draft-review-status`): a draft PR never gets a passing review status. |
 | `prompts/` | Agent prompts. Every repository that calls the shared pipeline uses them. |
+| `../actions/run-ci-agent/`, `../actions/run-reviewer/` | Composite actions that start an agent in this image. `run-reviewer` wraps `run-ci-agent` for the five PR reviewers and posts a fallback comment. |
 | `repo-rules.md` | Rules for agents that hold for this repository only. `run-ci-agent` puts them before each prompt. |
 | `README.md` | This file. |
 

@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 import unittest
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPTS = ROOT / ".github/scripts"
 PROMPTS = ROOT / ".github/ci/prompts"
@@ -22,6 +24,15 @@ REVIEW_WORKFLOW = (ROOT / ".github/workflows/agent-code-review.yml").read_text()
 REVIEW_CALLER = (ROOT / ".github/workflows/ai-code-review.yml").read_text()
 ASSISTANT_WORKFLOW = (ROOT / ".github/workflows/agent-assistant.yml").read_text()
 ACTION = (ROOT / ".github/actions/run-ci-agent/action.yml").read_text()
+REVIEWER_ACTION = (ROOT / ".github/actions/run-reviewer/action.yml").read_text()
+# job -> prompt, comment heading, agent log, agent deadline, job deadline
+REVIEWERS = {
+    "ai-review": ("review-code", "Code Review", "ai-review-output.jsonl", 50, 80),
+    "design-review": ("review-design", "Design Review", "design-review-output.jsonl", 30, 60),
+    "test-review": ("review-test", "Test Review", "test-review-output.jsonl", 30, 60),
+    "concurrency-review": ("review-concurrency", "Concurrency Review", "concurrency-review-output.jsonl", 30, 60),
+    "docs-review": ("review-docs", "Documentation Review", "docs-review-output.jsonl", 30, 60),
+}
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 SHA_C = "c" * 40
@@ -785,7 +796,11 @@ class ReviewLoopWiringTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn("${REVIEW_SCOPE}", (PROMPTS / f"{name}.md").read_text())
                 call = REVIEW_WORKFLOW.split(f"prompt_file: .git/ci-pipeline/.github/ci/prompts/{name}.md", 1)[1]
-                call = call.split("\n      - name: ", 1)[0]
+                call = call.split("\n      - name: ", 1)[0].split("\n  # ", 1)[0]
+                if name != "merge-decision":
+                    self.assertIn("review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}", call)
+                    call = REVIEWER_ACTION
+                    self.assertIn("REVIEW_SCOPE_B64=${{ inputs.review_scope_b64 }}", call)
                 self.assertIn("REVIEW_SCOPE_B64=", call)
                 self.assertIn("export REVIEW_SCOPE", call)
 
@@ -811,6 +826,93 @@ class ReviewLoopWiringTest(unittest.TestCase):
         for line in ("**Unfixed blockers:**", "**Needs owner decision:**"):
             self.assertIn(line, prompt)
             self.assertIn(line.replace("*", r"\*"), parser)
+
+
+class ReviewerActionTest(unittest.TestCase):
+    """The five reviewers stay five jobs. Each runs its own agent through run-reviewer."""
+
+    JOBS = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
+    INPUTS = yaml.load(REVIEWER_ACTION, Loader=yaml.BaseLoader)["inputs"]
+    AGENT, FALLBACK = yaml.load(REVIEWER_ACTION, Loader=yaml.BaseLoader)["runs"]["steps"]
+
+    def test_each_job_calls_the_action_with_its_own_prompt_and_heading(self):
+        callers = {name for name, job in self.JOBS.items()
+                   if any(s.get("uses", "").endswith("/run-reviewer") for s in job["steps"])}
+        self.assertEqual(callers, set(REVIEWERS))
+        for name, (prompt, heading, output, agent_minutes, job_minutes) in REVIEWERS.items():
+            with self.subTest(name):
+                job = self.JOBS[name]
+                self.assertNotIn("strategy", job)
+                self.assertEqual(job["timeout-minutes"], str(job_minutes))
+                call = job["steps"][-1]
+                self.assertEqual(call["uses"], "./.git/ci-pipeline/.github/actions/run-reviewer")
+                self.assertEqual(call["if"], "steps.verify-tests.outputs.verified == 'true'")
+                given = call["with"]
+                self.assertEqual(given["prompt_file"], f".git/ci-pipeline/.github/ci/prompts/{prompt}.md")
+                self.assertEqual(given["heading"], heading)
+                self.assertEqual(given["output_file"], "${{ github.workspace }}/" + output)
+                self.assertEqual(given["timeout_minutes"], str(agent_minutes))
+                # The agent must post the heading that the fallback check looks for.
+                self.assertIn(f"--body '## {heading}\n", (PROMPTS / f"{prompt}.md").read_text())
+
+    def test_each_job_verifies_the_tests_and_checks_out_before_the_agent(self):
+        for name in REVIEWERS:
+            with self.subTest(name):
+                self.assertEqual([s["name"] for s in self.JOBS[name]["steps"][:-1]],
+                                 ["Verify tests passed on current commit", "Checkout PR branch",
+                                  "Checkout pipeline files"])
+                # Reviewers comment only: the PR checkout must not hold a token that can push.
+                self.assertEqual(self.JOBS[name]["steps"][1]["with"]["token"], "${{ github.token }}")
+                self.assertEqual(self.JOBS[name]["permissions"]["contents"], "read")
+
+    def test_calls_match_the_inputs_of_the_action(self):
+        # GitHub only warns about an unknown or a missing input of an action.
+        required = {name for name, spec in self.INPUTS.items() if spec["required"] == "true"}
+        for name in REVIEWERS:
+            with self.subTest(name):
+                given = set(self.JOBS[name]["steps"][-1]["with"])
+                self.assertLessEqual(required, given)
+                self.assertLessEqual(given, set(self.INPUTS))
+        self.assertEqual(set(re.findall(r"\$\{\{ inputs\.(\w+) \}\}", REVIEWER_ACTION)), set(self.INPUTS))
+
+    def test_every_prompt_variable_reaches_the_reviewer(self):
+        shared = self.AGENT["with"]
+        for name, (prompt, *_) in REVIEWERS.items():
+            with self.subTest(name):
+                given = self.JOBS[name]["steps"][-1]["with"]
+                env = shared["env"] + given.get("env", "")
+                pre_script = shared["pre_script"] + given.get("pre_script", "")
+                known = set(re.findall(r"(?m)^([A-Z0-9_]+)=", env)) | {"SETUP_COMMAND"}
+                for exported in re.findall(r"(?m)^export (.+)$", pre_script):
+                    known |= set(exported.split())
+                text = (PROMPTS / f"{prompt}.md").read_text()
+                self.assertEqual(set(re.findall(r"\$\{([A-Z0-9_]+)\}", text)) - known, set())
+
+    def run_fallback(self, heading, comments):
+        script = re.sub(r"\$\{\{.*?\}\}", "x", self.FALLBACK["run"])
+        with tempfile.TemporaryDirectory() as tmp:
+            comments_file, posted = Path(tmp, "comments.json"), Path(tmp, "posted")
+            comments_file.write_text(json.dumps({"comments": [{"body": body} for body in comments]}))
+            # gh pr view <n> --json comments --jq <filter>, or gh pr comment <n> --body <text>
+            bin_dir = fake_bin(tmp, 'if [ "$2" = view ]; then jq -r "$7" "$COMMENTS"; '
+                                    'else printf "%s" "$5" > "$POSTED"; fi\n')
+            subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], check=True,
+                           capture_output=True, text=True, timeout=30,
+                           env=dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", COMMENTS=str(comments_file),
+                                    POSTED=str(posted), PR_NUMBER="7", HEADING=heading))
+            return posted.read_text() if posted.exists() else ""
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_fallback_comment_only_when_this_reviewer_posted_none(self):
+        self.assertEqual(self.FALLBACK["if"], "always()")
+        headings = [heading for _, heading, *_ in REVIEWERS.values()]
+        for heading in headings:
+            others = [f"## {h}\n\n✅ Approved" for h in headings if h != heading]
+            with self.subTest(heading):
+                self.assertEqual(self.run_fallback(heading, [*others, f"## {heading}\n\n✅ Approved"]), "")
+                posted = self.run_fallback(heading, others)
+                self.assertTrue(posted.startswith(f"## {heading}\n\n⚠️ Review agent completed"), posted)
+                self.assertIn(f"The {heading.lower()} job completed successfully", posted)
 
 
 class ParseMergeDecisionTest(unittest.TestCase):

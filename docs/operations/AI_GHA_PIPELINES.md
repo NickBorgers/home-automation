@@ -60,6 +60,7 @@ repository calls them and passes a few inputs. A pipeline change then happens on
 | Review jobs | `.github/workflows/agent-code-review.yml` (`workflow_call`) | shared |
 | Assistant jobs | `.github/workflows/agent-assistant.yml` (`workflow_call`) | shared |
 | Agent runner, hook gate | `.github/actions/run-ci-agent/` | shared |
+| Shared steps of the five reviewer jobs | `.github/actions/run-reviewer/` | shared |
 | Agent CLI setup | `.devcontainer/ai-tool.env`, `configure-ai.sh`, `run-ai.sh` | shared |
 | Prompts | `.github/ci/prompts/` | shared |
 | Helper scripts | `.github/scripts/` | shared |
@@ -645,6 +646,13 @@ General code quality review. Runs in parallel with other reviews. Includes cross
 **Actions**: Comments on issues found. Does not push fixes (comment-only; merge-decision applies fixes).
 
 **All reviewers**: They do not run tests, because PR Tests already passed on the head. After each reviewer, a "Verify comment was posted" step posts a fallback comment if the PR has none from that reviewer.
+
+**Shared steps.** The five reviewers are five jobs, and each runs its own agent in its own container. They share their steps in two ways:
+
+- `.github/actions/run-reviewer` runs the agent through `run-ci-agent`, then runs the fallback check. Its inputs hold what differs: the prompt file, the comment heading, the log file, the deadline, and the extra `env` and `pre_script` lines that the prompt needs.
+- The steps before that (the test check and the two checkouts) cannot be in the action, because the second checkout brings the action. `ai-review` defines them with YAML anchors (`&verify-tests`), and the other four jobs repeat them with aliases (`*verify-tests`). Edit them in `ai-review`.
+
+If a checkout fails, the action cannot start, so the PR gets no fallback comment. The job fails and the review summary shows it.
 
 #### 2.5 `test-review`
 
@@ -1252,8 +1260,21 @@ The review jobs run in parallel (after context gathering) to reduce wall-clock t
        needs.get-context.outputs.loop_stopped != 'true' &&
        needs.get-context.outputs.same_head_no_go != 'true' &&
        needs.get-context.outputs.tests_passed == 'true'
-     # ... steps ...
+     # ... runs-on, timeout-minutes and permissions as in the other reviewers ...
+     steps:
+       - *verify-tests
+       - *checkout-pr
+       - *checkout-pipeline
+
+       - name: New review
+         if: steps.verify-tests.outputs.verified == 'true'
+         uses: ./.git/ci-pipeline/.github/actions/run-reviewer
+         with:
+           heading: New Review
+           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-new.md
+           # ... the other inputs as in the other reviewers ...
    ```
+   Add the job to `REVIEWERS` in `.github/scripts/test_ai_code_review.py`.
 3. Add to `merge-decision` needs to include the new reviewer's result
 4. Add to `all-reviews-passed` needs and check
 5. Add to the summary comment in `all-reviews-passed`

@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 WORKFLOWS = ROOT / ".github/workflows"
 ACTION_DIR = ROOT / ".github/actions/run-ci-agent"
 ACTION = (ACTION_DIR / "action.yml").read_text()
+REVIEWER_ACTION = ROOT / ".github/actions/run-reviewer/action.yml"
+PIPELINE = "./.git/ci-pipeline/.github/actions/"
 # caller -> shared workflow
 CALLS = {"ai-code-review.yml": "agent-code-review.yml", "ai-assistant.yml": "agent-assistant.yml"}
 LEVELS = {"none": 0, "read": 1, "write": 2}
@@ -80,12 +82,12 @@ class PipelineRevisionTest(unittest.TestCase):
         agents = 0
         for shared, name, steps in self.steps():
             for index, step in enumerate(steps):
-                if "run-ci-agent" not in step.get("uses", ""):
+                if not re.search("run-(ci-agent|reviewer)", step.get("uses", "")):
                     self.assertFalse(step.get("uses", "").startswith("./"), step)
                     continue
                 agents += 1
                 with self.subTest(workflow=shared, job=name):
-                    self.assertEqual(step["uses"], "./.git/ci-pipeline/.github/actions/run-ci-agent")
+                    self.assertIn(step["uses"], (PIPELINE + "run-ci-agent", PIPELINE + "run-reviewer"))
                     prompt = step["with"]["prompt_file"]
                     self.assertTrue(prompt.startswith(".git/ci-pipeline/"))
                     self.assertTrue((ROOT / prompt.removeprefix(".git/ci-pipeline/")).is_file(), prompt)
@@ -95,7 +97,16 @@ class PipelineRevisionTest(unittest.TestCase):
                     self.assertEqual(last["path"], ".git/ci-pipeline")
                     self.assertRegex(last["repository"], r"needs\.[\w-]+\.outputs\.pipeline_repo")
                     self.assertRegex(last["ref"], r"needs\.[\w-]+\.outputs\.pipeline_sha")
+                    # The caller may have no copy, so the checkout must bring every action that runs.
+                    paths = last["sparse-checkout"].split()
+                    self.assertIn(step["uses"].removeprefix("./.git/ci-pipeline/"), paths)
+                    self.assertIn(".github/actions/run-ci-agent", paths)
+                    self.assertIn(".github/ci/prompts", paths)
         self.assertEqual(agents, 11)
+
+    def test_reviewer_action_uses_the_checked_out_agent_action(self):
+        steps = yaml.load(REVIEWER_ACTION.read_text(), Loader=yaml.BaseLoader)["runs"]["steps"]
+        self.assertEqual([s["uses"] for s in steps if "uses" in s], [PIPELINE + "run-ci-agent"])
 
     def test_revision_is_the_called_workflow_not_the_caller(self):
         for shared in CALLS.values():
@@ -116,7 +127,7 @@ class PipelineRevisionTest(unittest.TestCase):
                 self.assertEqual(result.returncode, code)
 
     def test_shared_files_name_no_repository(self):
-        shared = [WORKFLOWS / name for name in CALLS.values()]
+        shared = [WORKFLOWS / name for name in CALLS.values()] + [REVIEWER_ACTION]
         shared += [p for p in (ROOT / ".github/ci/prompts").glob("*.md")]
         for path in shared:
             with self.subTest(path.name):
