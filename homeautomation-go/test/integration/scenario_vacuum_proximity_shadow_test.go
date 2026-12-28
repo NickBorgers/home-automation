@@ -18,9 +18,8 @@ import (
 //   "Ask one question about a room: would a person hear the robot there? A
 //    person on the other side of the house should not stop a far room from
 //    being cleaned, a single camera blip should not block rooms for long, and
-//    at night a doorway blip should not count at all. Before the scheduler
-//    acts on these rules, show me in shadow state what they would decide,
-//    next to what the rules of today decide."
+//    at night a doorway blip should not count at all. Show me in shadow
+//    state what the rules decide, and why."
 //
 // Same example house as scenario_vacuum_test.go. Room presence and the
 // scheduler share one clock, so sighting times are on the scenario's time
@@ -36,17 +35,13 @@ import (
 //   - A person a camera saw only briefly counts for single_sighting_ttl.
 //   - While everyone is asleep, a short camera track does not count; a long,
 //     recent one does.
-//   - With scheduler.control: legacy (the default) the proximity model is
-//     shadow only: the scheduler plans, starts and stops runs by the legacy
-//     rules. scenario_vacuum_proximity_start_test.go has control: proximity.
+//   - scenario_vacuum_proximity_start_test.go has what the scheduler does
+//     with these answers.
 // ============================================================================
 
 func setupProximityScenario(t *testing.T, extraConfig string, prepare func(*valetudotest.Robot)) *vacuumScenario {
 	t.Helper()
-	v := setupVacuumScenarioOnClock(t, nil, nil, extraConfig, prepare, true)
-	v.setHomeBool("input_boolean.anyone_home", "isAnyoneHome", true)
-	v.setHomeBool("input_boolean.everyone_asleep", "isEveryoneAsleep", false)
-	return v
+	return setupVacuumScenarioWith(t, nil, nil, extraConfig, prepare)
 }
 
 func (v *vacuumScenario) setHomeBool(entity, key string, on bool) {
@@ -63,7 +58,6 @@ func (v *vacuumScenario) proximity() *shadowstate.VacuumProximity {
 	v.t.Helper()
 	p := v.out().Proximity
 	require.NotNil(v.t, p, "shadow state has the proximity model's view")
-	require.Empty(v.t, p.Problem)
 	return p
 }
 
@@ -115,15 +109,14 @@ func (v *vacuumScenario) assertNothingStarted() {
 	assert.Empty(v.t, v.segmentCleans(), "no clean command")
 }
 
-// The dock is in the study for this scenario: behind a door from the open space. Control is legacy.
+// The dock is in the study for this scenario: behind a door from the open space.
 const proximityDockInStudy = `    dock_room: study
 `
 
 // GIVEN the dock is in the study, behind a door from the lounge, and the bedroom is dirty
 // WHEN a person stands in the kitchen, which is one open space with the lounge
-// THEN the proximity model would still let the bedroom and the porch be cleaned: they are behind the hall,
+// THEN the model lets the bedroom and the porch be cleaned: they are behind the hall,
 // out of earshot, and the robot may drive past the person to reach them
-// AND the scheduler itself still follows the legacy rules and starts nothing
 func TestScenario_Vacuum_ProximityShadow_FarRoomEligibleWhileOpenPlanOccupied(t *testing.T) {
 	v := setupProximityScenario(t, proximityDockInStudy, func(robot *valetudotest.Robot) {
 		c := vacuumCentres["study"]
@@ -136,12 +129,10 @@ func TestScenario_Vacuum_ProximityShadow_FarRoomEligibleWhileOpenPlanOccupied(t 
 	v.markDirty("bedroom")
 	v.tick()
 	p := v.proximity()
-	assert.Equal(t, "legacy", p.Control)
 	assert.Equal(t, "awake", p.HouseholdState)
 	assert.Equal(t, "normal", p.CameraTrust)
 	assert.Empty(t, p.Listeners)
 	assert.Equal(t, vacuumRoomsSorted(), p.ProximityWouldAllow)
-	assert.Equal(t, vacuumRoomsSorted(), p.LegacyWouldAllow)
 
 	t.Log("WHEN: a person walks into the kitchen and the camera sees them there for 20 seconds")
 	v.walkIntoKitchen()
@@ -169,18 +160,6 @@ func TestScenario_Vacuum_ProximityShadow_FarRoomEligibleWhileOpenPlanOccupied(t 
 		assert.Equal(t, "within earshot of presence:kitchen", v.verdict(room).Reason, room)
 		assert.Equal(t, []string{"presence:kitchen"}, v.verdict(room).HeardBy, room)
 	}
-
-	t.Log("AND: the legacy rules allow only the dock room: every other way crosses the occupied open space")
-	assert.Equal(t, []string{"study"}, p.LegacyWouldAllow)
-
-	t.Log("AND: with control: legacy the scheduler follows the legacy rules: the bedroom is not cleaned")
-	require.NotNil(t, v.out().Plan)
-	assert.Empty(t, v.out().Plan.Rooms)
-	assert.Contains(t, v.skipReason("bedroom"), "way from the dock enters lounge")
-	v.advance(10 * time.Minute)
-	v.advance(30 * time.Second)
-	v.assertNothingStarted()
-	assert.Equal(t, "on", v.server.GetState("input_boolean.vacuum_dirty_bedroom").State)
 }
 
 // GIVEN nobody is in a room a camera sees
@@ -225,9 +204,6 @@ func TestScenario_Vacuum_ProximityShadow_SingleSightingExpiresIn60s(t *testing.T
 	since := v.verdict("kitchen").EligibleSince
 	require.NotNil(t, since)
 	assert.Equal(t, v.clk.Now(), *since, "the kitchen became eligible when the sighting expired")
-
-	t.Log("AND: the legacy rules still block the hall and the rooms behind it")
-	assert.Equal(t, []string{"kitchen", "lounge", "study"}, v.proximity().LegacyWouldAllow)
 
 	t.Log("WHEN: the camera sees a person in the hall again")
 	v.clk.Advance(30 * time.Second)
@@ -285,9 +261,6 @@ func TestScenario_Vacuum_ProximityShadow_AsleepIgnoresDoorwayBlip(t *testing.T) 
 	assert.Equal(t, "seen for less than 30s", l.Note)
 	assert.Equal(t, []string{"kitchen", "lounge", "porch", "study"}, v.proximity().ProximityWouldAllow)
 	assert.NotContains(t, v.verdict("kitchen").HeardBy, "presence:hall")
-
-	t.Log("AND: the legacy rules take the blip for a person and block the hall and the porch behind it")
-	assert.Equal(t, []string{"kitchen", "lounge", "study"}, v.proximity().LegacyWouldAllow)
 
 	t.Log("WHEN: someone is really up: the camera sees a person in the hall again 35 seconds later")
 	v.clk.Advance(35 * time.Second)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/clock"
 	"homeautomation/internal/notify"
 	"homeautomation/internal/ntfy"
 	"homeautomation/internal/plugins/statetracking"
@@ -139,6 +140,7 @@ func TestScenario_AnnouncementSpeakers_ArrivalUsesSharedList(t *testing.T) {
 	notifier := notify.NewManager(client, manager, synth, *notifyCfg, logger, false)
 	alerter := alert.NewManager(ntfy.NewMockClient(), notifier, logger)
 	tracking := statetracking.NewManager(context.Background(), client, manager, logger, false, nil, "", alerter)
+	startComputedState(t, manager, clock.NewRealClock())
 	require.NoError(t, tracking.Start())
 	defer tracking.Stop()
 	waitForProcessing(t, manager)

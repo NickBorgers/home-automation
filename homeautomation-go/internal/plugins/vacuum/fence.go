@@ -29,7 +29,7 @@ import (
 // Walls are set only before the run starts. Valetudo itself lets restrictions change at any time (its Dreame
 // code sends the firmware a map_edit action and only the firmware's answer decides), but the scheduler never
 // changes them during a job: what the firmware does with a change in the middle of a job is not known.
-// Occupancy changes during a run use the live occupancy-routing rules instead (pause or return home).
+// What a person does to a run that is going is up to the in-run rules (interrupt.go).
 
 // fenceEntity holds the owner's virtual restrictions while the scheduler's walls are up. "" means nothing is
 // waiting to be restored.
@@ -598,8 +598,8 @@ func (s *Scheduler) fenceForRun(p Plan) ([]string, error) {
 		return nil, errors.New("the owner's virtual restrictions from an earlier run are not restored yet")
 	}
 
-	restr := s.restrictions(s.blockedAreas())
-	walls, unplaced := fenceWalls(s.houseMap, s.graph, s.dockRoom, restr.NoEnter, s.cfg.FenceMargin())
+	noEnter := s.proximityNoEnter(s.proximityNow(s.timeProvider.Now()))
+	walls, unplaced := fenceWalls(s.houseMap, s.graph, s.dockRoom, noEnter, s.cfg.FenceMargin())
 	for _, d := range unplaced {
 		s.warn("fence:unplaced:"+d, "door "+d+" leads into a no-enter room but has no span in the house map; "+
 			"it cannot be fenced")
@@ -669,7 +669,7 @@ func (s *Scheduler) fenceForRun(p Plan) ([]string, error) {
 	for i, w := range walls {
 		doors = append(doors, w.door)
 		s.logger.Info("Vacuum fenced a no-enter room", zap.String("door", w.door), zap.String("from", w.from),
-			zap.String("into", w.into), zap.String("why", restr.NoEnter[w.into]), zap.Any("wall_cm", ours[i].Points))
+			zap.String("into", w.into), zap.String("why", noEnter[w.into]), zap.Any("wall_cm", ours[i].Points))
 	}
 	s.logger.Info("Vacuum virtual walls set", zap.Strings("doors", doors),
 		zap.Int("owner_walls", len(owner.VirtualWalls)), zap.Int("owner_zones", len(owner.RestrictedZones)))
@@ -692,8 +692,8 @@ func (s *Scheduler) logWouldFence(p Plan) {
 	if !s.cfg.FenceEnabled() || v == nil {
 		return
 	}
-	restr := s.restrictions(s.blockedAreas())
-	walls, unplaced := fenceWalls(s.houseMap, s.graph, s.dockRoom, restr.NoEnter, s.cfg.FenceMargin())
+	noEnter := s.proximityNoEnter(s.proximityNow(s.timeProvider.Now()))
+	walls, unplaced := fenceWalls(s.houseMap, s.graph, s.dockRoom, noEnter, s.cfg.FenceMargin())
 	if len(walls) == 0 && len(unplaced) == 0 {
 		return
 	}
@@ -714,7 +714,7 @@ func (s *Scheduler) logWouldFence(p Plan) {
 	for i, w := range walls {
 		s.logger.Info("Vacuum would fence a no-enter room", zap.String("mode", s.cfg.Mode),
 			zap.String("door", w.door), zap.String("from", w.from), zap.String("into", w.into),
-			zap.String("why", restr.NoEnter[w.into]), zap.Any("wall_cm", ours[i].Points))
+			zap.String("why", noEnter[w.into]), zap.Any("wall_cm", ours[i].Points))
 	}
 	for _, d := range unplaced {
 		s.logger.Warn("Vacuum cannot fence a door into a no-enter room: it has no span", zap.String("door", d))

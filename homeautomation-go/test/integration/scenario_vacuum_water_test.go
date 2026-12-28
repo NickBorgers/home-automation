@@ -85,7 +85,8 @@ func (v *vacuumScenario) finishRunAt(rooms ...string) {
 	v.robot.SetStatus("docked", "none")
 	v.step("lounge", battery)
 	v.step("lounge", battery)
-	require.Nil(v.t, v.out().Run, "the run ended")
+	require.NotNil(v.t, v.out().LastRun)
+	require.Equal(v.t, v.clk.Now(), *v.out().LastRun.EndedAt, "the run ended")
 }
 
 // GIVEN nobody is home and the hall and the porch are dirty
@@ -111,7 +112,7 @@ func TestScenario_Vacuum_OutOfWaterVacuumsOnly(t *testing.T) {
 	v.advance(30 * time.Second)
 
 	t.Log("THEN: the run ends at once, without waiting 30 minutes")
-	require.Nil(t, v.out().Run, "the run ended")
+	require.NotNil(t, v.out().LastRun, "the run ended")
 	assert.Equal(t, "no_water", v.out().LastRun.Outcome)
 	assert.Empty(t, v.out().LastRun.Done, "the hall was not finished")
 	waitForServerState(t, v.server, waterHelper, "on")
@@ -152,6 +153,7 @@ func TestScenario_Vacuum_OutOfWaterVacuumsOnly(t *testing.T) {
 	v.finishRunAt("hall", "porch")
 
 	t.Log("WHEN: someone comes home, after the run cooldown is over")
+	v.robot.SetBattery(60)      // too low to start a run while the helper is still on
 	v.advance(15 * time.Minute) // the rooms are due, not asked for by hand, so the next run waits run_cooldown
 	require.NoError(t, v.sm.SetBool("isAnyoneHome", true))
 	v.tick()
@@ -441,7 +443,7 @@ func TestScenario_Vacuum_ReseatedEmptyTankFallsBackToVacuuming(t *testing.T) {
 	require.Equal(t, "full", v.out().Run.Treatment)
 	v.robot.SetStatus("error", "none")
 	v.tick()
-	require.Nil(t, v.out().Run)
+	require.NotNil(t, v.out().LastRun)
 	require.Equal(t, "no_water", v.out().LastRun.Outcome)
 
 	t.Log("THEN: the helper is on again and the next run vacuums instead of mopping")

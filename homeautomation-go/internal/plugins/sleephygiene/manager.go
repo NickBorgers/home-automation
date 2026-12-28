@@ -96,11 +96,24 @@ type Manager struct {
 
 	// fadeMu serializes wake-music activation with bedroom fade volume commands.
 	// fadeGeneration invalidates goroutines left over from an older fade.
-	// activeFades counts the speaker fades of the current generation that are
-	// still running, so isFadeOutInProgress clears only when the last one ends.
-	fadeMu         sync.Mutex
-	fadeGeneration uint64
-	activeFades    int
+	// activeFades counts speakers that have not yet reached zero in the current generation.
+	fadeMu            sync.Mutex
+	fadeGeneration    uint64
+	activeFades       int
+	onSleepFadeSilent func()
+
+	// The bed-off calls go to a slow cloud service, so they run in the background.
+	// bedOffCancel drops the calls that are not sent yet. bedOffWG lets Stop wait
+	// for the goroutine. bedOffMu orders a new start against Stop closing stopChan.
+	bedOffMu     sync.Mutex
+	bedOffCancel context.CancelFunc
+	bedOffWG     sync.WaitGroup
+}
+
+// bedClimateEntities are the two sides of the Eight Sleep Pod.
+var bedClimateEntities = []string{
+	"climate.nick_s_eight_sleep_side_climate",
+	"climate.caroline_s_eight_sleep_side_climate",
 }
 
 // NewManager creates a new Sleep Hygiene manager
@@ -140,6 +153,11 @@ func (m *Manager) SetSleepFunc(fn SleepFunc) {
 // SetSpeakerClient sets the client used to read and change Sonos volume.
 func (m *Manager) SetSpeakerClient(client speakerClient) {
 	m.speakerClient = client
+}
+
+// SetSleepFadeSilentCallback registers the Music history notification. Call before Start.
+func (m *Manager) SetSleepFadeSilentCallback(callback func()) {
+	m.onSleepFadeSilent = callback
 }
 
 // Start begins monitoring state changes and managing sleep hygiene
@@ -189,6 +207,16 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("failed to subscribe to isMasterAsleep: %w", err)
 	}
 	m.subscriptions = append(m.subscriptions, masterAsleepSub)
+
+	// Sex mode sets this type just before it sets the bed temperature, so a pending bed-off is stale.
+	musicTypeSub, err := m.stateManager.Subscribe("musicPlaybackType", m.handleMusicPlaybackTypeChange)
+	if err != nil {
+		masterAsleepSub.Unsubscribe()
+		m.subscriptions = nil
+		cleanup()
+		return fmt.Errorf("failed to subscribe to musicPlaybackType: %w", err)
+	}
+	m.subscriptions = append(m.subscriptions, musicTypeSub)
 
 	// Clear any stale isWakeSequenceActive from previous run/crash.
 	// Wake sequences can't persist across app restarts - if we're starting fresh,
@@ -246,8 +274,13 @@ func (m *Manager) Stop() {
 		m.ticker.Stop()
 	}
 
-	// Signal stop
+	// Signal stop, and drop bed-off calls that are not sent yet
+	m.bedOffMu.Lock()
 	close(m.stopChan)
+	if m.bedOffCancel != nil {
+		m.bedOffCancel()
+	}
+	m.bedOffMu.Unlock()
 
 	// Unsubscribe from all state subscriptions
 	for _, sub := range m.subscriptions {
@@ -262,6 +295,8 @@ func (m *Manager) Stop() {
 		}
 	}
 	m.haSubscriptions = nil
+
+	m.bedOffWG.Wait()
 
 	m.logger.Info("Sleep Hygiene Manager stopped")
 }
@@ -297,6 +332,10 @@ func (m *Manager) handleMasterAsleepChange(key string, oldValue, newValue interf
 	// Update shadow state inputs at start of handler
 	m.updateShadowInputs()
 
+	if newAsleep {
+		m.cancelBedOff()
+	}
+
 	// If person woke up (isMasterAsleep changed to false)
 	if !newAsleep {
 		// Clear isSleepPrepActive - person is awake, lighting should resume normal control
@@ -310,17 +349,7 @@ func (m *Manager) handleMasterAsleepChange(key string, oldValue, newValue interf
 			}
 
 			// Turn off Eight Sleep Pod - no need to heat/cool when nobody is in bed
-			m.logger.Info("Turning off Eight Sleep Pod climate for both sides")
-			for _, entity := range []string{
-				"climate.nick_s_eight_sleep_side_climate",
-				"climate.caroline_s_eight_sleep_side_climate",
-			} {
-				if err := m.haClient.CallService(m.ctx, "climate", "turn_off", map[string]interface{}{
-					"entity_id": entity,
-				}); err != nil {
-					m.logger.Error("Failed to turn off Eight Sleep climate", zap.String("entity", entity), zap.Error(err))
-				}
-			}
+			m.startBedOff()
 		}
 
 		// Check if wake sequence was active
@@ -347,6 +376,64 @@ func (m *Manager) handleMasterAsleepChange(key string, oldValue, newValue interf
 			}
 			// Update shadow state
 			m.shadowTracker.UpdateWakeSequenceStatus("inactive")
+		}
+	}
+}
+
+// handleMusicPlaybackTypeChange drops a pending bed-off when sex mode starts.
+func (m *Manager) handleMusicPlaybackTypeChange(_ string, _, newValue interface{}) {
+	if newValue == "sex" {
+		m.cancelBedOff()
+	}
+}
+
+// startBedOff turns off both bed sides in the background, because state handlers run one after
+// another and a slow call here would delay every later handler of the same change.
+func (m *Manager) startBedOff() {
+	m.bedOffMu.Lock()
+	defer m.bedOffMu.Unlock()
+
+	select {
+	case <-m.stopChan:
+		return
+	default:
+	}
+	if m.bedOffCancel != nil {
+		m.bedOffCancel()
+	}
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.bedOffCancel = cancel
+	m.bedOffWG.Add(1)
+	go func() {
+		defer m.bedOffWG.Done()
+		defer cancel()
+		m.turnOffBed(ctx)
+	}()
+}
+
+// cancelBedOff drops bed-off calls and retries that are not sent yet. A call that is
+// already sent cannot be recalled.
+func (m *Manager) cancelBedOff() {
+	m.bedOffMu.Lock()
+	defer m.bedOffMu.Unlock()
+	if m.bedOffCancel != nil {
+		m.bedOffCancel()
+	}
+}
+
+// turnOffBed turns off the bed sides one at a time, so that a newer intent can still
+// stop the second call while the first is in flight.
+func (m *Manager) turnOffBed(ctx context.Context) {
+	m.logger.Info("Turning off Eight Sleep Pod climate for both sides")
+	for _, entity := range bedClimateEntities {
+		if ctx.Err() != nil {
+			m.logger.Info("Skipping stale Eight Sleep turn-off", zap.String("entity", entity))
+			continue
+		}
+		if err := m.haClient.CallService(ctx, "climate", "turn_off", map[string]interface{}{
+			"entity_id": entity,
+		}); err != nil {
+			m.logger.Error("Failed to turn off Eight Sleep climate", zap.String("entity", entity), zap.Error(err))
 		}
 	}
 }
@@ -679,7 +766,12 @@ func (m *Manager) fadeOutSpeakerGeneration(speakerEntityID string, fadeGeneratio
 		m.logger.Info("Speaker volume already at 0, skipping fade-out", zap.String("speaker", speakerEntityID))
 		// This speaker's fade-out is effectively complete
 		if !m.readOnly {
-			m.finishFade()
+			m.fadeMu.Lock()
+			lastFade := fadeGeneration == m.fadeGeneration && m.markFadeSilentLocked()
+			m.fadeMu.Unlock()
+			if lastFade {
+				m.finishFade(fadeGeneration)
+			}
 		}
 		// Mark fade-out as inactive in shadow state (consistent with other abort paths)
 		m.shadowTracker.UpdateFadeOutProgress(speakerEntityID, 0)
@@ -690,6 +782,7 @@ func (m *Manager) fadeOutSpeakerGeneration(speakerEntityID string, fadeGeneratio
 		zap.String("speaker", speakerEntityID),
 		zap.Int("volume", currentVolume))
 
+	var lastFade bool
 	for currentVolume > 0 {
 		// Check if fade out was aborted
 		isFadeOut, err := m.stateManager.GetBool("isFadeOutInProgress")
@@ -756,6 +849,9 @@ func (m *Manager) fadeOutSpeakerGeneration(speakerEntityID string, fadeGeneratio
 				zap.Error(err))
 			// Continue anyway - don't abort the fade out for transient errors
 		}
+		if currentVolume == 0 {
+			lastFade = m.markFadeSilentLocked()
+		}
 		m.fadeMu.Unlock()
 
 		// Update currentlyPlayingMusic state
@@ -811,20 +907,30 @@ func (m *Manager) fadeOutSpeakerGeneration(speakerEntityID string, fadeGeneratio
 	m.logger.Info("Fade out complete - speaker volume reached 0",
 		zap.String("speaker", speakerEntityID))
 
-	m.finishFade()
+	if lastFade {
+		m.finishFade(fadeGeneration)
+	}
 }
 
-// finishFade marks one speaker fade as complete. It clears isFadeOutInProgress
-// only when no other speaker fade is still running. Otherwise the first speaker
-// to reach 0 would abort the fade of a louder speaker.
-func (m *Manager) finishFade() {
-	m.fadeMu.Lock()
+// markFadeSilentLocked counts a speaker at zero before its final wait and reports whether it was the last.
+func (m *Manager) markFadeSilentLocked() bool {
 	if m.activeFades > 0 {
 		m.activeFades--
 	}
-	remaining := m.activeFades
-	m.fadeMu.Unlock()
-	if remaining > 0 {
+	if m.activeFades != 0 {
+		return false
+	}
+	if m.onSleepFadeSilent != nil {
+		m.onSleepFadeSilent()
+	}
+	return true
+}
+
+// finishFade clears the flag after the last speaker's final wait, unless wake music took over.
+func (m *Manager) finishFade(fadeGeneration uint64) {
+	m.fadeMu.Lock()
+	defer m.fadeMu.Unlock()
+	if fadeGeneration != m.fadeGeneration {
 		return
 	}
 	if err := m.stateManager.SetBool("isFadeOutInProgress", false); err != nil {

@@ -56,7 +56,8 @@ type MockHAServer struct {
 	registryFailure bool // Registry list requests fail while true
 
 	responders   map[string]ServiceResponder // "domain.service" -> responder
-	respondersMu sync.RWMutex
+	holds        map[string]chan struct{}    // "domain.service" -> closed when held calls may be answered
+	respondersMu sync.RWMutex                // Protects responders and holds
 }
 
 // ServiceResponder answers one call_service request. Return the service's response data, which the server
@@ -270,6 +271,21 @@ func (s *MockHAServer) SetServiceResponder(domain, service string, responder Ser
 		return
 	}
 	s.responders[key] = responder
+}
+
+// HoldServiceCalls makes domain.service slow: the server records each call at once but does not answer it
+// until release is called. Other messages on the same connection are still answered, as in Home Assistant.
+// Calls that arrive after release are answered normally. release may be called more than once.
+func (s *MockHAServer) HoldServiceCalls(domain, service string) (release func()) {
+	hold := make(chan struct{})
+	s.respondersMu.Lock()
+	defer s.respondersMu.Unlock()
+	if s.holds == nil {
+		s.holds = make(map[string]chan struct{})
+	}
+	s.holds[domain+"."+service] = hold
+	var once sync.Once
+	return func() { once.Do(func() { close(hold) }) }
 }
 
 // SetRegistries sets what the entity and device registry list requests return.
@@ -735,6 +751,23 @@ func (s *MockHAServer) handleCallService(wrapper *connWrapper, msg json.RawMessa
 	s.serviceCalls = append(s.serviceCalls, call)
 	s.callsMu.Unlock()
 
+	s.respondersMu.RLock()
+	hold := s.holds[req.Domain+"."+req.Service]
+	s.respondersMu.RUnlock()
+	if hold != nil {
+		go func() {
+			<-hold
+			s.answerCallService(wrapper, msg, req, call)
+		}()
+		return
+	}
+	s.answerCallService(wrapper, msg, req, call)
+}
+
+// answerCallService applies a recorded service call to the mock state and sends its result.
+func (s *MockHAServer) answerCallService(
+	wrapper *connWrapper, msg json.RawMessage, req CallServiceRequest, call ServiceCall,
+) {
 	s.respondersMu.RLock()
 	responder := s.responders[req.Domain+"."+req.Service]
 	s.respondersMu.RUnlock()

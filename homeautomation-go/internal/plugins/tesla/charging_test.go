@@ -157,6 +157,44 @@ func TestPlanCharging(t *testing.T) {
 	assert.Equal(t, "battery 41% is below the 50% floor: charge at full speed", plan.reason)
 }
 
+func TestSurplusAmps(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name    string
+		surplus float64
+		maxAmps int
+		age     time.Duration
+		want    int
+	}{
+		{"no surplus", -500, 32, 0, 0},
+		{"just below the floor", 1919, 32, 0, 0},
+		{"at the floor", 1920, 32, 0, 8},
+		{"just below the second step", 3839, 32, 0, 8},
+		{"between steps rounds down", 5000, 32, 0, 16},
+		{"just below the maximum", 7679, 32, 0, 24},
+		{"at the maximum", 7680, 32, 0, 32},
+		{"above the maximum", 12000, 32, 0, 32},
+		{"maximum that is not a whole step", 7200, 30, 0, 30},
+		{"charger below one step", 1440, 6, 0, 6},
+		{"surplus below a small charger", 1439, 6, 0, 0},
+		{"unknown maximum allows the slowest rate", 12000, 0, 0, 8},
+		{"stale reading", 12000, 32, powerwallMaxReadingAge + time.Second, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// The house load holds 1 kW besides the car's 1,920 W.
+			pw := shadowstate.TeslaPowerwall{
+				SolarPower: tc.surplus + 1000, HomePower: 2920, LastUpdate: now.Add(-tc.age),
+			}
+			white := surplusAmps(pw, now, tc.maxAmps, 1920)
+			assert.Equal(t, tc.want, white)
+			green := surplusAmps(pw, now, planCharging("green", 70, 80, tc.maxAmps).amps, 1920)
+			assert.GreaterOrEqual(t, white, green, "white must never charge less than green")
+		})
+	}
+	assert.Zero(t, surplusAmps(shadowstate.TeslaPowerwall{SolarPower: 12000}, now, 32, 0), "no reading yet")
+}
+
 func TestDistanceMeters(t *testing.T) {
 	assert.InDelta(t, 0, distanceMeters(homeLat, homeLon, homeLat, homeLon), 0.001)
 	// One thousandth of a degree of latitude is about 111 m everywhere.

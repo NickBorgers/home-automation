@@ -100,6 +100,11 @@ func NewComputedStateRegistry(manager *Manager, logger *zap.Logger) *ComputedSta
 	}
 }
 
+// SetClock sets the clock for the departure debounce (for tests). Call it before Start.
+func (r *ComputedStateRegistry) SetClock(c clock.Clock) {
+	r.clock = c
+}
+
 // Register adds a computed state provider to the registry
 // The provider will not be active until Start() is called
 func (r *ComputedStateRegistry) Register(provider *ComputedStateProvider) error {

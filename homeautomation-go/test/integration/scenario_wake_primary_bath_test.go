@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/clock"
 	"homeautomation/internal/config"
 	"homeautomation/internal/plugins/music"
 	"homeautomation/internal/plugins/sleephygiene"
@@ -132,6 +133,7 @@ func TestScenario_WakeSequence_PrimaryBathFadesThenJoinsMorning(t *testing.T) {
 	server.SetState("sensor.caroline_s_eight_sleep_side_bed_state_type", "none", nil)
 	server.SetState("light.primary_suite", "off", nil)
 
+	startComputedState(t, stateManager, clock.NewRealClock())
 	require.NoError(t, stateTracking.Start())
 	require.NoError(t, musicManager.Start())
 	require.NoError(t, sleepHygiene.Start())

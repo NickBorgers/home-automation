@@ -44,7 +44,7 @@ All 54 state variables currently implemented in the Go application, organized by
 | isEarlyWakeActive | input_boolean.early_wake_active | Someone is up while a bedroom sleeps; latches isAnyoneHomeAndAwake (set by earlywake/picos, cleared on normal wake or at bedtime) | - |
 | isSleepPrepActive | input_boolean.sleep_prep_active | Sleep prep in progress (go_to_bed fired, waiting for sleep detection) | - |
 | isFreeEnergyAvailable | input_boolean.free_energy_available | Legacy metered-grid flag, retired (always false) | - |
-| isGridAvailable | input_boolean.grid_available | Grid power availability, set by the Tesla plugin from the Powerwalls' grid state | - |
+| isGridAvailable | input_boolean.grid_available | Grid power availability, set by the Tesla plugin from the Powerwalls' grid state | ComputedOutput |
 | isExpectingSomeone | input_boolean.expecting_someone | Expecting a visitor | - |
 | isNickOfficeOccupied | input_boolean.nick_office_occupied | Nick's office occupancy sensor | - |
 | isKitchenOccupied | input_boolean.kitchen_occupied | Logical kitchen occupancy emitted by the room-presence plugin from Frigate camera events | ComputedOutput |
@@ -78,7 +78,7 @@ All 54 state variables currently implemented in the Go application, organized by
 | dayPhase | input_text.day_phase | Current day phase (morning, day, sunset, dusk, winddown, night) | - |
 | sunevent | input_text.sun_event | Current sun event | - |
 | musicPlaybackType | input_text.music_playback_type | Current music mode (day, evening, sleep, etc.) | - |
-| currentlyPlayingMusicUri | input_text.currently_playing_music_uri | URI of currently playing music | - |
+| currentlyPlayingMusicUri | input_text.currently_playing_music_uri | Playlist in each music zone that plays, sorted by zone, for Home Assistant history. `none` when no zone plays. See [MUSIC_PLAYBACK.md](../flows/MUSIC_PLAYBACK.md#what-plays-in-home-assistant-history) | - |
 | musicPlaylistRotation | input_text.music_playlist_rotation | Playlist rotation state (JSON) | - |
 | batteryEnergyLevel | input_text.battery_energy_level | Battery level category | ComputedOutput |
 | currentEnergyLevel | input_text.current_energy_level | Overall energy level | ComputedOutput |

@@ -1938,6 +1938,8 @@ func TestThermalBattery_EndOfRunClearsState(t *testing.T) {
 			defer cancel()
 			ls := NewManager(ctx, env.MockHA, env.StateMgr, env.Logger, tt.readOnly, nil, nil, testEVCharger)
 			ls.mu.Lock()
+			ls.thermalBatteryDeferred = true // the run starts after a deferral
+			ls.thermalBatteryDeferCancel = make(chan struct{})
 			ls.activateThermalBattery()
 			require.True(t, ls.thermalBatteryActive)
 			ls.mu.Unlock()
@@ -1947,6 +1949,8 @@ func TestThermalBattery_EndOfRunClearsState(t *testing.T) {
 			ls.mu.Lock()
 			defer ls.mu.Unlock()
 			assert.False(t, ls.thermalBatteryActive)
+			assert.False(t, ls.thermalBatteryDeferred)
+			assert.Nil(t, ls.thermalBatteryDeferCancel)
 			assert.Nil(t, ls.savedSetpoints)
 			assert.Zero(t, ls.thermalBatteryStepsDone)
 			assert.Zero(t, ls.thermalBatteryTargetSteps)

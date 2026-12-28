@@ -511,7 +511,6 @@ class CommittingJobsWiringTest(unittest.TestCase):
         (ASSISTANT, "resolve-issue"),
         (ASSISTANT, "resolve-pr-conflicts"),
         (REVIEW, "resolve-merge-conflicts"),
-        (REVIEW, "merge-decision"),
         (REVIEW, "fix-test-failures"),
         (REVIEW, "implement-blockers"),
     )
@@ -569,7 +568,7 @@ class CommittingJobsWiringTest(unittest.TestCase):
 
     def test_direct_push_prompts_require_clean_tree_and_final_hook_run(self):
         prompts = ROOT / ".github/ci/prompts"
-        for name in ("resolve-issue", "resolve-pr-conflicts", "merge-decision"):
+        for name in ("resolve-issue", "resolve-pr-conflicts"):
             with self.subTest(name):
                 text = (prompts / f"{name}.md").read_text()
                 self.assertIn("git status --porcelain", text)

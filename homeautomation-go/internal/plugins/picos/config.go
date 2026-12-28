@@ -79,7 +79,8 @@ type Button struct {
 	Target string `yaml:"target"`
 
 	// SleepTarget overrides Target while nobody is home and awake.
-	SleepTarget string `yaml:"sleep_target"`
+	SleepTarget     string `yaml:"sleep_target"`
+	PathOnlyAtNight bool   `yaml:"path_only_at_night"`
 
 	// PathLights, if set, light a dim night path on an up-press while the house is asleep.
 	PathLights *PathLights `yaml:"path_lights"`
@@ -181,6 +182,9 @@ func (c *Config) Validate() error {
 		}
 		if !targets[b.Target] {
 			return fmt.Errorf("buttons[%d] (%s): unknown target %q", i, b.Name, b.Target)
+		}
+		if b.PathOnlyAtNight && (b.SleepTarget == "" || b.PathLights == nil) {
+			return fmt.Errorf("buttons[%d] (%s): path_only_at_night needs sleep_target and path_lights", i, b.Name)
 		}
 		if b.SleepTarget != "" {
 			if !targets[b.SleepTarget] {

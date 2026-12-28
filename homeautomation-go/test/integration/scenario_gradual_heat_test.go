@@ -16,9 +16,11 @@ import (
 // jump can start the auxiliary heat, which drains the battery."
 //
 // Invariants:
-//   - The app never leaves a heating target more than two degrees above the
+//   - The app never writes a heating target more than two degrees above the
 //     room, whichever controller asked for the heat. Preconditioning can add its
 //     one-degree step to that.
+//   - A schedule target is only visible after the hold is released. If that
+//     target is far above the room, the app takes the zone back at once.
 //   - The walk ends at the goal, with the hold released when nothing needs it.
 //   - Less heat is never delayed: a new outage lowers the target at once.
 //   - A change that a person makes at the thermostat is not walked or undone.
@@ -82,6 +84,7 @@ func TestScenario_GradualHeat_UnknownComfortUsesSchedule(t *testing.T) {
 	t.Log("WHEN: The grid returns, THEN: the app walks to the target that the schedule reports")
 	f.grid(true)
 	f.requireWalkStep(coldRoom+2, "the schedule target must be replaced by a paced one")
+	assert.Equal(t, comfortLow-coldRoom, f.sim.scheduleGap(), "the schedule applies its full target until the app reacts")
 	f.warmTo(coldRoom+1, comfortLow)
 	f.eventually(f.windowsFixture.released, "the walk must end released")
 	f.assertPaced()
@@ -99,8 +102,9 @@ func TestScenario_GradualHeat_ScheduleMovedDuringOutage(t *testing.T) {
 	f.warmPartly(coldRoom+1, comfortLow-3)
 	f.sim.setRoom(comfortLow - 2)
 
-	t.Log("THEN: The rest is walked too")
+	t.Log("THEN: The schedule target applies until the app reacts, and the rest is walked too")
 	f.warmTo(comfortLow-1, laterTarget)
+	assert.Greater(t, f.sim.scheduleGap(), 2.0, "the release applies the new schedule target")
 	f.eventually(f.windowsFixture.released, "the walk must end released")
 	f.assertPaced()
 }

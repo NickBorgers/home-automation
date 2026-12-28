@@ -354,7 +354,7 @@ var pluginRegistry = []PluginMetadata{
 	{
 		Name:        "music",
 		Description: "Manages music playback mode and Sonos control",
-		Reads:       []string{"dayPhase", "isAnyoneAsleep", "isAnyoneHome", "musicPlaybackType", "audioReset", "isMusicHoldActive"},
+		Reads:       []string{"dayPhase", "isAnyoneAsleep", "isAnyoneHome", "musicPlaybackType", "audioReset", "isMusicHoldActive", "currentlyPlayingMusicUri"},
 		Writes:      []string{"musicPlaybackType", "currentlyPlayingMusicUri", "isMusicHoldActive"},
 	},
 	{

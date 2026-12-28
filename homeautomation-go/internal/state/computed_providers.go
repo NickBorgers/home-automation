@@ -172,8 +172,9 @@ func RegisterSleepProviders(registry *ComputedStateRegistry, callbacks *Computed
 //   - Dependency on the debounced isAnyoneHome rather than the raw isAnyOwnerHome,
 //     so downstream consumers (lighting off-sweep, sleep detection, etc.) inherit
 //     the 5-minute departure debounce that absorbs GPS/WiFi presence bounce.
-//     See computed.go SetupComputedState doc comment and PR #1119 (2026-05-17
-//     incident) for context.
+//     The raw signal turned the bedroom light off seconds after the last owner
+//     left, and sleep detection misread that as "going to bed" (PR #1119,
+//     2026-05-17 incident).
 //   - Special wake sequence latch behavior for morning wake-up
 //
 // The wake sequence latch is handled via a LatchProvider that tracks the latch state.

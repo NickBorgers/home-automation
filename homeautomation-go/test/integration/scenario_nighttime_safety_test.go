@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/clock"
 	"homeautomation/internal/config"
 	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/lighting"
@@ -75,6 +76,7 @@ func setupNighttimeSafetyTest(t *testing.T) (*nighttimeSafetyTestEnv, func()) {
 	}
 
 	// Start plugins in correct order
+	startComputedState(t, stateManager, clock.NewRealClock())
 	require.NoError(t, env.stateTracking.Start())
 	require.NoError(t, env.lighting.Start())
 	require.NoError(t, env.music.Start())

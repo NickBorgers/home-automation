@@ -29,7 +29,7 @@ graph TB
             HAClient[HA WebSocket Client<br/>internal/ha/client.go]
             StateManager[State Manager<br/>internal/state/manager.go]
             Variables[State Variables<br/>internal/state/variables.go]
-            Computed[Computed State<br/>internal/state/computed.go]
+            Computed[Computed State Registry<br/>internal/state/computed_registry.go]
         end
 
         subgraph "Observability Layer"
@@ -277,7 +277,7 @@ sequenceDiagram
     HA-->>HAC: State Array
     HAC-->>SM: States
     SM->>SM: Parse & Cache All Variables
-    SM->>SM: SetupComputedState()
+    SM->>SM: SetupComputedStateV2WithEnergy()
 
     Main->>ST: NewTracker()
     Main->>API: NewServer(stateManager, shadowTracker, port)
@@ -1079,10 +1079,15 @@ graph LR
     EightSleepAlarm --> SleepHygiene
     EightSleepStage --> SleepHygiene
 
-    StateTracking --> AnyOwnerHome
-    StateTracking --> AnyoneHome
-    StateTracking --> AnyoneAsleep
-    StateTracking --> EveryoneAsleep
+    NickHome --> AnyOwnerHome
+    CarolineHome --> AnyOwnerHome
+    AnyOwnerHome -->|departure debounced| AnyoneHome
+    AssistantHere --> AnyoneHome
+    MasterAsleep --> AnyoneAsleep
+    GuestAsleep --> AnyoneAsleep
+    MasterAsleep --> EveryoneAsleep
+    GuestAsleep --> EveryoneAsleep
+    HaveGuests --> EveryoneAsleep
     StateTracking -->|Optional empty-area rule| GuestAsleep
     StateTracking --> OwnerJustReturned
 
@@ -1109,6 +1114,7 @@ graph LR
     MasterAsleep --> Music
     DayPhase --> Music
     WakeActive --> Music
+    FadeOut -->|fade completion updates playlist history| Music
     AnyoneHomeAndAwake --> Music
     MusicHold -.->|read at startup| Music
     Music --> MusicHold
@@ -1150,6 +1156,7 @@ graph LR
 
     AlarmTime --> SleepHygiene
     MasterAsleep --> SleepHygiene
+    MusicType --> SleepHygiene
     AnyoneHome --> SleepHygiene
     SleepHygiene --> FadeOut
     SleepHygiene --> WakeActive

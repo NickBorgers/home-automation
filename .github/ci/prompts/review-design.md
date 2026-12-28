@@ -40,6 +40,11 @@ ${ISSUE_COMMENTS}
      doing Z instead").
    - If the issue specifies no algorithm or data sources (e.g., a simple bug report),
      note that and mark PASS (N/A) — do not fabricate a quote.
+   - DESIGN NOTE: if the PR body has a design note under `## Design`, also compare the code with it: the owner
+     component, the signals, and what decides between controllers of the same device. An unexplained difference
+     is a FAIL. A change that an earlier review round asked for is not a difference. If the PR resolves an issue,
+     is large by the DESIGN STEP list in `.git/ci-pipeline/.github/ci/prompts/resolve-issue.md` and has no note,
+     say so under Worth Considering and answer the note's questions about signals and controllers yourself.
    - FAIL is BLOCKING. Do not issue a FAIL for pure style / naming divergence; only for
      strategy or data-source divergence. When issuing a FAIL, also list it under
      ### Blocking Issues so reviewers scanning that section cannot miss it.
@@ -74,8 +79,8 @@ Reference docs/architecture/ARCHITECTURE.md and docs/reference/SHADOW_STATE.md f
 
 ${REVIEW_SCOPE}
 
-IMPORTANT: Do NOT push commits. You are a parallel reviewer — only comment.
-If you find issues that need fixing, describe them precisely so the merge-decision agent can apply fixes.
+IMPORTANT: Do NOT push commits. You are a reviewer — only comment.
+If you find issues that need fixing, describe them precisely so the implementation agent can build them.
 
 For line-specific design concerns, you may also post inline review comments via
 `gh api repos/${REPO}/pulls/${PR_NUMBER}/reviews` with event=COMMENT.

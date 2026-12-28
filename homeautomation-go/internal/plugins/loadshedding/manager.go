@@ -127,7 +127,7 @@ type Manager struct {
 	// redShed is true from red until green or white. At yellow with the grid up, only
 	// shedding that red started continues.
 	redShed          bool
-	nonHVACLoadsShed bool // Whether the EV charger is shed
+	nonHVACLoadsShed bool // Whether the last successful command turned the EV charger off, or a restore is due
 	// evChargerSwitch is the EV charger switch entity. Empty means no EV charger is configured,
 	// so load shedding skips the EV charger step.
 	evChargerSwitch string

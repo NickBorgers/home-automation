@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/clock"
 	"homeautomation/internal/plugins/lighting"
 	"homeautomation/internal/plugins/music"
 	"homeautomation/internal/plugins/statetracking"
@@ -77,6 +78,7 @@ func setupConcurrentTest(t *testing.T) (*concurrentEnv, func()) {
 	})
 
 	// Start plugins in priority order
+	startComputedState(t, manager, clock.NewRealClock())
 	require.NoError(t, env.stateTracking.Start(), "Failed to start state tracking")
 	require.NoError(t, env.lighting.Start(), "Failed to start lighting")
 	require.NoError(t, env.music.Start(), "Failed to start music")

@@ -195,12 +195,14 @@ flowchart TD
     end
 
     getVolume --> reduce
-    reduce --> delay
+    reduce --> checkZero
+    checkZero -->|No| delay
     delay --> checkAbort
     checkAbort -->|Yes| stop["Stop fade-out"]
-    checkAbort -->|No| checkZero
-    checkZero -->|No| reduce
-    checkZero -->|Yes| done["Fade complete"]
+    checkAbort -->|No| reduce
+    checkZero -->|Yes| silent["Count speaker as silent<br/>Notify Music if all are silent"]
+    silent --> finalWait["Wait one final interval"]
+    finalWait --> done["Fade complete"]
 
     formula --> delay
     examples --> formula
@@ -211,7 +213,9 @@ flowchart TD
 
 Sleep hygiene reads and sets the volume through SoCo-CLI using the Sonos names `Primary Bed` and `Primary Bath`; the fade does not use a Home Assistant `media_player` entity.
 If the initial volume read fails or is invalid, that speaker's fade is skipped instead of assuming a high starting volume.
-Each speaker fades on its own. `isFadeOutInProgress` clears only after the last speaker reaches 0, so a quieter speaker that finishes first does not stop a louder one.
+Each speaker fades on its own. The last speaker to reach zero tells Music to clear the sleep playlist from history.
+On natural completion, `isFadeOutInProgress` still clears after the final wait, so a quieter speaker that reaches zero
+first does not stop a louder one's fade.
 
 Wake music takes ownership of the bedroom speaker volume. Before setting
 `musicPlaybackType` to `wakeup`, sleep hygiene invalidates the active fade generation while
@@ -314,7 +318,9 @@ flowchart TD
 | `isWakeSequenceActive` | bool | Wake sequence lights are protected |
 | `musicPlaybackType` | string | Set to "sleep" at bedtime, "wakeup" after lights up |
 
-On wake (when `isMasterAsleep` transitions false), the plugin also calls `climate.turn_off` on both Eight Sleep Pod climate entities (`climate.nick_s_eight_sleep_side_climate` and `climate.caroline_s_eight_sleep_side_climate`). This is a fire-and-forget side-effect — errors are logged but do not affect the wake sequence.
+On wake (when `isMasterAsleep` transitions false), the plugin also calls `climate.turn_off` on both Eight Sleep Pod climate entities (`climate.nick_s_eight_sleep_side_climate` and `climate.caroline_s_eight_sleep_side_climate`). The calls run in the background, because the bed uses a cloud service that can answer slowly. Later handlers of the same state change, such as lighting, do not wait for them. Errors are logged and do not affect the wake sequence.
+
+The two sides are turned off one at a time. If the master is asleep again, if `musicPlaybackType` changes to `sex` (sex mode then sets the bed temperature), or if the plugin stops, calls and retries that are not sent yet are dropped. A call that is already sent cannot be recalled.
 
 ## Related Documentation
 

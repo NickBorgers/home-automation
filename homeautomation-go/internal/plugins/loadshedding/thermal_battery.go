@@ -314,12 +314,6 @@ func (m *Manager) directionFromHourlyForecast(
 	}
 
 	// Solar tail reached — proceed to activate.
-	// Clear any deferred state (timer goroutine will see deferred=false and exit).
-	if m.thermalBatteryDeferred {
-		m.stopDeferredActivationTimer()
-		m.thermalBatteryDeferred = false
-	}
-
 	m.logger.Info("Thermal battery: solar tail reached, activating now",
 		zap.String("stress_direction", stressDir),
 		zap.String("forecast_stress", forecastStress))
@@ -438,6 +432,11 @@ func (m *Manager) startPreconditioning(
 
 	m.thermalBatteryActive = true
 	m.thermostats.assign(claimPreconditioning)
+
+	// The run has started, so no activation is pending. Every path that starts a run comes
+	// through here. A re-check that stayed scheduled would later end the coasting period.
+	m.stopDeferredActivationTimer()
+	m.thermalBatteryDeferred = false
 
 	directionLabel := "DOWN (pre-cool)"
 	if direction == "up" {
@@ -693,7 +692,8 @@ func (m *Manager) stopThermalBatteryStepping() {
 }
 
 // endPreconditioningRun clears the state of the current run and gives the zones back to the
-// schedule. It sends no command and leaves the hysteresis and deferral state alone.
+// schedule. It sends no command and leaves the hysteresis state alone. There is no deferral to
+// clear, because startPreconditioning cleared it.
 // Must be called with mu held.
 func (m *Manager) endPreconditioningRun() {
 	m.thermalBatteryActive = false

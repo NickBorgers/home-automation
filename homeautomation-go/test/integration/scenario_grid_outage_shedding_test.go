@@ -11,6 +11,7 @@ import (
 	"homeautomation/internal/plugins/tesla"
 	"homeautomation/internal/powerwallsim"
 	"homeautomation/internal/shadowstate"
+	"homeautomation/internal/state"
 	"homeautomation/internal/testlogger"
 
 	"github.com/stretchr/testify/assert"
@@ -30,6 +31,7 @@ import (
 //   - The thermostats are never turned off. The low target always stays set.
 //   - The one-hour rate limit never delays the start of the outage band.
 //   - A command that fails is sent again, without a new energy or grid event.
+//     The EV charger and the thermostats do not wait for each other here.
 //   - At yellow with the grid, shedding that only the outage started ends.
 //     Shedding that red started continues until green, at the normal band.
 //
@@ -193,6 +195,80 @@ func TestScenario_GridOutage_FailedCommandIsRetried(t *testing.T) {
 	f.requireHeld(outageLow, "a failed outage command must be sent again")
 }
 
+func (f *outageFixture) evCharger(on bool) func() bool {
+	return func() bool { return f.sim.switchIs(exampleEVCharger.Switch, on) }
+}
+
+func TestScenario_GridOutage_FailedEVCommandIsRetried(t *testing.T) {
+	t.Parallel()
+	f := newOutageFixture(t, "yellow", true)
+	f.startWithRateLimit(0)
+
+	t.Log("GIVEN: The charger rejects one command when the outage starts")
+	f.sim.failNextSwitch("turn_off", exampleEVCharger.Switch)
+	f.grid(false)
+	require.True(t, f.held(outageLow))
+	writes := f.sim.writeCount()
+
+	t.Log("THEN: The charger is turned off later, and the thermostats get no new target")
+	f.eventually(f.evCharger(false), "a car must not keep charging from the battery")
+	assert.Equal(t, writes, f.sim.writeCount())
+
+	t.Log("WHEN: The grid returns at yellow and the charger rejects one command")
+	f.sim.failNextSwitch("turn_on", exampleEVCharger.Switch)
+	f.grid(true)
+	require.True(t, f.released())
+
+	t.Log("THEN: The charger is turned on later")
+	f.eventually(f.evCharger(true), "charging must come back without a new event")
+}
+
+func TestScenario_GridOutage_EVShedsWithoutThermostats(t *testing.T) {
+	t.Parallel()
+	f := newOutageFixture(t, "yellow", true)
+	f.sim.rejectTargets(true)
+	f.startWithRateLimit(0)
+
+	t.Log("WHEN: The grid goes down and the thermostat service is not reachable")
+	f.grid(false)
+	t.Log("THEN: The charger is still turned off")
+	f.eventually(f.evCharger(false), "the charger must not wait for the thermostats")
+	require.False(t, f.held(outageLow))
+
+	t.Log("WHEN: The grid returns, THEN: the charger is on again")
+	f.grid(true)
+	f.eventually(f.evCharger(true), "charging must come back")
+}
+
+func TestScenario_LoadShedding_ExistingHoldStillShedsEV(t *testing.T) {
+	t.Parallel()
+	f := newOutageFixture(t, "yellow", true)
+	f.startWithRateLimit(0)
+	require.NoError(t, f.client.CallService(context.Background(), "switch", "turn_on", map[string]interface{}{
+		"entity_id": []string{"switch.most_of_house_thermostat_hold", "switch.primary_suite_thermostat_hold"},
+	}))
+	f.eventually(func() bool { return f.held(comfortLow) }, "someone holds the thermostats")
+
+	t.Log("WHEN: The battery falls to red, THEN: the hold does not keep the charger on")
+	f.level("red")
+	f.eventually(f.evCharger(false), "red must turn the charger off")
+}
+
+func TestScenario_GridOutage_FailedReleaseIsRetried(t *testing.T) {
+	t.Parallel()
+	f := newOutageFixture(t, "yellow", false)
+	f.startWithRateLimit(0)
+	require.True(t, f.held(outageLow))
+
+	t.Log("WHEN: Solar brings the battery to green, and one release command fails")
+	f.sim.failNextSwitch("turn_off", "switch.most_of_house_thermostat_hold")
+	f.level("green")
+
+	t.Log("THEN: The schedule and the charger come back without a new event")
+	f.eventually(f.released, "a failed release must be sent again")
+	f.eventually(f.evCharger(true), "charging must come back")
+}
+
 func TestScenario_GridOutage_RestartKeepsProtection(t *testing.T) {
 	t.Parallel()
 	f := newOutageFixture(t, "yellow", false)
@@ -299,4 +375,35 @@ func TestScenario_GridOutage_PowerwallsDriveShedding(t *testing.T) {
 	t.Log("WHEN: One gateway reports an outage and the other cannot be read, THEN: the outage band applies")
 	poll("missing_value", "grid_down")
 	f.requireHeld(outageLow, "a failed read must not hide an outage")
+}
+
+// Read-only mode still publishes computed state, so its load shedding decision follows the
+// Powerwalls. It sends no command to a device. It sets an environment variable, so it cannot
+// run in parallel.
+func TestScenario_GridOutage_ReadOnlyDecisionFollowsPowerwalls(t *testing.T) {
+	f := newOutageFixture(t, "yellow", true)
+	readOnly := state.NewManager(f.client, testlogger.New(), true)
+	require.NoError(t, readOnly.SyncFromHA())
+	f.ls = loadshedding.NewManager(context.Background(), f.client, readOnly, testlogger.New(), true,
+		shadowstate.NewSubscriptionRegistry(), nil, f.ev)
+	require.NoError(t, f.ls.Start())
+	site := powerwallsim.New("Example A")
+	server := httptest.NewServer(site)
+	defer server.Close()
+	t.Setenv("TESLA_CLIENT_ID", "")
+	t.Setenv("POWERWALL_PROXY_URLS", server.URL)
+	powerwalls := tesla.NewManager(context.Background(), testlogger.New(), true, readOnly,
+		shadowstate.NewSubscriptionRegistry(), 0, 0)
+	snapshot := f.server.ServiceCallCount()
+
+	t.Log("WHEN: The gateway reports an outage")
+	require.NoError(t, site.SetFault("grid_down"))
+	powerwalls.PollPowerwall()
+
+	t.Log("THEN: The decision is the outage band, and no device gets a command")
+	f.eventually(func() bool { return f.ls.GetShadowState().Outputs.ThermostatSettings.TempLow == outageLow },
+		"the read-only decision must follow the grid")
+	for _, call := range f.server.GetServiceCallsSince(snapshot) {
+		assert.Equal(t, "input_boolean", call.Domain, "read-only mode must not command a device")
+	}
 }

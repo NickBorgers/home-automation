@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"homeautomation/internal/alert"
+	"homeautomation/internal/clock"
 	"homeautomation/internal/config"
 	"homeautomation/internal/plugins/music"
 	"homeautomation/internal/plugins/sleephygiene"
@@ -17,6 +18,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // TestScenario_ConcurrentZoneResolution_IsSerialized documents the invariant
@@ -26,7 +29,20 @@ func TestScenario_ConcurrentZoneResolution_IsSerialized(t *testing.T) {
 	server, client, stateManager, cleanup := setupTest(t)
 	defer cleanup()
 
-	logger := testlogger.New()
+	startupEntered := make(chan struct{})
+	startupGate, resumeStartup := context.WithCancel(context.Background())
+	defer resumeStartup()
+	var pauseStartup sync.Once
+	core, _ := observer.New(zap.InfoLevel)
+	logger := zap.New(core, zap.Hooks(func(entry zapcore.Entry) error {
+		if entry.Message == "Orchestrating zone playback" {
+			pauseStartup.Do(func() {
+				close(startupEntered)
+				<-startupGate.Done()
+			})
+		}
+		return nil
+	}))
 	musicConfig := &music.MusicConfig{
 		Zones: []music.ZoneConfig{{
 			Name:     "morning",
@@ -35,16 +51,27 @@ func TestScenario_ConcurrentZoneResolution_IsSerialized(t *testing.T) {
 		}},
 		Music: map[string]music.MusicMode{
 			"morning": {
-				Participants:    []music.Participant{{PlayerName: "Kitchen", BaseVolume: 9}},
+				Participants: []music.Participant{
+					{PlayerName: "Kitchen", BaseVolume: 9},
+					{
+						PlayerName: "Study",
+						BaseVolume: 9,
+						ExcludeIf:  []music.MuteCondition{{Variable: "isMasterAsleep", Value: true}},
+					},
+				},
 				PlaybackOptions: []music.PlaybackOption{{URI: "test://morning", MediaType: "music", VolumeMultiplier: 1}},
 			},
 		},
 	}
 	manager := music.NewManager(context.Background(), client, stateManager, musicConfig, logger, false, nil, nil)
+	defer manager.Stop()
 	manager.SetSleepFunc(func(time.Duration) {})
 	zoneManager := music.NewZoneManager(manager, musicConfig, logger)
 
+	t.Log("GIVEN: Morning music is due to start with one eligible speaker")
 	server.SetState("media_player.kitchen", "idle", map[string]interface{}{"friendly_name": "Kitchen"})
+	server.SetState("media_player.study", "idle", map[string]interface{}{"friendly_name": "Study"})
+	require.NoError(t, stateManager.SetBool("isMasterAsleep", true))
 	require.NoError(t, stateManager.SetString("dayPhase", "morning"))
 
 	start := make(chan struct{})
@@ -70,13 +97,36 @@ func TestScenario_ConcurrentZoneResolution_IsSerialized(t *testing.T) {
 	assert.Equal(t, "morning", zones[0].Name)
 	require.Len(t, zones[0].Participants, 1)
 	assert.Equal(t, "Kitchen", zones[0].Participants[0].PlayerName)
+	select {
+	case <-startupEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("playback startup did not begin")
+	}
 
-	// No stabilization fence is needed: startZone calls setMusicPlaybackType synchronously before resolution returns.
+	t.Log("WHEN: Another speaker becomes eligible without waiting for playback startup to finish")
+	require.NoError(t, stateManager.SetBool("isMasterAsleep", false))
+	require.NoError(t, zoneManager.ResolveZonesWithContext(nil, "participant-update"))
+
+	t.Log("THEN: The active zone includes both speakers and playback starts only once")
+	zone, active := zoneManager.GetZone("morning")
+	require.True(t, active)
+	require.Len(t, zone.Participants, 2)
+	assert.Equal(t, "Study", zone.Participants[1].PlayerName)
+	resumeStartup()
+	require.Eventually(t, func() bool {
+		zone, active := zoneManager.GetZone("morning")
+		return active && zone.PlaybackStatus == music.ZonePlaybackPlaying
+	}, 3*time.Second, 10*time.Millisecond)
+
 	playbackTypeWrites := 0
 	for _, call := range server.GetServiceCallsSince(snapshot) {
 		if call.Domain == "input_text" && call.Service == "set_value" &&
 			call.ServiceData["entity_id"] == "input_text.music_playback_type" {
 			playbackTypeWrites++
+		}
+		if call.Domain == "media_player" && call.Service == "unjoin" {
+			assert.NotEqual(t, "media_player.study", call.ServiceData["entity_id"],
+				"startup must not ungroup speakers added after the attempt began")
 		}
 	}
 	assert.Equal(t, 1, playbackTypeWrites, "the morning zone must be started from only one resolution plan")
@@ -152,6 +202,7 @@ func setupWakeupZoneResolutionTest(t *testing.T) (*wakeupZoneEnv, func()) {
 	})
 
 	// Start plugins in dependency order
+	startComputedState(t, stateManager, clock.NewRealClock())
 	require.NoError(t, env.stateTracking.Start(), "Failed to start state tracking")
 	require.NoError(t, env.sleepHygiene.Start(), "Failed to start sleep hygiene")
 	require.NoError(t, env.music.Start(), "Failed to start music")

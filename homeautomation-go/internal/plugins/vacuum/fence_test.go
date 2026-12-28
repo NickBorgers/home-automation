@@ -10,6 +10,7 @@ import (
 
 	"homeautomation/internal/housemap"
 	"homeautomation/internal/valetudo"
+	"homeautomation/pkg/occupancy"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -266,7 +267,6 @@ func TestFenceStartSequence(t *testing.T) {
 	before := len(e.robot.Requests())
 	e.markDirty("kitchen")
 	e.s.TickForTest(true)
-	require.NotNil(t, e.sched().Plan.PendingSince)
 	e.advance(10 * time.Minute)
 
 	// Read, save, write owner's set plus walls, read back, then start.
@@ -517,8 +517,7 @@ func TestFenceRestoredOnEveryEnd(t *testing.T) {
 		}},
 		{"aborted", func(e *schedEnv) {
 			e.step("kitchen", 90)
-			clearAreas(e.hub, "kitchen")
-			e.s.TickForTest(true) // the robot is in a room someone walked into: home
+			e.step("kitchen", 30) // battery floor: home
 			e.robot.SetStatus("docked", "none")
 			e.step("mud", 89)
 			e.step("mud", 89)
@@ -778,7 +777,7 @@ func TestFenceHelperUnknown(t *testing.T) {
 
 func TestFenceHelperBlockedReason(t *testing.T) {
 	t.Run("unknown: the plan says how long it waits", func(t *testing.T) {
-		e := newFenceEnv(t)
+		e := newFenceEnv(t, func(cfg *SchedulerConfig, _ *housemap.Map) { cfg.Settle = 30 * time.Second })
 		e.ha.SetState(fenceEntity, "unknown", fenceHelperAttrs)
 		e.start()
 		e.markDirty("kitchen")
@@ -792,7 +791,7 @@ func TestFenceHelperBlockedReason(t *testing.T) {
 		assert.Nil(t, e.sched().Run)
 	})
 
-	t.Run("unknown: runs start once the grace and the stable time passed", func(t *testing.T) {
+	t.Run("unknown: runs start once the grace and settle passed", func(t *testing.T) {
 		e := newFenceEnv(t)
 		e.ha.SetState(fenceEntity, "unknown", fenceHelperAttrs)
 		e.start()
@@ -809,6 +808,7 @@ func TestFenceHelperBlockedReason(t *testing.T) {
 		e.start()
 		e.markDirty("kitchen")
 		e.tick()
+		e.advance(2 * time.Minute)
 		require.NotNil(t, e.sched().Plan)
 		assert.Contains(t, e.sched().Plan.Reason, "input_text.vacuum_fence_saved is unavailable")
 		assert.NotNil(t, e.sched().Plan.PendingSince, "the plan is still timed, so it starts when the helper is back")
@@ -832,6 +832,7 @@ func TestFenceHelperBlockedReason(t *testing.T) {
 		e.start()
 		e.markDirty("kitchen")
 		e.tick()
+		e.advance(2 * time.Minute)
 		require.NotNil(t, e.sched().Plan)
 		assert.Empty(t, e.sched().Plan.Reason)
 	})
@@ -842,46 +843,38 @@ func TestFenceHelperBlockedReason(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // A Dreame reports idle, not paused, after the pause command, with the flag resumable or none. The run stays
-// ours: no stall or end, and bounded eventual return still applies.
-func TestSchedulerIdleAfterOccupancyPauseIsOurPause(t *testing.T) {
+// ours: no stall or end while it waits for the person, and it goes home when the wait is over.
+func TestSchedulerIdleAfterPauseIsOurPause(t *testing.T) {
 	for _, flag := range []string{"resumable", "none"} {
 		t.Run(flag, func(t *testing.T) {
-			e := newSchedEnv(t, ModeActive)
-			e.start()
-			e.startRun("kitchen", "lounge")
-			e.moveTo("lounge", 97)
-			e.advance(30 * time.Second)
-			clearAreas(e.hub, "pantry")
-			e.s.TickForTest(true)
+			e := newInterruptEnv(t, func(cfg *SchedulerConfig, _ *housemap.Map) { cfg.StallTimeout = time.Minute })
+			e.cleaning("pantry")
+			e.personStays("pantry")
 			require.True(t, e.sched().Run.Paused)
 			e.robot.SetStatus("idle", flag)
 			e.robot.ClearCommands()
 
-			for i := 0; i < 22; i++ { // eleven minutes: past the default return bound
+			for i := 0; i < 5; i++ {
+				e.areas(map[string]occupancy.Status{"pantry": e.seenNow()})
 				e.advance(30 * time.Second)
 			}
-			require.NotNil(t, e.sched().Run, "returning home is not a stall, nor the end of the run")
-			assert.False(t, e.sched().Run.Paused)
+			require.NotNil(t, e.sched().Run, "a pause for a person is not a stall, nor the end of the run")
+			assert.True(t, e.sched().Run.Paused)
+			assert.Empty(t, e.commandPaths())
+			e.areas(map[string]occupancy.Status{"pantry": e.seenNow()})
+			e.advance(30 * time.Second)
 			assert.Equal(t, []string{cmdHome}, e.commandPaths())
-
-			clearAreas(e.hub)
-			e.s.TickForTest(true)
-			assert.Equal(t, []string{cmdHome}, e.commandPaths(), "home is not repeated when the way clears")
 		})
 	}
 }
 
 func TestSchedulerErrorAfterPauseStillStalls(t *testing.T) {
-	e := newSchedEnv(t, ModeActive)
-	e.start()
-	e.startRun("kitchen", "lounge")
-	e.moveTo("lounge", 97)
-	e.advance(30 * time.Second)
-	clearAreas(e.hub, "pantry")
-	e.s.TickForTest(true)
+	e := newInterruptEnv(t)
+	e.cleaning("pantry")
+	e.personStays("pantry")
 	require.True(t, e.sched().Run.Paused)
-	e.robot.SetStatus("error", "none")
 	for i := 0; i < 62; i++ {
+		e.robot.SetStatus("error", "none") // whatever the scheduler sends
 		e.advance(30 * time.Second)
 	}
 	require.Nil(t, e.sched().Run)
@@ -909,14 +902,15 @@ func TestSchedulerSendsStrandedRobotHome(t *testing.T) {
 	t.Run("waits while the return path is blocked", func(t *testing.T) {
 		e := newSchedEnv(t, ModeActive)
 		e.start()
-		clearAreas(e.hub, "pantry")
+		require.NoError(t, e.sm.SetBool("isMasterAsleep", true))
+		e.cfg.Sleepers[0].Rooms = []string{"pantry"}
 		e.moveTo("kitchen", 80)
 		e.robot.SetStatus("paused", "resumable")
 		e.tick()
 		e.advance(10 * time.Minute)
 		assert.Empty(t, e.robot.Commands())
 		assert.True(t, e.hasWarning("way home enters pantry"), "%v", e.sched().Warnings)
-		clearAreas(e.hub)
+		require.NoError(t, e.sm.SetBool("isMasterAsleep", false))
 		e.s.TickForTest(true)
 		assert.Equal(t, []string{cmdHome}, e.commandPaths())
 	})
@@ -946,47 +940,6 @@ func TestSchedulerSendsStrandedRobotHome(t *testing.T) {
 			})
 		}
 	})
-}
-
-// Tonight's case: the robot's own path planner drove into a room the plan kept it out of. The scheduler reacts
-// on the first poll that sees it there, and logs every room change with whether it is on the planned way.
-func TestSchedulerOffRouteIntoNoEnterRoomReactsAtOnce(t *testing.T) {
-	e := newSchedEnv(t, ModeActive)
-	logs := observe(e)
-	e.start()
-	clearAreas(e.hub, "family") // the wing is one room: family, strip and den
-	e.startRun("kitchen")
-	e.step("pantry", 97)
-	e.robot.ClearCommands()
-
-	e.step("family", 96) // off the route, in a no-enter room
-	assert.Equal(t, []string{cmdHome}, e.commandPaths(), "the way home from the family room is clear")
-	run := e.sched().Run
-	require.NotNil(t, run)
-	assert.True(t, run.Aborted)
-	assert.Contains(t, run.AbortReason, "robot is in family, which it must not enter")
-
-	moves := logs.FilterMessage("Vacuum moved to another room").All()
-	require.NotEmpty(t, moves)
-	assert.Equal(t, "pantry", moves[len(moves)-1].ContextMap()["room"])
-	assert.Equal(t, true, moves[len(moves)-1].ContextMap()["on_route"])
-	off := logs.FilterMessage("Vacuum is off its planned route").All()
-	require.Len(t, off, 1)
-	assert.Equal(t, "family", off[0].ContextMap()["room"])
-	assert.Equal(t, false, off[0].ContextMap()["on_route"])
-}
-
-// Deeper in the wing, the way home runs through more of it: the robot pauses where it is.
-func TestSchedulerOffRouteDeepInNoEnterRegionPauses(t *testing.T) {
-	e := newSchedEnv(t, ModeActive)
-	e.start()
-	clearAreas(e.hub, "family")
-	e.startRun("kitchen")
-	e.step("pantry", 97)
-	e.robot.ClearCommands()
-	e.step("strip", 96)
-	assert.Equal(t, []string{cmdPause}, e.commandPaths())
-	assert.Contains(t, e.sched().Run.AbortReason, "robot is in strip")
 }
 
 func TestSchedulerOffRouteRoomThatIsAllowedOnlyLogs(t *testing.T) {

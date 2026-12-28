@@ -2,7 +2,6 @@ package tesla
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"homeautomation/internal/shadowstate"
-	"homeautomation/internal/state"
 	teslaapi "homeautomation/internal/tesla"
 	"homeautomation/pkg/ha"
 
@@ -334,8 +332,8 @@ func (m *Manager) PollPowerwall() {
 		plan := planCharging(m.energyLevel(), c.battery, c.limit, vehicle.ChargeAmpsMax)
 		m.chargeMu.Unlock()
 		if recheck && vehicle.ChargingState == "Stopped" && plan.action == chargeNow &&
-			!supportsCharging(previous, record.LastUpdate, plan.amps, 0) &&
-			supportsCharging(record, record.LastUpdate, plan.amps, 0) {
+			surplusAmps(previous, record.LastUpdate, plan.amps, 0) == 0 &&
+			surplusAmps(record, record.LastUpdate, plan.amps, 0) > 0 {
 			m.schedulePollAfter(commandVerificationDelay)
 		}
 	}
@@ -369,7 +367,7 @@ func (m *Manager) updateGridAvailability(readings []teslaapi.SiteLiveStatus, com
 		return
 	}
 	// SetBool does nothing when the value has not changed.
-	if err := m.stateManager.SetBool("isGridAvailable", !down); err != nil && !errors.Is(err, state.ErrReadOnlyMode) {
+	if err := m.stateManager.SetBool("isGridAvailable", !down); err != nil {
 		m.logger.Error("Failed to set isGridAvailable", zap.Bool("available", !down), zap.Error(err))
 	}
 }

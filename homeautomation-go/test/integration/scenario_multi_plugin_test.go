@@ -66,6 +66,7 @@ func setupMultiPluginTest(t *testing.T) (*pluginTestEnv, func()) {
 	env.stateTracking.SetClock(mockClock)
 
 	// Start all plugins (state tracking MUST start first as other plugins depend on derived states)
+	startComputedState(t, manager, mockClock)
 	require.NoError(t, env.stateTracking.Start(), "Failed to start state tracking plugin")
 	require.NoError(t, env.lighting.Start(), "Failed to start lighting plugin")
 	require.NoError(t, env.tv.Start(), "Failed to start TV plugin")

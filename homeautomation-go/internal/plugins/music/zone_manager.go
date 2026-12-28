@@ -706,6 +706,9 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 	// full read/plan/update cycle so each resolution observes the previous result.
 	zm.resolutionMu.Lock()
 	defer zm.resolutionMu.Unlock()
+	// Every stop, hold, seamless transition and startup adoption happens in this function.
+	// A normal start finishes later, in runZoneStart.
+	defer zm.manager.publishCurrentlyPlaying()
 
 	// Set resolving flag to prevent re-entrant calls from handleMusicPlaybackTypeChange.
 	// startZone → setMusicPlaybackType → handleMusicPlaybackTypeChange → ResolveZones
@@ -1568,14 +1571,19 @@ func (zm *ZoneManager) runZoneStart(zone *Zone, playbackOption PlaybackOption, t
 	}
 
 	for attempt := 1; ; attempt++ {
-		if !zm.isCurrentZone(zone) {
+		zm.mu.RLock()
+		if zm.activeZones[zone.Name] != zone {
+			zm.mu.RUnlock()
 			return
 		}
+		zoneSnapshot := *zone
+		zm.mu.RUnlock()
 
-		err := zm.manager.orchestrateZonePlayback(zone, playbackOption, trigger)
+		err := zm.manager.orchestrateZonePlayback(&zoneSnapshot, playbackOption, trigger)
 		if err == nil {
 			zm.setZonePlaybackStatus(zone, ZonePlaybackPlaying)
 			zm.manager.refreshZoneShadowState()
+			zm.manager.publishCurrentlyPlaying()
 			if attempt > 1 {
 				zm.logger.Info("Zone playback started after retry",
 					zap.String("zone", zone.Name),
@@ -1602,14 +1610,6 @@ func (zm *ZoneManager) runZoneStart(zone *Zone, playbackOption PlaybackOption, t
 		}
 		trigger = fmt.Sprintf("retry:%s:%d", zone.Name, attempt+1)
 	}
-}
-
-// isCurrentZone reports whether zone is still the active zone under its name.
-// A stopped or replaced zone must not be started again.
-func (zm *ZoneManager) isCurrentZone(zone *Zone) bool {
-	zm.mu.RLock()
-	defer zm.mu.RUnlock()
-	return zm.activeZones[zone.Name] == zone
 }
 
 // setZonePlaybackStatus records the zone's playback status under the zone lock,

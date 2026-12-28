@@ -6,15 +6,11 @@ import (
 	"time"
 )
 
-// The proximity model asks one question about a room: would a person hear the robot there? With control:
-// legacy it only reports what it would decide, in shadow state. With control: proximity it decides which rooms
-// a run may start for; see proximity_start.go.
+// The proximity model asks one question about a room: would a person hear the robot there? It decides which
+// rooms a run may start for (proximity_start.go), and what a person does to a run that is going (interrupt.go).
 
-// Control values: which rules decide when a room may be cleaned.
-const (
-	ControlLegacy    = "legacy"
-	ControlProximity = "proximity"
-)
+// controlProximity is the only value scheduler.control may have.
+const controlProximity = "proximity"
 
 // Camera trust levels: how much a token from room presence counts.
 const (
@@ -48,10 +44,9 @@ const (
 
 // ProximityConfig holds the proximity model's keys. They sit next to the other keys of scheduler:.
 type ProximityConfig struct {
-	// Control is legacy or proximity. Empty means legacy.
+	// Control may be left out. A config that still has it must say proximity: the legacy rules are gone.
 	Control string `yaml:"control"`
-	// SettleRaw is how long a room must stay eligible before a run may start for it, with control: proximity.
-	// It takes the place of stable_for there. Default 2m.
+	// SettleRaw is how long a room must stay eligible before a run may start for it. Default 2m.
 	SettleRaw string `yaml:"settle"`
 	// Listeners are state variables that put a person in known areas, such as a playing TV.
 	Listeners []ListenerConfig `yaml:"listeners"`
@@ -135,11 +130,9 @@ type HouseholdStateConfig struct {
 // validateProximity fills the proximity defaults and checks what can be checked without the house map.
 // checkProximity checks room and area names against the map.
 func (c *SchedulerConfig) validateProximity() error {
-	if c.Control == "" {
-		c.Control = ControlLegacy
-	}
-	if c.Control != ControlLegacy && c.Control != ControlProximity {
-		return fmt.Errorf("scheduler.control %q must be legacy or proximity", c.Control)
+	if c.Control != "" && c.Control != controlProximity {
+		return fmt.Errorf("scheduler.control %q is not supported: the proximity rules replaced the legacy rules; "+
+			"remove the key", c.Control)
 	}
 
 	var err error

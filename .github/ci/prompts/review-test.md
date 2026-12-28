@@ -27,8 +27,9 @@ ANTI-PATTERNS TO FLAG AS BLOCKING:
   won't work. Check for existing helpers like waitForProcessing(), waitForServiceCallsToStabilize().
 
 Every code change that alters behavior needs a scenario test (see "Scenario Tests First" in
-AGENTS.md). Flag one without a scenario test as BLOCKING unless the PR description names an allowed
-exception. The allowed exceptions are config-only changes (values in configs/ only) and changes
+AGENTS.md). Flag it as BLOCKING when no scenario test exercises the changed path at all, unless the PR
+description names an allowed exception. When one does, a request for one more variant, ordering, boundary
+or negative case is Worth Considering. The allowed exceptions are config-only changes (values in configs/ only) and changes
 with no runtime behavior: docs, comments, CI and tooling, or a refactor that existing tests already
 cover. If the named exception does not fit the diff, flag it as BLOCKING too. Never ask for a test
 of a config-only change. Test the behavior the PR adds or fixes, including any required first-event

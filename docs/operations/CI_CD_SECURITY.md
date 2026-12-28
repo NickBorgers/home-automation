@@ -84,12 +84,13 @@ jobs:
 - PR author must be collaborator/member/owner
 - Agents run in a published CI image. No job builds an image from a PR branch (prevents Dockerfile injection)
 - Prompts, scripts and the agent action come from the commit of the shared workflow, never from the PR branch
-- Reviewers check the PR out with the read-only `GITHUB_TOKEN`
+- Reviewers and the Merge Decision check the PR out with the read-only `GITHUB_TOKEN`. The Merge Decision agent also
+  gets only that token, so it cannot push, merge or post the required status
 - PR content (title, body, issue content) only processed for authorized PRs
 - Unauthorized PRs receive a comment explaining why review was skipped
 - The implementation agent (`implement-blockers`) runs only on authorized same-repo PRs. Its task is the
   unfixed-blocker list of the current run's Merge Decision comment, which must carry the run's marker and come
-  from the `WORKFLOW_PAT` account. PR comments reach it as context only, and only from owners, members and
+  from `github-actions[bot]`. PR comments reach it as context only, and only from owners, members and
   collaborators. It commits, and the workflow pushes the commit that the hook gate validated
 
 #### `pr-tests.yml` (Test Runner)

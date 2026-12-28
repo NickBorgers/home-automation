@@ -63,9 +63,11 @@ Energy states are ordered from lowest to highest availability:
 
 The Tesla plugin sets it from the grid state of each Powerwall system, on every live-status read. One system without the
 grid is an outage. The grid is up only when every system was read and reports it up. In every other case the value
-stays as it is, so a failed read neither starts nor ends an outage. With local proxies a read runs every 60 seconds
+stays as it is. So when one system cannot be read, another can still report an outage, but nothing can report that the
+grid is back. With local proxies a read runs every 60 seconds
 by default and needs no internet. On the Fleet path it runs every 15 minutes by default and needs the internet, so an
-outage can be seen late or not at all. The value is also written to `input_boolean.grid_available`. Without
+outage can be seen late or not at all. The value is also written to `input_boolean.grid_available`, in read-only
+mode too, like the energy levels. Without
 Powerwall live status, someone or something else must set that helper.
 
 ### Overall Level Algorithm
@@ -225,8 +227,8 @@ while the windows are open or while a zone recovers.
 
 The Tesla plugin also reads `currentEnergyLevel`. Below 50%, it charges at full speed. At 50%, green and white
 also charge at full speed, while red and yellow hold.
-Above 50%, red and yellow hold. Green permits 8 A and white permits full speed, but both require fresh measured solar
-surplus covering the selected rate after removing the car's draw from home load. See
+Above 50%, red and yellow hold. Green permits 8 A. White permits the highest 8 A step that the surplus covers, up to
+full speed. Both require fresh measured solar surplus after removing the car's draw from home load. See
 [TESLA_ENERGY_CHARGING.md](./TESLA_ENERGY_CHARGING.md).
 
 ## State Variables

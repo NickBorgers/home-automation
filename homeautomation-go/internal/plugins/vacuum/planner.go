@@ -37,18 +37,8 @@ type PlanInput struct {
 	Items []PlanItem
 	// Segments maps a cleanable room to its Valetudo segment id.
 	Segments map[string]string
-	// BlockedAreas are areas that are occupied or whose occupancy is not known.
-	BlockedAreas map[string]bool
-	// SleeperRooms are the rooms of people who are asleep now.
-	SleeperRooms []string
-	// SleeperNear maps a room near a sleeper (SleeperConfig.Near) to the sleeper's rooms, for the skip reason.
-	SleeperNear map[string]string
-	// QuietFor maps a room to the areas within earshot of it (RoomConfig.QuietFor).
-	QuietFor map[string][]string
-	// Restrictions, when set, are the rooms the robot must not enter and must not clean. They take the place
-	// of what BlockedAreas, SleeperRooms, SleeperNear and QuietFor give by the legacy rules: with control:
-	// proximity the proximity model decides them.
-	Restrictions *Restrictions
+	// Restrictions are the rooms the robot must not enter and must not clean.
+	Restrictions Restrictions
 	// Hold says why no new run may start now, such as "held: isTVPlaying is true". "" when nothing holds.
 	Hold string
 
@@ -116,69 +106,11 @@ func (p Plan) Key() string {
 
 // Restrictions are the rooms the robot must not enter and must not clean.
 type Restrictions struct {
-	// NoEnter maps a room the robot must not enter to the reason: its area is blocked, or someone sleeps
-	// there.
+	// NoEnter maps a room the robot must not enter to the reason.
 	NoEnter map[string]string
-	// NoClean maps a room to the reason it must not be cleaned. It holds NoEnter too.
+	// NoClean maps a room to the reason it must not be cleaned. BuildPlan
+	// also checks the way to each room against NoEnter.
 	NoClean map[string]string
-}
-
-// ComputeRestrictions applies rules 1 and 2. A room in a blocked area must not be entered (rule 1). Rooms
-// joined by open passages are one room to a person, so a blocked room blocks every room of its open region
-// too (see housemap.Graph.OpenRegion); doors do not spread the block. A sleeper's room holds a person, so it
-// must not be entered either, whatever room presence says. Every room one door away from a sleeper must not
-// be cleaned, but may be driven through (rule 2). sleeperNear maps more rooms near a sleeper to the sleeper's
-// rooms: they are treated like the rooms one door away. quietFor maps a room to the areas within earshot of
-// it: while any of them is blocked, the room must not be cleaned, but may be driven through.
-func ComputeRestrictions(g RoomGraph, blockedAreas map[string]bool, sleeperRooms []string,
-	sleeperNear map[string]string, quietFor map[string][]string) Restrictions {
-	r := Restrictions{NoEnter: map[string]string{}, NoClean: map[string]string{}}
-	var blocked []string
-	for _, room := range g.Rooms() {
-		if a := g.Area(room); blockedAreas[a] {
-			r.NoEnter[room] = "area " + a + " is occupied or unknown"
-			blocked = append(blocked, room)
-		}
-	}
-	sort.Strings(blocked)
-	for _, b := range blocked {
-		for _, room := range g.OpenRegion(b) {
-			if _, ok := r.NoEnter[room]; !ok {
-				r.NoEnter[room] = "open to " + b + ": area " + g.Area(b) + " is occupied or unknown"
-			}
-		}
-	}
-	for _, room := range sortedKeys(quietFor) {
-		for _, a := range quietFor[room] {
-			if blockedAreas[a] {
-				r.NoClean[room] = "within earshot of area " + a + ", which is occupied or unknown"
-				break
-			}
-		}
-	}
-	sleepers := append([]string(nil), sleeperRooms...)
-	sort.Strings(sleepers)
-	for _, s := range sleepers {
-		for _, n := range g.Neighbors(s) {
-			if _, ok := r.NoClean[n]; !ok {
-				r.NoClean[n] = "next to sleeper room " + s
-			}
-		}
-	}
-	for _, room := range sortedKeys(sleeperNear) {
-		if _, ok := r.NoClean[room]; !ok {
-			r.NoClean[room] = "near sleeper room " + sleeperNear[room]
-		}
-	}
-	for _, s := range sleepers {
-		if _, blocked := r.NoEnter[s]; !blocked {
-			r.NoEnter[s] = "sleeper room"
-		}
-	}
-	for room, why := range r.NoEnter {
-		r.NoClean[room] = why
-	}
-	return r
 }
 
 // LegCrosses returns the first room in noEnter on the shortest way from one room to another, or "" when the
@@ -201,9 +133,7 @@ func LegCrosses(g RoomGraph, from, to string, noEnter map[string]string) (crosse
 // its input.
 //
 //  1. No run while a hold_while condition holds, below the start minimum, or when the robot is not docked.
-//  2. Rooms in blocked areas, and rooms open to them, are not entered; sleeper rooms, their neighbours and
-//     the rooms near them are not cleaned, nor are rooms within earshot (quiet_for) of a blocked area. When
-//     in.Restrictions is set, it says which rooms are not entered and not cleaned instead.
+//  2. in.Restrictions says which rooms are not entered and not cleaned.
 //  3. Candidates are items that may be cleaned, whose shortest way from the dock enters no blocked room, and
 //     whose room does not wait in a backoff.
 //  4. The seed is the best-scoring candidate that fits the battery on its own. Ties go to the room farther
@@ -218,13 +148,7 @@ func LegCrosses(g RoomGraph, from, to string, noEnter map[string]string) (crosse
 func BuildPlan(in PlanInput) Plan {
 	plan := Plan{Budget: float64(in.Battery) - in.Floor, Margin: math.Max(in.Margin, 1)}
 
-	var restr Restrictions
-	if in.Restrictions != nil {
-		// Shallow copy: NoEnter and NoClean are shared with the caller. BuildPlan only reads them.
-		restr = *in.Restrictions
-	} else {
-		restr = ComputeRestrictions(in.Graph, in.BlockedAreas, in.SleeperRooms, in.SleeperNear, in.QuietFor)
-	}
+	restr := in.Restrictions
 	plan.NoEnter = sortedKeys(restr.NoEnter)
 	plan.NoClean = sortedKeys(restr.NoClean)
 

@@ -99,6 +99,7 @@ graph LR
     isEveryoneAsleep -.-> loadshedding
     isGridAvailable -.-> loadshedding
     audioReset -.-> music
+    isFadeOutInProgress -.-> music
     musicPlaybackType -.-> music
     reset -.-> reset
     didOwnerJustReturnHome -.-> security
@@ -107,6 +108,7 @@ graph LR
     isAnyoneAsleep -.-> sexmode
     musicPlaybackType -.-> sexmode
     isMasterAsleep -.-> sleephygiene
+    musicPlaybackType -.-> sleephygiene
     isAnyoneHome -.-> statetracking
     currentEnergyLevel -.-> tesla
     isAppleTVPlaying -.-> tv

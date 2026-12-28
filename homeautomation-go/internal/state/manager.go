@@ -72,17 +72,7 @@ type Manager struct {
 	// should not treat it as "initial startup value" after a reconnect has occurred.
 	syncedValues map[string]interface{}
 
-	// wakeSequenceLatch is internal state for computed isAnyoneHomeAndAwake.
-	// When the wake sequence activates (isWakeSequenceActive false->true),
-	// this latch is set to keep isAnyoneHomeAndAwake=true even if someone
-	// is still asleep. The latch clears when isAnyoneAsleep becomes false.
-	// Protected by cacheMu for simplicity (accessed during recomputation).
-	// DEPRECATED: This field is kept for backward compatibility but will be
-	// removed once all computed state logic moves to the ComputedStateRegistry.
-	wakeSequenceLatch bool
-
 	// ComputedStateRegistry manages all computed state providers.
-	// This is the new unified system for computed state management.
 	// Access via GetComputedStateRegistry().
 	computedRegistry *ComputedStateRegistry
 
@@ -1193,12 +1183,17 @@ func (m *Manager) GetComputedStateRegistry() *ComputedStateRegistry {
 // The latch is created lazily on first access.
 func (m *Manager) GetWakeSequenceLatch() *WakeSequenceLatch {
 	if m.wakeLatch == nil {
-		// Create latch with callback that triggers registry recalculation
+		// The latch clears when isAnyoneAsleep falls. On that same change the registry has not
+		// recomputed isEveryoneAsleep yet, so bring it up to date first. A stale true here makes
+		// isAnyoneHomeAndAwake dip to false and back (issue #526).
 		m.wakeLatch = NewWakeSequenceLatch(m, m.logger, func() {
-			if m.computedRegistry != nil {
-				if err := m.computedRegistry.Recalculate("isAnyoneHomeAndAwake"); err != nil {
-					m.logger.Error("Failed to recalculate isAnyoneHomeAndAwake after latch change",
-						zap.Error(err))
+			if m.computedRegistry == nil {
+				return
+			}
+			for _, name := range []string{"isEveryoneAsleep", "isAnyoneHomeAndAwake"} {
+				if err := m.computedRegistry.Recalculate(name); err != nil {
+					m.logger.Error("Failed to recalculate after latch change",
+						zap.String("key", name), zap.Error(err))
 				}
 			}
 		})

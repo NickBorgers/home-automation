@@ -48,7 +48,7 @@ The system manages 30 state variables across 3 types (28 synced with HA + 2 loca
 - `dayPhase`
 - `sunevent`
 - `musicPlaybackType`
-- `currentlyPlayingMusicUri` - URI of currently playing music (Spotify/HTTP)
+- `currentlyPlayingMusicUri` - Playlist in each music zone that plays
 - `batteryEnergyLevel`
 - `currentEnergyLevel`
 - `solarProductionEnergyLevel`

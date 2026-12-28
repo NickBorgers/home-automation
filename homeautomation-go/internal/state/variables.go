@@ -47,7 +47,7 @@ var AllVariables = []StateVariable{
 	{Key: "isEarlyWakeActive", EntityID: "input_boolean.early_wake_active", Type: TypeBool, Default: false},
 	{Key: "isSleepPrepActive", EntityID: "input_boolean.sleep_prep_active", Type: TypeBool, Default: false},
 	{Key: "isFreeEnergyAvailable", EntityID: "input_boolean.free_energy_available", Type: TypeBool, Default: false},
-	{Key: "isGridAvailable", EntityID: "input_boolean.grid_available", Type: TypeBool, Default: true},
+	{Key: "isGridAvailable", EntityID: "input_boolean.grid_available", Type: TypeBool, Default: true, ComputedOutput: true},
 	{Key: "isExpectingSomeone", EntityID: "input_boolean.expecting_someone", Type: TypeBool, Default: false},
 	{Key: "isNickOfficeOccupied", EntityID: "input_boolean.nick_office_occupied", Type: TypeBool, Default: false},
 	{Key: "isKitchenOccupied", EntityID: "input_boolean.kitchen_occupied", Type: TypeBool, Default: false},

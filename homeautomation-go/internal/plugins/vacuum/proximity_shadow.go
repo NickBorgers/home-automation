@@ -1,10 +1,10 @@
 package vacuum
 
 import (
-	"sort"
 	"strings"
 	"time"
 
+	"homeautomation/internal/housemap"
 	"homeautomation/internal/shadowstate"
 	"homeautomation/pkg/occupancy"
 
@@ -12,14 +12,11 @@ import (
 )
 
 // This file joins the proximity model (earshot.go, listeners.go, household.go) to the scheduler and reports
-// it. Every tick the model works out who would hear the robot and which rooms it would allow, and shadow
-// state shows that next to what the legacy rules allow. proximity_start.go acts on it when control is
-// proximity.
+// it. Every tick the model works out who would hear the robot and which rooms it allows, and shadow state shows
+// that. proximity_start.go and interrupt.go act on it.
 
 // proximityState is what the proximity model keeps between ticks. It belongs to the tick.
 type proximityState struct {
-	// problem says why the proximity keys do not fit the house map. "" when they do.
-	problem  string
 	earshot  *Earshot
 	presence *PresenceTracker
 	table    map[string][]string
@@ -28,8 +25,8 @@ type proximityState struct {
 	// asleepSince is when the household state was first seen as asleep. Zero while it is not. It is kept in
 	// memory only: after a restart the household counts as asleep since the first look.
 	asleepSince time.Time
-	// logged is the last pair of allowed-room lists that was logged.
-	logged string
+	// logged is the last list of allowed rooms that was logged.
+	logged *string
 	// heldLogged holds the listeners the robot-in-view rule holds back now, so each hold is logged once.
 	heldLogged map[string]bool
 	// view is this tick's answer. It is dropped when the tick publishes.
@@ -71,22 +68,11 @@ func (s *Scheduler) subscribeProximity() {
 	}
 }
 
-// proximity returns the model's state, built on first use. The caller holds tickMu.
-func (s *Scheduler) proximity() *proximityState {
-	if s.prox != nil {
-		return s.prox
-	}
-	p := &proximityState{eligibleSince: map[string]time.Time{}, heldLogged: map[string]bool{}}
-	s.prox = p
-	if p.problem = s.cfg.checkProximity(s.graph); p.problem != "" {
-		s.logger.Warn("Vacuum proximity config does not fit the house map; the proximity model is off",
-			zap.String("problem", p.problem))
-		return p
-	}
-	p.earshot = NewEarshot(s.graph, s.quietFor(), s.cfg.ignoreFor())
-	p.presence = NewPresenceTracker(s.graph)
-	p.table = p.earshot.Table()
-	return p
+// newProximityState builds the model for a house map that checkProximity accepted.
+func newProximityState(g *housemap.Graph, quietFor, ignoreFor map[string][]string) *proximityState {
+	e := NewEarshot(g, quietFor, ignoreFor)
+	return &proximityState{earshot: e, presence: NewPresenceTracker(g), table: e.Table(),
+		eligibleSince: map[string]time.Time{}, heldLogged: map[string]bool{}}
 }
 
 // nearSleeperUntil remembers since when the household state is asleep, and returns when near_sleeper_delay
@@ -140,8 +126,8 @@ func (s *Scheduler) household() Household {
 }
 
 // trustedListeners lists the sleepers who are asleep and the configured variable listeners that hold. A
-// sleeper variable that cannot be read counts as asleep, like the legacy rules. A listener variable that
-// cannot be read does not count, like hold_while: a broken listener must not block cleaning for good.
+// sleeper variable that cannot be read counts as asleep. A listener variable that cannot be read does not count,
+// like hold_while: a broken listener must not block cleaning for good.
 func (s *Scheduler) trustedListeners(now time.Time, p *proximityState) []Listener {
 	var out []Listener
 	for _, sl := range s.asleepNow() {
@@ -163,25 +149,6 @@ func (s *Scheduler) trustedListeners(now time.Time, p *proximityState) []Listene
 	return out
 }
 
-// legacyWouldAllow lists the configured rooms the legacy room rules would let a run from the dock clean now,
-// sorted. Like the proximity verdicts, it leaves out holds, battery, water and retry waits.
-func (s *Scheduler) legacyWouldAllow() []string {
-	out := []string{}
-	restr := s.legacyRestrictions(s.blockedAreas())
-	if _, blocked := restr.NoEnter[s.dockRoom]; blocked {
-		return out
-	}
-	for _, room := range s.cfg.RoomNames() {
-		if _, bad := restr.NoClean[room]; bad || !s.graph.Has(room) {
-			continue
-		}
-		if crossed, ok := LegCrosses(s.graph, s.dockRoom, room, restr.NoEnter); ok && crossed == "" {
-			out = append(out, room)
-		}
-	}
-	return out
-}
-
 // addProximityShadow puts this tick's view of the proximity model into the scheduler's shadow state, and
 // drops the view: the next tick looks again. The model can add warnings, so the warning list is built again.
 // The caller holds tickMu.
@@ -193,18 +160,12 @@ func (s *Scheduler) addProximityShadow(now time.Time, o *shadowstate.VacuumSched
 
 // proximityShadow returns the proximity model's view of this tick, for shadow state.
 func (s *Scheduler) proximityShadow(now time.Time) *shadowstate.VacuumProximity {
-	p := s.proximity()
+	p := s.prox
 	o := &shadowstate.VacuumProximity{
-		Control: s.cfg.Control, Problem: p.problem,
 		OffLimits: []string{}, Listeners: []shadowstate.VacuumListener{},
 		Rooms: []shadowstate.VacuumRoomVerdict{}, ProximityWouldAllow: []string{},
-		LegacyWouldAllow: s.legacyWouldAllow(),
 	}
 	view := s.proximityNow(now)
-	if view == nil {
-		s.warn("proximity:config", "the proximity model is off: "+p.problem)
-		return o
-	}
 	o.Earshot = p.table
 	o.HouseholdState, o.CameraTrust = view.house.State, view.house.CameraTrust
 	if !view.nearSleeperUntil.IsZero() {
@@ -225,24 +186,19 @@ func (s *Scheduler) proximityShadow(now time.Time) *shadowstate.VacuumProximity 
 		}
 		o.Rooms = append(o.Rooms, rv)
 	}
-	s.logProximityDifference(o)
+	s.logAllowedRooms(o)
 	return o
 }
 
-// logProximityDifference logs once each time the rooms the two rule sets allow change, so the two can be
-// compared over time from the logs.
-func (s *Scheduler) logProximityDifference(o *shadowstate.VacuumProximity) {
-	key := strings.Join(o.ProximityWouldAllow, ",") + "|" + strings.Join(o.LegacyWouldAllow, ",")
-	if key == s.prox.logged {
+// logAllowedRooms logs once each time the rooms the model allows change.
+func (s *Scheduler) logAllowedRooms(o *shadowstate.VacuumProximity) {
+	key := strings.Join(o.ProximityWouldAllow, ",")
+	if s.prox.logged != nil && key == *s.prox.logged {
 		return
 	}
-	s.prox.logged = key
-	s.logger.Info("Vacuum proximity shadow changed",
-		zap.String("household", o.HouseholdState),
-		zap.Strings("proximity_would_allow", o.ProximityWouldAllow),
-		zap.Strings("legacy_would_allow", o.LegacyWouldAllow),
-		zap.Strings("only_proximity", difference(o.ProximityWouldAllow, o.LegacyWouldAllow)),
-		zap.Strings("only_legacy", difference(o.LegacyWouldAllow, o.ProximityWouldAllow)))
+	s.prox.logged = &key
+	s.logger.Info("Vacuum allowed rooms changed", zap.String("household", o.HouseholdState),
+		zap.Strings("allowed", o.ProximityWouldAllow))
 }
 
 // logRobotViewHold logs once per hold lifecycle — when the hold begins — and resets when the hold clears,
@@ -259,17 +215,6 @@ func (s *Scheduler) logRobotViewHold(l Listener) {
 			zap.String("listener", l.Source), zap.String("robot_room", s.run.lastKnownRoom),
 			zap.Duration("seen_for", l.SeenFor), zap.Duration("robot_view_confirm", s.cfg.Interrupt.RobotViewConfirm))
 	}
-}
-
-// difference lists what is in a and not in b. Both are sorted.
-func difference(a, b []string) []string {
-	out := []string{}
-	for _, v := range a {
-		if i := sort.SearchStrings(b, v); i == len(b) || b[i] != v {
-			out = append(out, v)
-		}
-	}
-	return out
 }
 
 func listenerView(l Listener, e *Earshot) shadowstate.VacuumListener {

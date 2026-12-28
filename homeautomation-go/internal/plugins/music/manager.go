@@ -2,7 +2,6 @@ package music
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -68,6 +67,8 @@ type Manager struct {
 	playlistNumbers  map[string]int // Tracks playlist rotation per music type
 	currentlyPlaying *CurrentlyPlayingMusic
 	mu               sync.RWMutex // Protects playback state
+
+	publishMu sync.Mutex // Serializes writes of currentlyPlayingMusicUri
 
 	// Shadow state tracking
 	shadowState *shadowstate.MusicShadowState
@@ -252,6 +253,16 @@ func (m *Manager) Start() error {
 	sub, err = m.stateManager.Subscribe("audioReset", m.handleAudioResetChange)
 	if err != nil {
 		return fmt.Errorf("failed to subscribe to audioReset: %w", err)
+	}
+	m.subscriptions = append(m.subscriptions, sub)
+
+	sub, err = m.stateManager.Subscribe("isFadeOutInProgress", func(_ string, _, newValue interface{}) {
+		if newValue == false {
+			m.publishCurrentlyPlaying()
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("failed to subscribe to isFadeOutInProgress: %w", err)
 	}
 	m.subscriptions = append(m.subscriptions, sub)
 
@@ -685,12 +696,7 @@ func (m *Manager) stopPlayback() {
 	m.currentlyPlaying = nil
 	m.mu.Unlock()
 
-	// Clear the currently playing music URI in Home Assistant
-	if err := m.stateManager.SetString("currentlyPlayingMusicUri", ""); err != nil {
-		if !errors.Is(err, state.ErrReadOnlyMode) {
-			m.logger.Error("Failed to clear currently playing music URI", zap.Error(err))
-		}
-	}
+	m.publishCurrentlyPlaying()
 
 	if m.readOnly {
 		m.logger.Debug("Skipping playback stop in read-only mode")

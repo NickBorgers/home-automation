@@ -1612,6 +1612,9 @@ func (m *Manager) handleFollowerChange(room *RoomConfig, newState *ha.State, sen
 	if newState == nil || m.readOnly || !luxActive(room) {
 		return
 	}
+	if m.config.AllNightLights[newState.EntityID] > 0 && m.allNightLightsActive() {
+		return
+	}
 	if action, _ := m.evaluateConditions(room); action != "on" {
 		return
 	}
@@ -1658,6 +1661,9 @@ func (m *Manager) handleFollowerChange(room *RoomConfig, newState *ha.State, sen
 func (m *Manager) luxDriveFollowers(room *RoomConfig, st *luxRoomState, cans *luxCommand) {
 	send := luxActive(room) && !m.readOnly
 	for _, f := range room.LuxControl.FollowerLights {
+		if m.config.AllNightLights[f.Entity] > 0 && m.allNightLightsActive() {
+			continue
+		}
 		next := &luxCommand{at: cans.at, transition: cans.transition, on: cans.on}
 		if cans.on {
 			next.pct = f.followerPct(cans.pct)
@@ -1735,7 +1741,7 @@ func (m *Manager) luxLightLevel(entity string) (float64, bool) {
 // sendFollowerCommand sends a follower light a light.turn_on (brightness, and color temperature for a
 // send_kelvin follower) or light.turn_off.
 func (m *Manager) sendFollowerCommand(room *RoomConfig, entity string, cmd *luxCommand) error {
-	if m.darkButAwake(room) {
+	if m.darkButAwake(room) || (m.config.AllNightLights[entity] > 0 && m.allNightLightsActive()) {
 		return nil
 	}
 	data := map[string]interface{}{
@@ -1922,9 +1928,13 @@ func (m *Manager) clearLuxHold(room *RoomConfig, reason string) {
 		st.handoffTimer = nil
 	}
 	st.skippedReport = nil
+	if reason != "reset" {
+		st.earlier = nil
+	} else if st.cmd != nil && st.cmd.transition > 0 && m.clock.Now().Before(luxLateReportEnd(st.cmd)) {
+		st.earlier = append([]*luxCommand{st.cmd}, st.earlier...)
+	}
 	st.cmd = nil
 	st.previous = nil
-	st.earlier = nil
 	st.followers = map[string]*luxCommand{}
 	st.previousFollowers = map[string]*luxCommand{}
 	m.luxMu.Unlock()

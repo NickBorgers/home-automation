@@ -74,16 +74,26 @@ func (m *Manager) retryShedding() {
 		return
 	}
 	level, err := m.stateManager.GetString("currentEnergyLevel")
-	if err != nil || (level != energyStateYellow && level != energyStateRed) {
+	if err != nil {
 		return
 	}
-	outage := m.outageShedding(level)
-	missing := outage && !m.loadSheddingOn
-	wrongBand := m.loadSheddingOn && m.shedLow != m.wantedShedLow(level)
-	leftOver := m.loadSheddingOn && level == energyStateYellow && !outage && !m.redShed
-	if missing || wrongBand || leftOver {
-		m.applyGridDependentShedding(level, "retry")
+	switch level {
+	case energyStateGreen, energyStateWhite:
+		if m.loadSheddingOn {
+			m.disableLoadShedding(level, "retry")
+		}
+	case energyStateYellow, energyStateRed:
+		outage := m.outageShedding(level)
+		missing := outage && !m.loadSheddingOn
+		wrongBand := m.loadSheddingOn && m.shedLow != m.wantedShedLow(level)
+		leftOver := m.loadSheddingOn && level == energyStateYellow && !outage && !m.redShed
+		if missing || wrongBand || leftOver {
+			m.applyGridDependentShedding(level, "retry")
+		}
+	default:
+		return
 	}
+	m.retryEVCharger(level)
 }
 
 // sheddingReason describes why load shedding is engaged.
@@ -168,6 +178,7 @@ func (m *Manager) enableLoadShedding(energyLevel string, trigger string) {
 		m.loadSheddingOn = true
 		m.shedLow = tempLowRestricted
 		m.thermostats.assign(claimLoadShedding)
+		m.shedEVCharger()
 		return
 	}
 
@@ -240,30 +251,15 @@ func (m *Manager) executeEnableLoadShedding(energyLevel string, trigger string) 
 
 	m.logger.Info("✓ Successfully set wider temperature range")
 
-	// Turn off EV charger to reduce load (skipped when no EV charger is configured)
-	evConfigured := m.evChargerSwitch != ""
-	if evConfigured {
-		m.logger.Info("Executing: Turn off EV charger",
-			zap.String("entity", m.evChargerSwitch))
-
-		if err := m.haClient.CallService(m.ctx, "switch", "turn_off", map[string]interface{}{
-			"entity_id": m.evChargerSwitch,
-		}); err != nil {
-			m.logger.Error("Failed to turn off EV charger", zap.Error(err))
-			// Continue - thermostat control already succeeded
-		} else {
-			m.logger.Info("✓ Successfully turned off EV charger")
-		}
-	}
+	m.shedEVCharger()
 
 	m.logger.Info("=== LOAD SHEDDING ACTIVATED ===",
 		zap.String("action", "HVAC restricted and EV charger disabled to conserve battery"),
-		zap.Bool("ev_charger_configured", evConfigured))
+		zap.Bool("ev_charger_configured", m.evChargerSwitch != ""))
 
 	// Update state tracking and last action time
 	m.loadSheddingOn = true
 	m.shedLow = low
-	m.nonHVACLoadsShed = evConfigured
 	m.thermostats.assign(claimLoadShedding)
 
 	m.lastAction = time.Now()
@@ -341,29 +337,14 @@ func (m *Manager) executeDisableLoadShedding(energyLevel string, trigger string)
 
 	m.logger.Info("✓ Successfully disabled thermostat hold mode")
 
-	// Turn on EV charger (restore normal operation; skipped when no EV charger is configured)
-	evConfigured := m.evChargerSwitch != ""
-	if evConfigured {
-		m.logger.Info("Executing: Turn on EV charger",
-			zap.String("entity", m.evChargerSwitch))
-
-		if err := m.haClient.CallService(m.ctx, "switch", "turn_on", map[string]interface{}{
-			"entity_id": m.evChargerSwitch,
-		}); err != nil {
-			m.logger.Error("Failed to turn on EV charger", zap.Error(err))
-			// Continue - thermostat control already succeeded
-		} else {
-			m.logger.Info("✓ Successfully turned on EV charger")
-		}
-	}
+	m.restoreEVCharger()
 
 	m.logger.Info("=== LOAD SHEDDING DEACTIVATED ===",
 		zap.String("action", "HVAC returned to normal schedule and EV charger re-enabled"),
-		zap.Bool("ev_charger_configured", evConfigured))
+		zap.Bool("ev_charger_configured", m.evChargerSwitch != ""))
 
 	// Update state tracking and last action time
 	m.loadSheddingOn = false
-	m.nonHVACLoadsShed = false
 	m.preShedComfort = nil
 	m.thermostats.assign(claimSchedule)
 

@@ -18,6 +18,7 @@ func TestSchedulerMissingCostHelperUsesFloorAreaGuess(t *testing.T) {
 	e.start()
 	e.markDirty("office")
 	e.tick()
+	e.advance(2 * time.Minute)
 	o := e.sched()
 	assert.Contains(t, o.Warnings, "missing helper input_number.vacuum_cost_office; using the floor-area cost guess")
 	assert.Equal(t, []string{"office"}, o.Plan.Rooms)
@@ -59,28 +60,6 @@ func TestSchedulerManualFullOffAlsoClearsVacuumTaint(t *testing.T) {
 	e.ha.SetState("input_boolean.vacuum_dirty_kitchen_vacuum", "off", map[string]interface{}{})
 	e.advance(time.Minute)
 	assert.Equal(t, before, e.cleanedAt(itemKey{"kitchen", TreatmentFull}), "vacuum off is vacuum only")
-}
-
-// Someone falls asleep in the pantry while the robot is in the lounge. The kitchen is next to the sleeper and
-// the way home crosses the sleeper's room, even though room presence says the pantry is clear: pause.
-func TestSchedulerPausesRatherThanCrossingASleepersRoom(t *testing.T) {
-	e := newSchedEnv(t, ModeActive, func(cfg *SchedulerConfig, _ *housemap.Map) {
-		cfg.Sleepers = []SleeperConfig{{State: "isMasterAsleep", Rooms: []string{"pantry"}}}
-	})
-	e.start()
-	e.startRun("kitchen", "lounge")
-	e.moveTo("lounge", 97)
-	e.advance(30 * time.Second)
-	e.robot.ClearCommands()
-
-	require.NoError(t, e.sm.SetBool("isMasterAsleep", true))
-	e.s.TickForTest(true)
-	assert.Equal(t, []string{cmdPause}, e.commandPaths())
-	assert.True(t, e.sched().Run.Aborted)
-
-	require.NoError(t, e.sm.SetBool("isMasterAsleep", false))
-	e.s.TickForTest(true)
-	assert.Equal(t, []string{cmdPause, cmdHome}, e.commandPaths())
 }
 
 // A robot with a washing dock goes back in the middle of a job to wash its mop. Valetudo keeps the flag
@@ -164,9 +143,9 @@ func TestSchedulerMidJobRechargeWithoutPositionMarksNothing(t *testing.T) {
 	assert.Equal(t, "on", e.state("input_boolean.vacuum_dirty_kitchen"))
 }
 
-// When the robot's state cannot be read during our run, the occupancy-routing rules still work from the last state and
+// When the robot's state cannot be read during our run, the in-run rules still work from the last state and
 // the last room seen.
-func TestSchedulerOccupancyRoutingKeepsWorkingWhenRobotStateFails(t *testing.T) {
+func TestSchedulerInRunRulesKeepWorkingWhenRobotStateFails(t *testing.T) {
 	e := newSchedEnv(t, ModeActive)
 	e.start()
 	e.startRun("kitchen", "lounge")
@@ -174,8 +153,9 @@ func TestSchedulerOccupancyRoutingKeepsWorkingWhenRobotStateFails(t *testing.T) 
 	e.advance(30 * time.Second)
 	e.robot.ClearCommands()
 
+	e.cfg.Sleepers[0].Near = []string{"lounge"}
 	e.robot.Fail("/api/v2/robot/state/attributes", 502)
-	clearAreas(e.hub, "kitchen")
+	require.NoError(t, e.sm.SetBool("isMasterAsleep", true))
 	e.s.TickForTest(true)
 	assert.Equal(t, []string{cmdHome}, e.commandPaths(), "the robot still takes commands")
 	assert.Contains(t, e.sched().Robot.LastError, "502")
