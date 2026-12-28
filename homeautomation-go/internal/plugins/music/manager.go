@@ -43,10 +43,7 @@ type SpeakerResult struct {
 
 // SpeakerGroupResult holds the results of building a speaker group
 type SpeakerGroupResult struct {
-	Results     []SpeakerResult // All speakers with their join status
-	ActiveCount int             // Number of speakers that successfully joined
-	FailedCount int             // Number of speakers that failed to join
-	LeadActive  bool            // Whether the lead speaker is available
+	Results []SpeakerResult // All speakers with their join status
 }
 
 // SleepFunc is a function type for sleeping (allows test injection)
@@ -68,10 +65,9 @@ type Manager struct {
 	sleepFunc    SleepFunc      // Injectable sleep function for testing
 
 	// Playback state
-	playlistNumbers    map[string]int // Tracks playlist rotation per music type
-	currentlyPlaying   *CurrentlyPlayingMusic
-	playbackInProgress bool
-	mu                 sync.RWMutex // Protects playback state
+	playlistNumbers  map[string]int // Tracks playlist rotation per music type
+	currentlyPlaying *CurrentlyPlayingMusic
+	mu               sync.RWMutex // Protects playback state
 
 	// Shadow state tracking
 	shadowState *shadowstate.MusicShadowState
@@ -142,24 +138,23 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 		timezone = time.Local
 	}
 	return &Manager{
-		ctx:                ctx,
-		stopped:            make(chan struct{}),
-		haClient:           haClient,
-		stateManager:       stateManager,
-		config:             config,
-		logger:             logger.Named("music"),
-		readOnly:           readOnly,
-		timeProvider:       timeProvider,
-		timezone:           timezone,
-		sleepFunc:          time.Sleep,
-		playlistNumbers:    make(map[string]int),
-		shadowState:        shadowstate.NewMusicShadowState(),
-		subscriptions:      make([]state.Subscription, 0),
-		playbackInProgress: false,
-		availableSpeakers:  make(map[string]bool),
-		fadeInContexts:     make(map[string]context.CancelFunc),
-		m3uCache:           make(map[string]map[string]struct{}),
-		tidalQueues:        make(map[string]string),
+		ctx:               ctx,
+		stopped:           make(chan struct{}),
+		haClient:          haClient,
+		stateManager:      stateManager,
+		config:            config,
+		logger:            logger.Named("music"),
+		readOnly:          readOnly,
+		timeProvider:      timeProvider,
+		timezone:          timezone,
+		sleepFunc:         time.Sleep,
+		playlistNumbers:   make(map[string]int),
+		shadowState:       shadowstate.NewMusicShadowState(),
+		subscriptions:     make([]state.Subscription, 0),
+		availableSpeakers: make(map[string]bool),
+		fadeInContexts:    make(map[string]context.CancelFunc),
+		m3uCache:          make(map[string]map[string]struct{}),
+		tidalQueues:       make(map[string]string),
 	}
 }
 
@@ -557,33 +552,33 @@ func (m *Manager) handleZoneTriggerChangeWithContext(ctx *state.EventContext, ke
 // handleMuteConditionChange processes changes to variables used in speaker mute and exclude conditions.
 // This re-evaluates speaker states during active playback.
 // Phase 1: For exclude_if changes, logs that zone composition changed but doesn't migrate speakers (Phase 3).
-// For leave_muted_if changes, dynamically mutes/unmutes speakers within the current zone.
+// For leave_muted_if changes, dynamically mutes/unmutes speakers in every active zone.
 func (m *Manager) handleMuteConditionChange(key string, oldValue, newValue interface{}) {
 	m.logger.Debug("Mute/exclude condition variable changed",
 		zap.String("key", key),
 		zap.Any("old", oldValue),
 		zap.Any("new", newValue))
 
-	// Check if music is currently playing
-	m.mu.RLock()
-	currentlyPlaying := m.currentlyPlaying
-	musicType := ""
-	if currentlyPlaying != nil {
-		musicType = currentlyPlaying.Type
-	}
-	m.mu.RUnlock()
-
-	if currentlyPlaying == nil || musicType == "" {
-		m.logger.Debug("No music currently playing, ignoring condition change",
+	// Several zones can play at once, so check every active zone.
+	zones := m.GetActiveZones()
+	if len(zones) == 0 {
+		m.logger.Debug("No active music zone, ignoring condition change",
 			zap.String("key", key))
 		return
 	}
 
+	for _, zone := range zones {
+		m.applyMuteConditionChange(zone, key, newValue)
+	}
+}
+
+// applyMuteConditionChange re-evaluates one active zone after a mute or exclude condition variable changed.
+func (m *Manager) applyMuteConditionChange(zone *Zone, key string, newValue interface{}) {
 	// Phase 1: Check if this variable affects zone exclusion for any configured speaker
 	// When an exclude_if variable changes, the zone composition may have changed
 	// (speakers that were excluded may now be eligible, or vice versa)
 	// Dynamic speaker migration is Phase 3 - for now, log and require manual reset
-	mode, ok := m.config.Music[musicType]
+	mode, ok := m.config.Music[zone.MusicType]
 	if ok {
 		for _, participant := range mode.Participants {
 			for _, condition := range participant.ExcludeIf {
@@ -592,7 +587,7 @@ func (m *Manager) handleMuteConditionChange(key string, oldValue, newValue inter
 						zap.String("speaker", participant.PlayerName),
 						zap.String("variable", key),
 						zap.Any("new_value", newValue),
-						zap.String("music_type", musicType),
+						zap.String("music_type", zone.MusicType),
 						zap.String("note", "Dynamic speaker migration is Phase 3 - use /api/plugins/music/reset to re-orchestrate"))
 				}
 			}
@@ -601,11 +596,11 @@ func (m *Manager) handleMuteConditionChange(key string, oldValue, newValue inter
 
 	m.logger.Info("Re-evaluating speaker mute conditions during active playback",
 		zap.String("key", key),
-		zap.String("music_type", musicType))
+		zap.String("music_type", zone.MusicType))
 
 	// Re-evaluate each participant's mute conditions (leave_muted_if only)
-	// Speakers in currentlyPlaying.Participants already passed exclude_if at orchestration time
-	for _, participant := range currentlyPlaying.Participants {
+	// Speakers in zone.Participants already passed exclude_if at orchestration time
+	for _, participant := range zone.Participants {
 		// Check if this participant uses the changed variable in their mute conditions
 		usesVariable := false
 		for _, condition := range participant.LeaveMutedIf {

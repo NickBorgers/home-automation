@@ -5,28 +5,11 @@ import (
 	"fmt"
 	"time"
 
-	"homeautomation/internal/state"
-
 	"go.uber.org/zap"
 )
 
-// Speaker group retry configuration
+// Playback and speaker group timing
 const (
-	// maxSpeakerGroupRetries is the maximum number of attempts to create a speaker group.
-	// Sonos speaker grouping can fail due to network issues or speaker unavailability.
-	// Home Assistant has a 9.5s timeout for Sonos operations, so retries help recover
-	// from transient failures.
-	// With exponential backoff (2s, 4s, 8s, 15s, 15s, 15s), this provides approximately
-	// 59 seconds of retry coverage to handle network outages lasting up to 1 minute.
-	maxSpeakerGroupRetries = 6
-
-	// speakerGroupRetryBaseDelay is the base delay between retry attempts.
-	// Uses exponential backoff: 2s, 4s, 8s, then capped at speakerGroupRetryMaxDelay.
-	speakerGroupRetryBaseDelay = 2 * time.Second
-
-	// speakerGroupRetryMaxDelay caps the exponential backoff for speaker group operations.
-	speakerGroupRetryMaxDelay = 15 * time.Second
-
 	// speakerUnjoinSettleDelay is the delay after unjoining all speakers
 	// to allow the Sonos system to stabilize before forming new groups.
 	speakerUnjoinSettleDelay = 500 * time.Millisecond
@@ -44,10 +27,6 @@ const (
 	// simultaneous UPnP BecomeCoordinatorOfStandaloneGroup SOAP requests,
 	// which caused ~63% timeout failures when all 6 speakers were unjoined in parallel.
 	speakerUnjoinInterDelay = 500 * time.Millisecond
-
-	// speakerGroupSettleDelay is the delay after building a speaker group
-	// to allow the Sonos system to stabilize before starting playback.
-	speakerGroupSettleDelay = 500 * time.Millisecond
 
 	// playbackVerificationDelay is how long to wait after sending play_media
 	// before checking if playback actually started. Sonos needs time to
@@ -121,110 +100,6 @@ var defaultZoneStartRetryDelays = []time.Duration{
 // the lead speaker could not be delivered. The speaker has nothing to play,
 // so fading it in would only raise the volume on silence.
 var errPlaylistNotLoaded = errors.New("playlist not loaded on lead speaker")
-
-// orchestratePlayback coordinates the complete playback flow
-func (m *Manager) orchestratePlayback(musicType string, trigger string) error {
-	m.logger.Info("Orchestrating playback", zap.String("type", musicType), zap.String("trigger", trigger))
-
-	// Get the music mode configuration
-	mode, ok := m.config.Music[musicType]
-	if !ok {
-		return fmt.Errorf("unknown music type: %s", musicType)
-	}
-
-	// Select playlist with rotation
-	playlistIndex := m.getNextPlaylistIndex(musicType, len(mode.PlaybackOptions))
-	playbackOption := mode.PlaybackOptions[playlistIndex]
-
-	m.logger.Info("Selected playlist",
-		zap.String("type", musicType),
-		zap.Int("playlist_index", playlistIndex),
-		zap.String("uri", playbackOption.URI),
-		zap.Float64("volume_multiplier", playbackOption.VolumeMultiplier))
-
-	// Set the currently playing music URI in Home Assistant
-	if err := m.stateManager.SetString("currentlyPlayingMusicUri", playbackOption.URI); err != nil {
-		if errors.Is(err, state.ErrReadOnlyMode) {
-			m.logger.Debug("Skipping URI update in read-only mode",
-				zap.String("uri", playbackOption.URI))
-		} else {
-			m.logger.Error("Failed to set currently playing music URI",
-				zap.String("uri", playbackOption.URI),
-				zap.Error(err))
-		}
-	}
-
-	// Phase 1: Filter participants by exclude_if conditions first, then build with calculated volumes
-	// This implements the zone assignment policy - excluded speakers won't join the Sonos group
-	participants := make([]ParticipantWithVolume, 0, len(mode.Participants))
-	excludedCount := 0
-	for _, p := range mode.Participants {
-		// Check if speaker should be included in this zone
-		if !m.shouldIncludeInZone(p) {
-			m.logger.Info("Speaker excluded from zone",
-				zap.String("speaker", p.PlayerName),
-				zap.String("music_type", musicType))
-			excludedCount++
-			continue // Skip this speaker - don't add to group
-		}
-
-		volume := m.calculateVolume(p.BaseVolume, playbackOption.VolumeMultiplier)
-		participants = append(participants, ParticipantWithVolume{
-			PlayerName:    p.PlayerName,
-			BaseVolume:    p.BaseVolume,
-			Volume:        volume,
-			DefaultVolume: volume,
-			LeaveMutedIf:  p.LeaveMutedIf,
-			ExcludeIf:     p.ExcludeIf,
-		})
-	}
-
-	if excludedCount > 0 {
-		m.logger.Info("Zone participant filtering complete",
-			zap.String("music_type", musicType),
-			zap.Int("total_configured", len(mode.Participants)),
-			zap.Int("included", len(participants)),
-			zap.Int("excluded", excludedCount))
-	}
-
-	// Get lead player (first included participant)
-	if len(participants) == 0 {
-		return fmt.Errorf("no participants for music type: %s (all %d speakers excluded by exclude_if conditions)", musicType, len(mode.Participants))
-	}
-	leadPlayer := participants[0].PlayerName
-
-	// Update currently playing state
-	m.mu.Lock()
-	m.currentlyPlaying = &CurrentlyPlayingMusic{
-		Type:         musicType,
-		URI:          playbackOption.URI,
-		MediaType:    playbackOption.MediaType,
-		LeadPlayer:   leadPlayer,
-		Participants: participants,
-	}
-	m.mu.Unlock()
-
-	if m.readOnly {
-		m.logger.Info("Read-only mode: would start playback",
-			zap.String("type", musicType),
-			zap.String("lead_player", leadPlayer),
-			zap.Int("participant_count", len(participants)))
-		// Record shadow state even in read-only mode (nil groupResult = all active, 0 = no verification in read-only)
-		m.recordPlaybackShadowState(musicType, playbackOption, participants, leadPlayer, trigger, nil, 0)
-		return nil
-	}
-
-	// Execute playback sequence
-	groupResult, verificationAttempts, err := m.executePlayback(musicType, playbackOption, participants, leadPlayer)
-	if err != nil {
-		return fmt.Errorf("failed to execute playback: %w", err)
-	}
-
-	// Record shadow state after successful playback with speaker status and verification info
-	m.recordPlaybackShadowState(musicType, playbackOption, participants, leadPlayer, trigger, groupResult, verificationAttempts)
-
-	return nil
-}
 
 // executePlayback executes the actual playback sequence.
 // Returns SpeakerGroupResult indicating which speakers are active, and the number of
@@ -382,9 +257,6 @@ func (m *Manager) executePlayback(musicType string, option PlaybackOption, parti
 			Participant: leadParticipant,
 			Active:      true,
 		}},
-		ActiveCount: 1,
-		FailedCount: 0, // Followers handled async - failures logged but not counted here
-		LeadActive:  true,
 	}
 
 	// Add pending results for followers (they'll be processed async)

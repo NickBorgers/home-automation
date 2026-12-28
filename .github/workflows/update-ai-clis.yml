@@ -83,3 +83,63 @@ jobs:
             🤖 Generated automatically by the `update-ai-clis` workflow.
           branch: chore/update-ai-clis
           delete-branch: true
+
+  # A separate job and PR: a model bump changes cost and behaviour, so it must
+  # not hold up a CLI bump, and a failed model list must not stop one.
+  update-ai-models:
+    runs-on: [self-hosted, homelab]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CI_IMAGE: ghcr.io/nickborgers/home-automation-ci:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull CI image
+        run: timeout --kill-after=30s 5m docker pull "${CI_IMAGE}"
+
+      - name: Read the gateway's model lists
+        env:
+          AI_API_KEY: ${{ vars.AI_API_KEY }}
+        run: |
+          set -euo pipefail
+          # Ask from a container on the host network, as the agents do. The
+          # runner itself may not reach the gateway.
+          list_models() {
+            docker run --rm --network host -e AI_API_KEY -e LIST_URL="$1" "${CI_IMAGE}" -c '
+              curl -fsSL --max-time 60 --retry 5 --retry-delay 2 --retry-connrefused \
+                -H "Authorization: Bearer $AI_API_KEY" -H "x-api-key: $AI_API_KEY" \
+                -H "anthropic-version: 2023-06-01" "$LIST_URL"'
+          }
+          AI_TOOL=claude
+          source .devcontainer/ai-tool.env
+          list_models "${AI_BASE_URL%/}/v1/models?limit=1000" > "$RUNNER_TEMP/claude-models.json"
+          list_models "${CODEX_LITELLM_URL}/models" > "$RUNNER_TEMP/gpt-models.json"
+
+      - name: Update model pins
+        run: |
+          python3 .github/scripts/update_model_pins.py --write \
+            --claude-list "$RUNNER_TEMP/claude-models.json" \
+            --gpt-list "$RUNNER_TEMP/gpt-models.json" \
+            --body "$RUNNER_TEMP/model-pins-body.md"
+
+      # Without a change this step opens no PR, and closes one that is out of date.
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          # PAT required to push workflow files and to trigger pull_request events
+          token: ${{ secrets.WORKFLOW_PAT }}
+          commit-message: "chore: update AI model pins"
+          title: "chore: update AI model pins"
+          body-path: ${{ runner.temp }}/model-pins-body.md
+          branch: chore/update-ai-models
+          delete-branch: true

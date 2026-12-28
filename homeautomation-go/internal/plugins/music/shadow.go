@@ -430,14 +430,7 @@ func (m *Manager) recordPlaybackShadowState(musicType string, playbackOption Pla
 		MediaType: playbackOption.MediaType,
 	}
 
-	// Build reason message with partial group info if applicable
-	var reason string
-	if groupResult != nil && groupResult.FailedCount > 0 {
-		reason = fmt.Sprintf("Started playback of '%s' in mode '%s' (partial group: %d/%d speakers active)",
-			playbackOption.URI, musicType, groupResult.ActiveCount, len(participants))
-	} else {
-		reason = fmt.Sprintf("Started playback of '%s' in mode '%s'", playbackOption.URI, musicType)
-	}
+	reason := fmt.Sprintf("Started playback of '%s' in mode '%s'", playbackOption.URI, musicType)
 
 	// Build verification status (nil for read-only mode where verificationAttempts is 0)
 	var verification *shadowstate.PlaybackVerificationStatus
