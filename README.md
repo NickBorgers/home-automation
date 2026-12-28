@@ -69,6 +69,8 @@ Automation behavior is configured via YAML files in [`configs/`](configs/):
 2. When prompted, click "Reopen in Container" (or use the Command Palette: `Dev Containers: Reopen in Container`)
 3. Wait for the container to build and initialize
 
+The command-line tools it includes are listed in [docs/agents/CI.md](./docs/agents/CI.md#tools-in-the-container-images).
+
 The devcontainer automatically:
 - Installs Go 1.25 and all required dependencies
 - Sets up Go modules (`go mod tidy && go mod download`)

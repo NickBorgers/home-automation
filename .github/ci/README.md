@@ -13,7 +13,7 @@ recurring class of host-vs-runner-filesystem-namespace bugs.
 
 | File | Purpose |
 |---|---|
-| `Dockerfile` | CI agent image recipe. Installs Go, Node, `gh`, Claude Code, Codex, Crush, yamllint, ripgrep, playwright-skill, etc. Built as the UID-1000 `ci` user; callers run it with `--user` set to the runner's uid. No sudo. |
+| `Dockerfile` | CI agent image recipe. Installs Go, Node, `gh`, Claude Code, Codex, Crush, playwright-skill, and the tools in `.devcontainer/agent-tools.txt` (see [CI.md](../../docs/agents/CI.md#tools-in-the-container-images)). Built as the UID-1000 `ci` user; callers run it with `--user` set to the runner's uid. No sudo. |
 | `versions.env` | Single source of truth for CLI version pins (Claude Code, Codex, Crush, Node major, staticcheck and goimports; the Makefile includes it too). Loaded into `.github/workflows/ci-image.yml` and passed as `--build-arg`s. |
 | `test_agent_hooks.py` | Guard test (`make test-ci-agent-hooks`): every agent that can commit activates the git hooks in its container, and the runner pushes only the fix that the hook gate validated. |
 | `test_draft_review_status.py` | Guard test (`make test-ci-draft-review-status`): a draft PR never gets a passing review status. |
@@ -35,7 +35,9 @@ recurring class of host-vs-runner-filesystem-namespace bugs.
 | Default shell | bash via base image default (zsh removed in the cleanup) | bash |
 | User | `vscode` (UID 1000 via `updateRemoteUserUID`) | Runner's uid via `--user` (HOME `/home/ci`, world-writable) |
 | Package cache | `ghcr.io/nickborgers/home-automation-devcontainer:latest` | `ghcr.io/nickborgers/home-automation-ci:latest` |
-| Build pipeline | `.github/workflows/devcontainer-cache.yml` | `.github/workflows/ci-image.yml` |
+| Build pipeline | None. Built on your machine | `.github/workflows/ci-image.yml` |
+
+Both images install the same command-line tools from `.devcontainer/agent-tools.txt`.
 
 Both images share version pins via `versions.env`: `.github/ci/Dockerfile`
 consumes them via `ARG`s, and `.devcontainer/Dockerfile` should be updated
