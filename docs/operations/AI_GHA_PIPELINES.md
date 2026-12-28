@@ -150,6 +150,7 @@ breaks the review of the PR that would fix it. Two rules limit the damage.
 | AI Code Review | `ai-code-review.yml` | PR Tests completion, PR reopened, `/review` comment | Multi-agent code review, fix failures, merge decision |
 | PR Tests | `pr-tests.yml` | PRs, pushes to all branches | Run tests, trigger review pipeline |
 | AI Diagnose Workflow Failure | `ai-diagnose-workflow-failure.yml` | Any workflow failure | Diagnose Actions config problems (not test failures) |
+| Update AI CLI Versions | `update-ai-clis.yml` | Weekly schedule, manual dispatch | Open PRs for newer CLI versions and newer models |
 | HA Deprecation Check | `ha-deprecation-check.yml` | Monthly schedule, manual dispatch | Scan HA release notes for deprecated APIs, create issues |
 
 ---
@@ -1176,7 +1177,7 @@ gh workflow run "AI Code Review" \
 
 The shared pipeline runs the Codex CLI through the self-hosted LiteLLM OpenAI-compatible passthrough. The workflow files set the model for each job. The other two agent workflows set no tool, so they use the default in `ai-tool.env`: Claude Code.
 
-The model for each path is overridable per-workflow via env vars passed into the run-ci-agent composite action: `CODEX_MODEL` (codex path) and `CLAUDE_MODEL` (claude path). Defaults live in `.devcontainer/configure-ai.sh` (codex) and `.devcontainer/run-ai.sh` (claude).
+The model for each path is overridable per-workflow via env vars passed into the run-ci-agent composite action: `CODEX_MODEL` (codex path) and `CLAUDE_MODEL` (claude path). Defaults live in `.devcontainer/configure-ai.sh` (codex) and `.devcontainer/run-ai.sh` (claude). Jobs that set no model use these defaults, in this repository and in repositories that call the shared pipeline.
 
 | Pipeline/Job | Tool | Model | Rationale |
 |-------------|------|-------|-----------|
@@ -1187,6 +1188,17 @@ The model for each path is overridable per-workflow via env vars passed into the
 | `ha-deprecation-check.yml` | claude | `claude-sonnet-4-6` | Release-note scanning and issue creation |
 
 The workflow display names are `AI Assistant`, `AI Code Review`, and `AI Diagnose Workflow Failure`, with filenames `ai-assistant.yml`, `ai-code-review.yml`, and `ai-diagnose-workflow-failure.yml`. Plumbing is tool-agnostic so the underlying CLI can be swapped without renaming anything.
+
+### Weekly Model Updates
+
+The `update-ai-models` job of `update-ai-clis.yml` runs each Monday. It reads the gateway's model lists: the Anthropic route for Claude names, the OpenAI route for GPT names. `.github/scripts/update_model_pins.py` then finds each `*_MODEL` pin in `.github/` and `.devcontainer/`, by its shape and not by its file. If the list has a higher version of the same family and tier, the job opens a PR with old → new for each pin, and updates the table above.
+
+- It never changes the tier, never proposes a preview for a stable pin, and never merges. CLI versions get their own PR.
+- It sees only models that the gateway lists. A model name outside a `*_MODEL` variable is not checked.
+- A closed PR comes back the next week while a newer model is listed.
+- Repositories that call the pipeline at a tag get the new models when the tag moves (see [Changing the Pipeline Safely](#changing-the-pipeline-safely)).
+
+To see the result without a change, save both `GET /v1/models` answers and run the script without `--write`.
 
 ### Swapping the Backing AI Tool
 
