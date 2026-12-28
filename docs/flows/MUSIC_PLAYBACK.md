@@ -227,12 +227,16 @@ evening: tidal:0a1b2c3d; sleep: example-rain
 
 - A Tidal playlist shows as `tidal:` and its ID. To open it, put the ID after `https://tidal.com/browse/playlist/`.
 - An `.m3u` playlist shows as its file name.
-- Only zones with `playbackStatus: playing` are listed. The value is empty when no zone plays. It is also empty during a
-  manual music hold, because the plugin did not choose that music.
+- Only zones with `playbackStatus: playing` are listed.
+- The value is `none` when no zone plays. It is not empty, because a long-term history store can skip empty values and
+  then never show that the music stopped.
+- The value is also `none` during a manual music hold, because the plugin did not choose that music. It is `none` for a
+  short time when one zone stops and the next one is still starting.
 - The value changes when a zone starts or stops, not on each track, volume or speaker change.
 - The value is at most 200 characters. A longer value is cut and ends in `…`. The helper's `max` must be 200 or more.
 - After a restart, the plugin reads the value to know which Tidal playlist a zone was playing. Sonos reports only the
-  track.
+  track. The values `none`, empty, `unknown` and `unavailable` name no zone, so the plugin then assumes the zone's first
+  Tidal playlist.
 
 The music shadow state shows the same value as `currentlyPlaying`.
 

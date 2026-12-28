@@ -1,11 +1,15 @@
 package music
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"homeautomation/pkg/testutil"
+
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFormatCurrentlyPlaying(t *testing.T) {
@@ -18,7 +22,12 @@ func TestFormatCurrentlyPlaying(t *testing.T) {
 		zones []*Zone
 		want  string
 	}{
-		{name: "nothing plays", want: ""},
+		{name: "nothing plays", want: "none"},
+		{
+			name:  "a zone named none differs from nothing plays",
+			zones: []*Zone{zone("none", "http://example.com/a.m3u", ZonePlaybackPlaying)},
+			want:  "none: a",
+		},
 		{
 			name: "zones are sorted by name",
 			zones: []*Zone{
@@ -47,6 +56,39 @@ func TestFormatCurrentlyPlaying(t *testing.T) {
 			got := formatCurrentlyPlaying(tt.zones)
 			assert.Equal(t, tt.want, got)
 			assert.LessOrEqual(t, utf8.RuneCountInString(got), maxCurrentlyPlayingLength)
+		})
+	}
+}
+
+func TestStoredTidalOption(t *testing.T) {
+	t.Parallel()
+	second := PlaybackOption{URI: "https://tidal.com/browse/playlist/example-second", MediaType: "tidal"}
+	options := []PlaybackOption{{URI: "https://tidal.com/browse/playlist/example-first", MediaType: "tidal"}, second}
+	tests := []struct {
+		stored string
+		zone   string
+		found  bool
+	}{
+		{stored: "zone-a: tidal:example-second; zone-b: example-rain", zone: "zone-a", found: true},
+		{stored: "zone-a: tidal:example-second", zone: "zone-b"},
+		{stored: "none: tidal:example-second", zone: "none", found: true},
+		// These values mean that nothing played, even for a zone with the same name.
+		{stored: "none", zone: "none"},
+		{stored: "", zone: "zone-a"},
+		{stored: "unknown", zone: "unknown"},
+		{stored: "unavailable", zone: "unavailable"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.zone+" in "+tt.stored, func(t *testing.T) {
+			env := testutil.NewEnv(t)
+			require.NoError(t, env.StateMgr.SetString("currentlyPlayingMusicUri", tt.stored))
+			manager := NewManager(context.Background(), env.MockHA, env.StateMgr, &MusicConfig{}, env.Logger, false, nil, nil)
+
+			option, found := manager.storedTidalOption(tt.zone, options)
+			assert.Equal(t, tt.found, found)
+			if tt.found {
+				assert.Equal(t, second, option)
+			}
 		})
 	}
 }

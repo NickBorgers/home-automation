@@ -22,6 +22,7 @@ import (
 //
 // INVARIANTS:
 // - The helper names every zone that plays, with its playlist, in a fixed order.
+// - The helper says "none" when no zone plays, so that history shows when music stopped.
 // - The helper changes only when what plays changes.
 // - A restart that keeps the music playing does not change the helper.
 // ============================================================================
@@ -95,14 +96,22 @@ func TestScenario_CurrentlyPlayingHelperShowsEveryZone(t *testing.T) {
 	const (
 		evening = "evening: tidal:example-first"
 		sleep   = "sleep: example-rain"
+		none    = "none"
 	)
 
 	t.Log("GIVEN: no music plays")
 	server.SetState("input_text.day_phase", "day", nil)
 	server.SetState("input_boolean.master_asleep", "off", nil)
 	waitForStringState(t, stateManager, "dayPhase", "day")
-	manager := startCurrentlyPlayingMusic(t, client, stateManager)
 	snapshot := server.ServiceCallCount()
+	manager := startCurrentlyPlayingMusic(t, client, stateManager)
+	t.Log("THEN: the empty helper settles to none")
+	waitForServerState(t, server, currentlyPlayingEntity, none)
+
+	t.Log("WHEN: zones are checked again and still none plays")
+	server.SetState("input_text.day_phase", "morning", nil)
+	waitForStringState(t, stateManager, "dayPhase", "morning")
+	waitForProcessing(t, stateManager)
 
 	t.Log("WHEN: the sleep zone starts its playlist")
 	server.SetState("input_boolean.master_asleep", "on", nil)
@@ -122,11 +131,11 @@ func TestScenario_CurrentlyPlayingHelperShowsEveryZone(t *testing.T) {
 
 	t.Log("WHEN: the last zone stops")
 	server.SetState("input_text.day_phase", "day", nil)
-	t.Log("THEN: the helper is empty")
-	waitForServerState(t, server, currentlyPlayingEntity, "")
+	t.Log("THEN: the helper says none")
+	waitForServerState(t, server, currentlyPlayingEntity, none)
 
 	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
-	assert.Equal(t, []string{sleep, evening + "; " + sleep, evening, ""}, currentlyPlayingWrites(server, snapshot),
+	assert.Equal(t, []string{none, sleep, evening + "; " + sleep, evening, none}, currentlyPlayingWrites(server, snapshot),
 		"the helper must change only when what plays changes")
 }
 

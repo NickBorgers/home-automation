@@ -14,6 +14,11 @@ const (
 	// currentlyPlayingSeparator separates the zones in currentlyPlayingMusicUri.
 	currentlyPlayingSeparator = "; "
 
+	// nothingPlaying is the value of currentlyPlayingMusicUri when no zone plays. It is not empty,
+	// because long-term history stores can skip empty values and would then never show a stop.
+	// It cannot match a zone, not even one named "none": each zone entry has ": " after the name.
+	nothingPlaying = "none"
+
 	// maxCurrentlyPlayingLength is the most characters written to currentlyPlayingMusicUri.
 	// Home Assistant rejects a value longer than the helper's own max, which can be below the
 	// 255 that an input_text allows. The helper needs a max of at least this value.
@@ -32,13 +37,17 @@ func currentlyPlayingEntry(zoneName, playlistURI string) string {
 }
 
 // formatCurrentlyPlaying describes every zone that plays, sorted by zone name. A zone that is still
-// starting, or whose start failed, plays nothing yet and is left out.
+// starting, or whose start failed, plays nothing yet and is left out. When no zone plays, the value is
+// nothingPlaying.
 func formatCurrentlyPlaying(zones []*Zone) string {
 	entries := make([]string, 0, len(zones))
 	for _, zone := range zones {
 		if zone.PlaybackStatus == ZonePlaybackPlaying {
 			entries = append(entries, currentlyPlayingEntry(zone.Name, zone.PlaylistURI))
 		}
+	}
+	if len(entries) == 0 {
+		return nothingPlaying
 	}
 	slices.Sort(entries)
 	value := []rune(strings.Join(entries, currentlyPlayingSeparator))
@@ -70,6 +79,7 @@ func (m *Manager) publishCurrentlyPlaying() {
 
 // storedTidalOption returns the Tidal playlist that currentlyPlayingMusicUri names for the zone. After a
 // restart it tells the Tidal playlists of a zone apart, because Sonos reports only the current track.
+// A value without an entry for the zone, such as "none", "", "unknown" or "unavailable", finds nothing.
 func (m *Manager) storedTidalOption(zoneName string, options []PlaybackOption) (PlaybackOption, bool) {
 	stored, err := m.stateManager.GetString("currentlyPlayingMusicUri")
 	if err != nil {

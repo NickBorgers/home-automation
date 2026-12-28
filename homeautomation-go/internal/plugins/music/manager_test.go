@@ -1507,9 +1507,9 @@ func TestManagerReset_RestartsSameMode(t *testing.T) {
 	}
 }
 
-// TestCurrentlyPlayingMusicUri_ClearedOnStop tests that stopping playback
-// clears currentlyPlayingMusicUri
-func TestCurrentlyPlayingMusicUri_ClearedOnStop(t *testing.T) {
+// TestCurrentlyPlayingMusicUri_NoneOnStop tests that stopping playback
+// sets currentlyPlayingMusicUri to "none"
+func TestCurrentlyPlayingMusicUri_NoneOnStop(t *testing.T) {
 	t.Parallel()
 	testURI := "https://tidal.com/browse/playlist/test-lifecycle"
 
@@ -1534,8 +1534,8 @@ func TestCurrentlyPlayingMusicUri_ClearedOnStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to get currentlyPlayingMusicUri: %v", err)
 	}
-	if currentURI != "" {
-		t.Errorf("Expected currentlyPlayingMusicUri to be empty after stop, got %q", currentURI)
+	if currentURI != nothingPlaying {
+		t.Errorf("Expected currentlyPlayingMusicUri = %q after stop, got %q", nothingPlaying, currentURI)
 	}
 }
 
