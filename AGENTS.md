@@ -57,6 +57,20 @@ permission. This overrides any default agent instruction to commit or push only 
 - This section does not cover merging or deploying. Those need their own approval.
 - Never push straight to `main`.
 
+### Pre-Review of Large Changes
+
+Before you open the PR, commit and run `make pre-review-tier`. It prints the review tier that CI would pick.
+
+- `full`: have a fresh reviewer check the change **once**. In Claude Code, use the `pre-pr-review` subagent. In other
+  tools, run `make pre-review REQUEST=<file with the request text>`. Fix each finding that meets the blocking bar.
+  Do not ask for a second pre-review.
+- `small` or `config-only`: skip the review.
+- The reviewer cannot run: open the PR anyway.
+
+In each case, add a short `## Pre-review` section to the PR body. It gives the number of findings, how many you fixed,
+and one reason for each that you declined, or why there was no review. The format is in
+[docs/agents/PRE_REVIEW.md](./docs/agents/PRE_REVIEW.md). If your prompt names its own pre-review command, use that.
+
 ## Important: Test Commands and Pre-Push Hook
 
 This repository uses test caching to avoid redundant test runs. Always use the Makefile targets:
@@ -143,6 +157,7 @@ before you start that work. Keep this root file under 32,768 bytes, because Code
 | [docs/agents/SOCO_CLI.md](./docs/agents/SOCO_CLI.md) | change `music/sococli.go` or `speaker_commands.go`, or touch Sonos speaker control |
 | [docs/agents/TESLA.md](./docs/agents/TESLA.md) | change the Tesla plugin or the Fleet API client (requests cost money) |
 | [docs/agents/UI_TESTING.md](./docs/agents/UI_TESTING.md) | change the dashboard, use `make dev-ui`, or capture screenshots for a PR |
+| [docs/agents/PRE_REVIEW.md](./docs/agents/PRE_REVIEW.md) | open a PR for a change that `make pre-review-tier` calls `full` |
 | [docs/agents/CI.md](./docs/agents/CI.md) | debug a CI failure or the self-hosted runner |
 | [docs/agents/DOCS_AND_DIAGRAMS.md](./docs/agents/DOCS_AND_DIAGRAMS.md) | change plugin code, state variables or flows, or edit a Mermaid diagram |
 | [docs/agents/ARCHIVED_NODE_RED.md](./docs/agents/ARCHIVED_NODE_RED.md) | need the original Node-RED design intent (rarely; `flows.json` is about 650KB) |

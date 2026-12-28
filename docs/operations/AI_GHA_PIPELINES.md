@@ -278,7 +278,8 @@ Automatically resolves newly opened issues and re-runs on explicit retry request
 5. Runs the design step if the change is large (see below)
 6. Implements fixes or features
 7. Creates a branch (`issue_branch_prefix` plus the number, here `ai/issue-{number}`)
-8. Opens a PR with the solution
+8. Runs the pre-review if the change is large (see below)
+9. Opens a PR with the solution
 
 > **Note:** The 5-minute delay (step 2) only fires when `action == opened`. Retries triggered via `assigned` or by removing the `ai-started` label skip the wait entirely.
 
@@ -298,6 +299,28 @@ reviewer's name and the answers go under `## Design` in the PR body, where `desi
 - The reviewer works in a temporary worktree without `GH_TOKEN`. Unsetting that variable does not remove credentials
   persisted in the checkout's shared Git config, so authenticated Git commands may still work. The worktree is not a
   security boundary.
+
+**Pre-review.** Before `gh pr create`, the agent runs `.github/scripts/pre_review.sh` once. A blocker found here costs
+one agent run, not a review round.
+
+1. The script asks `review_tier.py` which [tier](#review-tiers) CI would pick for round 1. For `small` or a config-only
+   change it stops there.
+2. For `full`, one reviewer reads the diff, the issue and the blocking bar. It does not see the agent's conversation.
+3. The agent fixes the findings that meet the bar, or declines them with a reason. There is no second pass.
+4. The PR body gets a `## Pre-review` section with the script's first line and the answers.
+
+- The prompt is `pre-review.md`. Interactive sessions use the same prompt; see
+  [PRE_REVIEW.md](../agents/PRE_REVIEW.md).
+- `DESIGN_REVIEW_TOOL` and `DESIGN_REVIEW_MODEL` choose the reviewer, as in the design step. There is no other model
+  pin. If that model fails, the implementer's own model reviews with a fresh context.
+- All attempts together stop after 15 minutes. They count against the 90-minute agent deadline.
+- **It fails open.** If no reviewer answers, the script prints `Pre-review: did not run (<reason>)` and exits 0. The
+  agent opens the PR.
+- **Enforcement is weak on purpose.** Only the prompt makes the agent run the script and fix the findings. After the
+  agent, the step `Check the pre-review record` compares the script's saved line with the PR body. A missing run or a
+  missing line gives a warning on the workflow run. It never fails the job or blocks the PR. Nothing checks that
+  a finding was really fixed. The CI review is the gate.
+- The script itself holds the one-pass limit: a second run on the branch prints the first answer again.
 
 **`ai-started` is sticky.** Once added, the workflow never automatically removes it. Its only consumer is the retry trigger itself: if you want the AI to try again on the same issue, hand-remove the label and a new `resolve-issue` run fires.
 
@@ -1356,7 +1379,7 @@ The model for each path is overridable per-workflow via env vars passed into the
 | Pipeline/Job | Tool | Model | Rationale |
 |-------------|------|-------|-----------|
 | `agent-assistant.yml` resolve-issue | codex | `gpt-6.2-sol` | Issue resolution is open-ended |
-| `agent-assistant.yml` resolve-issue, design note review | claude | `claude-opus-5-5` | A model other than the implementer |
+| `agent-assistant.yml` resolve-issue, design note review and pre-review | claude | `claude-opus-5-5` | A model other than the implementer |
 | `agent-code-review.yml` combined, code and design review, Merge Decision, both fix jobs | codex | `gpt-6.2-sol` | Judging behavior, intent and severity, and writing code, need the top tier |
 | `agent-code-review.yml` test, concurrency and docs review | codex | `gpt-6.1-terra` | Each checks a narrow domain against written rules, and the Merge Decision judges its findings. In the small tier an escalated one uses `gpt-6.2-sol`, because the first pass found the question hard |
 | Both conflict resolvers | codex | `gpt-6.1-terra` | A conflict is a bounded, focused task |
@@ -1489,7 +1512,7 @@ and `run-ci-agent` puts the file's text there. The step fails if the file is mis
 
 | File | Text | Included by |
 |------|------|-------------|
-| `_blocking-bar.md` | The BLOCKING BAR, with the rule to keep severity stable | All reviewers, `merge-decision.md`, `implement-blockers.md` |
+| `_blocking-bar.md` | The BLOCKING BAR, with the rule to keep severity stable | All reviewers, `pre-review.md`, `merge-decision.md`, `implement-blockers.md` |
 | `_recent-changes.md` | Recently merged PRs and what to check against them | `review-combined.md`, `review-code.md`, `review-design.md` |
 | `_comment-only.md` | Do not push; describe each fix precisely | `review-combined.md`, `review-code.md`, `review-concurrency.md`, `review-test.md` |
 | `_inline-comments.md` | How to post line-specific findings | All reviewers except `review-design.md` |

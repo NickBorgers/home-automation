@@ -1509,7 +1509,7 @@ class ReviewGateWiringTest(unittest.TestCase):
     def test_every_reviewer_and_the_merge_decision_share_one_blocking_bar(self):
         blocks = set()
         for prompt in ("review-combined", "review-code", "review-concurrency", "review-design", "review-docs",
-                       "review-test", "merge-decision", "implement-blockers"):
+                       "review-test", "merge-decision", "implement-blockers", "pre-review"):
             text = prompt_text(prompt)
             with self.subTest(prompt):
                 self.assertEqual(text.count("=== BLOCKING BAR"), 1)
