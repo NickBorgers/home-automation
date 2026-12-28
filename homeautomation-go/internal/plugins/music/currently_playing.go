@@ -68,6 +68,15 @@ func formatCurrentlyPlaying(zones []*Zone, fadingSleepEntry string) string {
 // its history. It is the only writer. Call it after zones start or stop, without zone locks held.
 // SetString skips a write when the value did not change.
 func (m *Manager) publishCurrentlyPlaying() {
+	m.publishPlaybackHistory(true)
+}
+
+// SleepFadeSilent discards the carried sleep entry when Sleep Hygiene reaches zero on every speaker.
+func (m *Manager) SleepFadeSilent() {
+	m.publishPlaybackHistory(false)
+}
+
+func (m *Manager) publishPlaybackHistory(keepFadingSleep bool) {
 	// Zones start in goroutines. Read and write as one step, so that an older value cannot land last.
 	m.publishMu.Lock()
 	defer m.publishMu.Unlock()
@@ -78,7 +87,7 @@ func (m *Manager) publishCurrentlyPlaying() {
 
 	m.shadowMu.Lock()
 	var fadingSleepEntry string
-	if waking && fading && !m.shadowState.Outputs.MusicHold {
+	if keepFadingSleep && waking && fading && !m.shadowState.Outputs.MusicHold {
 		for entry := range strings.SplitSeq(m.shadowState.Outputs.CurrentlyPlaying, currentlyPlayingSeparator) {
 			if strings.HasPrefix(entry, "sleep: ") {
 				fadingSleepEntry = entry

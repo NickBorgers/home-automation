@@ -228,7 +228,8 @@ evening: tidal:0a1b2c3d; sleep: example-rain
 - A Tidal playlist shows as `tidal:` and its ID. To open it, put the ID after `https://tidal.com/browse/playlist/`.
 - An `.m3u` playlist shows as its basename without the `.m3u` suffix.
 - Only zones with `playbackStatus: playing` are listed, except that the sleep entry stays while Sleep Hygiene fades
-  it during scheduled wake. It clears when the fade ends or wake music replaces it.
+  it during scheduled wake. On natural fade-out, it clears when the last speaker reaches zero, before the final
+  fade wait ends.
 - The value is `none` when no zone plays. It is not empty, because a long-term history store can skip empty values and
   then never show that the music stopped.
 - The value is also `none` during a manual music hold, because the plugin did not choose that music. It is `none` for a

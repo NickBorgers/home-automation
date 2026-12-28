@@ -6,8 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"homeautomation/internal/clock"
+	"homeautomation/internal/config"
 	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/music"
+	"homeautomation/internal/plugins/sleephygiene"
 	"homeautomation/internal/state"
 	"homeautomation/internal/testlogger"
 
@@ -162,30 +165,83 @@ func TestScenario_CurrentlyPlayingKeepsSleepThroughWakeFade(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	t.Log("GIVEN: the sleep playlist is already recorded")
-	const playing = "sleep: example-rain"
+	const (
+		playing = "sleep: example-rain"
+		alarm   = "sensor.nick_s_eight_sleep_side_bed_state_type"
+	)
 	server.SetState(currentlyPlayingEntity, "", map[string]interface{}{"max": 200.0})
 	server.SetState("input_text.day_phase", "day", nil)
+	server.SetState("input_boolean.anyone_home", "on", nil)
 	server.SetState("input_boolean.master_asleep", "on", nil)
 	server.SetState("input_boolean.wake_sequence_active", "off", nil)
 	server.SetState("input_boolean.fade_out_in_progress", "off", nil)
+	server.SetState(alarm, "none", nil)
 	require.NoError(t, stateManager.SyncFromHA())
 	manager := startCurrentlyPlayingMusic(t, client, stateManager, nil)
 	manager.SetDebounceDelay(250 * time.Millisecond)
 	waitForServerState(t, server, currentlyPlayingEntity, playing)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	logger := testlogger.New()
+	wakeClock := clock.NewMockClock(time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC))
+	sleep := sleephygiene.NewManager(ctx, client, stateManager, config.NewLoader(t.TempDir(), logger),
+		logger, false, wakeClock, time.UTC)
+	speakers := newPerSpeakerVolumeClient(map[string]int{"Primary Bed": 2, "Primary Bath": 3})
+	sleep.SetSpeakerClient(speakers)
+	sleep.SetSleepFadeSilentCallback(manager.SleepFadeSilent)
+	waiting := make(chan time.Duration, 5)
+	sleep.SetSleepFunc(func(delay time.Duration) {
+		timer := wakeClock.After(delay)
+		waiting <- delay
+		select {
+		case <-timer:
+		case <-ctx.Done():
+		}
+	})
+	t.Cleanup(cancel)
+	require.NoError(t, sleep.Start())
+	t.Cleanup(sleep.Stop)
+	awaitWait := func() time.Duration {
+		t.Helper()
+		select {
+		case delay := <-waiting:
+			return delay
+		case <-time.After(stateWaitTimeout):
+			t.Fatal("speaker did not enter its next fade wait")
+			return 0
+		}
+	}
 	snapshot := server.ServiceCallCount()
 
 	t.Log("WHEN: scheduled wake begins and Sleep Hygiene takes over the fade")
-	require.NoError(t, stateManager.SetBool("isWakeSequenceActive", true))
-	require.NoError(t, stateManager.SetBool("isFadeOutInProgress", true))
+	server.SetState(alarm, "alarm", nil)
+	require.ElementsMatch(t, []time.Duration{58 * time.Second, 59 * time.Second},
+		[]time.Duration{awaitWait(), awaitWait()})
 	waitForCondition(t, func() bool {
 		return len(manager.GetActiveZones()) == 0
 	}, "Music must release the sleep zone during the fade")
 	waitForServiceCallQuiescenceSince(t, server, snapshot, 200*time.Millisecond)
 
-	t.Log("THEN: the helper keeps the sleep entry until the fade completes")
+	t.Log("THEN: the helper keeps the sleep entry after handoff")
 	assert.Equal(t, playing, server.GetState(currentlyPlayingEntity).State)
-	require.NoError(t, stateManager.SetBool("isFadeOutInProgress", false))
-	waitForServerState(t, server, currentlyPlayingEntity, "none")
+	wakeClock.Advance(58 * time.Second)
+	require.Equal(t, 59*time.Second, awaitWait())
+	wakeClock.Advance(time.Second)
+	require.Equal(t, time.Minute, awaitWait())
+	require.Equal(t, []int{1, 0}, speakers.Levels("Primary Bed"))
+	require.Equal(t, []int{2, 1}, speakers.Levels("Primary Bath"))
+	t.Log("THEN: the helper keeps the entry while one speaker is still audible")
+	assert.Equal(t, playing, server.GetState(currentlyPlayingEntity).State)
+	assert.Empty(t, currentlyPlayingWrites(server, snapshot))
+
+	wakeClock.Advance(58 * time.Second)
+	require.Equal(t, time.Minute, awaitWait())
+	require.Equal(t, []int{2, 1, 0}, speakers.Levels("Primary Bath"))
+	t.Log("THEN: the last speaker reaching zero clears history before the final wait ends")
+	waitForServerState(t, server, currentlyPlayingEntity, "none", "history must clear before the final fade wait")
+	waitForServerState(t, server, "input_boolean.fade_out_in_progress", "on")
+	wakeClock.Advance(time.Minute)
+	waitForServerState(t, server, "input_boolean.fade_out_in_progress", "off")
 	assert.Equal(t, []string{"none"}, currentlyPlayingWrites(server, snapshot))
 }
 

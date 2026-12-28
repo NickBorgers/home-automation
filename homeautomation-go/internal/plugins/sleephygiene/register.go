@@ -70,6 +70,10 @@ func (p *pluginAdapter) Stop() {
 	p.manager.Stop()
 }
 
+func (p *pluginAdapter) SetSleepFadeSilentCallback(callback func()) {
+	p.manager.SetSleepFadeSilentCallback(callback)
+}
+
 // Implement plugin.Resettable
 func (p *pluginAdapter) Reset() error {
 	return p.manager.Reset()
