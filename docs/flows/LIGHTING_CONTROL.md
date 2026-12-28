@@ -195,7 +195,7 @@ sequenceDiagram
 
 Rooms with `lux_control.mode: active` hold after a manual change. Rooms without lux control, and rooms in `log_only` mode, have no hold. See [LUX_LIGHTING.md](./LUX_LIGHTING.md).
 
-The plugin remembers the last brightness and kelvin it sent to the room's cans and strips. A report from Home Assistant that differs from that command, after the command's transition ends, counts as a manual change. A change to a strip holds the whole room.
+The plugin remembers the last brightness and kelvin it sent to the room's cans and strips. A report from Home Assistant that differs from that command, after the command's transition ends, counts as a manual change. A manual change to a strip normally holds the whole room. During `night`, followers listed in `all_night_lights` [cannot start a hold](./LUX_LIGHTING.md#follower-manual-holds).
 
 Each room stores its hold in `input_boolean.lux_hold_<room>`, so a hold survives a restart. Turning that helper off in Home Assistant releases the hold. See [LUX_LIGHTING.md](./LUX_LIGHTING.md#the-hold-survives-a-restart).
 
