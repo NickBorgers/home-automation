@@ -60,12 +60,13 @@ repository calls them and passes a few inputs. A pipeline change then happens on
 | Review jobs | `.github/workflows/agent-code-review.yml` (`workflow_call`) | shared |
 | Assistant jobs | `.github/workflows/agent-assistant.yml` (`workflow_call`) | shared |
 | Agent runner, hook gate | `.github/actions/run-ci-agent/` | shared |
-| Shared steps of the five reviewer jobs | `.github/actions/run-reviewer/` | shared |
+| Shared steps of the reviewer jobs | `.github/actions/run-reviewer/` | shared |
 | Agent CLI setup | `.devcontainer/ai-tool.env`, `configure-ai.sh`, `run-ai.sh` | shared |
 | Prompts | `.github/ci/prompts/` | shared |
 | Helper scripts | `.github/scripts/` | shared |
 | Triggers, concurrency, permissions, inputs | `ai-code-review.yml`, `ai-assistant.yml` | each repository |
 | Rules for agents | `.github/ci/repo-rules.md` | each repository |
+| Paths that always get the full review | `.github/ci/critical-paths.txt` (optional) | each repository |
 
 **Inputs.** Each caller passes these:
 
@@ -338,10 +339,12 @@ get-context
      │
      ├─── (config_only = true) ──► STREAMLINED (skip to merge-decision)
      │
+     ├─── (review_tier = small) ──► combined-review ──► only the specialists
+     │                              that it escalates ──► merge-decision
      │
      ├──────────────────────────────────────────┐
      │                                          │
-     ▼ (tests failed)                           ▼ (tests passed, all run in parallel)
+     ▼ (tests failed)                           ▼ (tests passed, tier = full: all in parallel)
 fix-test-failures                    ┌──────────┼──────────┐──────────┐──────────┐
      │                               │          │          │          │          │
      │ (triggers new test run)       ▼          ▼          ▼          ▼          ▼
@@ -369,7 +372,7 @@ Draft PRs are completely skipped by the review pipeline to support TDD workflows
 
 **When a PR is marked as draft:**
 - `fix-test-failures` is skipped (allows intentional test failures)
-- All review jobs are skipped (design, code, test, concurrency, docs)
+- All review jobs are skipped (combined, design, code, test, concurrency, docs)
 - `merge-decision` is skipped
 - Summary comment indicates draft status with instructions to mark ready for review
 - The `All Required Agent Reviews` commit status is set to `pending` ("Draft PR: agent reviews run when it is marked ready for review"), never `success`. The ruleset requires only that status, so a draft that skipped every review must not look reviewed. `pending` was chosen over posting nothing so the missing check explains itself on the PR page.
@@ -400,6 +403,69 @@ PRs that only modify files in `configs/` receive streamlined review:
 
 The summary comment indicates the PR type and shows reviews as "⏭️ Skipped (config-only)".
 
+### Review Tiers
+
+`get-context` picks a tier from the diff of the whole PR, in every round. A PR that grows becomes `full`.
+`.github/scripts/review_tier.py` decides, and any doubt means `full`. A config-only PR has no tier.
+
+| Tier | Agents in a round |
+|------|-------------------|
+| `small` | `combined-review`, the specialists that it escalates (often none), `merge-decision` |
+| `full` | Five specialists (four without Go code), `merge-decision` |
+
+A PR is `small` when all of these hold:
+
+- **One plugin.** Every file is a doc (Markdown, or a diagram source under `docs/`), a test (`_test.go`, or a data
+  file under `testdata/`), a YAML file in `configs/`, or Go code in one `internal/plugins/<name>/`.
+  All other code is shared by plugins, builds the image or runs the pipeline. That includes `internal/state`,
+  `internal/ha`, `internal/shadowstate`, `pkg/`, `cmd/`, the Makefile, `AGENTS.md` and every dot-directory.
+- **Few lines.** At most 60 changed lines outside docs and tests, and at most 250 in all. Added and removed
+  lines both count. One agent can trace a change of that size through its callers in one pass. The total leaves
+  room for the scenario test that a small fix needs.
+- **No concurrency.** No changed Go line in production code starts, stops or guards concurrent work: a goroutine,
+  channel, lock, timer, wait, `sync` or `context`. A removed lock counts. In tests only a line that starts
+  concurrent work or adds a primitive counts, because every scenario test passes a context and locks its mock.
+  This is a text search. It cannot see a `range` over a channel, or an access that moved out of a lock when no
+  lock line changed. The combined reviewer is told to look for these.
+- **No critical path.** No file is under a prefix in the repository's `.github/ci/critical-paths.txt`. The file has
+  one prefix per line and is read from the default branch. Without the file there are no critical paths.
+  Here the list holds the plugins `security`, `environmental`, `waterflow`, `infrastructure`, `sensorhealth`,
+  `evcharger`, `loadshedding` and `tesla`. The file gives the reason for each.
+  Each repository needs its own list. A downstream repository without one gets no protection for its private
+  plugins: a short change to a security plugin there can be `small`.
+- **No merge commit** since the last reviewed commit. Such a commit is a conflict resolution, or hides one. In
+  round 1 nothing was reviewed yet, so any merge commit in the PR gives `full`.
+
+**Escalation.** The combined reviewer covers design, code, tests, concurrency and docs in one pass. When something
+specific worries it and it cannot settle the question, it ends its comment with that facet and its concern:
+
+```
+ESCALATE: concurrency = manager.go: the new callback reads the zone map || docs = <concern>
+```
+
+`parse_escalation.py` reads this line. The specialist of each named facet then runs as in the full
+tier, with its own context and prompt, and always with the top model. It gets the concern as a lead, and it also
+reviews its whole domain, so one concern does not narrow the review. The parser accepts other letter case, bold and
+backticks. It accepts nothing else than `none` or known facets that each have a concern: any other line, or no line,
+fails the job, and so do two lines that differ. The parser fails closed on the malformed forms that it can recognize.
+Some others still lose a facet: `code = a and tests = b` reads as one concern, and an entry on the next line is not
+read. The backstop is the Merge Decision, which reads the whole combined comment. The strict check can also reject a
+valid concern, for example one that contains `; docs:`. That fails the job and costs a `/review`.
+
+**What the gate needs.** A skipped specialist is fine in the small tier only when `combined-review` succeeded
+and did not escalate that facet. If `combined-review` fails, is cancelled, posts no comment in this run or posts no
+line that the parser understands,
+`merge-decision` does not run and the required status is not set.
+
+**Watch the escalation rate.** The summary comment shows the tier with its reason, and the escalated facets. If most
+small PRs escalate most facets, the tier saves nothing: a PR that escalates all five costs one run more than
+`full`. Then tune the thresholds in `review_tier.py` or the ESCALATION text in `review-combined.md`.
+
+**What a small PR gives up.** Five independent readings become one. A defect that the first pass neither reports nor
+finds worrying gets no second look, except for the spot check of the Merge Decision. When a PR changes from `small` to
+`full` in a later round, the specialists review only the changes since the last round. The earlier lines keep only
+the review of the first pass. `/review` gives the whole PR a review in its current tier.
+
 ### Approval Carry-Over
 
 An approved PR often starts to conflict with the base branch when another PR merges. The conflict resolver
@@ -424,7 +490,7 @@ The same check covers a merge that a person makes, such as the "Update branch" b
 `agent-reviews-passed` label is no longer set or read.
 
 **A conflict resolution gets a review of the resolution only.** The summary marker of the approving round
-records its verdict and the reviewed commit. For older markers without a verdict, a successful review status on the recorded SHA identifies an approval. A push after an approval starts a new count at round 1, unless the Merge Decision of that approval pushed it (rule 1 below). Its
+records its verdict and the reviewed commit. For older markers without a verdict, a successful review status on the recorded SHA identifies an approval. A push after an approval starts a new count at round 1. Its
 REVIEW SCOPE is the changes since that commit. For a merge of the base branch, the scope names
 `git show --remerge-diff`: the lines where the merge commit differs from git's own merge. The reviewers read
 the resolution even when taking the base side removed the change from the PR diff.
@@ -435,15 +501,13 @@ ancestor. `make test-ai-pipeline` covers each case with a real git repository.
 
 ### Review Rounds and the Stop Rule
 
-A round is one pass of the reviewers and the merge decision. When the merge decision pushes a fix with a
-GO, or the implementation agent pushes after a NO-GO, PR Tests run on the new head and start the next
-round. Five rules keep that loop short.
+A round is one pass of the reviewers and the merge decision. When the implementation agent pushes after a
+NO-GO, PR Tests run on the new head and start the next round. Five rules keep that loop short.
 
 **1. Follow-up reviews use the last reviewed commit.** The first review and an explicit restart cover the
 whole PR. A push after a GO starts at round 1 with the previously reviewed SHA as its scope anchor.
-A fix that the Merge Decision pushed with its GO is the exception: it is the next round of the same count.
-The summary marker of a GO records the SHA from the Merge Decision’s `Pushed head` field. Only a
-follow-up run for that exact SHA counts on from that round. So a loop of GO rounds that each push a fix reaches round 3 like any other loop.
+(A marker from an older pipeline version can carry `pushed=<sha>`, from when the Merge Decision could push. For
+a GO, that head counts on from the round. For a NO-GO, that head gets no round. New markers have no such field.)
 The scope includes changes since that commit, plus any blockers the last Merge Decision left unfixed.
 Base merges use the remerge diff as described under [Approval Carry-Over](#approval-carry-over).
 If the anchor is no longer an ancestor, review the whole PR. For defects in previously reviewed code
@@ -463,54 +527,42 @@ hand-off in rule 4 and the stop use one rule:
 | The blocker needs the owner's decision | `**Needs owner decision:** yes` in the Merge Decision comment |
 | The count of unfixed blockers did not fall | `**Unfixed blockers:** N`, compared with the last round |
 | Round 3 ended in NO-GO | the round counter |
-| Round 3 ended in GO and the Merge Decision pushed the current head | the round counter, reported push SHA and live PR head |
 | A hand-off (rule 4) ended without a new head | the result of `implement-blockers` and the live PR head |
-| The NO-GO handed nothing off, and nobody else pushed | `hand_off`, the reported push SHA and the live PR head |
-
-**In round 3, a GO pushes nothing.** No round is left to review a new head. The Merge Decision lists each
-remaining finding under "Accepted" or defers it to an issue, or it rules NO-GO. If the Merge Decision pushes anyway and that commit
-is still the PR head, the loop stops. The GO then covers the commit before that change, and the
-owner merges after reading the change or restarts with `/review`. An author push starts a new count or follows the approval carry-over rules above.
+| The NO-GO handed nothing off, and nobody else pushed | `hand_off`, the reviewed head and the live PR head |
 
 The Merge Decision answers `yes` only when an unfixed blocker exists because the issue or PR request
 cannot be built as asked, because two owner requirements conflict, or because the fix is out of
 proportion. Follow any answer the owner already gave on the PR. A blocker with a known fix that is in
-proportion is implementation work for the agents.
+proportion is implementation work for the agents, also when the fix is one line.
 
 **A fix stays in proportion.** A fix is out of proportion when it changes code that other features share,
 adds stored state, or is larger than the PR's own change to production code. The Merge Decision then asks
 the owner to accept the limit or to approve the larger fix. The implementation agent does not build such a
 fix: it reports the blocker as "too large", with what the fix would touch and the choice for the owner.
 If that leaves no commit, the loop stops, and the report in the PR carries the choice. If other fixes were
-pushed, the next round runs, and its Merge Decision asks the owner. The Merge Decision checks proportion
-before its own budget, so it does not push a short fix to shared code either. An owner comment that
+pushed, the next round runs, and its Merge Decision asks the owner. An owner comment that
 approves a named fix lifts the limit for that fix only. `repo-rules.md` names the shared code of this
 repository.
 
-**4. Large fixes go to an implementation agent.** The Merge Decision has a small budget. When one blocker
-has a fix that is too large for it, the verdict is NO-GO with `Needs owner decision: no`. It names every
+**4. Every fix goes to an implementation agent.** A blocker of any size means NO-GO. The Merge Decision names every
 blocker as a task under `### Unfixed blockers`. When a NO-GO names at least one blocker
 and none of the first three conditions stops the loop, `implement-blockers` gets those blockers as its task
 (see [2.9](#29-implement-blockers)).
 Its push starts PR Tests and the next round in the normal way.
 
-**5. A NO-GO pushes nothing.** The Merge Decision pushes only with a GO. If it pushed some fixes with a
-NO-GO, that push would be a new head: PR Tests would run on it, and a round could start on a PR that its
-own last editor calls not mergeable. So on NO-GO the Merge Decision changes nothing and lists every blocker,
-and the implementation agent builds them all on the reviewed head. What follows a NO-GO:
+**5. The Merge Decision pushes nothing.** A push makes a new head, and a new head costs PR Tests and a full round.
+So each finding is one of two things. A blocker means NO-GO. Anything else is a **merge note**: one line under
+`### Merge notes` in the decision. It does not block, and the owner or a follow-up handles it. A GO is therefore always
+the end of the loop, and it covers the head that it names. The agent gets the job's own token
+with `contents: read`, not `WORKFLOW_PAT`, so it cannot push, merge or post the required status. A GO also never covers
+a later commit: the status goes on the reviewed head, and any new commit that is not a clean base merge gets a review.
+What follows a NO-GO:
 
 | NO-GO case | What the workflow does |
 |------------|------------------------|
 | Hand-off | `implement-blockers` builds on the reviewed head. Its push starts the next round. No new head: the loop stops |
 | A stop condition of rule 3 | The loop stops. No agent pushes |
 | No hand-off and no stop condition (zero blockers, or no count) | The loop stops, unless someone else pushed in the meantime |
-
-The workflow does not rely on the prompt alone. If a Merge Decision pushes with a NO-GO and reports the
-commit in its `Pushed head` line, the round marker records it. `get-context` then treats that head like
-the reviewed head of the NO-GO: no reviewer, no merge decision and no test repair run on it. After a
-hand-off the implementation agent builds on that commit, and its own push starts the next round. Without
-a hand-off the loop stops on that commit. A push with a NO-GO that the comment does not report looks like
-a push by the author and gets a round.
 
 How this stays bounded:
 
@@ -529,17 +581,16 @@ How this stays bounded:
 To stop the loop, the job adds the `needs-owner-decision` label and posts a "Review Loop Stopped" comment.
 While the label is on the PR, a push starts no reviewer, no merge decision, no test repair and no conflict
 resolution. The `All Required Agent Reviews` job fails with a message that points to the comment. The fixes
-that the Merge Decision and the implementation agent pushed stay on the branch.
+that the implementation agent pushed stay on the branch.
 
 **To start again**, the owner comments `/review` or reopens the PR. Both remove the label and post a short
 "Review loop restarted" comment. The next round is round 1 and reviews the whole PR. The comment saves the
 restart, because the reviews can run in a later workflow run, after PR Tests finish.
 
 **Where the state lives.** The Agent Review Summary comment of a complete round carries a hidden marker with
-the round number, the reviewed commit, the count of unfixed blockers, the verdict and the commit that the
-Merge Decision reported as pushed. A round is complete when every
+the round number, the reviewed commit, the count of unfixed blockers and the verdict. A round is complete when every
 reviewer finished and the merge decision posted its comment in that run. The decision comment carries a hidden marker
-with the run ID and attempt, and it must come from the `WORKFLOW_PAT` account. After an incomplete round, the next
+with the run ID and attempt, and it must come from `github-actions[bot]`. After an incomplete round, the next
 run repeats the same round with the same scope, and the stop rule does not apply. The parser ignores a Merge
 Decision comment from an earlier run. The stop comment and the restart comment carry markers that reset the
 count. The reviewed commit is the PR head when the run started. A reviewer checks out the branch later, so it
@@ -570,7 +621,8 @@ Extracts PR and issue context for downstream jobs.
 - `is_draft`: Whether the PR is a draft (skips auto-fix and all reviews for TDD support)
 - `config_only`: Whether the PR only modifies files in `configs/` (skips heavy reviews)
 - `has_go_code`: Whether the PR modifies any `.go` files (required for concurrency review)
-- `cross_pr_context_b64`: Base64-encoded digest of recent merged PRs and file change history (capped at 15KB), passed to design-review, code-review, and merge-decision
+- `review_tier`, `review_tier_reason`: `small` or `full`, and why (see [Review Tiers](#review-tiers)). Empty for a config-only PR
+- `cross_pr_context_b64`: Base64-encoded digest of recent merged PRs and file change history (capped at 15KB), passed to combined-review, design-review, code-review, and merge-decision
 
 #### 2.2 `fix-test-failures`
 
@@ -622,7 +674,7 @@ name; the job fails and a maintainer must test that commit.
 
 Design validation and critical design review specialist. Runs in parallel with other reviews.
 
-**Condition**: Tests passed on current commit (verified via commit status check)
+**Condition**: Tests passed on current commit (verified via commit status check). The five specialists (2.3 to 2.7) run in the full tier. In the small tier each runs only when `combined-review` escalated its facet, after that job.
 
 **Pre-Flight Check**: Before running the review, verifies that "All Required Tests" commit status is `success` on the current HEAD. If tests haven't passed, the review is skipped to avoid reviewing broken code that can't be merged anyway.
 
@@ -646,7 +698,7 @@ Design validation and critical design review specialist. Runs in parallel with o
 
 **Reference**: `docs/architecture/ARCHITECTURE.md`, `docs/reference/SHADOW_STATE.md`
 
-**Actions**: Posts design analysis with intent validation, concerns, and suggestions. Does not push fixes (comment-only; merge-decision applies fixes).
+**Actions**: Posts design analysis with intent validation, concerns, and suggestions. Does not push fixes (comment-only).
 
 #### 2.4 `ai-review`
 
@@ -662,14 +714,14 @@ General code quality review. Runs in parallel with other reviews. Includes cross
 - Error wrapping with context
 - Table-driven test patterns
 
-**Actions**: Comments on issues found. Does not push fixes (comment-only; merge-decision applies fixes).
+**Actions**: Comments on issues found. Does not push fixes (comment-only).
 
 **All reviewers**: They do not run tests, because PR Tests already passed on the head. After each reviewer, a "Verify comment was posted" step posts a fallback comment if the PR has none from that reviewer.
 
-**Shared steps.** The five reviewers are five jobs, and each runs its own agent in its own container. They share their steps in two ways:
+**Shared steps.** Each reviewer is its own job, and each runs its own agent in its own container. They share their steps in two ways:
 
 - `.github/actions/run-reviewer` runs the agent through `run-ci-agent`, then runs the fallback check. Its inputs hold what differs: the prompt file, the comment heading, the log file, the deadline, and the extra `env` and `pre_script` lines that the prompt needs.
-- The steps before that (the test check and the two checkouts) cannot be in the action, because the second checkout brings the action. `ai-review` defines them with YAML anchors (`&verify-tests`), and the other four jobs repeat them with aliases (`*verify-tests`). Edit them in `ai-review`.
+- The steps before that (the test check and the two checkouts) cannot be in the action, because the second checkout brings the action. `ai-review` defines them with YAML anchors (`&verify-tests`), and the other reviewer jobs repeat them with aliases (`*verify-tests`). Edit them in `ai-review`.
 
 If a checkout fails, the action cannot start, so the PR gets no fallback comment. The job fails and the review summary shows it.
 
@@ -693,10 +745,10 @@ QA-focused test review.
 The test reviewer analyzes whether PRs increase test execution time:
 - Identifies slow tests (>1s) and very slow tests (>5s)
 - Checks for unnecessary `time.Sleep` calls, missing `t.Parallel()`, repeated expensive setup
-- **PR-specific issues** are fixed directly (add `t.Parallel()`, reduce sleeps, optimize setup)
+- **PR-specific issues** are reported (add `t.Parallel()`, reduce sleeps, optimize setup)
 - **Infrastructure improvements** are filed as GitHub issues for broader test optimization opportunities
 
-**Actions**: Comments on test issues with precise file:line references. Does not push fixes (comment-only; merge-decision applies fixes).
+**Actions**: Comments on test issues with precise file:line references. Does not push fixes (comment-only).
 
 #### 2.6 `concurrency-review`
 
@@ -716,7 +768,7 @@ Specialized concurrency/race condition review.
 
 **Reference**: `docs/reference/CONCURRENCY_LESSONS.md`
 
-**Actions**: Comments on concurrency issues with precise file:line references. Does not push fixes (comment-only; merge-decision applies fixes).
+**Actions**: Comments on concurrency issues with precise file:line references. Does not push fixes (comment-only).
 
 #### 2.7 `docs-review`
 
@@ -725,6 +777,8 @@ Documentation synchronization review.
 **Condition**: Tests passed on current commit (verified via commit status check)
 
 **Pre-Flight Check**: Before running the review, verifies that "All Required Tests" commit status is `success` on the current HEAD. If tests haven't passed, the review is skipped to avoid reviewing broken code that can't be merged anyway.
+
+**What blocks**: only a false statement that leads an operator to a wrong action or config. An omission does not.
 
 **Focus Areas**:
 | Code Change | Docs to Update |
@@ -737,28 +791,29 @@ Documentation synchronization review.
 | Plugin logic | Relevant logic flow diagram |
 | Workflow changes (.github/workflows/*.yml) | AI_GHA_PIPELINES.md |
 
-**Actions**: Comments on needed documentation updates. Does not push fixes (comment-only; merge-decision applies fixes).
+**Actions**: Comments on needed documentation updates. Does not push fixes (comment-only).
+
+The job `combined-review` replaces these five for a small PR; see [2.11](#211-combined-review).
 
 #### 2.8 `merge-decision`
 
 Final decision maker that synthesizes all reviews and makes a go/no-go call.
 
 **Condition**: Tests passed on current commit (verified via commit status check), and every review job
-finished with `success` or `skipped`. If a reviewer fails, times out, or is cancelled, `merge-decision` does
+finished with `success` or `skipped`. In the small tier `combined-review` must have succeeded. If a reviewer fails, times out, or is cancelled, `merge-decision` does
 not run, and `all-reviews-passed` fails. A GO without every review would be a decision made on missing input.
 
 **Pre-Flight Check**: Before running, verifies that "All Required Tests" commit status is `success` on the current HEAD.
 
 **Responsibilities**:
 1. Reads all previous review comments on the PR
-2. **Judges every finding** as the editor of the reviews. It keeps a reviewer's blocker only when it can write the finding's story in one line and name what makes it ordinary use or severe, or when an explicit blocking rule applies. Otherwise it writes `Downgraded:` with the reason. In doubt it downgrades. For each "Worth Considering" item, it accepts it with a reason, creates a tracking issue, or applies a small fix that adds no new mechanism alongside a blocker fix. An accepted edge case needs no code and no doc change; its line in the comment is the record.
+2. **Judges every finding** as the editor of the reviews. It keeps a reviewer's blocker only when it can write the finding's story in one line and name what makes it ordinary use or severe, or when an explicit blocking rule applies. Otherwise it writes `Downgraded:` with the reason. In doubt it downgrades. Each "Worth Considering" item becomes one line under `### Merge notes`. That line is the record: it needs no code, no doc change and no issue.
 3. **Spot checks** the 2-3 most-changed files: does the PR do what its description says in ordinary use? It does not search for edge cases that the reviewers did not raise
 4. **Cross-PR check**: Verifies the PR doesn't conflict with or undermine recently merged changes
-5. Checks for merge conflicts with main branch
-6. Resolves merge conflicts if the PR should be merged
-7. Makes a GO/NO-GO decision based on all review results and its own verification
+5. Checks for merge conflicts with the base branch. A conflict is a merge note: GitHub does not merge the PR, and `/autoresolve` starts the conflict resolver. This is for a conflict that appears during the round. When the PR already conflicts as the run starts, `resolve-merge-conflicts` runs after the reviews in place of the Merge Decision, and its push starts a new round
+6. Makes a GO/NO-GO decision based on all review results and its own verification
 
-**Blocking bar.** The five review prompts, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. It has one copy, `_blocking-bar.md`, which each prompt includes. Its frame:
+**Blocking bar.** Every review prompt, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. It has one copy, `_blocking-bar.md`, which each prompt includes. Its frame:
 
 - **The reviewer's job** is to find the few things that make the PR wrong to merge, not everything that could go wrong.
 - **A blocker is a story.** The reviewer writes: who does what, the wrong result, and what ends it. The story must pass three tests: the PR causes it, the steps are ordinary use (a normal day with everything running), and the result costs something.
@@ -767,6 +822,7 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 - **A recoverable severe race gets one backstop.** If a bounded check can end the wrong state before the severe consequence, ask for that check rather than a guard on each order. Another order is Worth Considering only if the backstop prevents the severe consequence in that order; cleaning up after a disclosure does not count. If recovery cannot prevent the consequence, require prevention instead. The regression scenario tests the actual fix, whether that is a backstop or prevention.
 - **Decided limits stay decided.** The PR description can document a non-blocking edge case. Only explicit owner acceptance or a repository rule can waive an ordinary-use regression, and neither waives a severe result or an applicable explicit blocking rule.
 - **Explicit blocking rules** still apply, with their exceptions, to what they name and no more. Test the behavior the PR adds or fixes, including any required first-event replay. Accepted, non-blocking edge cases do not need extra scenario coverage.
+- **Two rules block only in named cases.** Scenario coverage blocks when a runtime change has no scenario test on the changed path at all, when an assertion was weakened or deleted to pass, or when a new test cannot fail for its bug. One more variant, ordering, boundary or negative case is Worth Considering. Documentation blocks when a doc that the PR changed or had to update says something false that leads an operator to a wrong action or config. An omission, an incomplete diagram, imprecise wording or a hypothetical contributor workflow is Worth Considering. If such a finding hides a wrong behavior, the reviewer reports the behavior, and the normal bar judges it.
 
 From round 2 the finding must also be inside the REVIEW SCOPE. The specialty prompts follow the bar: the concurrency prompt calls an ordering problem between two events an edge case, and the design prompt treats behavior during an outage of a service as an edge case. Only non-blocking edge cases get documentation instead of a fix. The implementation agent fixes every blocker the Merge Decision kept; it does not reclassify findings or skip a required regression replay.
 
@@ -774,18 +830,18 @@ The bar is generic. What a repository tolerates is in its `.github/ci/repo-rules
 
 **Kept blockers name their test.** Each "Kept" line of a Merge Decision starts with the test the blocker passes: `ordinary use`, `severe edge case`, or `rule:` and the explicit rule. A blocker that fits none of the three is downgraded. For a severe edge case the agent names the severe result and the missing fix. It reads the earlier Merge Decisions and downgrades another order of the same race only if the backstop prevents the severe consequence in that order.
 
-**Override rule.** The merge-decision agent applies the same bar and explicit rules to its own findings. A blocker that it keeps and does not fix requires NO-GO regardless of individual approvals.
+**Override rule.** The merge-decision agent applies the same bar and explicit rules to its own findings. A blocker that it keeps requires NO-GO regardless of individual approvals.
 
-**Decision criteria** apply to the branch after the agent's fixes.
+**Decision criteria** apply to the reviewed head.
 
-- **GO** when all blockers are fixed, any required evidence check passed, tests pass, and the branch has no unresolved merge conflicts.
-- **NO-GO** when a blocker remains unfixed, a required evidence check fails, tests fail, or merge conflicts cannot be resolved. A NO-GO pushes nothing.
+- **GO** when no blocker remains and any required evidence check passed.
+- **NO-GO** when a blocker remains, a required evidence check fails or tests fail.
 
 **Replay rule scope**: Reviewers ask a code bug fix to replay the first wrong production event and the path the fix changes, not the whole incident. They do not ask a config-only change for a replay.
 
-**Actions**: Posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). Before round 3, it can fix blockers and resolve merge conflicts within its budget, and it pushes validated fixes only with a GO. A round 3 GO never pushes. If it cannot fix every blocker, it rules NO-GO and names the blockers under `### Unfixed blockers`. `implement-blockers` runs only when the stop rule permits a hand-off (rules 3–5 under "Review Rounds and the Stop Rule").
+**Actions**: Posts a final comment with the merge decision (🟢 GO or 🔴 NO-GO). It pushes nothing. On NO-GO it names the blockers under `### Unfixed blockers`. `implement-blockers` runs only when the stop rule permits a hand-off (rules 3–5 under "Review Rounds and the Stop Rule").
 
-**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from the `WORKFLOW_PAT` account. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason` and `hand_off`. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
+**Output.** The parser reads every page of PR comments. It uses the last Merge Decision that carries the marker of this run and attempt and comes from `github-actions[bot]`. A GO must name the head that this run reviewed. A GO for another commit counts as NO-GO. The job passes the parsed verdict (`GO` or `NO-GO`) to `all-reviews-passed`. It also passes the `**Unfixed blockers:**` count and the `**Needs owner decision:**` answer, which the stop rule reads, and the `### Unfixed blockers` section (the whole comment if it has none), which is the task of `implement-blockers`. "Apply the stop rule" turns these into `stop_reason` and `hand_off`. On `yes`, the comment has a "Decision for the owner" section with the question and the options.
 
 #### Agent containers and timeouts
 
@@ -806,8 +862,8 @@ because readers of a public repository can see both.
 
 #### Git hooks for agents that commit
 
-Five prompts commit or push: `resolve-issue.md`, `resolve-pr-conflicts.md` (two call sites),
-`merge-decision.md`, `fix-test-failures.md` and `implement-blockers.md`. The first three push themselves. The test
+Four prompts commit or push: `resolve-issue.md`, `resolve-pr-conflicts.md` (two call sites),
+`fix-test-failures.md` and `implement-blockers.md`. The first two push themselves. The test
 fixer and the implementation agent only commit (see "Hook Gate"). All of this happens inside the agent container. That container has Go, so the repo's hooks can
 run there.
 
@@ -860,10 +916,10 @@ is left to run the hook once more.
 | `fix-test-failures` | 90 min | at most 15 min | 2, at most 10 min each | 135 min |
 | `implement-blockers` | 90 min | at most 15 min | 2, at most 10 min each | 120 min |
 | `resolve-issue` | 90 min | in the agent's own push | none | 120 min |
-| `merge-decision` | 60 min | in the agent's own push | none | 90 min |
+| `merge-decision` | 60 min | none | none | 90 min |
 | Both conflict resolvers | 60 min | in the agent's own push | none | 120 min |
 | `ai-review` | 50 min | none | none | 80 min |
-| Other reviewers | 30 min | none | none | 60 min |
+| Other reviewers, with `combined-review` | 30 min | none | none | 60 min |
 
 The job timeout leaves room for the wait for the test status (7 minutes), three image pulls (17 minutes) and, in the
 fix job, the PR Tests run (15 minutes).
@@ -879,15 +935,14 @@ loop does not stop, and at least one blocker is unfixed. A stopped loop, a carri
 that is tested again skip it, as they skip every other agent job.
 
 **Task and context.** The task is the `### Unfixed blockers` section of the Merge Decision comment that this
-run's parser accepted: it carries the run marker and comes from the `WORKFLOW_PAT` account. The prompt
+run's parser accepted: it carries the run marker and comes from `github-actions[bot]`. The prompt
 `implement-blockers.md` also gets the PR description, the linked issue and the PR comments of owners, members
 and collaborators. Those are context, not tasks, so an owner's answer to an earlier question reaches the agent.
 Comments of other users do not reach the prompt.
 
 **Workflow**:
 1. Checks out the PR branch without stored credentials. The checkout and live PR head must both match
-   the reviewed SHA. A NO-GO pushes nothing, so that is the normal case. If the Merge Decision pushed
-   anyway and reported the full `Pushed head` SHA, the agent builds on that commit instead.
+   the reviewed SHA. The Merge Decision pushes nothing, so that is the normal case.
    A different head gets its own round. Before stopping a hand-off that produced no push, the workflow
    checks the live head again against the same expected SHA. If the lookup still fails after retries,
    the workflow skips the stop. The owner can use `/review` if the PR needs another round.
@@ -917,12 +972,30 @@ Aggregator job for branch protection.
 A GO verdict alone is not enough. If any review job failed or was cancelled, the status line shows ❌.
 
 **Post-Review Actions**:
-1. Creates the `All Required Agent Reviews` commit status on the commit that this run reviewed, only after a GO. A fix that the merge decision pushed is a new commit and gets its own round
+1. Creates the `All Required Agent Reviews` commit status on the commit that this run reviewed, only after a GO. A later push gets its own round
 2. Records a carried-over GO as a short Merge Decision comment for the new head
-3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO), the round number and the hidden round marker. After a hand-off it says that an implementation run started and shows its result. The job waits for `implement-blockers`, so the summary comes after that run
+3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO), the review tier with the escalated facets, the round number and the hidden round marker. After a hand-off it says that an implementation run started and shows its result. The job waits for `implement-blockers`, so the summary comes after that run
 4. Removes the `needs-owner-decision` label on `/review` or reopen
 5. Posts the stop after a NO-GO under the conditions in [Review Rounds and the Stop Rule](#review-rounds-and-the-stop-rule)
 6. With `merge_issue_prs_on_go`, squash-merges a PR of the issue agent. The newest GO must name the current head, both required checks must pass on it and the merge state must be `CLEAN`
+
+#### 2.11 `combined-review`
+
+The only reviewer that always runs for a small PR (see [Review Tiers](#review-tiers)). It covers design, code, tests,
+concurrency and docs in one pass.
+
+**Condition**: Tests passed, `review_tier = small`, and the same draft, carry-over and stop checks as the other reviewers.
+
+**Workflow**:
+1. Runs `review-combined.md` through `run-reviewer` on the top model, and posts one "Combined Review" comment
+2. The step "Read the escalated facets" takes the comment with the marker of this run from the `WORKFLOW_PAT` account
+   and gives it to `parse_escalation.py`
+3. The specialists of the escalated facets start when the job ends
+
+**When it fails**: the agent fails, posts no comment in this run, or writes no `ESCALATE:` line that the parser
+understands. Then no specialist and no Merge Decision runs, and the required status is not set. Comment `/review` to try again.
+
+**Outputs**: `escalated` (facets, space-separated) and `concerns` (JSON object, facet to concern).
 
 ---
 
@@ -1172,6 +1245,7 @@ Use job results, fixed status messages and workflow summaries to diagnose public
 | Reviews skipped with "GO carried over" | The last GO covers the current head | Comment `/review` or reopen the PR to force a full review |
 | Run fails at startup with no job | The caller grants fewer permissions than a called job asks for, or the pinned tag does not exist | Compare the caller with "Shared Pipeline" |
 | Reviews skipped (draft PR) | PR is marked as draft | Mark PR as "Ready for review" to enable reviews |
+| Only a Combined Review ran | The PR is in the small tier and nothing was escalated | Expected. The summary comment shows the tier and its reason |
 | Reviews skipped (config-only) | PR only modifies `configs/` files | Expected - config PRs use streamlined review |
 | AI doesn't respond on a comment | Body missing a plain-text `/autoresolve` token, or token is inside a code block / link | Post a comment with `/autoresolve` as plain text (not inside backticks or a markdown link) |
 | AI didn't run on a newly opened issue | Issue author is not an OWNER / MEMBER / COLLABORATOR | Check the `authorize` job logs — external contributors' issues are intentionally skipped |
@@ -1208,7 +1282,8 @@ The model for each path is overridable per-workflow via env vars passed into the
 | Pipeline/Job | Tool | Model | Rationale |
 |-------------|------|-------|-----------|
 | `agent-assistant.yml` resolve-issue | codex | `gpt-6.2-sol` | Issue resolution is open-ended |
-| `agent-code-review.yml` review, fix and merge jobs | codex | `gpt-6.2-sol` | Consistent review quality across the pipeline |
+| `agent-code-review.yml` combined, code and design review, Merge Decision, both fix jobs | codex | `gpt-6.2-sol` | Judging behavior, intent and severity, and writing code, need the top tier |
+| `agent-code-review.yml` test, concurrency and docs review | codex | `gpt-6.1-terra` | Each checks a narrow domain against written rules, and the Merge Decision judges its findings. In the small tier an escalated one uses `gpt-6.2-sol`, because the first pass found the question hard |
 | Both conflict resolvers | codex | `gpt-6.1-terra` | A conflict is a bounded, focused task |
 | `ai-diagnose-workflow-failure.yml` | claude | `claude-sonnet-5-6` | Failure triage and classification |
 | `ha-deprecation-check.yml` | claude | `claude-sonnet-5-6` | Release-note scanning and issue creation |
@@ -1263,8 +1338,8 @@ Adding a new tool (e.g. a different backend) requires adding a `case` arm to bot
 ### Why Parallel Reviews?
 
 The review jobs run in parallel (after context gathering) to reduce wall-clock time from ~45 min to ~15-20 min. To prevent git conflicts from concurrent pushes:
-1. All 5 parallel reviewers are **comment-only** — they have `contents: read` permissions and are explicitly instructed not to push
-2. The merge-decision agent runs after all reviews complete and is the **sole review agent that pushes fixes**, only with a GO before round 3. After a NO-GO, `implement-blockers` runs only if the stop rule allows the hand-off. The workflow pushes its fix only if validation passes and the branch has not moved.
+1. All reviewers are **comment-only** — they have `contents: read` permissions and are explicitly instructed not to push
+2. The merge-decision agent runs after all reviews complete and pushes nothing either. After a NO-GO, `implement-blockers` runs only if the stop rule allows the hand-off. The workflow pushes its fix only if validation passes and the branch has not moved.
 3. This eliminates the conflict risk entirely while preserving the ability to auto-fix issues
 
 ### Why Max 3 Fix Attempts?
@@ -1283,13 +1358,16 @@ The review jobs run in parallel (after context gathering) to reduce wall-clock t
 2. Follow the pattern:
    ```yaml
    new-review:
-     needs: [get-context]
+     needs: [get-context, combined-review]
      if: |
+       !cancelled() &&
+       needs.get-context.result == 'success' &&
        needs.get-context.outputs.pr_number != '' &&
        needs.get-context.outputs.go_carried_over != 'true' &&
        needs.get-context.outputs.loop_stopped != 'true' &&
        needs.get-context.outputs.same_head_no_go != 'true' &&
-       needs.get-context.outputs.tests_passed == 'true'
+       needs.get-context.outputs.tests_passed == 'true' &&
+       (needs.get-context.outputs.review_tier != 'small' || <the combined reviewer escalated this facet>)
      # ... runs-on, timeout-minutes and permissions as in the other reviewers ...
      steps:
        - *verify-tests
@@ -1304,7 +1382,8 @@ The review jobs run in parallel (after context gathering) to reduce wall-clock t
            prompt_file: .git/ci-pipeline/.github/ci/prompts/review-new.md
            # ... the other inputs as in the other reviewers ...
    ```
-   Add the job to `REVIEWERS` in `.github/scripts/test_ai_code_review.py`.
+   Add the job to `REVIEWERS` and `FACETS` in `.github/scripts/test_ai_code_review.py`, and the facet to
+   `parse_escalation.py`, `review-combined.md` and the escalation check in `all-reviews-passed`.
 3. Add to `merge-decision` needs to include the new reviewer's result
 4. Add to `all-reviews-passed` needs and check
 5. Add to the summary comment in `all-reviews-passed`
@@ -1327,11 +1406,11 @@ and `run-ci-agent` puts the file's text there. The step fails if the file is mis
 
 | File | Text | Included by |
 |------|------|-------------|
-| `_blocking-bar.md` | The BLOCKING BAR, with the rule to keep severity stable | Five reviewers, `merge-decision.md`, `implement-blockers.md` |
-| `_recent-changes.md` | Recently merged PRs and what to check against them | `review-code.md`, `review-design.md` |
-| `_comment-only.md` | Do not push; describe each fix precisely | `review-code.md`, `review-concurrency.md`, `review-test.md` |
+| `_blocking-bar.md` | The BLOCKING BAR, with the rule to keep severity stable | All reviewers, `merge-decision.md`, `implement-blockers.md` |
+| `_recent-changes.md` | Recently merged PRs and what to check against them | `review-combined.md`, `review-code.md`, `review-design.md` |
+| `_comment-only.md` | Do not push; describe each fix precisely | `review-combined.md`, `review-code.md`, `review-concurrency.md`, `review-test.md` |
 | `_inline-comments.md` | How to post line-specific findings | All reviewers except `review-design.md` |
-| `_worth-considering.md` | The end of the summary comment | Five reviewers |
+| `_worth-considering.md` | The end of the summary comment | All reviewers |
 
 `review-design.md` and `review-docs.md` have their own wording where their rules differ.
 
