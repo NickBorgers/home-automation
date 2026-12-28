@@ -41,6 +41,8 @@ class ReviewTierTest(unittest.TestCase):
             "at both limits": (change(PLUGIN, many(60)), change(SCENARIO, many(190))),
             "routine test code": (
                 change(PLUGIN), change(SCENARIO, ["m := tv.NewManager(context.Background(), c)", "h.mu.Lock()"])),
+            "test data and a diagram source": (
+                change("homeautomation-go/internal/plugins/tv/testdata/a.json"), change("docs/a.mmd")),
             "comment that names a lock": (change(PLUGIN, ["// hold mu.Lock() here"]),),
         }
         for name, changes in cases.items():
@@ -62,7 +64,11 @@ class ReviewTierTest(unittest.TestCase):
                 self.check("full", change(PLUGIN), change(go + path))
         for path in (".github/workflows/a.yml", ".github/ci/prompts/a.md", ".githooks/pre-push",
                      ".devcontainer/Dockerfile", "Makefile", "scripts/a.sh", "AGENTS.md", "CLAUDE.md",
-                     "homeautomation-go/Makefile"):
+                     "homeautomation-go/Makefile",
+                     # The place does not make a file a doc, a test or a config.
+                     "docs/run.sh", "docs/gen.py", "homeautomation-go/internal/state/testdata/a.go",
+                     "homeautomation-go/internal/state/testdata/run.sh", "homeautomation-go/test/integration/mock.go",
+                     "configs/run.sh"):
             with self.subTest(path):
                 self.check("full", change(path))
 
@@ -70,7 +76,13 @@ class ReviewTierTest(unittest.TestCase):
         for line in ("go m.apply()", "go func() {", "m.mu.Lock()", "defer m.mu.RUnlock()", "mu sync.RWMutex",
                      "ch := make(chan int)", "case <-done:", "select {", "time.AfterFunc(d, f)", "<-time.After(d)",
                      "time.Sleep(d)", "ctx, cancel := context.WithTimeout(ctx, d)", '"sync"', '"context"',
-                     "n atomic.Int64", "atomic.AddInt64(&n, 1)", "t := m.clock.NewTimer(d)"):
+                     "n atomic.Int64", "atomic.AddInt64(&n, 1)", "t := m.clock.NewTimer(d)",
+                     "m.wg.Wait()", "m.wg.Add(1)", "wg.Done()", "close(m.stopChan)", "m.running.Store(true)",
+                     "if m.running.Load() {", "m.last.Swap(x)", "m.n.CompareAndSwap(1, 2)", "m.once.Do(f)",
+                     "m.timer.Stop()", "m.timer.Reset(d)", "timer *time.Timer", "tick *time.Ticker", "m.cancel()",
+                     "cancelPending()", "m.cancelHold(x)", "go handlers[i]()", "if x { go run() }",
+                     "m.subHelper.SubscribeToState(\"dayPhase\", m.onPhase)", "m.sub.Unsubscribe()",
+                     "m.mu.TryLock()"):
             with self.subTest(line):
                 self.check("full", change(PLUGIN, [line]))
                 self.check("full", change(PLUGIN, ["x := 1"], [line]))
@@ -92,6 +104,21 @@ class ReviewTierTest(unittest.TestCase):
             with self.subTest(name):
                 self.check("full", diff)
 
+    def test_critical_path_is_full(self):
+        critical = ["homeautomation-go/internal/plugins/tv/"]
+        for path in (PLUGIN, PLUGIN.replace(".go", "_test.go")):
+            self.check("full", change(path), critical=critical)
+        self.check("small", change(PLUGIN.replace("/tv/", "/tvguide/")), critical=critical)
+
+    def test_critical_paths_of_this_repository_exist(self):
+        root = Path(review_tier.__file__).parents[2]
+        lines = (root / ".github/ci/critical-paths.txt").read_text().splitlines()
+        paths = [line for line in lines if line and not line.startswith("#")]
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(path):
+                self.assertTrue(path.endswith("/") and (root / path).is_dir())
+
     def test_merge_commit_is_full(self):
         self.check("full", change(PLUGIN), merge_commit=True)
 
@@ -107,17 +134,20 @@ class TierStepTest(unittest.TestCase):
 
     GH = """case "$*" in
   "pr diff 7 --repo o/r") cat "$DIFF" ;;
+  "api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/ci/critical-paths.txt")
+    [ -z "$CRITICAL_ERROR" ] || { echo "gh: $CRITICAL_ERROR" >&2; exit 1; }
+    printf '%b' "$CRITICAL" ;;
   "api --paginate repos/o/r/pulls/7/commits?per_page=100 --jq "*) printf '%b' "$COMMITS" ;;
 esac
 """
 
-    def run_step(self, diff=None, commits=f"{SHA_A} 1\\n", last="", gh=GH):
+    def run_step(self, diff=None, commits=f"{SHA_A} 1\\n", last="", gh=GH, critical="", critical_error=""):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "diff").write_text(change(PLUGIN) if diff is None else diff)
             output = Path(tmp, "out")
             env = dict(os.environ, PATH=f"{fake_bin(tmp, gh)}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output),
                        GITHUB_REPOSITORY="o/r", PR_NUMBER="7", RUNNER_TEMP=tmp, DIFF=str(Path(tmp, "diff")),
-                       COMMITS=commits, LAST_SHA=last)
+                       COMMITS=commits, LAST_SHA=last, CRITICAL=critical, CRITICAL_ERROR=critical_error)
             result = subprocess.run(["bash", "-e", "-c", step_run_block("Decide the review tier")],
                                     cwd=review_tier.__file__.split("/.github/")[0], env=env,
                                     capture_output=True, text=True, timeout=30)
@@ -134,6 +164,14 @@ esac
         self.assertEqual(self.run_step(commits=commits, last=SHA_A)["tier"], "full")
         self.assertEqual(self.run_step(commits=commits)["tier"], "full")
         self.assertEqual(self.run_step(commits=commits, last=SHA_B)["tier"], "small")
+
+    def test_critical_paths_come_from_the_repository_and_only_a_missing_file_means_none(self):
+        listed = f"# why\\n\\n{PLUGIN.rsplit('/', 1)[0]}/\\n"
+        self.assertEqual(self.run_step(critical=listed),
+                         {"tier": "full", "reason": "a critical path of this repository changed"})
+        self.assertEqual(self.run_step(critical="# only a comment\\n")["tier"], "small")
+        self.assertEqual(self.run_step(critical_error="Not Found (HTTP 404)")["tier"], "small")
+        self.assertEqual(self.run_step(critical_error="Server Error (HTTP 502)")["tier"], "full")
 
     def test_any_failure_gives_full(self):
         for name, gh in (("diff", "exit 1\n"), ("commits", '[ "$1" = pr ] && cat "$DIFF" || exit 1\n')):

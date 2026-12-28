@@ -895,7 +895,13 @@ jobs:
               --jq '.[] | "\(.sha) \(.parents | length)"' > "$RUNNER_TEMP/pr-commits" || return 1
             MERGE=$(awk -v last="$LAST_SHA" '$1 == last {found = 0; next} $2 > 1 {found = 1} END {if (found) print "--merge-commit"}' \
               "$RUNNER_TEMP/pr-commits") || return 1
-            python3 .github/scripts/review_tier.py $MERGE < "$RUNNER_TEMP/pr.diff"
+            # From the default branch, like repo-rules.md. Only a missing file means no critical paths.
+            if ! gh api -H "Accept: application/vnd.github.raw" "repos/${GITHUB_REPOSITORY}/contents/.github/ci/critical-paths.txt" \
+                > "$RUNNER_TEMP/critical-paths" 2> "$RUNNER_TEMP/critical-paths.err"; then
+              grep -q "HTTP 404" "$RUNNER_TEMP/critical-paths.err" || return 1
+              : > "$RUNNER_TEMP/critical-paths"
+            fi
+            python3 .github/scripts/review_tier.py $MERGE --critical-paths "$RUNNER_TEMP/critical-paths" < "$RUNNER_TEMP/pr.diff"
           }
           RESULT=$(decide) || RESULT=$'tier=full\nreason=the tier could not be decided'
           echo "$RESULT"
@@ -1316,7 +1322,8 @@ jobs:
 
   # The five specialists run in parallel. In the full tier they all run. In the
   # small tier combined-review runs first, and a specialist runs only when it
-  # escalated that facet. `!cancelled()` is needed because combined-review is
+  # escalated that facet, always on the top model: the first pass found the
+  # question hard. In the full tier three of them use the lighter model. `!cancelled()` is needed because combined-review is
   # skipped in the full tier.
 
   # Code review - runs in parallel with other reviews
@@ -1556,7 +1563,7 @@ jobs:
           review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}
           concern: ${{ fromJSON(needs.combined-review.outputs.concerns || '{}').tests }}
           env: |
-            CODEX_MODEL=gpt-6.1-terra
+            ${{ needs.get-context.outputs.review_tier != 'small' && 'CODEX_MODEL=gpt-6.1-terra' || '' }}
 
   # Concurrency/race condition specialist - runs in parallel with other reviews
   # SKIP for config-only PRs (no Go code to analyze)
@@ -1609,7 +1616,7 @@ jobs:
           review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}
           concern: ${{ fromJSON(needs.combined-review.outputs.concerns || '{}').concurrency }}
           env: |
-            CODEX_MODEL=gpt-6.1-terra
+            ${{ needs.get-context.outputs.review_tier != 'small' && 'CODEX_MODEL=gpt-6.1-terra' || '' }}
 
   # Documentation update specialist - runs in parallel with other reviews
   # SKIP for config-only PRs (config changes don't need doc updates)
@@ -1662,7 +1669,7 @@ jobs:
           review_scope_b64: ${{ needs.get-context.outputs.review_scope_b64 }}
           concern: ${{ fromJSON(needs.combined-review.outputs.concerns || '{}').docs }}
           env: |
-            CODEX_MODEL=gpt-6.1-terra
+            ${{ needs.get-context.outputs.review_tier != 'small' && 'CODEX_MODEL=gpt-6.1-terra' || '' }}
             PR_TITLE=${{ needs.get-context.outputs.pr_title }}
             PR_BODY_B64=${{ needs.get-context.outputs.pr_body_b64 }}
             ISSUE_NUMBER=${{ needs.get-context.outputs.issue_number }}
@@ -1724,7 +1731,7 @@ jobs:
           pre_script: *intent-pre-script
 
       # This is the only review of the PR, so it fails when this run posted no
-      # comment. A comment without a valid escalation line escalates nothing.
+      # comment, or no escalation line that parse_escalation.py understands.
       - name: Read the escalated facets
         id: escalation
         env:

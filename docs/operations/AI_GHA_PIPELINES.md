@@ -66,6 +66,7 @@ repository calls them and passes a few inputs. A pipeline change then happens on
 | Helper scripts | `.github/scripts/` | shared |
 | Triggers, concurrency, permissions, inputs | `ai-code-review.yml`, `ai-assistant.yml` | each repository |
 | Rules for agents | `.github/ci/repo-rules.md` | each repository |
+| Paths that always get the full review | `.github/ci/critical-paths.txt` (optional) | each repository |
 
 **Inputs.** Each caller passes these:
 
@@ -414,7 +415,8 @@ The summary comment indicates the PR type and shows reviews as "⏭️ Skipped (
 
 A PR is `small` when all of these hold:
 
-- **One plugin.** Every file is a doc, a test, a file in `configs/`, or Go code in one `internal/plugins/<name>/`.
+- **One plugin.** Every file is a doc (Markdown, or a diagram source under `docs/`), a test (`_test.go`, or a data
+  file under `testdata/`), a YAML file in `configs/`, or Go code in one `internal/plugins/<name>/`.
   All other code is shared by plugins, builds the image or runs the pipeline. That includes `internal/state`,
   `internal/ha`, `internal/shadowstate`, `pkg/`, `cmd/`, the Makefile, `AGENTS.md` and every dot-directory.
 - **Few lines.** At most 60 changed lines outside docs and tests, and at most 250 in all. Added and removed
@@ -423,7 +425,12 @@ A PR is `small` when all of these hold:
 - **No concurrency.** No changed Go line in production code starts, stops or guards concurrent work: a goroutine,
   channel, lock, timer, wait, `sync` or `context`. A removed lock counts. In tests only a line that starts
   concurrent work or adds a primitive counts, because every scenario test passes a context and locks its mock.
-- **No merge commit** since the last reviewed commit. Such a commit is a conflict resolution, or hides one.
+  This is a text search. It cannot see a `range` over a channel, or an access that moved out of a lock when no
+  lock line changed. The combined reviewer is told to look for these.
+- **No critical path.** No file is under a prefix in the repository's `.github/ci/critical-paths.txt`. The file has
+  one prefix per line and is read from the default branch. Without the file there are no critical paths.
+- **No merge commit** since the last reviewed commit. Such a commit is a conflict resolution, or hides one. In
+  round 1 nothing was reviewed yet, so any merge commit in the PR gives `full`.
 
 **Escalation.** The combined reviewer covers design, code, tests, concurrency and docs in one pass. When something
 specific worries it and it cannot settle the question, it ends its comment with that facet and its concern:
@@ -433,12 +440,14 @@ ESCALATE: concurrency = manager.go: the new callback reads the zone map || docs 
 ```
 
 `parse_escalation.py` reads the last such line. The specialist of each named facet then runs as in the full
-tier, with its own context, prompt and model. It gets the concern as a lead, and it also reviews its whole domain, so
-one concern does not narrow the review. Unknown facets and facets without a concern are ignored. A comment with
-no valid line escalates nothing.
+tier, with its own context and prompt, and always with the top model. It gets the concern as a lead, and it also
+reviews its whole domain, so one concern does not narrow the review. The parser accepts other letter case, bold and
+backticks. It accepts nothing else than `none` or known facets that each have a concern: any other line, or no line,
+fails the job. So a badly written escalation cannot get lost.
 
 **What the gate needs.** A skipped specialist is fine in the small tier only when `combined-review` succeeded
-and did not escalate that facet. If `combined-review` fails, is cancelled or posts no comment in this run,
+and did not escalate that facet. If `combined-review` fails, is cancelled, posts no comment in this run or posts no
+line that the parser understands,
 `merge-decision` does not run and the required status is not set.
 
 **Watch the escalation rate.** The summary comment shows the tier with its reason, and the escalated facets. If most
@@ -446,7 +455,9 @@ small PRs escalate most facets, the tier saves nothing: a PR that escalates all 
 `full`. Then tune the thresholds in `review_tier.py` or the ESCALATION text in `review-combined.md`.
 
 **What a small PR gives up.** Five independent readings become one. A defect that the first pass neither reports nor
-finds worrying gets no second look, except for the spot check of the Merge Decision.
+finds worrying gets no second look, except for the spot check of the Merge Decision. When a PR changes from `small` to
+`full` in a later round, the specialists review only the changes since the last round. The earlier lines keep only
+the review of the first pass. `/review` gives the whole PR a review in its current tier.
 
 ### Approval Carry-Over
 
@@ -773,6 +784,8 @@ Documentation synchronization review.
 
 **Actions**: Comments on needed documentation updates. Does not push fixes (comment-only).
 
+The job `combined-review` replaces these five for a small PR; see [2.11](#211-combined-review).
+
 #### 2.8 `merge-decision`
 
 Final decision maker that synthesizes all reviews and makes a go/no-go call.
@@ -788,7 +801,7 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 2. **Judges every finding** as the editor of the reviews. It keeps a reviewer's blocker only when it can write the finding's story in one line and name what makes it ordinary use or severe, or when an explicit blocking rule applies. Otherwise it writes `Downgraded:` with the reason. In doubt it downgrades. Each "Worth Considering" item becomes one line under `### Merge notes`. That line is the record: it needs no code, no doc change and no issue.
 3. **Spot checks** the 2-3 most-changed files: does the PR do what its description says in ordinary use? It does not search for edge cases that the reviewers did not raise
 4. **Cross-PR check**: Verifies the PR doesn't conflict with or undermine recently merged changes
-5. Checks for merge conflicts with the base branch. A conflict is a merge note: GitHub does not merge the PR, and `/autoresolve` starts the conflict resolver
+5. Checks for merge conflicts with the base branch. A conflict is a merge note: GitHub does not merge the PR, and `/autoresolve` starts the conflict resolver. This is for a conflict that appears during the round. When the PR already conflicts as the run starts, `resolve-merge-conflicts` runs after the reviews in place of the Merge Decision, and its push starts a new round
 6. Makes a GO/NO-GO decision based on all review results and its own verification
 
 **Blocking bar.** Every review prompt, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. It has one copy, `_blocking-bar.md`, which each prompt includes. Its frame:
@@ -956,6 +969,24 @@ A GO verdict alone is not enough. If any review job failed or was cancelled, the
 4. Removes the `needs-owner-decision` label on `/review` or reopen
 5. Posts the stop after a NO-GO under the conditions in [Review Rounds and the Stop Rule](#review-rounds-and-the-stop-rule)
 6. With `merge_issue_prs_on_go`, squash-merges a PR of the issue agent. The newest GO must name the current head, both required checks must pass on it and the merge state must be `CLEAN`
+
+#### 2.11 `combined-review`
+
+The only reviewer that always runs for a small PR (see [Review Tiers](#review-tiers)). It covers design, code, tests,
+concurrency and docs in one pass.
+
+**Condition**: Tests passed, `review_tier = small`, and the same draft, carry-over and stop checks as the other reviewers.
+
+**Workflow**:
+1. Runs `review-combined.md` through `run-reviewer` on the top model, and posts one "Combined Review" comment
+2. The step "Read the escalated facets" takes the comment with the marker of this run from the `WORKFLOW_PAT` account
+   and gives it to `parse_escalation.py`
+3. The specialists of the escalated facets start when the job ends
+
+**When it fails**: the agent fails, posts no comment in this run, or writes no `ESCALATE:` line that the parser
+understands. Then no specialist and no Merge Decision runs, and the required status is not set. Comment `/review` to try again.
+
+**Outputs**: `escalated` (facets, space-separated) and `concerns` (JSON object, facet to concern).
 
 ---
 
@@ -1243,7 +1274,7 @@ The model for each path is overridable per-workflow via env vars passed into the
 |-------------|------|-------|-----------|
 | `agent-assistant.yml` resolve-issue | codex | `gpt-6.2-sol` | Issue resolution is open-ended |
 | `agent-code-review.yml` combined, code and design review, Merge Decision, both fix jobs | codex | `gpt-6.2-sol` | Judging behavior, intent and severity, and writing code, need the top tier |
-| `agent-code-review.yml` test, concurrency and docs review | codex | `gpt-6.1-terra` | Each checks a narrow domain against written rules, and the Merge Decision judges its findings |
+| `agent-code-review.yml` test, concurrency and docs review | codex | `gpt-6.1-terra` | Each checks a narrow domain against written rules, and the Merge Decision judges its findings. In the small tier an escalated one uses `gpt-6.2-sol`, because the first pass found the question hard |
 | Both conflict resolvers | codex | `gpt-6.1-terra` | A conflict is a bounded, focused task |
 | `ai-diagnose-workflow-failure.yml` | claude | `claude-sonnet-5-6` | Failure triage and classification |
 | `ha-deprecation-check.yml` | claude | `claude-sonnet-5-6` | Release-note scanning and issue creation |

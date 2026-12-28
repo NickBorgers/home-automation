@@ -33,8 +33,9 @@ config-only changes, and changes with no runtime behavior: docs, comments, CI an
 that existing tests cover. Would the test fail without the change? Was an assertion weakened? For a
 production bug fix, the test must replay the first wrong event.
 **concurrency.** Which goroutines and callbacks reach the changed code, and which lock guards the state it
-touches? The diff has no lock, goroutine or timer line in production code, but it can still move an access
-out of a lock or add one to a callback. An ordering problem that needs a coincidence is an edge case.
+touches? A text filter found none of the lock, goroutine, timer or callback patterns that it knows in the
+changed production lines. It misses things, so still look: an access moved out of a lock or into a callback,
+a `range` over a channel, state shared through a helper. An ordering problem that needs a coincidence is an edge case.
 **docs.** Does a doc under docs/ now say something false about the changed behavior?
 
 @include _blocking-bar.md
@@ -52,10 +53,16 @@ ${REVIEW_SCOPE}
 - Never escalate "to be safe". Without a concrete concern there is no escalation. Most small PRs have none.
 - If the change is riskier than its size suggests, for example because it reaches shared state through a
   helper, escalate each facet that the risk touches.
-Write exactly one of these forms, on one line, with no other formatting. Do not use `||` inside a concern:
+The workflow reads this line, and the review fails without it. Write it as plain text on one line: no bold, no
+backticks around it or around a facet. Facet names are exactly: design, code, tests, concurrency, docs.
+With nothing to escalate, the line is exactly:
+```
 ESCALATE: none
-ESCALATE: <facet> = <file and concern> || <facet> = <file and concern>
-The facets are `design`, `code`, `tests`, `concurrency` and `docs`. The workflow reads this line.
+```
+With one or more facets, separate them with ` || ` and give each its own concern. A made-up example:
+```
+ESCALATE: concurrency = manager.go: the new callback reads the zone map || docs = TV.md: the hold time may be old
+```
 
 **SUMMARY COMMENT (always required):**
 Post exactly ONE top-level summary comment. Copy the hidden run marker exactly:
@@ -65,7 +72,7 @@ gh pr comment ${PR_NUMBER} --body '## Combined Review
 **Alignment check:** PASS | FAIL — [one-line reason if FAIL]
 **Scope check:** PASS | FAIL — [one-line reason if FAIL]
 
-[If no issues: "✅ Approved — {one-sentence summary}", then only the ESCALATE line]
+[If no issues: "✅ Approved — {one-sentence summary}", then only the ESCALATE line below]
 
 ### Blocking Issues
 [Start each with its facet. Reference file:line. Skip section if none.]
@@ -73,4 +80,4 @@ gh pr comment ${PR_NUMBER} --body '## Combined Review
 @include _worth-considering.md
 [✅ Approved | ⚠️ Needs changes | ❌ Blocking issues]
 
-ESCALATE: [none | the facets with their concerns]'
+[The ESCALATE line, in the plain form shown above]'

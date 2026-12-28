@@ -25,7 +25,7 @@ A missing update that leaves no such statement is Worth Considering.
 
 ${REVIEW_SCOPE}
 
-IMPORTANT: Do NOT push commits. You are a parallel reviewer — only comment.
+IMPORTANT: Do NOT push commits. You are a reviewer — only comment.
 If docs need updating, describe precisely what needs to change so the implementation
 agent can apply it.
 

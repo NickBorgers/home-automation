@@ -8,8 +8,9 @@ Output: two lines for $GITHUB_OUTPUT:
           escalated=<facets, space-separated>
           concerns=<JSON object: facet -> concern>
 
-An unknown facet, a facet without a concern and any other text are ignored. No valid entry means
-no escalation.
+Letter case, bold and backticks around the line or a facet do not matter. Anything else that is not
+exactly `none` or a list of known facets with a concern is an error (exit 1): the combined review is the
+only review of a small PR, so an escalation must never get lost.
 """
 
 import json
@@ -19,18 +20,40 @@ import sys
 FACETS = ("design", "code", "tests", "concurrency", "docs")
 MAX_CONCERN = 500
 
+MARKUP = r"[*_`]*"
+LINE = re.compile(rf"\s*({MARKUP})ESCALATE{MARKUP}\s*:(.*)", re.IGNORECASE)
+ENTRY = re.compile(rf"{MARKUP}([a-z]+){MARKUP}\s*=(?!=)\s*(.*\w.*)", re.IGNORECASE)
+# `||` separates entries only where a new entry starts: a word and `=`, a bare facet, or nothing.
+# Elsewhere it is part of a concern.
+SEPARATOR = re.compile(
+    rf"\|\|\s*(?={MARKUP}\w+{MARKUP}\s*=(?!=)|{MARKUP}(?:{'|'.join(FACETS)}){MARKUP}\s*(?:\|\||$)|$)", re.IGNORECASE)
+
 
 def parse(body):
-    lines = [line for line in body.splitlines() if line.startswith("ESCALATE:")]
+    """Return {facet: concern}. Raise ValueError when the line is missing or not understood."""
+    lines = [match for line in body.splitlines() if (match := LINE.fullmatch(line))]
+    if not lines:
+        raise ValueError("the comment has no ESCALATE line")
+    markup, text = lines[-1].groups()
+    text = text.strip()
+    if markup:
+        text = text.removesuffix(markup[::-1])
+    if re.fullmatch(r"[\s*_`]*none[\s*_`.!]*", text, re.IGNORECASE):
+        return {}
     concerns = {}
-    for entry in lines[-1].removeprefix("ESCALATE:").split("||") if lines else ():
-        match = re.fullmatch(r"\s*([a-z]+)\s*=\s*(.*\w.*?)\s*", entry)
-        if match and match[1] in FACETS:
-            concerns.setdefault(match[1], match[2][:MAX_CONCERN])
-    return {facet: concerns[facet] for facet in FACETS if facet in concerns}
+    for entry in SEPARATOR.split(re.sub(r"^[*_]+\s+", "", text)):
+        match = ENTRY.fullmatch(entry.strip())
+        facet = match[1].lower() if match else ""
+        if facet not in FACETS:
+            raise ValueError("an entry of the ESCALATE line is not `<facet> = <concern>` with a known facet")
+        concerns[facet] = f"{concerns[facet]} | {match[2]}" if facet in concerns else match[2]
+    return {facet: concerns[facet][:MAX_CONCERN] for facet in FACETS if facet in concerns}
 
 
 if __name__ == "__main__":
-    found = parse(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
+    try:
+        found = parse(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
+    except ValueError as error:
+        sys.exit(f"::error::Combined review: {error}")
     print("escalated=" + " ".join(found))
     print("concerns=" + json.dumps(found))

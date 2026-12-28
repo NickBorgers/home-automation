@@ -74,7 +74,7 @@ Reference docs/architecture/ARCHITECTURE.md and docs/reference/SHADOW_STATE.md f
 
 ${REVIEW_SCOPE}
 
-IMPORTANT: Do NOT push commits. You are a parallel reviewer — only comment.
+IMPORTANT: Do NOT push commits. You are a reviewer — only comment.
 If you find issues that need fixing, describe them precisely so the implementation agent can build them.
 
 For line-specific design concerns, you may also post inline review comments via

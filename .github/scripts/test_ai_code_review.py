@@ -59,6 +59,13 @@ def load(name):
     return module
 
 
+# Escalation lines that must fail the combined review.
+MALFORMED = ("", "no line", "text ESCALATE: code = x", "ESCALATE:", "ESCALATE: test = x", "ESCALATE: code: x",
+             "ESCALATE: code", "ESCALATE: code =", "ESCALATE: code = ...", "ESCALATE: security = x",
+             "ESCALATE: docs = d || security = x", "ESCALATE: docs = d || code", "ESCALATE: docs = d ||",
+             "ESCALATE: none || code = x", "ESCALATE: none, but look at the docs", "ESCALATE: code, docs = x",
+             "ESCALATE: [none | the facets]")
+
 GUARD = load("issue_resolve_guard")
 ESCALATION = load("parse_escalation")
 
@@ -889,14 +896,21 @@ class ReviewerActionTest(unittest.TestCase):
 
     def test_light_model_only_for_test_docs_and_concurrency(self):
         # The last CODEX_MODEL line wins: the reviewer's own lines come after the shared ones.
-        def model(text):
+        def model(text, tier="full"):
+            # Fill in the one expression form that picks a model by tier.
+            text = re.sub(r"\$\{\{ needs\.get-context\.outputs\.review_tier != 'small' && '([^']+)' \|\| '' \}\}",
+                          lambda m: "" if tier == "small" else m[1], text)
             return re.findall(r"(?m)^CODEX_MODEL=(\S+)$", text)[-1]
         shared = self.AGENT["with"]["env"]
         self.assertLess(shared.index("CODEX_MODEL="), shared.index("${{ inputs.env }}"))
-        tiers = {name: model(shared + self.call(name)["with"].get("env", "")).rsplit("-", 1)[1] for name in REVIEWERS}
-        light = {name for name, tier in tiers.items() if tier == "terra"}
-        self.assertEqual(light, {"test-review", "docs-review", "concurrency-review"})
-        self.assertEqual({tiers[name] for name in set(tiers) - light}, {"sol"})
+        # An escalated specialist (small tier) always gets the top model.
+        for tier, expected in (("full", {"test-review", "docs-review", "concurrency-review"}), ("small", set())):
+            with self.subTest(tier):
+                models = {name: model(shared + self.call(name)["with"].get("env", ""), tier).rsplit("-", 1)[1]
+                          for name in REVIEWERS}
+                light = {name for name, size in models.items() if size == "terra"}
+                self.assertEqual(light, expected)
+                self.assertEqual({models[name] for name in set(models) - light}, {"sol"})
         for job in ("merge-decision", "implement-blockers"):
             self.assertRegex(model(re.sub(r"(?m)^ +", "", job_text(job))), "-sol$")
 
@@ -1865,7 +1879,7 @@ class ReviewTierWiringTest(unittest.TestCase):
                "head_sha": SHA_A}
     ORDER = ("combined-review", *FACETS.values(), "resolve-merge-conflicts", "merge-decision")
 
-    def simulate(self, tier, escalate="", results=None, context=None):
+    def simulate(self, tier, escalate="ESCALATE: none", results=None, context=None):
         """Return (agent jobs that ran, exit code of the gate, outputs of the gate)."""
         jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
         ctx = {"github.repository": "o/r", "needs.get-context.result": "success",
@@ -1885,10 +1899,13 @@ class ReviewTierWiringTest(unittest.TestCase):
                 ctx[f"needs.{name}.result"] = "skipped"
                 continue
             ran.append(name)
-            result = ctx[f"needs.{name}.result"] = (results or {}).get(name, "success")
+            result = (results or {}).get(name, "success")
             if result == "success" and name == "combined-review":
-                found = ESCALATION.parse(escalate)
-                ctx["needs.combined-review.outputs.escalated"] = " ".join(found)
+                try:
+                    ctx["needs.combined-review.outputs.escalated"] = " ".join(ESCALATION.parse(escalate))
+                except ValueError:
+                    result = "failure"
+            ctx[f"needs.{name}.result"] = result
             if result == "success" and name == "merge-decision":
                 ctx["needs.merge-decision.outputs.decision"] = "GO"
         code, outputs = CheckReviewResultsTest().run_step(
@@ -1916,10 +1933,14 @@ class ReviewTierWiringTest(unittest.TestCase):
                            ["merge-decision"])
 
     def test_small_without_an_escalation_costs_two_agent_runs(self):
-        malformed = ("", "ESCALATE:", "ESCALATE: none", "ESCALATE: code", "ESCALATE: security = x", "escalate: code = x")
-        for line in malformed:
+        self.assert_passes(self.simulate("small", "ESCALATE: none"), ["combined-review", "merge-decision"])
+
+    def test_malformed_escalation_line_fails_the_gate(self):
+        for line in MALFORMED:
             with self.subTest(line):
-                self.assert_passes(self.simulate("small", line), ["combined-review", "merge-decision"])
+                ran, code, outputs = self.simulate("small", line)
+                self.assertEqual((ran, code), (["combined-review"], 1))
+                self.assertNotIn("reviews_passed", outputs)
 
     def test_small_runs_exactly_the_escalated_specialists(self):
         for facet, job in FACETS.items():
@@ -1976,19 +1997,32 @@ class ReviewTierWiringTest(unittest.TestCase):
 
 
 class ParseEscalationTest(unittest.TestCase):
-    def test_entries_are_validated_one_by_one(self):
+    def test_accepted_lines(self):
+        one = {"code": "x"}
         cases = {
             "ESCALATE: concurrency = m.go: read outside the lock || docs = a=b": {
                 "concurrency": "m.go: read outside the lock", "docs": "a=b"},
-            "ESCALATE: docs = d || security = x || code || tests = || design=one": {"design": "one", "docs": "d"},
-            "ESCALATE: none": {}, "ESCALATE:": {}, "no line": {}, "text ESCALATE: code = x": {},
-            "ESCALATE: Code = x": {}, "ESCALATE: code = first || code = second": {"code": "first"},
+            "ESCALATE: none": {}, "**ESCALATE:** none": {}, "ESCALATE: `None`.": {}, "`ESCALATE: none`": {},
+            "ESCALATE: Code = x": one, "ESCALATE: `code` = x": one, "**ESCALATE:** code = x": one,
+            "**ESCALATE: code = x**": one, "`ESCALATE: code = x`": one, "escalate: code=x": one,
+            "ESCALATE: **code** = x || `docs` = y": {"code": "x", "docs": "y"},
+            "ESCALATE: code = x || code = y": {"code": "x | y"},
+            # `||` in a concern does not end it.
+            "ESCALATE: code = a.go: `if a || b == c` is odd || docs = y": {
+                "code": "a.go: `if a || b == c` is odd", "docs": "y"},
+            "ESCALATE: code = a || b": {"code": "a || b"},
             # The last line counts: the comment may quote the format earlier.
             "ESCALATE: code = x\n\nESCALATE: none\n": {},
+            "ESCALATE: code = " + "x" * 600: {"code": "x" * 500},
         }
         for body, expected in cases.items():
             with self.subTest(body):
                 self.assertEqual(ESCALATION.parse(body), expected)
+
+    def test_any_other_line_is_an_error_and_never_no_escalation(self):
+        for body in MALFORMED:
+            with self.subTest(body), self.assertRaises(ValueError):
+                ESCALATION.parse(body)
 
     def run_step(self, comments, exit_ok=True):
         script = step_run_block("Read the escalated facets")
@@ -2015,7 +2049,11 @@ class ParseEscalationTest(unittest.TestCase):
         outputs = self.run_step([old, mine, forged])
         self.assertEqual(outputs["escalated"], "code")
         self.assertEqual(json.loads(outputs["concerns"]), {"code": "it's \"odd\" && $(x)"})
-        self.assertEqual(self.run_step([comment(body("2-1", ""), "owner")]), {"escalated": "", "concerns": "{}"})
+        self.assertEqual(self.run_step([comment(body("2-1", "ESCALATE: none"), "owner")]),
+                         {"escalated": "", "concerns": "{}"})
+        # A line that the parser does not understand fails the job, and so does a missing one.
+        for line in ("", "ESCALATE: test = x"):
+            self.assertEqual(self.run_step([comment(body("2-1", line), "owner")], exit_ok=False), {})
         # No review of this run: the only review of the PR is missing, so the job fails.
         self.assertEqual(self.run_step([old, forged], exit_ok=False), {})
 
@@ -2024,10 +2062,12 @@ class ParseEscalationTest(unittest.TestCase):
         self.assertIn("--body '## Combined Review\n\n<!-- ai-review-combined run=${REVIEW_RUN} -->\n", prompt)
         self.assertIn("<!-- ai-review-combined run=$REVIEW_RUN -->", workflow_step("Read the escalated facets"))
         self.assertIn("REVIEW_RUN=${{ github.run_id }}-${{ github.run_attempt }}", REVIEWER_ACTION)
-        self.assertIn("ESCALATE: none\nESCALATE: <facet> = <file and concern> || <facet>", prompt)
+        # The prompt shows both forms in code blocks, and the parser reads exactly those lines.
+        none, example = re.findall(r"(?m)^```\n(ESCALATE: .*)\n```$", prompt)
+        self.assertEqual(ESCALATION.parse(none), {})
+        self.assertEqual(set(ESCALATION.parse(example)), {"concurrency", "docs"})
         self.assertEqual(ESCALATION.FACETS, tuple(FACETS))
-        for facet in FACETS:
-            self.assertIn(f"`{facet}`", prompt)
+        self.assertIn(", ".join(FACETS), prompt)
         self.assertIn('Never escalate "to be safe".', prompt)
 
 

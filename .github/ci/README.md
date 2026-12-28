@@ -20,6 +20,7 @@ recurring class of host-vs-runner-filesystem-namespace bugs.
 | `prompts/` | Agent prompts. Every repository that calls the shared pipeline uses them. Files that start with `_` hold shared text: `_preamble.md` goes to every agent, and a prompt pulls in the others with an `@include` line. |
 | `../actions/run-ci-agent/`, `../actions/run-reviewer/` | Composite actions that start an agent in this image. `run-reviewer` wraps `run-ci-agent` for the PR reviewers and posts a fallback comment. |
 | `repo-rules.md` | Rules for agents that hold for this repository only. `run-ci-agent` puts them before each prompt. |
+| `critical-paths.txt` | Path prefixes that always get the full agent review in this repository. |
 | `README.md` | This file. |
 
 ## Relationship to `.devcontainer/`

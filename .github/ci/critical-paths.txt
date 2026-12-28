@@ -1,0 +1,7 @@
+# Paths whose changes always get the full review, whatever their size. One path prefix per line.
+# .github/scripts/review_tier.py reads this file from the default branch. These are the critical paths
+# and the heating and cooling control that repo-rules.md names.
+homeautomation-go/internal/plugins/security/
+homeautomation-go/internal/plugins/environmental/
+homeautomation-go/internal/plugins/waterflow/
+homeautomation-go/internal/plugins/loadshedding/

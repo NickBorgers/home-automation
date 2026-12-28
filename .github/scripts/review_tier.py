@@ -15,8 +15,10 @@ Rules for small:
      All other code is shared, builds the image or runs the pipeline.
   2. At most MAX_PRODUCTION changed lines outside docs and tests, and MAX_TOTAL in all.
   3. No changed Go line of production code starts, stops or guards concurrent work. A removed lock
-     counts too. In tests, no changed line starts concurrent work.
-  4. Not a conflict resolution (--merge-commit): nobody reviewed how the two sides were joined.
+     counts too. In tests, no changed line starts concurrent work. This is a text search: it cannot see
+     a `range` over a channel, or an access that moved out of a lock whose own lines did not change.
+  4. No file is under a critical path of the repository (--critical-paths FILE, one prefix per line).
+  5. Not a conflict resolution (--merge-commit): nobody reviewed how the two sides were joined.
 """
 
 import argparse
@@ -29,14 +31,15 @@ MAX_TOTAL = 250
 AGENT_RULES = {"AGENTS.md", "CLAUDE.md"}
 PLUGIN = re.compile(r"(?:^|/)internal/plugins/([^/]+)/(?:.+/)?[^/]+\.go$")
 # Starts concurrent work or adds a primitive for it.
-STARTS = (r"\bgo\s+(?:func\b|[\w.]+\()|\bchan\b|<-|\bselect\s*\{|\b(?:atomic|errgroup)\.|\"sync(?:/\w+)?\""
+STARTS = (r"(?:^|[{;])\s*go\s+\w|\bchan\b|<-|\bselect\s*\{|\b(?:atomic|errgroup)\.|\"sync(?:/\w+)?\""
           r"|\bsync\.(?:Mutex|RWMutex|WaitGroup|Once\w*|Map|Cond|Pool)\b|\b(?:AfterFunc|NewTimer|NewTicker|Tick)\(")
-# Production code also must not touch a lock, a context or a wait. In tests these are routine:
-# every scenario test passes context.Background() and locks its mock.
-CONCURRENCY = {
-    "test": re.compile(STARTS),
-    "production": re.compile(STARTS + r"|\.(?:Try)?R?(?:Lock|Unlock)\(|\bcontext\.|\"context\"|\b(?:After|Sleep)\("),
-}
+# In production code, also anything that guards, waits for, stops or registers such work. This is broad on
+# purpose: a false match only costs a full review. In tests these are routine: every scenario test
+# passes context.Background() and locks its mock.
+GUARDS = (r"|\bgo\s+\w|\.(?:Try)?R?(?:Lock|Unlock)\(|\bcontext\.|\"context\"|\b(?:After|Sleep)\(|\btime\.(?:Timer|Ticker)\b"
+          r"|\bclose\(|\.(?:Wait|Done|Do|Stop|Reset|Store|Load|Swap|CompareAndSwap)\(|[wW][gG]\.Add\("
+          r"|(?i:cancel)\w*\(|(?i:subscribe)\w*\(")
+CONCURRENCY = {"test": re.compile(STARTS), "production": re.compile(STARTS + GUARDS)}
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
@@ -70,25 +73,27 @@ def parse(diff):
 
 
 def kind(path):
-    """Return "doc", "test", "config" or the plugin name of a path."""
+    """Return "doc", "test", "config" or the plugin name of a path. The file type counts, not only the place."""
     if path.startswith("."):
         raise Doubt(f"{path} is pipeline or tooling")
-    if path.endswith("_test.go") or re.search(r"(?:^|/)(?:testdata|test/integration)/", path):
+    if path.endswith("_test.go") or re.search(r"(?:^|/)testdata/.+\.(?:jsonl?|ya?ml|txt|csv|golden)$", path):
         return "test"
-    if path.startswith("docs/") or path.endswith(".md") and path.rsplit("/", 1)[-1] not in AGENT_RULES:
+    if path.endswith(".md") and path.rsplit("/", 1)[-1] not in AGENT_RULES or re.match(r"docs/.+\.(?:mmd|svg)$", path):
         return "doc"
-    if path.startswith("configs/"):
+    if re.match(r"configs/.+\.ya?ml$", path):
         return "config"
     if plugin := PLUGIN.search(path):
         return "plugin " + plugin[1]
     raise Doubt(f"{path} is outside a plugin directory")
 
 
-def small_reason(diff):
+def small_reason(diff, critical=()):
     """Return why the PR is small. Raise Doubt when it is not."""
     production = total = 0
     plugins = set()
     for paths, lines in parse(diff):
+        if any(path.startswith(tuple(critical)) for path in paths):
+            raise Doubt("a critical path of this repository changed")
         kinds = {kind(path) for path in paths}
         plugins |= {k for k in kinds if k.startswith("plugin ")}
         if len(plugins) > 1:
@@ -108,11 +113,11 @@ def small_reason(diff):
     return f"{production} changed production lines, {total} in all"
 
 
-def decide(diff, merge_commit=False):
+def decide(diff, merge_commit=False, critical=()):
     try:
         if merge_commit:
             raise Doubt("a merge commit is part of this round")
-        return "small", small_reason(diff)
+        return "small", small_reason(diff, critical)
     except Doubt as doubt:
         return "full", str(doubt)
 
@@ -120,9 +125,12 @@ def decide(diff, merge_commit=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--merge-commit", action="store_true", help="this round contains a merge commit")
+    parser.add_argument("--critical-paths", type=argparse.FileType(), help="path prefixes that always get full")
     args = parser.parse_args()
+    lines = [line.strip() for line in args.critical_paths or ()]
+    critical = [line for line in lines if line and not line.startswith("#")]
     diff = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-    tier, reason = decide(diff, args.merge_commit)
+    tier, reason = decide(diff, args.merge_commit, critical)
     print(f"tier={tier}")
     print("reason=" + re.sub(r"[^ -~]", "?", reason))
 
