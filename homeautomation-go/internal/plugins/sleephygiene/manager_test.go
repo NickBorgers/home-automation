@@ -1877,42 +1877,30 @@ func TestEightSleepAlarm_RespectsConditions(t *testing.T) {
 }
 
 func TestEightSleepAlarm_NewDayResetsDeduplication(t *testing.T) {
-	t.Parallel(
-	// Test that deduplication is reset on a new day
-	)
+	t.Parallel()
 
 	yesterday := time.Date(2024, 1, 14, 22, 0, 0, 0, time.UTC)
 	today := time.Date(2024, 1, 15, 6, 30, 0, 0, time.UTC)
 
-	manager, _, stateManager, _ := setupTest(t, yesterday)
-
-	// Ensure conditions are met
-	stateManager.SetBool("isAnyoneHome", true)
-	stateManager.SetBool("isMasterAsleep", true)
-	stateManager.SetString("musicPlaybackType", "sleep")
-	stateManager.SetBool("isFadeOutInProgress", false)
+	manager, _, _, _ := setupTest(t, yesterday)
+	manager.readOnly = true
 
 	// Trigger alarm yesterday
 	oldState := &ha.State{State: "off"}
 	newState := &ha.State{State: "alarm"}
 	manager.handleEightSleepAlarm("sensor.nick_s_eight_sleep_side_bed_state_type", oldState, newState)
 
-	// Verify it was marked as triggered
-	if _, triggered := manager.triggeredToday["begin_wake"]; !triggered {
-		t.Fatal("begin_wake should be marked as triggered")
+	if triggerTime := manager.triggeredToday["begin_wake"]; !triggerTime.Equal(yesterday) {
+		t.Fatalf("First alarm recorded begin_wake at %v, want %v", triggerTime, yesterday)
 	}
 
-	// Reset isFadeOutInProgress and update time provider to today
-	stateManager.SetBool("isFadeOutInProgress", false)
 	manager.timeProvider = plugin.FixedTimeProvider{FixedTime: today}
 
 	// Trigger alarm today - should work because it's a new day
 	manager.handleEightSleepAlarm("sensor.nick_s_eight_sleep_side_bed_state_type", oldState, newState)
 
-	// Verify that isFadeOutInProgress was set (new day, not deduplicated)
-	fadeOut, _ := stateManager.GetBool("isFadeOutInProgress")
-	if !fadeOut {
-		t.Error("Alarm on a new day should trigger begin_wake (not deduplicated from yesterday)")
+	if triggerTime := manager.triggeredToday["begin_wake"]; !triggerTime.Equal(today) {
+		t.Errorf("New-day alarm recorded begin_wake at %v, want %v", triggerTime, today)
 	}
 }
 
