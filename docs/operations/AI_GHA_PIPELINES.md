@@ -97,6 +97,10 @@ make an edge case a blocker.
 - The caller files `.github/workflows/ai-code-review.yml` (name `AI Code Review`) and
   `.github/workflows/pr-tests.yml` (name `PR Tests`). The shared workflow starts both by name.
 - A job named `All Required Tests` in PR Tests.
+- Every event type that the callers and `pr-tests.yml` here listen for. A missing type turns that path off without
+  an error. For example, without `issues: unlabeled` the removal of `ai-started` starts nothing.
+- A concurrency group in PR Tests for the branch and commit, with `cancel-in-progress: true`. Otherwise a draft that
+  becomes ready can finish PR Tests twice on one commit, and the reviews start twice.
 - The make targets `unit-tests`, `integration-tests` and `pre-commit`, and the hook `.githooks/pre-push`.
 - `scripts/loki-query.sh` and `scripts/influx-query.sh`.
 - Self-hosted runners with the labels `self-hosted` and `homelab`.
@@ -1005,8 +1009,8 @@ fixer and the implementation agent only commit (see "Hook Gate"). All of this ha
 run there.
 
 - **Activation.** Every agent job runs the caller's `setup_command` before the prompt. Here that is
-  `bash .githooks/install-hooks.sh`, which links `.githooks/pre-commit` and `.githooks/pre-push` into
-  `.git/hooks`. The agent's own commit and push then run the hooks, and the agent sees the output and can fix
+  `bash .githooks/install-hooks.sh`, which sets `core.hooksPath=.githooks`. Every worktree
+  then runs its own copy of the hooks. The agent's own commit and push then run the hooks, and the agent sees the output and can fix
   the cause.
 - **When setup fails.** The jobs that repair a broken branch (test fixer, both conflict resolvers) warn and start
   the agent anyway. In every other job, tests already passed on the head, so a failed setup is a real fault and
@@ -1183,7 +1187,7 @@ The `changes` job runs `.githooks/classify-changes.sh` (the same script the pre-
 | `scoped` | Only config files that no integration test reads from disk changed | Full unit and integration suites; only runs unit tests of the packages that read the changed configs |
 | `full` | Anything else, or any doubt | Nothing — runs everything |
 
-Only `tier=full` triggers both the `unit-tests` and `integration-tests` jobs. `tier=scoped` runs a narrowed unit-test step directly. `tier=docs` skips both. Any unknown or unclassified change defaults to `full`.
+Only `tier=full` triggers both the `unit-tests` and `integration-tests` jobs. `tier=scoped` runs a narrowed unit-test step directly. `tier=docs` skips both. Any unknown or unclassified change defaults to `full`. A rename counts as two files, the old path and the new one.
 
 The `changes` job also detects broader path groups for optional jobs:
 - `code`: `homeautomation-go/**`, `configs/**`, `.github/workflows/**`

@@ -447,6 +447,37 @@ class PrePushHelperTest(unittest.TestCase):
         self.assertIn(f"{new} {new} refs/heads/br {old}", real)
 
 
+class PrePushRenameTest(unittest.TestCase):
+    """A rename must not hide the removal of a file that needs the full suite."""
+
+    def test_code_moved_into_docs_runs_the_full_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, stub = Path(tmp, "repo"), Path(tmp, "stub")
+            repo.mkdir()
+            stub.mkdir()
+            shutil.copytree(ROOT / ".githooks", repo / ".githooks")
+            executable(stub / "make", '#!/bin/sh\necho "$1" >> "$STUB/targets"\n')
+            git(repo, "init", "-q")
+            (repo / "tool.go").write_text("package tool\n\n// Text that stays the same.\n")
+            git(repo, "add", ".")
+            git(repo, "commit", "-q", "-m", "initial")
+            old = git(repo, "rev-parse", "HEAD")
+            (repo / "docs").mkdir()
+            git(repo, "mv", "tool.go", "docs/tool.md")
+            git(repo, "commit", "-q", "-m", "move")
+            new = git(repo, "rev-parse", "HEAD")
+            subprocess.run(
+                [str(repo / ".githooks/pre-push"), "origin", "url"], cwd=repo, check=True, capture_output=True,
+                input=f"refs/heads/x {new} refs/heads/x {old}\n", text=True,
+                env={**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "STUB": str(stub)},
+            )
+            self.assertEqual((stub / "targets").read_text().split(), ["pre-push"])
+
+    def test_ci_classifies_both_sides_of_a_rename(self):
+        workflow = (ROOT / ".github/workflows/pr-tests.yml").read_text()
+        self.assertIn('git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA"', workflow)
+
+
 class ActionResultHandoffTest(unittest.TestCase):
     """The Run agent step reads the gate result only from a container that exited 0."""
 

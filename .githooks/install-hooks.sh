@@ -22,21 +22,9 @@ fi
 # Make hook scripts executable
 chmod +x .githooks/pre-commit .githooks/pre-push .githooks/test-cache.sh
 
-# Install pre-commit hook
-if [ -f ".git/hooks/pre-commit" ] && [ ! -L ".git/hooks/pre-commit" ]; then
-    echo "⚠️  Warning: Existing pre-commit hook found (not a symlink)"
-    echo "   Backing up to .git/hooks/pre-commit.backup"
-    mv .git/hooks/pre-commit .git/hooks/pre-commit.backup
-fi
-ln -sf ../../.githooks/pre-commit .git/hooks/pre-commit
-
-# Install pre-push hook
-if [ -f ".git/hooks/pre-push" ] && [ ! -L ".git/hooks/pre-push" ]; then
-    echo "⚠️  Warning: Existing pre-push hook found (not a symlink)"
-    echo "   Backing up to .git/hooks/pre-push.backup"
-    mv .git/hooks/pre-push .git/hooks/pre-push.backup
-fi
-ln -sf ../../.githooks/pre-push .git/hooks/pre-push
+# Point git at the tracked hooks. The path is relative, so every worktree runs its own copy.
+# A link in .git/hooks would not do that: worktrees share it, and it leads to the main checkout.
+git config core.hooksPath .githooks
 
 echo "✅ Git hooks installed successfully!"
 echo ""

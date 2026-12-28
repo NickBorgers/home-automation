@@ -80,7 +80,8 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           .githooks/test-classify-changes.sh
-          if [ "$EVENT_NAME" = "pull_request" ] && files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA"); then
+          # --no-renames lists both sides of a rename, as in the pre-push hook.
+          if [ "$EVENT_NAME" = "pull_request" ] && files=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA"); then
             printf '%s\n' "$files" | .githooks/classify-changes.sh | tee -a "$GITHUB_OUTPUT"
           else
             echo "tier=full" | tee -a "$GITHUB_OUTPUT"
