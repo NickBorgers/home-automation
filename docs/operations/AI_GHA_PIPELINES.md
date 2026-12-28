@@ -739,7 +739,7 @@ not run, and `all-reviews-passed` fails. A GO without every review would be a de
 6. Resolves merge conflicts if the PR should be merged
 7. Makes a GO/NO-GO decision based on all review results and its own verification
 
-**Blocking bar.** The five review prompts, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. Edit the block in all seven prompts together. Its frame:
+**Blocking bar.** The five review prompts, `merge-decision.md` and `implement-blockers.md` carry the same `BLOCKING BAR` block. It has one copy, `_blocking-bar.md`, which each prompt includes. Its frame:
 
 - **The reviewer's job** is to find the few things that make the PR wrong to merge, not everything that could go wrong.
 - **A blocker is a story.** The reviewer writes: who does what, the wrong result, and what ends it. The story must pass three tests: the PR causes it, the steps are ordinary use (a normal day with everything running), and the result costs something.
@@ -1292,9 +1292,22 @@ Agent-specific prompts follow the preamble and have three key sections:
 - `RULES`: Constraints for this agent in every repository
 - Post-task actions: How to report results
 
+Text that several prompts share, but not all, has its own file. A prompt includes it with a line `@include <file>`,
+and `run-ci-agent` puts the file's text there. The step fails if the file is missing.
+
+| File | Text | Included by |
+|------|------|-------------|
+| `_blocking-bar.md` | The BLOCKING BAR, with the rule to keep severity stable | Five reviewers, `merge-decision.md`, `implement-blockers.md` |
+| `_recent-changes.md` | Recently merged PRs and what to check against them | `review-code.md`, `review-design.md` |
+| `_comment-only.md` | Do not push; describe each fix precisely | `review-code.md`, `review-concurrency.md`, `review-test.md` |
+| `_inline-comments.md` | How to post line-specific findings | All reviewers except `review-design.md` |
+| `_worth-considering.md` | The end of the summary comment | Five reviewers |
+
+`review-design.md` and `review-docs.md` have their own wording where their rules differ.
+
 To add an instruction that applies to ALL agents, edit `_preamble.md`.
 To add one that holds for this repository only, edit `repo-rules.md`.
-To change one agent's behaviour, edit its own `.md` file.
+To change one agent's behaviour, edit its own `.md` file. To change shared text, edit the included file.
 
 ---
 

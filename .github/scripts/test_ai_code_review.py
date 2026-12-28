@@ -58,6 +58,12 @@ def load(name):
 GUARD = load("issue_resolve_guard")
 
 
+def prompt_text(name):
+    """The prompt as the agent gets it: run-ci-agent replaces each `@include FILE` line with the file."""
+    return re.sub(r"(?m)^@include (\S+)\n", lambda m: (PROMPTS / m.group(1)).read_text(),
+                  (PROMPTS / f"{name}.md").read_text())
+
+
 def workflow_step(name, workflow=REVIEW_WORKFLOW):
     """Return the text of the workflow step called name, up to the next step."""
     step = workflow.split(f"      - name: {name}\n", 1)[1]
@@ -794,7 +800,7 @@ class ReviewLoopWiringTest(unittest.TestCase):
                    "merge-decision"]
         for name in prompts:
             with self.subTest(name):
-                self.assertIn("${REVIEW_SCOPE}", (PROMPTS / f"{name}.md").read_text())
+                self.assertIn("${REVIEW_SCOPE}", prompt_text(name))
                 call = REVIEW_WORKFLOW.split(f"prompt_file: .git/ci-pipeline/.github/ci/prompts/{name}.md", 1)[1]
                 call = call.split("\n      - name: ", 1)[0].split("\n  # ", 1)[0]
                 if name != "merge-decision":
@@ -821,7 +827,7 @@ class ReviewLoopWiringTest(unittest.TestCase):
         self.assertIn("<!-- ai-review-loop-restart reopened_at=${REOPENED_AT:-none} -->", restart)
 
     def test_merge_decision_prompt_writes_the_lines_the_parser_reads(self):
-        prompt = (PROMPTS / "merge-decision.md").read_text()
+        prompt = prompt_text("merge-decision")
         parser = workflow_step("Parse merge decision from PR comments")
         for line in ("**Unfixed blockers:**", "**Needs owner decision:**"):
             self.assertIn(line, prompt)
@@ -853,7 +859,7 @@ class ReviewerActionTest(unittest.TestCase):
                 self.assertEqual(given["output_file"], "${{ github.workspace }}/" + output)
                 self.assertEqual(given["timeout_minutes"], str(agent_minutes))
                 # The agent must post the heading that the fallback check looks for.
-                self.assertIn(f"--body '## {heading}\n", (PROMPTS / f"{prompt}.md").read_text())
+                self.assertIn(f"--body '## {heading}\n", prompt_text(prompt))
 
     def test_each_job_verifies_the_tests_and_checks_out_before_the_agent(self):
         for name in REVIEWERS:
@@ -885,7 +891,7 @@ class ReviewerActionTest(unittest.TestCase):
                 known = set(re.findall(r"(?m)^([A-Z0-9_]+)=", env)) | {"SETUP_COMMAND"}
                 for exported in re.findall(r"(?m)^export (.+)$", pre_script):
                     known |= set(exported.split())
-                text = (PROMPTS / f"{prompt}.md").read_text()
+                text = prompt_text(prompt)
                 self.assertEqual(set(re.findall(r"\$\{([A-Z0-9_]+)\}", text)) - known, set())
 
     def run_fallback(self, heading, comments):
@@ -1424,7 +1430,7 @@ class ReviewGateWiringTest(unittest.TestCase):
 
     def test_merge_decision_names_the_head_the_run_reviewed(self):
         self.assertIn("REVIEWED_SHA=${{ needs.get-context.outputs.head_sha }}", job_text("merge-decision"))
-        prompt = (PROMPTS / "merge-decision.md").read_text()
+        prompt = prompt_text("merge-decision")
         self.assertIn("**Reviewed head:** `${REVIEWED_SHA}`", prompt)
 
     def test_agents_get_a_set_up_checkout_and_do_not_rerun_tests(self):
@@ -1433,7 +1439,7 @@ class ReviewGateWiringTest(unittest.TestCase):
             with self.subTest(job):
                 self.assertIn("setup_command: ${{ inputs.setup_command }}", job_text(job))
                 self.assertNotIn("setup_required", job_text(job))
-                text = (PROMPTS / f"{prompt}.md").read_text()
+                text = prompt_text(prompt)
                 self.assertNotIn("Run `make unit-tests`", text)
                 self.assertIn("PR Tests already", text)
 
@@ -1441,26 +1447,33 @@ class ReviewGateWiringTest(unittest.TestCase):
         blocks = set()
         for prompt in ("review-code", "review-concurrency", "review-design", "review-docs",
                        "review-test", "merge-decision", "implement-blockers"):
-            text = (PROMPTS / f"{prompt}.md").read_text()
+            text = prompt_text(prompt)
             with self.subTest(prompt):
                 self.assertEqual(text.count("=== BLOCKING BAR"), 1)
                 self.assertEqual(text.count("=== END BLOCKING BAR ==="), 1)
             blocks.add(text.split("=== BLOCKING BAR", 1)[1].split("=== END BLOCKING BAR ===", 1)[0])
         self.assertEqual(len(blocks), 1, "the BLOCKING BAR text differs between prompts")
 
+    def test_shared_rule_text_has_one_copy(self):
+        for opening in ("=== BLOCKING BAR", "Keep severity stable.", "RECENT PROJECT CONTEXT (last 10 merged PRs and "
+                        "recent changes to files you are reviewing)", "For line-specific findings, also post",
+                        "[Optional. Non-blocking observations"):
+            with self.subTest(opening):
+                self.assertEqual(len([p for p in PROMPTS.glob("*.md") if opening in p.read_text()]), 1)
+
     def test_merge_decision_pushes_only_with_a_go(self):
         # A push with a NO-GO is a new head that its own last editor calls not mergeable.
-        prompt = (PROMPTS / "merge-decision.md").read_text()
+        prompt = prompt_text("merge-decision")
         for rule in ("**PUSH ONLY WITH A GO.**", "**A NO-GO pushes nothing.**",
                      "`git reset --hard ${REVIEWED_SHA}`", "After a successful push with a GO"):
             with self.subTest(rule):
                 self.assertIn(rule, prompt)
         self.assertNotIn("ON GO AND ON NO-GO", prompt)
         self.assertIn("A Merge\nDecision that rules NO-GO pushes nothing",
-                      (PROMPTS / "implement-blockers.md").read_text())
+                      prompt_text("implement-blockers"))
 
     def test_blocking_bar_asks_for_a_story_and_sets_edge_cases_aside(self):
-        bar = (PROMPTS / "review-code.md").read_text().split("=== BLOCKING BAR", 1)[1]
+        bar = prompt_text("review-code").split("=== BLOCKING BAR", 1)[1]
         bar = " ".join(bar.split("=== END BLOCKING BAR ===", 1)[0].split())
         for rule in (
                 "Find the few things that make it wrong.",
@@ -1494,17 +1507,17 @@ class ReviewGateWiringTest(unittest.TestCase):
                 self.assertNotIn(old, bar)
 
     def test_specialty_rules_do_not_override_the_bar_for_edge_cases(self):
-        test_review = " ".join((PROMPTS / "review-test.md").read_text().split())
+        test_review = " ".join(prompt_text("review-test").split())
         self.assertIn("Do not ask for extra scenario coverage for an accepted, non-blocking edge case.", test_review)
         self.assertIn("Flag as BLOCKING a test that replays a sequence production did not record or fails to cover "
                       "the first wrong event.", test_review)
-        self.assertIn("so it is an edge case under the BLOCKING BAR", (PROMPTS / "review-concurrency.md").read_text())
-        design = (PROMPTS / "review-design.md").read_text()
+        self.assertIn("so it is an edge case under the BLOCKING BAR", prompt_text("review-concurrency"))
+        design = prompt_text("review-design")
         self.assertIn("How a call behaves while its service is down is an edge case", design)
         self.assertIn("A small one-use helper\n   function is Worth Considering.", design)
 
     def test_merge_decision_edits_the_reviews(self):
-        prompt = (PROMPTS / "merge-decision.md").read_text()
+        prompt = prompt_text("merge-decision")
         for rule in ("You are the editor of the\nreviews, not one more reviewer.",
                      "Keep it only when you can write its story in one line",
                      "When in doubt, downgrade.",
@@ -1517,7 +1530,7 @@ class ReviewGateWiringTest(unittest.TestCase):
             with self.subTest(rule):
                 self.assertIn(rule, prompt)
         self.assertNotIn("last line of defense", prompt)
-        implementation = " ".join((PROMPTS / "implement-blockers.md").read_text().split())
+        implementation = " ".join(prompt_text("implement-blockers").split())
         self.assertIn("If recovery cannot prevent that consequence, build and test the fix that prevents it instead.",
                       implementation)
 
@@ -1589,7 +1602,7 @@ class PublicFailureOutputTest(unittest.TestCase):
 class FixTestFailuresScopeTest(unittest.TestCase):
     """The test fixer leaves failures that the PR did not cause to an issue and a re-run."""
 
-    PROMPT = (PROMPTS / "fix-test-failures.md").read_text()
+    PROMPT = prompt_text("fix-test-failures")
 
     def test_every_prompt_variable_is_expanded(self):
         # run-ci-agent expands only the env names, the exports of pre_script and SETUP_COMMAND.
@@ -1636,7 +1649,7 @@ class OutOfScopeTriageTest(unittest.TestCase):
     """A commit whose failure the test fixer already called out of scope does not start the fixer again."""
 
     script = step_run_block("Check for out-of-scope triage on this commit")
-    PROMPT = (PROMPTS / "fix-test-failures.md").read_text()
+    PROMPT = prompt_text("fix-test-failures")
     GH = (
         'case "$*" in\n'
         '  *"/comments"*)\n'
@@ -1777,7 +1790,7 @@ def evaluate(condition, ctx):
 class ImplementBlockersTest(unittest.TestCase):
     """A NO-GO with blockers that no owner must decide goes to an implementation agent."""
 
-    PROMPT = (PROMPTS / "implement-blockers.md").read_text()
+    PROMPT = prompt_text("implement-blockers")
     # The intended case: a current NO-GO of a ready, same-repository PR whose rule step handed off.
     HAND_OFF = {
         "needs.get-context.outputs.pr_number": "7",
@@ -1905,10 +1918,10 @@ class ImplementBlockersTest(unittest.TestCase):
 
     def test_fix_out_of_proportion_goes_to_the_owner(self):
         # The implementation agent does not build it, and the Merge Decision asks the owner.
-        implement = (PROMPTS / "implement-blockers.md").read_text()
+        implement = prompt_text("implement-blockers")
         self.assertIn('report\n   "Not fixed: too large"', implement)
         self.assertIn("changes code that other features share, adds stored state", implement)
-        decision = (PROMPTS / "merge-decision.md").read_text()
+        decision = prompt_text("merge-decision")
         self.assertIn("- The fix is out of proportion.", decision)
         self.assertIn('reported the blocker as "too large"', decision)
         self.assertNotIn("whatever its size", decision)

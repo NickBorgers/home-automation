@@ -161,7 +161,7 @@ class ContainerScriptTest(unittest.TestCase):
         (self.work / ".github/ci").mkdir(parents=True)
         (self.work / ".github/ci/repo-rules.md").write_text("RULES FROM THE WORKSPACE\n")
 
-    def run_action(self, setup="true", required="true", pre_script="export DERIVED=derived"):
+    def stage(self, prompt_file="prompt.md", pre_script="export DERIVED=derived"):
         step = ACTION.split("    - name: Stage env + pre-script files\n", 1)[1].split("    - name: Run agent\n", 1)[0]
         stage = "\n".join(line[8:] for line in step.split("      run: |\n", 1)[1].splitlines())
         out = self.tmp / "out"
@@ -170,9 +170,13 @@ class ContainerScriptTest(unittest.TestCase):
                    RUNNER_TEMP=str(self.tmp), GITHUB_OUTPUT=str(out), GITHUB_ACTION_PATH=str(ACTION_DIR),
                    GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="j", DEFAULT_BRANCH="main",
                    ENV_INPUT="PR_NUMBER=7\nAI_TOOL=codex", PRE_SCRIPT_INPUT=pre_script,
-                   PROMPT_FILE="prompt.md", RULES_FILE=".github/ci/repo-rules.md")
-        subprocess.run(["bash", "-c", stage], cwd=self.work, env=env, check=True, capture_output=True, text=True)
-        outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+                   PROMPT_FILE=str(prompt_file), RULES_FILE=".github/ci/repo-rules.md")
+        result = subprocess.run(["bash", "-c", stage], cwd=self.work, env=env, capture_output=True, text=True)
+        return result, env, dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+    def run_action(self, setup="true", required="true", pre_script="export DERIVED=derived"):
+        result, env, outputs = self.stage(pre_script=pre_script)
+        self.assertEqual(result.returncode, 0, result.stderr)
         script = ACTION.split("          -lc '\n", 1)[1].split("\n          ' 2>&1", 1)[0]
         self.assertNotIn("'", script, "a quote ends the container script early")
         # The mounts of `docker run`, as plain paths.
@@ -196,6 +200,35 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertNotIn("RULES FROM THE WORKSPACE", prompt)
         self.assertIn('PR 7 derived "$CURRENT_HEAD" ${UNKNOWN} setup=true', prompt)
         self.assertEqual((self.stub / "key").read_text(), "key=k\n")
+
+    def test_prompt_include_is_replaced_by_the_file_next_to_the_prompt(self):
+        (self.work / "prompt.md").write_text("before\n@include _rules.md\nafter @include _rules.md\n")
+        (self.work / "_rules.md").write_text("shared rule for PR ${PR_NUMBER}\n\nlast \\n rule\n")
+        self.run_action()
+        self.assertTrue(self.prompt().endswith(
+            "before\nshared rule for PR 7\n\nlast \\n rule\nafter @include _rules.md"), self.prompt())
+
+    def test_missing_prompt_include_fails_the_step(self):
+        (self.work / "prompt.md").write_text("@include _gone.md\n")
+        result, _, outputs = self.stage()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot read the prompt include ./_gone.md", result.stderr)
+        self.assertNotIn("tools_dir", outputs)
+
+    def test_every_shared_prompt_stages_without_a_leftover_include(self):
+        prompts = ROOT / ".github/ci/prompts"
+        included = set()
+        for path in sorted(prompts.glob("[!_]*.md")):
+            with self.subTest(path.name):
+                names = re.findall(r"(?m)^@include (\S+)$", path.read_text())
+                included |= set(names)
+                result, _, outputs = self.stage(prompt_file=path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                staged = Path(outputs["tools_dir"], "prompt.md").read_text()
+                self.assertNotIn("@include", staged)
+                for name in names:
+                    self.assertIn((prompts / name).read_text(), staged)
+        self.assertEqual({p.name for p in prompts.glob("_*.md")}, included | {"_preamble.md"})
 
     def test_conversation_goes_to_the_output_file_and_not_to_the_job_log(self):
         # The job log of a public repository is public. The conversation can quote production logs.
