@@ -13,6 +13,109 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestScenario_LuxRestartDuringFade(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		user *testutil.StateContext
+	}{
+		{name: "delayed report"},
+		{name: "user adjustment", user: &testutil.StateContext{ID: "slider", UserID: "example-user"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const cans = "light.example_group"
+			const helper = "input_boolean.lux_hold_example_room"
+			const occupied = "isFrontOfHousePersonPresent"
+			f := newLuxHoldFixture(t)
+			room := &f.config.Rooms[0]
+			room.HueGroup = "Example Room"
+			room.LuxControl.Cans = cans
+			room.LuxControl.FollowerLights = nil
+			room.LuxControl.PresenceOverride = &lighting.LuxPresenceOverride{
+				Variable: occupied, Phases: []string{"morning"}, BrightnessMultiplierPct: 152,
+			}
+			for index := range f.config.LuxCurve.Points {
+				f.config.LuxCurve.Points[index].Lux = 50
+			}
+			members := []string{"light.example_one", "light.example_two", "light.example_three"}
+			report := func(entity string, pct float64, ctx *testutil.StateContext) {
+				attrs := map[string]interface{}{"brightness": pct * 255 / 100, "color_temp_kelvin": 3000}
+				if entity == cans {
+					attrs["entity_id"] = members
+				}
+				f.server.SetStateAt(entity, "on", attrs, ctx, f.clock.Now())
+				require.Eventually(t, func() bool {
+					state, err := f.client.GetState(entity)
+					return err == nil && state != nil && state.Attributes["brightness"] == attrs["brightness"]
+				}, time.Second, time.Millisecond)
+				f.client.WaitForHandlers()
+			}
+			checkCommand := func(count, pct, transition int) {
+				t.Helper()
+				require.Eventually(t, func() bool {
+					return len(filterServiceCalls(f.server.GetServiceCalls(), "light", "turn_on")) == count
+				}, time.Second, 10*time.Millisecond)
+				call := filterServiceCalls(f.server.GetServiceCalls(), "light", "turn_on")[count-1]
+				require.Equal(t, cans, call.ServiceData["entity_id"])
+				require.EqualValues(t, pct, call.ServiceData["brightness_pct"])
+				require.EqualValues(t, transition, call.ServiceData["transition"])
+			}
+
+			t.Log("GIVEN: a restarted controller dims the group again before the first fade ends")
+			f.server.SetState(helper, "off", nil)
+			require.NoError(t, f.stateManager.SetString("dayPhase", "morning"))
+			require.NoError(t, f.stateManager.SetBool(occupied, true))
+			for _, member := range members {
+				report(member, 94, nil)
+			}
+			report(cans, 94, nil)
+			first := f.start()
+			t.Cleanup(first.Stop)
+			checkCommand(1, 76, 60)
+			f.clock.AdvanceAndProcess(2 * time.Second)
+			first.Stop()
+			require.NoError(t, f.stateManager.SetBool(occupied, false))
+			for _, member := range members {
+				report(member, 74, nil)
+			}
+			report(cans, 74, nil)
+			second := f.start()
+			defer second.Stop()
+			checkCommand(2, 50, 60)
+
+			t.Log("WHEN: one member reports an outlying level before the group reports mixed levels")
+			f.clock.AdvanceAndProcess(13 * time.Second)
+			report(members[0], 91, test.user)
+			f.clock.AdvanceAndProcess(23 * time.Second)
+			report(members[1], 56, nil)
+			report(members[2], 48, nil)
+			report(cans, 65, nil)
+			require.Eventually(t, func() bool {
+				return f.logs.FilterMessageSnippet("reading the cans again before holding").Len() == 1
+			}, time.Second, 10*time.Millisecond)
+			f.clock.AdvanceAndProcess(4 * time.Second)
+			require.NoError(t, f.stateManager.SetBool(occupied, true))
+			f.clock.AdvanceAndProcess(time.Second)
+			if test.user != nil {
+				t.Log("THEN: a report attributed to a user still holds the room")
+				require.Equal(t, "on", f.server.GetState(helper).State)
+				return
+			}
+
+			t.Log("THEN: a delayed report cannot persist a hold; the target applies once the group settles")
+			require.Equal(t, "off", f.server.GetState(helper).State)
+			f.clock.AdvanceAndProcess(20 * time.Second)
+			for _, member := range members {
+				report(member, 50, nil)
+			}
+			report(cans, 50, nil)
+			f.clock.AdvanceAndProcess(5 * time.Second)
+			checkCommand(3, 76, 30)
+			f.clock.AdvanceAndProcess(2 * time.Minute)
+			require.Equal(t, "off", f.server.GetState(helper).State)
+		})
+	}
+}
+
 func TestScenario_LuxResetDuringFadeDoesNotHoldRoom(t *testing.T) {
 	const cans = "light.example_group"
 	const helper = "input_boolean.lux_hold_example_room"

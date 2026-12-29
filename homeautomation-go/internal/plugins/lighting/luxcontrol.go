@@ -1390,8 +1390,10 @@ func (m *Manager) luxMembersTally(
 	return offPath, unexplained
 }
 
-// luxGroupMemberFadeExplains also accepts a member level retained from the group's preceding off
-// command. The normal wait-and-resend path verifies that it was reporting lag rather than a person.
+// luxGroupMemberFadeExplains also accepts levels retained from the group's preceding off command.
+// If the only prior command is an adopted level, the plugin has no earlier fade to compare.
+// An on report without user attribution from during that first fade is ambiguous too.
+// The existing wait-and-resend check handles both cases.
 // arrived is the caller's clock.Now() so the time comparison uses the same clock as the command.
 // Caller must hold luxMu.
 func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State, arrived time.Time, useMemberStarts bool) bool {
@@ -1400,6 +1402,10 @@ func luxGroupMemberFadeExplains(room *RoomConfig, st *luxRoomState, s *ha.State,
 		reportAt = arrived
 	}
 	if luxFadeExplains(room, st, s, reportAt, useMemberStarts) {
+		return true
+	}
+	if useMemberStarts && s.State == "on" && reportAt.Before(luxFadeEnd(st.cmd)) &&
+		len(st.earlier) == 1 && st.previous != nil && st.previous.on && st.previous.transition == 0 {
 		return true
 	}
 	return arrived.Before(luxLateReportEnd(st.cmd)) && st.cmd.on && !st.cmd.fromOn &&
