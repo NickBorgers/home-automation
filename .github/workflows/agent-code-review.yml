@@ -39,7 +39,7 @@ on:
         default: 'ai/issue-'
         type: string
       merge_issue_prs_on_go:
-        description: 'Squash-merge a PR on an issue_branch_prefix branch when it gets a GO'
+        description: 'Squash-merge a PR from an issue_branch_prefix branch into the default branch when it gets a GO'
         required: false
         default: false
         type: boolean
@@ -2944,6 +2944,8 @@ jobs:
           REVIEW_ROUND: ${{ needs.get-context.outputs.review_round }}
           REVIEWED_SHA: ${{ needs.get-context.outputs.head_sha }}
           CHECK_OUTCOME: ${{ steps.check-results.outcome }}
+          # Set only when the merge step below will skip this PR because of its base.
+          SKIPPED_BASE: ${{ inputs.merge_issue_prs_on_go && startsWith(needs.get-context.outputs.head_ref, inputs.issue_branch_prefix) && needs.get-context.outputs.base_ref != github.event.repository.default_branch && needs.get-context.outputs.base_ref || '' }}
           CONFIG_ONLY: ${{ needs.get-context.outputs.config_only }}
           RUN_ID: ${{ github.run_id }}
           REPO: ${{ github.repository }}
@@ -3004,6 +3006,9 @@ jobs:
             COMMENT+="**Status:** ❌ Some reviews failed or are incomplete\n\n"
           elif [ "$MERGE_DECISION" = "GO" ]; then
             COMMENT+="**Status:** ✅ All reviews passed - ready to merge\n\n"
+            if [ -n "$SKIPPED_BASE" ]; then
+              COMMENT+="**Automatic merge:** skipped. This PR targets \`${SKIPPED_BASE}\`, not the default branch.\n\n"
+            fi
           else
             COMMENT+="**Status:** ✅ All reviews completed successfully\n\n"
           fi
@@ -3183,6 +3188,8 @@ jobs:
       # auto-merge for their own PR. Nobody does that for a PR that the issue
       # agent opened, so merge it here under the same rules. WORKFLOW_PAT
       # merges as the owner, so the push to main starts the usual workflows.
+      # A PR into any other branch waits for a person: branch rules may not cover
+      # that branch, and it may have merged already, so the code would be lost.
       - name: Merge automation fix PR on GO
         # Runs after a fresh GO, and after a GO carried over to a head that
         # adds only clean merges. The script checks that the newest GO names
@@ -3200,6 +3207,7 @@ jobs:
           PR_NUMBER: ${{ needs.get-context.outputs.pr_number }}
           HEAD_REF: ${{ needs.get-context.outputs.head_ref }}
           BRANCH_PREFIX: ${{ inputs.issue_branch_prefix }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -3212,13 +3220,13 @@ jobs:
           PR_STATE=""
           for i in $(seq 1 12); do
             PR_STATE=$(gh pr view "$PR_NUMBER" --repo "$REPO" \
-              --json state,isDraft,headRefOid,mergeStateStatus \
-              --jq '"\(.state)|\(.isDraft)|\(.headRefOid)|\(.mergeStateStatus)"')
+              --json state,isDraft,headRefOid,baseRefName,mergeStateStatus \
+              --jq '"\(.state)|\(.isDraft)|\(.headRefOid)|\(.baseRefName)|\(.mergeStateStatus)"')
             [ "${PR_STATE##*|}" = "CLEAN" ] && break
             sleep 5
           done
-          IFS='|' read -r STATE IS_DRAFT HEAD_SHA MERGE_STATE <<< "$PR_STATE"
-          echo "PR #$PR_NUMBER: state=$STATE draft=$IS_DRAFT head=$HEAD_SHA mergeState=$MERGE_STATE"
+          IFS='|' read -r STATE IS_DRAFT HEAD_SHA BASE_REF MERGE_STATE <<< "$PR_STATE"
+          echo "PR #$PR_NUMBER: state=$STATE draft=$IS_DRAFT head=$HEAD_SHA base=$BASE_REF mergeState=$MERGE_STATE"
 
           skip() {
             echo "Not merging: $1"
@@ -3227,6 +3235,8 @@ jobs:
           }
           [ "$STATE" = "OPEN" ] || skip "PR is $STATE"
           [ "$IS_DRAFT" = "false" ] || skip "PR is a draft"
+          # Read at merge time, so a new base chosen during the reviews counts.
+          [ "$BASE_REF" = "$DEFAULT_BRANCH" ] || skip "PR targets $BASE_REF, not the default branch $DEFAULT_BRANCH"
           [ "$MERGE_STATE" = "CLEAN" ] || skip "merge state is $MERGE_STATE, not CLEAN"
 
           # The latest Merge Decision must be GO for this exact head commit.
