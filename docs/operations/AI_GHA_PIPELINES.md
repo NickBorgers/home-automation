@@ -176,7 +176,7 @@ breaks the review of the PR that would fix it. Two rules limit the damage.
 | AI Assistant | `ai-assistant.yml` | New issues, ai-started label removal, `/autoresolve` comments, pushes to main | Auto-resolve issues, merge the base into conflicting PRs |
 | AI Code Review | `ai-code-review.yml` | PR Tests completion, PR reopened, `/review` comment | Multi-agent code review, fix failures, merge decision |
 | PR Tests | `pr-tests.yml` | PRs, pushes to all branches | Run tests, trigger review pipeline |
-| AI Diagnose Workflow Failure | `ai-diagnose-workflow-failure.yml` | Any workflow failure | Diagnose Actions config problems (not test failures) |
+| AI Diagnose Workflow Failure | `ai-diagnose-workflow-failure.yml` | Failure of a monitored workflow | Diagnose the failure, file an issue when nothing else follows it |
 | Update AI CLI Versions | `update-ai-clis.yml` | Weekly schedule, manual dispatch | Open PRs for newer CLI versions and newer models |
 | HA Deprecation Check | `ha-deprecation-check.yml` | Monthly schedule, manual dispatch | Scan HA release notes for deprecated APIs, create issues |
 
@@ -1198,7 +1198,8 @@ The `changes` job also detects broader path groups for optional jobs:
 
 ## 4. AI Diagnose Workflow Failure (`ai-diagnose-workflow-failure.yml`)
 
-Automatically diagnoses workflow failures to determine if they're GitHub Actions configuration problems (which need issues filed) versus normal test/code failures (which are handled by the existing review pipeline).
+Diagnoses failed workflow runs. An agent classifies the failure. Then `.github/scripts/failure_issue.py` decides
+whether to file an issue, and whether that issue starts the issue agent.
 
 ### Triggers
 
@@ -1211,74 +1212,67 @@ Automatically diagnoses workflow failures to determine if they're GitHub Actions
   - AI Assistant
   - AI Code Review
 
-### Concurrency Control
+### Who Follows a Failure
+
+| Category | Which run | Issue | Starts the issue agent |
+|----------|-----------|-------|------------------------|
+| `ACTIONS_FAILURE` | Any | Yes | No |
+| `TEST_FAILURE`, `CONFIG_FAILURE` | PR Tests with an open PR | No: `fix-test-failures` owns it | No |
+| `TEST_FAILURE`, `CONFIG_FAILURE` | A run from a fork | No: the author of the fork owns it | No |
+| `TEST_FAILURE`, `CONFIG_FAILURE` | An AI workflow | Yes | No: this is the loop guard |
+| `TEST_FAILURE`, `CONFIG_FAILURE` | Any other run | Yes | **Yes** |
+| `INFRASTRUCTURE_FAILURE` | Any | No: it is transient | No |
+
+A test failure has a failing test that the agent can reproduce. A pipeline failure often has none, and its diagnosis
+can name the wrong cause. So a person reads an `ACTIONS_FAILURE` issue first. To start the agent on such an issue,
+comment `/autoresolve` on it.
+
+**Loop guard.** The issue agent runs in "AI Assistant". If a failure of that workflow started the agent again, one
+broken run could start the next without end. So a workflow whose name starts with `AI ` never starts the agent. Give
+each new agent workflow such a name if you add it to the triggers.
+
+### Duplicate Failure Issues
+
+An open `github-actions` issue for the same workflow and run ID stops diagnosis. The filing job checks again after
+diagnosis. For test or config failures, it also checks for an open issue in the same workflow with the same category.
+A pipeline failure is tracked by run ID, so an issue for a different run does not block it.
+Close an issue when its failure is fixed. The checks list issues instead of searching because the search index can lag.
+
+Diagnoses of one workflow run in series:
 
 ```yaml
 concurrency:
-  group: diagnose-failure-${{ workflow_run.id }}
+  group: diagnose-failure-${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow.name || github.run_id }}
   cancel-in-progress: false
 ```
 
+This lets each filing step see issues from earlier diagnoses. A group keeps only the newest pending run.
+A burst of failures can drop a diagnosis in the middle.
+
+The name comes from `workflow.name`. A workflow with a `run-name` puts that text into `workflow_run.name`, so that
+field differs from run to run.
+
 ### Jobs
 
-#### 4.1 `build-devcontainer`
+| Job | Token | What it does |
+|-----|-------|--------------|
+| `check-failure` | Read-only | Stops if an issue is open for this run. Finds who owns a test failure of this run. |
+| `diagnose-failure` | Read-only | Runs the agent. The agent writes a JSON verdict with a category and the issue text. |
+| `file-issue` | See below | Checks the verdict and looks for duplicates on a fresh machine. Files issues that pass both checks. |
 
-Builds the devcontainer from the `main` branch when needed, tagging the resulting image with both `latest` and `treehash-<hash>`. If a matching tree hash tag already exists in GHCR, the job skips the rebuild and reuses the cached image, keeping diagnosis runs fast while still updating whenever `.devcontainer/` changes land on `main`.
+The token of the filing step decides whether the agent starts:
 
-#### 4.2 `check-failure`
-
-Pre-flight checks before running diagnosis.
-
-**Checks**:
-1. Workflow actually failed (not success, cancelled, or skipped)
-2. Not diagnosing the diagnosis workflow itself (prevents infinite loops)
-3. No existing open issue for this workflow run
-
-**Outputs**: Workflow metadata for the diagnosis job
-
-#### 4.3 `diagnose-failure`
-
-Runs the AI assistant to analyze the failure and classify it.
-
-**Classification Categories**:
-
-| Category | Description | Action |
-|----------|-------------|--------|
-| `TEST_FAILURE` | Unit tests, integration tests, code compilation | No issue - handled by AI Code Review |
-| `CONFIG_FAILURE` | Issues in configs/ (YAML validation, etc.) | No issue - handled by AI Code Review |
-| `INFRASTRUCTURE_FAILURE` | Transient external service availability issues | No issue - self-resolves |
-| `ACTIONS_FAILURE` | GitHub Actions workflow definition problems | **Create issue** |
-
-**ACTIONS_FAILURE Examples** (issues created):
-- Workflow YAML syntax errors
-- Missing or invalid action references
-- Invalid triggers or event configurations
-- Missing required secrets or environment variables
-- Permission issues with GitHub tokens
-- Docker build failures in workflow steps (not Dockerfile)
-- Job dependency issues
-- Runner environment issues
-
-**INFRASTRUCTURE_FAILURE Examples** (no issue - transient):
-- GitHub Cache Service errors (502, 503, timeouts, EOF)
-- Container registry availability issues (MCR, GHCR, Docker Hub)
-- Network connectivity issues (EOF, connection reset, timeouts)
-- Rate limiting from external services
-- DNS resolution or TLS/SSL handshake failures to external services
-
-**NOT ACTIONS_FAILURE** (no issue):
-- Go test failures (`make unit-tests`, `make integration-tests`)
-- Code compilation errors (`go build`)
-- Style/lint check failures (staticcheck, gofmt)
-- Coverage below threshold
-- Application Dockerfile build failures
+- **Tracking issue:** the step uses `github.token`. GitHub starts no workflow for an issue from that token.
+- **Issue that starts the agent:** the step uses `WORKFLOW_PAT`. GitHub then fires `issues.opened`, and
+  `ai-assistant.yml` starts `resolve-issue`. No `repository_dispatch` is sent, so there is one start event.
 
 ### Issue Format
 
-When an `ACTIONS_FAILURE` is detected, an issue is created with:
-- Title: `Workflow Failure: {workflow_name} run #{run_id} - Actions Configuration Issue`
+- Title: `Workflow Failure: {workflow_name} run #{run_id} - {summary}`
 - Labels: `bug`, `github-actions`
-- Body: Failure analysis, relevant logs, suggested fix, files to review
+- Body: run link, event, branch, commit, category, failure analysis and suggested fix
+
+The issue is public. The prompt tells the agent to describe the mechanism and to paste no log lines.
 
 ---
 
@@ -1334,7 +1328,7 @@ Runs the AI assistant to perform a three-phase check:
 | Secret | Used By | Purpose |
 |--------|---------|---------|
 | `ANTHROPIC_API_KEY` | ai-assistant.yml, ai-code-review.yml, ai-diagnose-workflow-failure.yml, ha-deprecation-check.yml | Authenticates the Claude Code CLI via the self-hosted LiteLLM Anthropic-compatible passthrough |
-| `WORKFLOW_PAT` | ai-assistant.yml, ai-code-review.yml, ha-deprecation-check.yml, update-ai-clis.yml | Push workflow file changes, create PRs/issues that trigger workflows |
+| `WORKFLOW_PAT` | ai-assistant.yml, ai-code-review.yml, ai-diagnose-workflow-failure.yml, ha-deprecation-check.yml, update-ai-clis.yml | Push workflow file changes, create PRs/issues that trigger workflows |
 | `PRIVATE_REPO_TRIGGER_TOKEN` | notify-pr-merged.yml | Cross-repo workflow triggers |
 
 The workflows also pass `ANTHROPIC_BASE_URL=https://llm.featherback-mermaid.ts.net/anthropic/` into the devcontainer so the CLI hits the LiteLLM proxy rather than the public Anthropic API.
@@ -1396,7 +1390,7 @@ Use job results, fixed status messages and workflow summaries to diagnose public
 | Automatic dispatch skipped a DIRTY PR | The PR is a draft or its current head lacks a successful review status. See [resolver eligibility](#13-resolve-pr-conflicts). | Use `/autoresolve` to request resolution manually |
 | `resolve-pr-conflicts` skipped a DIRTY PR | PR has the `ai-resolving` label (a previous run is still in flight, or crashed without cleanup) | Wait for the in-flight run, or hand-remove the label and post `/autoresolve` on the PR |
 | `resolve-pr-conflicts` aborted with "head moved" | Author pushed to the PR branch while the agent was working | Normal — the agent yields to humans. Re-comment `/autoresolve` once your push has landed |
-| Workflow failure issue not created | Diagnosed as TEST_FAILURE or CONFIG_FAILURE | Expected - these are handled by AI Code Review |
+| Workflow failure issue not created | A duplicate issue is open, the review pipeline owns the failure, or the failure is transient | See "Who Follows a Failure" and "Duplicate Failure Issues" in section 4. Close the open issue if its failure is fixed |
 
 ### Manual Triggers
 
