@@ -25,16 +25,31 @@ mkdir -p "$HOME/.claude/projects" "$host_dir"
 # Carry anything Claude Code wrote locally before the host copy was wired up,
 # keeping the host's copy of any file that exists on both sides.
 carry_local_state() {
-    cp -rn "$project_link/." "$host_dir/" 2>/dev/null || true
+    if ! cp -rn "$project_link/." "$host_dir/"; then
+        echo "ERROR: Failed to migrate project state from $project_link; leaving the source intact." >&2
+        return 1
+    fi
 }
 
 # Field 5 of mountinfo is the mount point. Exact match: a mount *under* the
 # link (the memory mount below) must not count.
-is_mount_point() {
-    awk -v p="$1" '$5 == p { found = 1 } END { exit !found }' /proc/self/mountinfo
+mountinfo_path() {
+    local path=$1
+    path=${path//\\/\\134}
+    path=${path//$'\t'/\\011}
+    path=${path//$'\n'/\\012}
+    path=${path// /\\040}
+    printf '%s' "$path"
 }
 
-if awk -v p="$project_link/" 'index($5, p) == 1 { found = 1 } END { exit !found }' /proc/self/mountinfo; then
+is_mount_point() {
+    local path
+    path=$(mountinfo_path "$1")
+    MOUNT_PATH="$path" awk '$5 == ENVIRON["MOUNT_PATH"] { found = 1 } END { exit !found }' "${CLAUDE_MOUNTINFO_FILE:-/proc/self/mountinfo}"
+}
+
+mount_prefix="$(mountinfo_path "$project_link")/"
+if MOUNT_PATH="$mount_prefix" awk 'index($5, ENVIRON["MOUNT_PATH"]) == 1 { found = 1 } END { exit !found }' "${CLAUDE_MOUNTINFO_FILE:-/proc/self/mountinfo}"; then
     # The launcher (dcr/dcs in util/profile) already bind-mounts this project's
     # memory directory, writable, under the link path. A mount point cannot be
     # replaced by a symlink, so a symlink would leave sessions in the
