@@ -138,7 +138,9 @@ music:
       # Pantry leads: strongest Wi-Fi link of the wireless speakers.
       - player_name: "Pantry"
         base_volume: 8
-        leave_muted_if: []
+        leave_muted_if:
+          - variable: isTVPlaying
+            value: true
       # Follows Pantry, one step quieter.
       - player_name: "Utility"
         base_volume: 7
@@ -211,7 +213,9 @@ music:
       # Pantry leads: strongest Wi-Fi link of the wireless speakers.
       - player_name: "Pantry"
         base_volume: 9
-        leave_muted_if: []
+        leave_muted_if:
+          - variable: isTVPlaying
+            value: true
       # Follows Pantry, one step quieter.
       - player_name: "Utility"
         base_volume: 8
@@ -296,7 +300,9 @@ music:
       # Pantry leads: strongest Wi-Fi link of the wireless speakers.
       - player_name: "Pantry"
         base_volume: 8
-        leave_muted_if: []
+        leave_muted_if:
+          - variable: isTVPlaying
+            value: true
       # Follows Pantry, one step quieter.
       - player_name: "Utility"
         base_volume: 7
@@ -442,7 +448,9 @@ music:
       # Pantry leads: strongest Wi-Fi link of the wireless speakers.
       - player_name: "Pantry"
         base_volume: 7
-        leave_muted_if: []
+        leave_muted_if:
+          - variable: isTVPlaying
+            value: true
       # Follows Pantry, one step quieter.
       - player_name: "Utility"
         base_volume: 6
@@ -507,7 +515,9 @@ music:
     participants:
       - player_name: "Pantry"
         base_volume: 9
-        leave_muted_if: []
+        leave_muted_if:
+          - variable: isTVPlaying
+            value: true
       # Follows Pantry, one step quieter.
       - player_name: "Utility"
         base_volume: 8
