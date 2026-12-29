@@ -73,6 +73,9 @@ jobs:
       - name: Check the Claude project linker
         run: bash .devcontainer/test-link-claude-project.sh
 
+      - name: Check the Home Assistant .env staging script
+        run: bash .devcontainer/test-stage-ha-env.sh
+
       # Same script as the pre-push hook. tier=full runs everything. tier=scoped means only
       # config files that no integration test reads from disk changed, so only the unit
       # tests of the listed packages run. Anything unknown is full.

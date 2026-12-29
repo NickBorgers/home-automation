@@ -470,6 +470,7 @@ unit-tests-impl: ## Run unit tests with coverage (implementation target, prefer 
 	  fi && \
 	  echo "✅ Test coverage $${coverage}% meets requirement"
 	@bash .devcontainer/test-link-claude-project.sh
+	@bash .devcontainer/test-stage-ha-env.sh
 	@echo "✅ Unit tests passed"
 
 integration-tests-impl: ## Run integration tests with race detector (implementation target, prefer 'integration-tests')
