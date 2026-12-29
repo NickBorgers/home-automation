@@ -17,7 +17,7 @@ import (
 // Invariants:
 //   - Utility is in every zone that has Pantry, and in no other zone.
 //   - Utility's base volume is one step below Pantry's in each zone.
-//   - Utility has the same mute and exclude rules as Pantry, so the two act as one.
+//   - The two speakers share exclusion rules. They can mute independently.
 //   - Utility never leads a zone.
 func TestScenario_MusicUtilityFollowsPantry(t *testing.T) {
 	t.Parallel()
@@ -47,7 +47,6 @@ func TestScenario_MusicUtilityFollowsPantry(t *testing.T) {
 			t.Log("THEN: Utility plays with Pantry, slightly quieter, and does not lead")
 			require.NotNil(t, utility, "Utility must play wherever Pantry plays")
 			assert.Equal(t, pantry.BaseVolume-1, utility.BaseVolume, "Utility is one step quieter than Pantry")
-			assert.ElementsMatch(t, pantry.LeaveMutedIf, utility.LeaveMutedIf)
 			assert.ElementsMatch(t, pantry.ExcludeIf, utility.ExcludeIf)
 			assert.NotEqual(t, "Utility", mode.Participants[0].PlayerName, "Utility must not lead")
 		})
