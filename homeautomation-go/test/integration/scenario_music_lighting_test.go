@@ -294,13 +294,8 @@ func TestScenario_MusicZoneChange_LightingUnaffected(t *testing.T) {
 	// ========== GIVEN ==========
 	t.Log("GIVEN: Evening, someone is home, evening scenes active")
 
-	env.server.SetState("input_boolean.anyone_home", "on", map[string]interface{}{})
-	env.server.SetState("input_boolean.nick_home", "on", map[string]interface{}{})
-	env.server.SetState("input_boolean.anyone_home_and_awake", "on", map[string]interface{}{})
-	env.server.SetState("input_boolean.master_asleep", "off", map[string]interface{}{})
-	env.server.SetState("input_boolean.anyone_asleep", "off", map[string]interface{}{})
-	env.server.SetState("input_boolean.everyone_asleep", "off", map[string]interface{}{})
-	env.server.SetState("input_text.day_phase", "evening", map[string]interface{}{})
+	require.NoError(t, env.stateManager.SetBool("isNickHome", true))
+	require.NoError(t, env.stateManager.SetString("dayPhase", "evening"))
 
 	waitForProcessing(t, env.stateManager)
 
@@ -317,6 +312,7 @@ func TestScenario_MusicZoneChange_LightingUnaffected(t *testing.T) {
 	env.server.SetState("input_text.music_playback_type", "winddown", map[string]interface{}{})
 
 	// Wait for music plugin to process
+	waitForStringState(t, env.stateManager, "musicPlaybackType", "winddown", "music change should reach the state manager")
 	waitForProcessing(t, env.stateManager)
 
 	// ========== THEN ==========
