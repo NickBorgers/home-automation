@@ -26,12 +26,15 @@ if [ ! -s "$SOURCE" ]; then
     exit 0
 fi
 
-mode_oct="$(stat -c '%a' "$SOURCE" 2>/dev/null || true)"
-mode_sym="$(stat -f '%A' "$SOURCE" 2>/dev/null || true)"
-if [ "$mode_oct" != "600" ] && [ "$mode_sym" != "-rw-------" ]; then
+mode="$(stat -c '%a' "$SOURCE" 2>/dev/null || stat -f '%Lp' "$SOURCE" 2>/dev/null || true)"
+if [ "$mode" != "600" ]; then
     echo "[stage-ha-env] Ignoring $SOURCE: it must have mode 600 (chmod 600 it)." >&2
     exit 0
 fi
 
-install -m 600 "$SOURCE" "$STAGED"
+staging_file="$(umask 077; mktemp "$STAGED.XXXXXX")"
+trap 'rm -f "$staging_file"' EXIT
+cat "$SOURCE" > "$staging_file"
+mv -f "$staging_file" "$STAGED"
+trap - EXIT
 echo "[stage-ha-env] Home Assistant .env staged." >&2

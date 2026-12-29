@@ -69,6 +69,10 @@ jobs:
       - name: Check draft PR review status
         run: python3 .github/ci/test_draft_review_status.py
 
+      # Runs here because a devcontainer-only PR skips the Unit Tests job.
+      - name: Check the Claude project linker
+        run: bash .devcontainer/test-link-claude-project.sh
+
       # Same script as the pre-push hook. tier=full runs everything. tier=scoped means only
       # config files that no integration test reads from disk changed, so only the unit
       # tests of the listed packages run. Anything unknown is full.
