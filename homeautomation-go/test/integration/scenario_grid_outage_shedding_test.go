@@ -483,6 +483,21 @@ func TestScenario_GridOutage_RecoveryFollowsPowerwalls(t *testing.T) {
 	}
 }
 
+// fireDeferredRelease fires the timers of the scheduled releases until one ends shedding. The
+// reconciler can see white before the energy handler runs. Both then schedule a release, and
+// the later one replaces the earlier one. A replaced release does nothing.
+func (f *outageFixture) fireDeferredRelease(deferred <-chan func()) {
+	f.t.Helper()
+	for f.ls.IsLoadSheddingOn() {
+		select {
+		case release := <-deferred:
+			release()
+		case <-time.After(3 * time.Second):
+			f.t.Fatal("expected a deferred release that ends shedding")
+		}
+	}
+}
+
 func checkOutageRecovery(t *testing.T, recoveryLevel string, readOnly bool) {
 	t.Helper()
 	f := newOutageFixture(t, "yellow", true)
@@ -539,17 +554,7 @@ func checkOutageRecovery(t *testing.T, recoveryLevel string, readOnly bool) {
 			t.Log("WHEN: The hold switches report off before the climate entities report their schedules")
 			f.sim.setSchedule(0)
 		}
-		// The reconciler can see white before the energy handler runs. Both then schedule a
-		// release, and the later one replaces the earlier one. A replaced release does nothing,
-		// so fire the timers until the current one ends shedding.
-		for f.ls.IsLoadSheddingOn() {
-			select {
-			case release := <-deferred:
-				release()
-			case <-time.After(3 * time.Second):
-				t.Fatal("expected a deferred release that ends shedding")
-			}
-		}
+		f.fireDeferredRelease(deferred)
 		if !readOnly {
 			t.Log("THEN: No hold or target is reapplied while the outage targets are still visible")
 			f.never(func() bool {
@@ -586,5 +591,125 @@ func checkOutageRecovery(t *testing.T, recoveryLevel string, readOnly bool) {
 			continue
 		}
 		assert.Equal(t, "input_boolean", call.Domain, "read-only mode must not command a device")
+	}
+}
+
+// Story: "The battery is full again after an outage. Store heat on top of my normal schedule,
+// not on top of the freeze protection targets."
+//
+// Invariant: preconditioning never starts from the outage targets, however late or in whatever
+// order the climate reports arrive. It starts once both zones report their schedules.
+func TestScenario_GridOutage_PreconditioningStartsFromSchedule(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name     string
+		delayed  bool
+		readOnly bool
+	}{
+		{name: "delayed release", delayed: true},
+		{name: "immediate release"},
+		{name: "read-only delayed release", delayed: true, readOnly: true},
+		{name: "read-only immediate release", readOnly: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			checkPreconditioningBaseline(t, scenario.delayed, scenario.readOnly)
+		})
+	}
+}
+
+func checkPreconditioningBaseline(t *testing.T, delayed, readOnly bool) {
+	t.Helper()
+	f := newOutageFixture(t, "yellow", false)
+	f.server.SetState("sensor.weather_station_temperature", "30.0", nil)
+	f.ls = loadshedding.NewManager(context.Background(), f.client, f.state, testlogger.New(), readOnly,
+		shadowstate.NewSubscriptionRegistry(), nil, f.ev)
+	f.ls.SetThermalBatteryPollIntervalForTesting(windowsPoll)
+	f.ls.SetThermalBatteryHoldRevertDelayForTesting(0)
+	f.ls.SetRateLimitIntervalForTesting(0)
+	deferred := make(chan func(), 1)
+	if delayed {
+		f.ls.SetRateLimitIntervalForTesting(time.Hour)
+		f.ls.SetDeferredActionTimerForTesting(func(run func()) { deferred <- run })
+	}
+	require.NoError(t, f.ls.Start())
+
+	t.Log("GIVEN: The outage band applies at yellow")
+	require.Equal(t, outageLow, f.ls.GetShadowState().Outputs.ThermostatSettings.TempLow)
+	if !readOnly {
+		f.requireHeld(outageLow, "the outage band must apply before recovery")
+	}
+
+	t.Log("WHEN: Energy reaches white and the holds are released, but the schedules are not reported yet")
+	f.level("white")
+	if delayed {
+		f.fireDeferredRelease(deferred)
+	}
+	battery := func() shadowstate.ThermalBatteryState { return f.ls.GetShadowState().Outputs.ThermalBattery }
+	if !readOnly {
+		waiting := func(msg string) {
+			t.Helper()
+			f.never(func() bool {
+				return battery().Active || !f.sim.all(func(z hvacSimZone) bool { return !z.holdOn && z.low <= comfortLow })
+			}, msg)
+		}
+		waiting("the outage targets are not the schedule")
+
+		t.Log("WHEN: The climate entities report a new room temperature, still with the outage targets")
+		f.sim.setRoom(72.5)
+		waiting("a fresh report with the outage targets is not the schedule either")
+
+		t.Log("WHEN: Only one zone reports its schedule")
+		first := true
+		f.sim.changeAtThermostat(func(z *hvacSimZone) {
+			if first {
+				z.low, z.high = comfortLow, 74
+			}
+			first = false
+		})
+		waiting("preconditioning must wait for the other zone")
+
+		t.Log("WHEN: Both zones report their schedules")
+		f.sim.changeAtThermostat(func(z *hvacSimZone) { z.low, z.high = comfortLow, 74 })
+	}
+
+	t.Log("THEN: Preconditioning starts at steady white, from the schedule targets")
+	f.eventually(func() bool { return battery().Active }, "preconditioning must start without a new energy event")
+	require.Len(t, battery().SavedSetpoints, 2)
+	for _, saved := range battery().SavedSetpoints {
+		assert.Equal(t, comfortLow, saved.TargetLow, "the saved target must be the schedule target")
+	}
+	if !readOnly {
+		f.requireHeld(comfortLow+2, "preconditioning must raise the schedule targets")
+	}
+}
+
+// The same invariant for a cold zone that the paced recovery releases. After a restart the
+// recovery knows no comfort target, so it releases the zone at a load shedding target.
+func TestScenario_GridOutage_PreconditioningAfterPacedRelease(t *testing.T) {
+	t.Parallel()
+	f := newOutageFixture(t, "red", false)
+	f.server.SetState("sensor.weather_station_temperature", "30.0", nil)
+	f.startWithRateLimit(0)
+	require.True(t, f.held(outageLow))
+
+	t.Log("GIVEN: The app restarts after the grid returned, and walks a cold room to the normal band")
+	f.ls.Stop()
+	f.sim.setRoom(60)
+	f.grid(true)
+	f.startWithRateLimit(0)
+	f.requireHeld(62, "the target must stay two degrees above the room")
+
+	t.Log("WHEN: Energy reaches white, and a room report still carries the paced target")
+	f.level("white")
+	f.eventually(f.released, "the zones return to their schedules")
+	f.sim.setRoom(61)
+	t.Log("THEN: Preconditioning waits")
+	f.never(f.ls.IsThermalBatteryActive, "the paced target is not the schedule")
+
+	t.Log("WHEN: Both zones report a schedule near the room, THEN: preconditioning starts from it")
+	f.sim.changeAtThermostat(func(z *hvacSimZone) { z.low, z.high = 63, 74 })
+	f.eventually(f.ls.IsThermalBatteryActive, "preconditioning must start without a new energy event")
+	for _, saved := range f.ls.GetShadowState().Outputs.ThermalBattery.SavedSetpoints {
+		assert.Equal(t, 63.0, saved.TargetLow)
 	}
 }

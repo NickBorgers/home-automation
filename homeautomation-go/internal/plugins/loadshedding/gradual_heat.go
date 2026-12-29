@@ -113,6 +113,8 @@ func (m *Manager) walkColdRooms(targets map[string]shadowstate.SavedSetpoint) bo
 // startGradualHeatAfterRelease takes the zones whose hold this app just released to a
 // schedule target far above the room. The target from before shedding can be unknown after a
 // restart, and the schedule can have moved on. The thermostat reports the right target here.
+// A zone that never reports a new target has a schedule equal to its old one, or cannot be
+// reached. The wait for it ends after releaseWatch, on the next pass.
 func (m *Manager) startGradualHeatAfterRelease() (reportedSchedule, waitingForSchedule bool) {
 	for _, zone := range thermostatZones {
 		releasedAt, ok := m.thermostats.releasedAt[zone.climate]
@@ -120,13 +122,15 @@ func (m *Manager) startGradualHeatAfterRelease() (reportedSchedule, waitingForSc
 			continue
 		}
 		reported, state, err := m.thermostats.readSetpoint(zone.climate)
-		if err != nil || !state.LastUpdated.After(releasedAt) || state.State == "unavailable" || state.State == "unknown" {
+		expired := time.Since(releasedAt) > releaseWatch
+		if err != nil || state.State == "unavailable" || state.State == "unknown" ||
+			(!expired && (!state.LastUpdated.After(releasedAt) || m.thermostats.stillShed(reported))) {
 			waitingForSchedule = true
-			continue // a report from before the release still has the old targets
+			continue // the zone still has the targets from before the release
 		}
 		delete(m.thermostats.releasedAt, zone.climate)
 		reportedSchedule = true
-		if time.Since(releasedAt) <= releaseWatch {
+		if !expired {
 			m.startGradualHeat(zone, reported, reported)
 		}
 	}
