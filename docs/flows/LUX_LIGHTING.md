@@ -77,6 +77,8 @@ automation. The configured Pico's on press also starts the mix. The warm light g
 brightness. The cool light ramps linearly from off at `warm_kelvin` to full at `cool_kelvin`,
 clamped outside those endpoints.
 This approximates the house color using two dimmers; it does not send color-temperature commands.
+Pico on and off commands request a zero-second transition instead of the dimmers' default fade.
+Curve updates and activation from a light's state report still use the default fade.
 
 ```yaml
 # Made-up example; set entity and device IDs only in deployment configuration.
@@ -90,11 +92,12 @@ color_mix:
 
 ```mermaid
 flowchart TD
-    On[Qualifying light turn-on or Pico on] --> Mix[Apply current fixed-white mix]
+    On[Qualifying light turn-on] --> Mix[Apply current fixed-white mix]
+    PicoOn[Pico on] -->|Zero-second transition| Mix
     Tick[House curve tick] --> Following{Both lights still match the active mix?}
     Following -->|Yes| Adjust[Update only the cool dimmer]
     Following -->|No or no active mix| Leave[Leave both lights alone]
-    Off[Pico off] --> Stop[Stop following and turn both lights off]
+    Off[Pico off] -->|Zero-second transition| Stop[Stop following and turn both lights off]
 ```
 
 An off room never comes on from a curve tick. A curve tick stops tracking if reported brightness or
