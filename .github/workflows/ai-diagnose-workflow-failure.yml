@@ -29,9 +29,8 @@ on:
     types:
       - completed
 
-# One diagnosis at a time per workflow, because the duplicate check allows one
-# open issue per workflow. Parallel runs would all pass the check before the
-# first one files. In series, the next run sees that issue and stops.
+# Run one diagnosis at a time per workflow. Parallel runs could both pass the
+# filing check before either opens an issue for the same test or config category.
 # A group keeps only the newest pending run. So a burst can drop a diagnosis in
 # the middle. Runs that did not fail get a group of their own, because they
 # would push a pending diagnosis out.
@@ -79,6 +78,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           WORKFLOW_NAME: ${{ github.event.workflow.name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |

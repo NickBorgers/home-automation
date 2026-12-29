@@ -5,7 +5,7 @@ Decide what happens after a failed workflow run, and file the issue.
 ai-diagnose-workflow-failure.yml runs three commands from this file:
 
     failure_issue.py triage
-        Before the agent. Is there an open issue for this workflow already?
+        Before the agent. Is there an open issue for this run already?
         Who owns a test or config failure of this run?
     failure_issue.py verdict <file>
         After the agent. Checks the JSON verdict and picks the action.
@@ -23,6 +23,7 @@ call stops the script with an error, so nothing is filed on an unchecked state.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -51,13 +52,24 @@ def title_prefix(workflow: str) -> str:
     return f"Workflow Failure: {workflow} "
 
 
-def open_issue(repo: str, workflow: str):
-    """Return the number of an open failure issue for this workflow, or None."""
+def open_issue(repo: str, workflow: str, run_id: str, category: str = ""):
+    """Find an open issue for this run or the same test or config category in this workflow."""
     # List, do not search: the search index can miss an issue filed a moment ago.
+    fields = "number,title,body" if category in OWNED_FAILURES else "number,title"
     issues = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--label", FAILURE_LABEL,
-                           "--limit", "200", "--json", "number,title"))
-    prefix = title_prefix(workflow).lower()
-    return next((i["number"] for i in issues if i["title"].lower().startswith(prefix)), None)
+                           "--limit", "200", "--json", fields))
+    title = re.compile(rf"{re.escape(title_prefix(workflow))}(?:\(.*?\) )?run #([0-9]+) - ", re.IGNORECASE)
+    for issue in issues:
+        match = title.match(issue["title"])
+        if not match:
+            continue
+        if match.group(1) == run_id:
+            return issue["number"]
+        if category in OWNED_FAILURES:
+            metadata = issue["body"].partition("\n### Failure Analysis\n")[0]
+            if f"- **Category**: `{category}`" in metadata.splitlines():
+                return issue["number"]
+    return None
 
 
 def test_failure_owner(repo: str, workflow: str, head_repo: str, branch: str) -> str:
@@ -139,9 +151,9 @@ An AI agent wrote the analysis and the suggested fix. Check both against the log
 
 def triage(env) -> None:
     repo, workflow = env["GITHUB_REPOSITORY"], env["WORKFLOW_NAME"]
-    existing = open_issue(repo, workflow)
+    existing = open_issue(repo, workflow, env["RUN_ID"])
     if existing:
-        print(f"Issue #{existing} is already open for {workflow}: no diagnosis", file=sys.stderr)
+        print(f"Issue #{existing} is already open for run #{env['RUN_ID']}: no diagnosis", file=sys.stderr)
         print("should_diagnose=false")
         return
     owner = test_failure_owner(repo, workflow, env["HEAD_REPO"], env["HEAD_BRANCH"])
@@ -174,9 +186,9 @@ def file_issue(env) -> None:
     if action != env["EXPECTED_ACTION"]:
         sys.exit(f"::error::this step files for action={env['EXPECTED_ACTION']}, but the verdict means {action}")
     repo = env["GITHUB_REPOSITORY"]
-    existing = open_issue(repo, env["WORKFLOW_NAME"])
+    existing = open_issue(repo, env["WORKFLOW_NAME"], env["RUN_ID"], verdict["category"])
     if existing:
-        print(f"Issue #{existing} was opened during the diagnosis: nothing to file")
+        print(f"Issue #{existing} already tracks this run or failure category: nothing to file")
         return
     title, body = issue_text(verdict, env)
     # One attempt: a retry after a lost answer could file a second issue.

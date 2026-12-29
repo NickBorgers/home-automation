@@ -119,12 +119,13 @@ class ScriptTest(unittest.TestCase):
                 self.triage(WORKFLOW_NAME="PR Tests", HEAD_BRANCH="feat", HEAD_REPO=head_repo, FAKE_PRS=prs)
                 self.assertEqual(self.outputs()["test_failure_owner"], owner)
 
-    def test_open_issue_for_the_same_workflow_stops_the_diagnosis(self):
+    def test_only_an_open_issue_for_the_same_run_stops_the_diagnosis(self):
         cases = [
-            (f"Workflow Failure: {IMAGE_BUILD} run #1 - x", IMAGE_BUILD, "false"),
-            # Titles from before this script name the run, not only the workflow.
-            ("Workflow Failure: AI Code Review (some-branch) run #1 - x", "AI Code Review", "false"),
-            ("Workflow Failure: PR Tests run #1 - x", IMAGE_BUILD, "true"),
+            (f"Workflow Failure: {IMAGE_BUILD} run #42 - x", IMAGE_BUILD, "false"),
+            ("Workflow Failure: AI Code Review (some-branch) run #42 - x", "AI Code Review", "false"),
+            (f"Workflow Failure: {IMAGE_BUILD} run #420 - x", IMAGE_BUILD, "true"),
+            (f"Workflow Failure: {IMAGE_BUILD} run #1 - retry run #42 - x", IMAGE_BUILD, "true"),
+            ("Workflow Failure: PR Tests run #42 - x", IMAGE_BUILD, "true"),
             (f"Improve {IMAGE_BUILD}", IMAGE_BUILD, "true"),
         ]
         for title, workflow, expected in cases:
@@ -187,13 +188,47 @@ class ScriptTest(unittest.TestCase):
                 self.assertNotEqual(self.file(action, data, WORKFLOW_NAME=workflow).returncode, 0)
         self.assertNotIn("issue create", self.calls())
 
-    def test_issue_opened_during_the_diagnosis_stops_the_filing(self):
-        issues = json.dumps([{"number": 3, "title": f"Workflow Failure: {IMAGE_BUILD} run #1 - x"}])
-        self.assertEqual(self.file("start", verdict(), FAKE_ISSUES=issues).returncode, 0)
+    def test_other_runs_only_block_filing_for_the_same_test_or_config_category(self):
+        cases = [
+            ("TEST_FAILURE", "ACTIONS_FAILURE", True),
+            ("ACTIONS_FAILURE", "TEST_FAILURE", True),
+            ("ACTIONS_FAILURE", "ACTIONS_FAILURE", True),
+            ("TEST_FAILURE", "TEST_FAILURE", False),
+            ("CONFIG_FAILURE", "CONFIG_FAILURE", False),
+            ("TEST_FAILURE", "CONFIG_FAILURE", True),
+        ]
+        for first_category, next_category, creates in cases:
+            with self.subTest(first=first_category, next=next_category):
+                (self.tmp / "output").write_text("")
+                first_action = "track" if first_category == "ACTIONS_FAILURE" else "start"
+                self.assertEqual(self.file(first_action, verdict(first_category)).returncode, 0)
+                issue = {"number": 3, "title": f"Workflow Failure: {IMAGE_BUILD} run #42 - TestX fails",
+                         "body": (self.tmp / "body").read_text()}
+                issues = json.dumps([issue])
+                self.assertEqual(self.triage(RUN_ID="43", FAKE_ISSUES=issues).returncode, 0)
+                self.assertEqual(self.outputs()["should_diagnose"], "true")
+                self.assertEqual(self.read_verdict(json.dumps(verdict(next_category))).returncode, 0)
+                action = "track" if next_category == "ACTIONS_FAILURE" else "start"
+                self.assertEqual(self.outputs()["action"], action)
+                create_count = self.calls().count("issue create")
+                data = json.loads(self.outputs()["verdict"])
+                self.assertEqual(self.file(action, data, RUN_ID="43", FAKE_ISSUES=issues).returncode, 0)
+                self.assertEqual(self.calls().count("issue create"), create_count + creates)
+
+    def test_issue_opened_for_the_same_run_during_diagnosis_stops_filing(self):
+        issues = json.dumps([{"number": 3, "title": f"Workflow Failure: {IMAGE_BUILD} run #42 - x"}])
+        for action, category in (("start", "TEST_FAILURE"), ("start", "CONFIG_FAILURE"),
+                                 ("track", "ACTIONS_FAILURE")):
+            with self.subTest(category=category):
+                self.assertEqual(self.file(action, verdict(category), FAKE_ISSUES=issues).returncode, 0)
         self.assertNotIn("issue create", self.calls())
 
 
 class WiringTest(unittest.TestCase):
+    def test_triage_uses_the_failed_run_id(self):
+        (step,) = [s for s in WORKFLOW["jobs"]["check-failure"]["steps"] if s.get("id") == "check"]
+        self.assertEqual(step["env"].get("RUN_ID"), "${{ github.event.workflow_run.id }}")
+
     def test_only_the_starting_step_gets_the_personal_token(self):
         found = [(job, step["name"], step["env"]["EXPECTED_ACTION"], step["if"])
                  for job, body in WORKFLOW["jobs"].items() for step in body["steps"]

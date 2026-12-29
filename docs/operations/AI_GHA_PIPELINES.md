@@ -1230,11 +1230,12 @@ comment `/autoresolve` on it.
 broken run could start the next without end. So a workflow whose name starts with `AI ` never starts the agent. Give
 each new agent workflow such a name if you add it to the triggers.
 
-### One Open Issue per Workflow
+### Duplicate Failure Issues
 
-An open issue with the label `github-actions` and a title that starts with `Workflow Failure: <workflow name>` stops
-every new diagnosis of that workflow. Close the issue when the failure is fixed. The check lists issues and does not
-search them, because the search index can lag.
+An open `github-actions` issue for the same workflow and run ID stops diagnosis. The filing job checks again after
+diagnosis. For test or config failures, it also checks for an open issue in the same workflow with the same category.
+A pipeline failure is tracked by run ID, so an issue for a different run does not block it.
+Close an issue when its failure is fixed. The checks list issues instead of searching because the search index can lag.
 
 Diagnoses of one workflow run in series:
 
@@ -1244,8 +1245,8 @@ concurrency:
   cancel-in-progress: false
 ```
 
-The next diagnosis then sees the issue that the last one filed. A group keeps only the newest pending run, so a burst
-of failures can drop a diagnosis in the middle.
+This lets each filing step see issues from earlier diagnoses. A group keeps only the newest pending run.
+A burst of failures can drop a diagnosis in the middle.
 
 The name comes from `workflow.name`. A workflow with a `run-name` puts that text into `workflow_run.name`, so that
 field differs from run to run.
@@ -1254,9 +1255,9 @@ field differs from run to run.
 
 | Job | Token | What it does |
 |-----|-------|--------------|
-| `check-failure` | Read-only | Stops if an issue is already open. Finds who owns a test failure of this run. |
+| `check-failure` | Read-only | Stops if an issue is open for this run. Finds who owns a test failure of this run. |
 | `diagnose-failure` | Read-only | Runs the agent. The agent writes a JSON verdict with a category and the issue text. |
-| `file-issue` | See below | Checks the verdict on a fresh machine and files the issue. |
+| `file-issue` | See below | Checks the verdict and looks for duplicates on a fresh machine. Files issues that pass both checks. |
 
 The token of the filing step decides whether the agent starts:
 
@@ -1388,7 +1389,7 @@ Use job results, fixed status messages and workflow summaries to diagnose public
 | Automatic dispatch skipped a DIRTY PR | The PR is a draft or its current head lacks a successful review status. See [resolver eligibility](#13-resolve-pr-conflicts). | Use `/autoresolve` to request resolution manually |
 | `resolve-pr-conflicts` skipped a DIRTY PR | PR has the `ai-resolving` label (a previous run is still in flight, or crashed without cleanup) | Wait for the in-flight run, or hand-remove the label and post `/autoresolve` on the PR |
 | `resolve-pr-conflicts` aborted with "head moved" | Author pushed to the PR branch while the agent was working | Normal — the agent yields to humans. Re-comment `/autoresolve` once your push has landed |
-| Workflow failure issue not created | An issue for that workflow is already open, the review pipeline owns the failure, or the failure is transient | See "Who Follows a Failure" in section 4. Close the open issue if its failure is fixed |
+| Workflow failure issue not created | A duplicate issue is open, the review pipeline owns the failure, or the failure is transient | See "Who Follows a Failure" and "Duplicate Failure Issues" in section 4. Close the open issue if its failure is fixed |
 
 ### Manual Triggers
 
