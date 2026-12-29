@@ -32,7 +32,9 @@ if [ "$mode" != "600" ]; then
     exit 0
 fi
 
-: > "$STAGED"
-chmod 600 "$STAGED"
-cat "$SOURCE" > "$STAGED"
+staging_file="$(umask 077; mktemp "$STAGED.XXXXXX")"
+trap 'rm -f "$staging_file"' EXIT
+cat "$SOURCE" > "$staging_file"
+mv -f "$staging_file" "$STAGED"
+trap - EXIT
 echo "[stage-ha-env] Home Assistant .env staged." >&2
