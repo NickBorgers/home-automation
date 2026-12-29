@@ -189,6 +189,13 @@ func (m *Manager) readPreconditioningBaseline() (baseline map[string]shadowstate
 				zap.String("entity", entityID), zap.Error(err))
 			return nil, false
 		}
+		// The reconcile pass evaluates preconditioning again when the zone reports its schedule.
+		if m.thermostats.stillShed(sp) {
+			m.logger.Info("Skipping thermal battery: zone still has the load shedding targets",
+				zap.String("entity", entityID))
+			m.shadowTracker.RecordThermalBatterySkipped("waiting for the schedule targets of " + entityID)
+			return nil, false
+		}
 
 		hvacMode := sp.HVACMode // "heat", "cool", "heat_cool", "off", "auto"
 		if hvacMode == "off" {

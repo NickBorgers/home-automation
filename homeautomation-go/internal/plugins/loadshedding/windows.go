@@ -477,6 +477,10 @@ func (m *Manager) recoverZone(zone thermostatZone) {
 	if !settled || wz.pausePendingAfter != nil || m.loadSheddingOn {
 		return
 	}
+	if !hasGoal && wz.written != nil {
+		// Without a comfort target, the last target written was one of load shedding.
+		m.thermostats.shedTargets[zone.climate] = *wz.written
+	}
 	if err := m.thermostats.setZoneHold(zone, false); err != nil {
 		m.logger.Warn("Failed to release a recovered zone", zap.String("entity", zone.climate), zap.Error(err))
 		return

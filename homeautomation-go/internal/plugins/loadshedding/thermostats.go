@@ -69,6 +69,9 @@ type thermostatArbiter struct {
 
 	// releasedAt maps a climate entity to the time of its last hold release by this app.
 	releasedAt map[string]time.Time
+
+	// shedTargets maps a climate entity to the last targets that load shedding wrote to it.
+	shedTargets map[string]shadowstate.SavedSetpoint
 }
 
 func newThermostatArbiter(ctx context.Context, haClient ha.HAClient, logger *zap.Logger, readOnly bool,
@@ -81,6 +84,7 @@ func newThermostatArbiter(ctx context.Context, haClient ha.HAClient, logger *zap
 		shadowTracker: shadowTracker,
 		owner:         make(map[string]thermostatClaim, len(thermostatZones)),
 		releasedAt:    make(map[string]time.Time, len(thermostatZones)),
+		shedTargets:   make(map[string]shadowstate.SavedSetpoint, len(thermostatZones)),
 	}
 	a.assign(claimSchedule)
 	return a
@@ -217,11 +221,33 @@ func (a *thermostatArbiter) anyHoldOn() (bool, error) {
 	return anyOn, nil
 }
 
+// stillShed reports whether a released zone still shows the targets that load shedding wrote.
+// Those are not its schedule targets, however new the report is. A schedule can have the same
+// targets, so the answer is no once releaseWatch has passed since the release.
+func (a *thermostatArbiter) stillShed(reported shadowstate.SavedSetpoint) bool {
+	shed, ok := a.shedTargets[reported.EntityID]
+	releasedAt, released := a.releasedAt[reported.EntityID]
+	if !ok || !released || time.Since(releasedAt) > releaseWatch {
+		return false
+	}
+	switch reported.HVACMode {
+	case "heat", "cool":
+		target := reported.TargetTemp
+		return target != 0 && (target == shed.TargetTemp || target == shed.TargetLow || target == shed.TargetHigh)
+	case "heat_cool", "auto":
+		return reported.TargetLow == shed.TargetLow && reported.TargetHigh == shed.TargetHigh
+	}
+	return false
+}
+
 // setBand sets the same low and high targets on every zone in one call.
 func (a *thermostatArbiter) setBand(low, high float64) error {
 	entities := a.climateEntities()
 	if a.readOnly || len(entities) == 0 {
 		return nil
+	}
+	for _, climate := range entities {
+		a.shedTargets[climate] = shadowstate.SavedSetpoint{EntityID: climate, TargetLow: low, TargetHigh: high}
 	}
 	return a.haClient.CallService(a.ctx, "climate", "set_temperature", map[string]interface{}{
 		"entity_id":        entities,

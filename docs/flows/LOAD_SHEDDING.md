@@ -122,10 +122,11 @@ flowchart TD
     rateLimit -->|Yes| skipRate
     skipRate -->|Release succeeds, energy still white| readOnly{"Read-only?"}
     readOnly -->|Yes| retryPreconditioning["Reevaluate preconditioning"]
-    readOnly -->|No| waitForSchedule["Wait for fresh climate reports<br/>from released zones"]
+    readOnly -->|No| waitForSchedule["Wait until released zones report<br/>other targets than shedding wrote<br/>(at most 5 minutes)"]
     waitForSchedule -->|No paced recovery needed, energy still white| retryPreconditioning
     rateLimit -->|No| turnOffHold
     turnOffHold --> turnOnEV
+    turnOnEV -->|Energy white| readOnly
 
     style skipOff fill:#95a5a6,color:#fff
     style skipHold fill:#95a5a6,color:#fff
@@ -138,8 +139,16 @@ flowchart TD
 
 When energy is abundant (white level), the plugin pre-conditions the house by shifting HVAC setpoints, storing thermal energy in the building mass. This reduces HVAC demand later if energy levels drop.
 
-After a deferred release, a hold switch can report off before the climate entity reports its schedule targets.
-The plugin waits for fresh climate reports before it checks for preconditioning. Paced recovery takes priority.
+After load shedding releases a zone, the zone can still report the load shedding targets. The report can be new,
+for example because the room temperature changed. Preconditioning must not start from those targets.
+
+- **The check compares values.** The plugin remembers the last targets that load shedding wrote to each zone. While a
+  released zone still reports them, preconditioning does not start. This holds for every path that starts it.
+- **The wait ends by itself.** When all released zones report their schedules, the plugin checks for preconditioning
+  again. It needs no new energy event. Paced recovery takes priority.
+- **The wait has a limit.** A schedule can have the same targets as load shedding. So 5 minutes after the release, the
+  plugin accepts the reported targets at its next pass.
+
 In read-only mode, the plugin checks for preconditioning right away because it does not release any holds.
 
 ### Activation Guards
@@ -152,6 +161,7 @@ flowchart TD
     revertHolds["Revert holds to<br/>get schedule setpoints"]
     checkHome{"Anyone<br/>home?"}
     checkSleep{"Everyone<br/>asleep?"}
+    checkShed{"Released zone still at<br/>the shedding targets?"}
     checkHVAC{"Thermostats<br/>on?"}
     checkMode{"heat_cool<br/>mode?"}
     checkHourly{"Hourly forecast<br/>available?"}
@@ -172,7 +182,9 @@ flowchart TD
     checkHome -->|No| skip
     checkHome -->|Yes| checkSleep
     checkSleep -->|Yes| skip
-    checkSleep -->|No| checkHVAC
+    checkSleep -->|No| checkShed
+    checkShed -->|Yes, under 5 min| skip
+    checkShed -->|No| checkHVAC
     checkHVAC -->|Off| skip
     checkHVAC -->|On| checkMode
     checkMode -->|No| activate
