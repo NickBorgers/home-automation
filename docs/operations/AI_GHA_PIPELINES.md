@@ -1118,7 +1118,8 @@ A GO verdict alone is not enough. If any review job failed or was cancelled, the
 3. Posts a summary comment showing all agent statuses in a table format, including the actual merge decision verdict (🟢 GO or 🔴 NO-GO), the review tier with the escalated facets, the round number and the hidden round marker. After a hand-off it says that an implementation run started and shows its result. The job waits for `implement-blockers`, so the summary comes after that run
 4. Removes the `needs-owner-decision` and `review-round-limit` labels on `/review` or reopen
 5. Posts the stop after a NO-GO under the conditions in [Review Rounds and the Stop Rule](#review-rounds-and-the-stop-rule)
-6. With `merge_issue_prs_on_go`, squash-merges a PR of the issue agent. The newest GO must name the current head, both required checks must pass on it and the merge state must be `CLEAN`. The PR must also target the default branch of the repository. The step reads the base branch at merge time. It skips a stacked PR, and the summary comment says so. A person merges that PR or changes its base
+6. With `merge_issue_prs_on_go`, squash-merges a PR of the issue agent. The newest GO must name the current head, both required checks must pass on it and the merge state must be `CLEAN`. The PR must also target the default branch of the repository.
+   The step reads the base branch at merge time. It compares the full branch names exactly. It skips a stacked PR, and the summary comment says so. A person merges that PR or changes its base
 
 #### 2.11 `combined-review`
 

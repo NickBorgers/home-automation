@@ -3220,12 +3220,15 @@ jobs:
           PR_STATE=""
           for i in $(seq 1 12); do
             PR_STATE=$(gh pr view "$PR_NUMBER" --repo "$REPO" \
-              --json state,isDraft,headRefOid,baseRefName,mergeStateStatus \
-              --jq '"\(.state)|\(.isDraft)|\(.headRefOid)|\(.baseRefName)|\(.mergeStateStatus)"')
-            [ "${PR_STATE##*|}" = "CLEAN" ] && break
+              --json state,isDraft,headRefOid,baseRefName,mergeStateStatus)
+            MERGE_STATE=$(jq -r '.mergeStateStatus' <<< "$PR_STATE")
+            [ "$MERGE_STATE" = "CLEAN" ] && break
             sleep 5
           done
-          IFS='|' read -r STATE IS_DRAFT HEAD_SHA BASE_REF MERGE_STATE <<< "$PR_STATE"
+          STATE=$(jq -r '.state' <<< "$PR_STATE")
+          IS_DRAFT=$(jq -r '.isDraft' <<< "$PR_STATE")
+          HEAD_SHA=$(jq -r '.headRefOid' <<< "$PR_STATE")
+          BASE_REF=$(jq -r '.baseRefName' <<< "$PR_STATE")
           echo "PR #$PR_NUMBER: state=$STATE draft=$IS_DRAFT head=$HEAD_SHA base=$BASE_REF mergeState=$MERGE_STATE"
 
           skip() {
