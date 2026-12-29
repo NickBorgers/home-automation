@@ -112,7 +112,9 @@ permissions:
 **Lower risk because:**
 - Only triggers on `workflow_run` events (not user-controlled)
 - Analyzes workflow logs/YAML, not user content
-- Only creates issues (limited impact)
+- The agent has a read-only token and returns a verdict as data
+- A separate job files the issue. A script picks the token, not the agent
+- Runs from a fork and failures of AI workflows never start the issue agent
 
 ### Devcontainer Security
 
