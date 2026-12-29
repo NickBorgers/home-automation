@@ -2498,6 +2498,13 @@ class ImplementBlockersTest(unittest.TestCase):
         self.assertEqual((state["review_round"], state["same_head_no_go"]), ("1", "false"))
         self.assertIn(f"git diff {SHA_A}..HEAD", state["scope"])
 
+    def test_go_summary_says_when_the_base_stops_the_automatic_merge(self):
+        go = dict(MERGE_DECISION="GO", UNFIXED_BLOCKERS="0", CHECK_OUTCOME="success")
+        body = self.run_summary(**go, SKIPPED_BASE="ai/issue-6")
+        self.assertIn("**Automatic merge:** skipped. This PR targets `ai/issue-6`, not the default branch.", body)
+        self.assertNotIn("Automatic merge", self.run_summary(**go, SKIPPED_BASE=""))
+        self.assertNotIn("Automatic merge", self.run_summary(SKIPPED_BASE="ai/issue-6"))
+
     def test_summary_shows_the_tier_and_the_escalated_facets(self):
         small = dict(REVIEW_TIER="small", TIER_REASON="9 changed production lines", COMBINED_RESULT="success")
         body = self.run_summary(**small, ESCALATED="concurrency docs")

@@ -3,6 +3,7 @@
 Each test runs the real step script from the workflow with a stub `gh`.
 """
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -392,7 +393,13 @@ class MergeAutomationPrTest(unittest.TestCase):
     script = step_script("- name: Merge automation fix PR on GO")
     head = "a" * 40
 
-    def run_step(self, head_ref="ai/issue-526", **overrides):
+    def run_step(self, head_ref="ai/issue-526", view=None, **overrides):
+        pr_view = {
+            "state": "OPEN", "isDraft": False, "headRefOid": self.head,
+            "baseRefName": "main", "mergeStateStatus": "CLEAN",
+        }
+        if view is not None:
+            pr_view.update(view)
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp) / "bin"
             bin_dir.mkdir()
@@ -403,9 +410,9 @@ class MergeAutomationPrTest(unittest.TestCase):
             env = dict(
                 os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", STUB_DIR=tmp,
                 GH_TOKEN="actions-token", MERGE_TOKEN="owner-pat", PR_NUMBER="528",
-                HEAD_REF=head_ref, BRANCH_PREFIX="ai/issue-", REPO="o/r", GITHUB_SERVER_URL="https://github.com",
-                GITHUB_RUN_ID="1",
-                FAKE_VIEW=f"OPEN|false|{self.head}|CLEAN",
+                HEAD_REF=head_ref, BRANCH_PREFIX="ai/issue-", DEFAULT_BRANCH="main", REPO="o/r",
+                GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="1",
+                FAKE_VIEW=json.dumps(pr_view),
                 DECISION="🟢 GO", DECISION_AT="2026-12-12T18:54:05Z",
                 REVIEWED_HEAD=self.head, TESTS="success", REVIEWS="success",
             )
@@ -430,9 +437,9 @@ class MergeAutomationPrTest(unittest.TestCase):
             "go for another head": {"REVIEWED_HEAD": "b" * 40},
             "tests not passed": {"TESTS": "failure"},
             "reviews status missing": {"REVIEWS": ""},
-            "merge state blocked": {"FAKE_VIEW": f"OPEN|false|{self.head}|BLOCKED"},
-            "draft": {"FAKE_VIEW": f"OPEN|true|{self.head}|CLEAN"},
-            "already merged": {"FAKE_VIEW": f"MERGED|false|{self.head}|UNKNOWN"},
+            "merge state blocked": {"view": {"mergeStateStatus": "BLOCKED"}},
+            "draft": {"view": {"isDraft": True}},
+            "already merged": {"view": {"state": "MERGED", "mergeStateStatus": "UNKNOWN"}},
         }
         for name, overrides in cases.items():
             with self.subTest(name):
@@ -440,12 +447,35 @@ class MergeAutomationPrTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(merged, "")
 
+    def test_only_a_pr_into_the_default_branch_merges(self):
+        for base, default, merges in (
+            ("main", "main", True),
+            ("trunk", "trunk", True),
+            ("release|stable", "release|stable", True),
+            ("ai/issue-525", "main", False),
+            ("main", "trunk", False),
+            ("main", "", False),
+            ("main|x", "main", False),
+        ):
+            with self.subTest(base=base, default=default):
+                result, merged = self.run_step(view={"baseRefName": base}, DEFAULT_BRANCH=default)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(bool(merged), merges, result.stdout)
+        result, _ = self.run_step(view={"baseRefName": "ai/issue-525"})
+        self.assertIn("Not merging: PR targets ai/issue-525, not the default branch main", result.stdout)
+
+    def test_base_is_read_at_merge_time_and_default_branch_comes_from_the_repository(self):
+        step = WORKFLOW.split("- name: Merge automation fix PR on GO", 1)[1]
+        self.assertIn("--json state,isDraft,headRefOid,baseRefName,mergeStateStatus", step)
+        self.assertIn("BASE_REF=$(jq -r '.baseRefName' <<< \"$PR_STATE\")", step)
+        self.assertIn("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}", step.split("run: |", 1)[0])
+
     def test_post_go_backdated_commit_cannot_inherit_stale_decision(self):
         # Commit timestamps are author-controlled. Even if a new head claims an
         # older timestamp, the GO names the previous SHA and cannot merge it.
         new_head = "b" * 40
         result, merged = self.run_step(
-            FAKE_VIEW=f"OPEN|false|{new_head}|CLEAN",
+            view={"headRefOid": new_head},
             REVIEWED_HEAD=self.head,
             COMMIT_AT="2000-01-01T00:00:00Z",
         )
