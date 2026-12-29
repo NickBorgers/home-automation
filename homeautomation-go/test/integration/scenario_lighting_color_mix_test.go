@@ -88,10 +88,10 @@ lux_curve:
 	mockClock.Advance(time.Minute)
 	quiet()
 
-	t.Log("WHEN: I press Pico on at 4000 K, THEN both lights go to full using brightness only")
+	t.Log("WHEN: I press Pico on at 4000 K, THEN both lights receive full brightness commands with no fade")
 	press("on")
-	expect("turn_on", map[string]interface{}{"entity_id": warm, "brightness_pct": float64(100)})
-	expect("turn_on", map[string]interface{}{"entity_id": cool, "brightness_pct": float64(100)})
+	expect("turn_on", map[string]interface{}{"entity_id": warm, "brightness_pct": float64(100), "transition": float64(0)})
+	expect("turn_on", map[string]interface{}{"entity_id": cool, "brightness_pct": float64(100), "transition": float64(0)})
 	report(warm, "on", 255)
 	report(cool, "on", 255)
 
@@ -123,9 +123,9 @@ lux_curve:
 	mockClock.Advance(time.Minute)
 	quiet()
 
-	t.Log("WHEN: I press Pico off, THEN both lights turn off and stay off through the next tick")
+	t.Log("WHEN: I press Pico off, THEN both lights receive a no-fade command and stay off through the next tick")
 	press("off")
-	expect("turn_off", map[string]interface{}{"entity_id": []interface{}{warm, cool}})
+	expect("turn_off", map[string]interface{}{"entity_id": []interface{}{warm, cool}, "transition": float64(0)})
 	report(warm, "off", 0)
 	report(cool, "off", 0)
 	mockClock.Advance(time.Minute)

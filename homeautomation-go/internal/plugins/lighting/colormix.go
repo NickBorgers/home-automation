@@ -56,10 +56,10 @@ func (m *Manager) handleMixPico(_ string, raw json.RawMessage) {
 	defer m.colorMix.mu.Unlock()
 	switch event.ButtonType {
 	case "on":
-		m.applyColorMix(true)
+		m.applyColorMix(true, true)
 	case "off":
 		m.colorMix.following, m.colorMix.held = false, true
-		m.writeMixLight([]string{cfg.WarmLight, cfg.CoolLight}, 0)
+		m.writeMixLight([]string{cfg.WarmLight, cfg.CoolLight}, 0, true)
 	}
 }
 
@@ -79,7 +79,7 @@ func (m *Manager) handleMixLightChange(entity string, oldState, newState *ha.Sta
 		m.colorMix.following, m.colorMix.held = false, false
 	}
 	if oldState.State == "off" && newState.State == "on" && !m.colorMix.following && (!m.colorMix.held || !otherOn) {
-		m.applyColorMix(true)
+		m.applyColorMix(true, false)
 	}
 }
 
@@ -100,10 +100,10 @@ func (m *Manager) refreshColorMix() {
 		})
 		return
 	}
-	m.applyColorMix(false)
+	m.applyColorMix(false, false)
 }
 
-func (m *Manager) applyColorMix(activation bool) {
+func (m *Manager) applyColorMix(activation, immediate bool) {
 	cfg := m.config.ColorMix
 	now := m.clock.Now()
 	points, err := resolveCurve(m.config.LuxCurve, now, m.anchorResolver)
@@ -119,7 +119,7 @@ func (m *Manager) applyColorMix(activation bool) {
 	coolPct := int(math.Ceil(100 * min(1, max(0, fraction))))
 	if activation {
 		if warmPct, warmOn := m.luxLightLevel(cfg.WarmLight); (!warmOn || math.Abs(warmPct-100) > 1) &&
-			!m.writeMixLight(cfg.WarmLight, 100) {
+			!m.writeMixLight(cfg.WarmLight, 100, immediate) {
 			return
 		}
 	} else if coolPct == m.colorMix.coolPct {
@@ -127,7 +127,7 @@ func (m *Manager) applyColorMix(activation bool) {
 	}
 	if currentPct, coolOn := m.luxLightLevel(cfg.CoolLight); coolOn != (coolPct > 0) ||
 		math.Abs(currentPct-float64(coolPct)) > 1 {
-		if !m.writeMixLight(cfg.CoolLight, coolPct) {
+		if !m.writeMixLight(cfg.CoolLight, coolPct, immediate) {
 			return
 		}
 	}
@@ -138,9 +138,12 @@ func (m *Manager) applyColorMix(activation bool) {
 	})
 }
 
-func (m *Manager) writeMixLight(entityID interface{}, pct int) bool {
+func (m *Manager) writeMixLight(entityID interface{}, pct int, immediate bool) bool {
 	service := "turn_off"
 	data := map[string]interface{}{"entity_id": entityID}
+	if immediate {
+		data["transition"] = 0
+	}
 	if pct > 0 {
 		service = "turn_on"
 		data["brightness_pct"] = pct
