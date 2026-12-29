@@ -4,12 +4,14 @@ import (
 	"context"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"homeautomation/cmd/app"
 	"homeautomation/internal/bravia"
 	"homeautomation/internal/clock"
+	"homeautomation/internal/ha"
 	"homeautomation/internal/plugins/lighting"
 	"homeautomation/internal/plugins/tv"
 	"homeautomation/internal/testlogger"
@@ -264,6 +266,74 @@ func TestScenario_UserStory_TVBrightnessRespectsRemoteChoiceAfterRestart(t *test
 		return !brightness.TV.Held && brightness.TV.Decision == "set 20"
 	}, stateWaitTimeout, statePollInterval)
 	require.Equal(t, []int{26, 48, 20}, fake.writtenValues(), "an unattributed mismatch cannot cause a permanent hold")
+}
+
+type delayedSyncBoxReport struct {
+	*ha.Client
+	stale atomic.Pointer[ha.State]
+}
+
+func (client *delayedSyncBoxReport) GetState(entityID string) (*ha.State, error) {
+	if entityID == tv.SyncBoxBrightnessEntity {
+		if stale := client.stale.Load(); stale != nil {
+			return stale, nil
+		}
+	}
+	return client.Client.GetState(entityID)
+}
+
+func TestScenario_UserStory_HueSyncDoesNotHoldItsOwnBrightnessWrite(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: Hue Sync follows the room on an unboosted input")
+	server.SetState(tv.TVRemoteEntity, "on", nil)
+	server.SetState(tv.SyncBoxLightSyncEntity, "on", nil)
+	server.SetState(tv.SyncBoxBrightnessEntity, "45", nil)
+	server.SetState(tv.SyncBoxHDMIInputEntity, "Streaming", nil)
+	require.NoError(t, stateManager.SetNumber("tvRoomTargetLux", 100))
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 45))
+
+	delayed := &delayedSyncBoxReport{Client: client}
+	mgr := tv.NewManager(context.Background(), delayed, stateManager, testlogger.New(), false, nil)
+	mgr.SetBrightnessPowerOnDelay(0)
+	require.NoError(t, mgr.Start())
+	defer mgr.Stop()
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return brightness != nil && brightness.SyncBox.Current == 45 && brightness.SyncBox.Goal == 45
+	}, stateWaitTimeout, statePollInterval)
+	stale, err := client.GetState(tv.SyncBoxBrightnessEntity)
+	require.NoError(t, err)
+	delayed.stale.Store(stale)
+
+	t.Log("WHEN: an input boost writes a new value but the next room update still sees the old report")
+	server.SetState(tv.SyncBoxHDMIInputEntity, "Blu-ray", nil)
+	require.Eventually(t, func() bool { return syncBoxBrightness(server) == 75 }, stateWaitTimeout, statePollInterval)
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 20))
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return brightness != nil && brightness.SyncBox.Current == 45 && brightness.SyncBox.Goal == 50
+	}, stateWaitTimeout, statePollInterval)
+	t.Log("THEN: a repeat of the old report must not start a manual hold or cause another write")
+	require.False(t, mgr.GetShadowState().Outputs.Brightness.SyncBox.Held)
+	require.Equal(t, 1, syncBoxBrightnessWrites(server))
+
+	t.Log("WHEN: the write is reported and the input switches back, THEN the backlight follows the room")
+	delayed.stale.Store(nil)
+	server.SetState(tv.SyncBoxHDMIInputEntity, "Streaming", nil)
+	require.Eventually(t, func() bool { return syncBoxBrightness(server) == 20 }, stateWaitTimeout, statePollInterval)
+
+	t.Log("WHEN: a person sets the brightness, THEN a room update must preserve that choice")
+	server.SetState(tv.SyncBoxBrightnessEntity, "75", nil)
+	client.WaitForHandlers()
+	require.NoError(t, stateManager.SetNumber("tvRoomBrightnessPct", 25))
+	require.Eventually(t, func() bool {
+		brightness := mgr.GetShadowState().Outputs.Brightness
+		return brightness != nil && brightness.SyncBox.Held && brightness.SyncBox.Goal == 25
+	}, stateWaitTimeout, statePollInterval)
+	require.Equal(t, 75, syncBoxBrightness(server))
+	require.Equal(t, 2, syncBoxBrightnessWrites(server))
 }
 
 func syncBoxBrightness(server *MockHAServer) int {

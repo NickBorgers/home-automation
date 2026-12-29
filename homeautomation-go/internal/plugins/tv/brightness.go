@@ -329,6 +329,12 @@ func (m *Manager) applySyncBoxBrightness(goal int) shadowstate.DeviceBrightnessS
 	cur := int(math.Round(v))
 	out.Current = cur
 	out.Observed = true
+	if !dev.held && dev.last != nil && absInt(cur-*dev.last) > syncBoxManualTolerance &&
+		cur == dev.current && st.LastChanged.Equal(dev.observedAt) {
+		out.Decision = "waiting for sync box brightness report"
+		return out
+	}
+	dev.current, dev.observedAt = cur, st.LastChanged
 	return m.decideAndSend(dev, out, cur, syncBoxManualTolerance, syncBoxMinStep, "sync box", func() error {
 		return m.haClient.CallService(m.ctx, "number", "set_value", map[string]interface{}{
 			"entity_id": SyncBoxBrightnessEntity,

@@ -24,7 +24,8 @@ flowchart LR
     Recovery -->|REST| TV[Bravia picture<br/>brightness 0-50]
     Map -->|room percentage| SyncBoost[Add 30 points for boosted inputs, up to 80%]
     Input --> SyncBoost
-    SyncBoost -->|only while syncing; number.set_value| Sync[Hue Sync output<br/>brightness 1-100]
+    SyncBoost --> SyncReport[Wait if Home Assistant still shows the pre-write report]
+    SyncReport -->|only while syncing; number.set_value| Sync[Hue Sync output<br/>brightness 1-100]
 ```
 
 1. The lighting plugin computes the Living target lux every minute. This includes `lux_scale` and the guest boost. It publishes the value as the local-only variable `tvRoomTargetLux`. It does this even while the room is in `skip` because Hue Sync owns the lights.
@@ -62,7 +63,8 @@ The Bravia entity in Home Assistant can be stale. The plugin then tries the TV w
 
 A person can change the TV brightness with the remote, or the sync box brightness in the Hue app. The sync box keeps that choice until the TV turns off and on again. Because Bravia does not expose who changed a picture setting, the TV uses the bounded policy below.
 
-- Before each change, the plugin reads the device. For the TV, an unexpected value is checked with a same-value picture-setting write. This no-op establishes only whether the display accepts picture writes; it does not establish who or what changed the value. If the display accepts it, the plugin starts a two-minute recovery hold, even if it started while the TV was already on. It keeps reading and recalculating the live goal during that hold. A matching observation or an input change cancels the hold; a persistent mismatch is preserved until the bound expires, then the next update resumes calculated control at the latest target. If Bravia rejects it as display-off, the plugin waits without creating a hold. The sync box continues to use its Home Assistant reading and one-point rounding tolerance.
+- Before each change, the plugin reads the device. For the TV, an unexpected value is checked with a same-value picture-setting write. This no-op establishes only whether the display accepts picture writes; it does not establish who or what changed the value. If the display accepts it, the plugin starts a two-minute recovery hold, even if it started while the TV was already on. It keeps reading and recalculating the live goal during that hold. A matching observation or an input change cancels the hold; a persistent mismatch is preserved until the bound expires, then the next update resumes calculated control at the latest target. If Bravia rejects it as display-off, the plugin waits without creating a hold.
+- After writing Hue Sync brightness, the plugin may still see the report from before the write. It waits without starting a hold or sending another write. A later brightness change can start a hold if it differs from the last write by more than one point.
 - The TV and the sync box are held separately.
 - A picture mode change can also change the TV brightness. For example, Dolby Vision content uses its own picture mode. The recovery hold does not claim whether a mismatch came from a person, picture mode, source transition, delayed state, or another actor.
 - After the readiness apply succeeds, Bravia exposes no authorship for later setting changes. The bounded policy therefore trades permanent preservation of a genuine remote choice for reliable recovery from ambiguous automatic changes. A genuine choice is preserved for the grace period and then calculated control resumes. Turning the TV off still ends the hold immediately and invalidates delayed session work.
