@@ -1062,6 +1062,8 @@ graph LR
         EightSleepStage[sensor.*_eight_sleep_side_sleep_stage]
         LivingCans[light.living_cans]
         BackHallLight[light.back_hall_bottom]
+        BrightnessTrackingSource[Optional brightness tracking source light]
+        BrightnessTrackingTarget[Optional brightness tracking target light]
         ColorMixLights[Configured warm and cool light states]
         ColorMixPico[Optional configured Pico on and off presses]
     end
@@ -1145,6 +1147,8 @@ graph LR
     LivingCans -->|Manual Override Detection| Lighting
     LivingCans -->|Color Tracking Source| Lighting
     BackHallLight -->|Color Tracking Target State| Lighting
+    BrightnessTrackingSource -->|Brightness and Power Source| Lighting
+    BrightnessTrackingTarget -->|Turn-on State| Lighting
     ColorMixLights -->|Fixed-white mix| Lighting
     ColorMixPico -->|Fixed-white mix| Lighting
 
