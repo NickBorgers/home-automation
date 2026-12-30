@@ -140,10 +140,11 @@ flowchart TD
 
 ### Manual Music Hold
 
-Before applying a zone change, the music plugin checks the playback source on active zone leads. When it
-finds a playing source that differs from the scheduled playlist, it holds automatic playback, grouping,
-and volume changes until the primary sleep state becomes active or someone runs audio reset. The plugin
-resolves the schedule again on release.
+Before applying a zone change, the music plugin checks the playback source on active zone leads.
+It skips a lead if that speaker no longer belongs to the zone. This prevents a reassignment from looking
+like manual playback in the old zone. If a source differs from the scheduled playlist, the plugin holds
+automatic playback, grouping, and volume changes. Primary sleep or audio reset releases the hold.
+The plugin resolves the schedule again on release.
 
 The plugin stores the hold in the Home Assistant Toggle helper `input_boolean.music_hold`
 (`isMusicHoldActive`), so that the hold survives an app restart. Create it with the name **Music Hold**.
