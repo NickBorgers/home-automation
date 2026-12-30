@@ -1119,6 +1119,11 @@ func (t *Tracker) endTrack(now time.Time, tr *track, obj FrigateObject) {
 
 	last, ok := t.lastZone(tr, obj)
 	if !ok || last.Kind != zoneBoundary {
+		if next := t.successor(tr, tok.area); next != nil {
+			t.succeed(now, next, tok)
+			tr.outcome = "handed off to a track that started just before the end"
+			return
+		}
 		tr.outcome = "token stays in " + tok.area
 		return
 	}
@@ -1129,6 +1134,40 @@ func (t *Tracker) endTrack(now time.Time, tr *track, obj FrigateObject) {
 	}
 	tr.pendingTarget = last.Beyond
 	tr.outcome = "waiting for a hand-off to " + last.Beyond
+}
+
+// successor finds the track that took over from tr on the same camera. Frigate ends a track a few seconds after
+// it loses the person, so it can find them again and start a new track first. That track saw the token still
+// held and stayed unconfirmed. It qualifies when it started within the hand-off window of tr's last message, in
+// or next to the token's area. The one that started closest to that message wins.
+func (t *Tracker) successor(tr *track, area string) *track {
+	var best *track
+	var bestGap time.Duration
+	for _, id := range sortedKeys(t.active) {
+		c := t.active[id]
+		if c == tr || c.camera != tr.camera || !c.started || c.confirmed || !t.cfg.neighbors(area, c.area) {
+			continue
+		}
+		gap := tr.lastUpdate.Sub(c.start).Abs()
+		if gap > t.cfg.HandoffWindow {
+			continue
+		}
+		if best == nil || gap < bestGap {
+			best, bestGap = c, gap
+		}
+	}
+	return best
+}
+
+// succeed gives a token to the track that took over from the one that held it. The token's last sighting does
+// not change here: the next message of the track is the next sighting.
+func (t *Tracker) succeed(now time.Time, tr *track, tok *token) {
+	tr.rule = ruleHandoff
+	tr.confirmed = true
+	t.attach(tr, tok)
+	if tok.area != tr.area {
+		t.moveToken(now, tok, tr.area, tr.camera, "handed off from "+tr.camera)
+	}
 }
 
 // lastZone is the zone the person was in when the track ended: the current zones, else the last
