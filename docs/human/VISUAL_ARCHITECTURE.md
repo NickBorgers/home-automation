@@ -1051,6 +1051,7 @@ graph LR
         WindowsOpenToggle["input_boolean.hvac_windows_open"]
         FreezeWatchSensors["sensor.* (device_class temperature, device labelled freeze_watch)"]
         BatteryStateSensors[sensor.*_battery]
+        LockupTemperatureSensors["sensor.* (device_class temperature)"]
         NodeStatusSensors[sensor.*_node_status]
         WaterFlowSensor[sensor.droplet_flow_rate]
         EVChargerSensors["EV charger switch + sensors<br/>(optional, ev_charger_config.yaml)"]
@@ -1227,6 +1228,7 @@ graph LR
     EnvironmentalPlugin -.->|"Notifications (leak alerts repeat every 15 min while wet; freeze alerts below 33°F repeat hourly until 36°F; windows-open reminder every 4 h while the toggle is on)"| Ntfy[ntfy.sh]
 
     BatteryStateSensors -->|Excludes Fleet Powerwall charge| SensorHealthPlugin
+    LockupTemperatureSensors -->|Excludes ignored devices and Powerwall inverter heatsinks| SensorHealthPlugin
     NodeStatusSensors --> SensorHealthPlugin
     SensorHealthPlugin -.->|Notifications| Ntfy
 

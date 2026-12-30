@@ -364,6 +364,10 @@ func (m *Manager) discoverTemperatureSensors() error {
 		if !strings.HasPrefix(state.EntityID, "sensor.") {
 			continue
 		}
+		if suffix, ok := strings.CutPrefix(state.EntityID, "sensor.tesla_fleet_powerwall_"); ok &&
+			(suffix == "heatsink_temperature" || strings.HasSuffix(suffix, "_heatsink_temperature")) {
+			continue
+		}
 		if deviceClass, ok := state.Attributes["device_class"].(string); ok {
 			if deviceClass == "temperature" {
 				tempSensors = append(tempSensors, state)

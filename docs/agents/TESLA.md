@@ -153,6 +153,9 @@ An energy total needs that counter from every site in the same poll.
 | `battery_energy_discharged`, `battery_energy_charged` | kWh | `energy` | Cumulative battery discharge and charge |
 
 Slow sensors follow the core poll interval, which defaults to 60 seconds.
+Sensor health skips leader inverter heatsink readings when it discovers sensors for temperature lockup alerts.
+Home Assistant still receives these readings. They have no device on which to set `monitoring_ignore`.
+Use the device label as usual for sensors that belong to a device.
 Fast sensors omit `last_reading` so an unchanged value does not add history.
 Measurements use `state_class: measurement`. Voltage and current use two decimals. Frequency uses three.
 Real and reactive power use whole units. State text and alert counts have no unit or state class.

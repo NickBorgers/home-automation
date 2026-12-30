@@ -455,6 +455,55 @@ func TestScenario_Environmental_HighHumidityAlert(t *testing.T) {
 // Test: Temperature Lockup Detection (sensorhealth)
 // ============================================================================
 
+func TestScenario_SensorHealth_PowerwallHeatsinksDoNotTriggerLockupAlerts(t *testing.T) {
+	t.Parallel()
+	env, cleanup := setupSensorMonitoringTest(t)
+	defer cleanup()
+
+	t.Log("GIVEN: Home Assistant has state-only Powerwall heatsink readings and a room temperature reading")
+	heatsinks := []string{
+		"sensor.tesla_fleet_powerwall_heatsink_temperature",
+		"sensor.tesla_fleet_powerwall_example_east_heatsink_temperature",
+		"sensor.tesla_fleet_powerwall_example_west_heatsink_temperature",
+	}
+	for _, entityID := range heatsinks {
+		env.server.SetState(entityID, "37.25", map[string]interface{}{"device_class": "temperature"})
+	}
+	const roomSensor = "sensor.example_room_temperature"
+	env.server.SetState(roomSensor, "21.5", map[string]interface{}{
+		"device_class":  "temperature",
+		"friendly_name": "Example Room Temperature",
+	})
+
+	t.Log("WHEN: Sensor health discovers temperatures at startup")
+	require.NoError(t, env.sensorHealth.Start())
+	sensors := env.sensorHealth.GetTemperatureSensors()
+	require.Contains(t, sensors, roomSensor)
+	for _, entityID := range heatsinks {
+		_, monitored := sensors[entityID]
+		assert.False(t, monitored, "%s should not enter lockup monitoring", entityID)
+	}
+
+	t.Log("WHEN: Readings stay unchanged, no lockup alert is sent before the threshold")
+	env.mockClock.Advance(sensorhealth.TemperatureLockupThreshold - sensorhealth.TemperatureLockupCheckInterval)
+	env.sensorHealth.TriggerLockupCheck()
+	assert.Empty(t, env.mockAlerter.Calls())
+
+	t.Log("THEN: At the threshold, only the room sensor alerts; heatsink readings remain available")
+	env.mockClock.Advance(sensorhealth.TemperatureLockupCheckInterval)
+	env.sensorHealth.TriggerLockupCheck()
+	require.Eventually(t, func() bool { return len(env.mockAlerter.Calls()) > 0 }, time.Second, 10*time.Millisecond)
+	calls := env.mockAlerter.Calls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, "Temperature Sensor Locked Up", calls[0].Title)
+	assert.Contains(t, calls[0].Body, "Example Room Temperature")
+	for _, entityID := range heatsinks {
+		reading := env.server.GetState(entityID)
+		require.NotNil(t, reading)
+		assert.Equal(t, "37.25", reading.State)
+	}
+}
+
 func TestScenario_SensorHealth_TemperatureLockupDetection(t *testing.T) {
 	t.Parallel()
 	env, cleanup := setupSensorMonitoringTest(t)
