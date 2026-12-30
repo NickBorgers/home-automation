@@ -92,3 +92,24 @@ func TestSuccessor_OfASilentTrack(t *testing.T) {
 	assert.True(t, s.tr.active["new"].confirmed)
 	s.tokens(1)
 }
+
+// A second person who came in through the doorway has their own token. They must not take over the first one's.
+func TestSuccessor_NotASecondPersonWithTheirOwnToken(t *testing.T) {
+	s := successorScene(t)
+	s.event(60, "update", "second", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen_to_hall")
+	s.tokens(2)
+	own := s.tr.active["second"].tokenID
+	require.NotEmpty(t, own)
+	s.endOld(63)
+	assert.Equal(t, own, s.tr.active["second"].tokenID)
+	s.tokens(2)
+}
+
+func TestSuccessor_NotInAnAreaThatIsNoNeighbor(t *testing.T) {
+	s := successorScene(t)
+	s.event(60, "update", "far", "cam_kitchen", []string{"hall"}, "hall")
+	s.endOld(63)
+	s.unconfirmed("far")
+	s.occupied("kitchen")
+	s.empty("hall")
+}
