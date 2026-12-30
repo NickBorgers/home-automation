@@ -114,12 +114,11 @@ inputs:
     default: '180'
   transcript_retention_days:
     description: >
-      Days to keep the agent's transcript as a workflow artifact. The upload
-      happens only in a private repository: anyone can download the artifacts
-      of a public one, and a transcript can quote production evidence. '0'
-      turns the upload off.
+      Days to keep the agent transcript and hook log as a workflow artifact.
+      The default of '0' disables uploads. Set '7' to compare models in a
+      private repository. Public repositories never upload these logs.
     required: false
-    default: '7'
+    default: '0'
   hook_gate:
     description: >
       When 'true', run the pre-push hook on the agent's commit inside the

@@ -64,13 +64,14 @@ local_model_preflight() {
   local attempt
   LOCAL_MODEL_HTTP_CODE=000
   for attempt in 1 2; do
-    LOCAL_MODEL_HTTP_CODE="$(curl -sS -o /dev/null -w "%{http_code}" \
+    if LOCAL_MODEL_HTTP_CODE="$(curl -sS -o /dev/null -w "%{http_code}" \
       --max-time "$CI_AGENT_LOCAL_PREFLIGHT_SECONDS" \
       -H "Authorization: Bearer $AI_API_KEY" \
       -H "Content-Type: application/json" \
       -d "{\"model\":\"$CI_AGENT_LOCAL_MODEL\",\"input\":\"Reply with OK.\",\"max_output_tokens\":16}" \
-      "${AI_BASE_URL%/}/responses" 2>/dev/null)" || true
-    [ "$LOCAL_MODEL_HTTP_CODE" = 200 ] && return 0
+      "${AI_BASE_URL%/}/responses" 2>/dev/null)" && [ "$LOCAL_MODEL_HTTP_CODE" = 200 ]; then
+      return 0
+    fi
     echo "Local model start check failed (attempt $attempt/2, HTTP ${LOCAL_MODEL_HTTP_CODE:-000})"
     [ "$attempt" -eq 2 ] || sleep "$LOCAL_PREFLIGHT_RETRY_SECONDS"
   done

@@ -98,12 +98,14 @@ class SwitchWiringTest(unittest.TestCase):
 
 
 class TranscriptTest(unittest.TestCase):
-    def test_transcript_is_uploaded_only_in_a_private_repository_and_for_a_short_time(self):
+    def test_transcript_upload_requires_opt_in_and_a_private_repository(self):
         (step,) = [s for s in ACTION["runs"]["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
-        self.assertIn("github.event.repository.private == true", step["if"])
-        self.assertTrue(step["if"].startswith("always() && "))
+        self.assertEqual(default("transcript_retention_days"), 0)
+        self.assertEqual(
+            step["if"],
+            "always() && inputs.transcript_retention_days != '0' && github.event.repository.private == true",
+        )
         self.assertEqual(step["with"]["retention-days"], "${{ inputs.transcript_retention_days }}")
-        self.assertLessEqual(default("transcript_retention_days"), 14)
         self.assertIn("${{ inputs.output_file }}", step["with"]["path"])
 
 

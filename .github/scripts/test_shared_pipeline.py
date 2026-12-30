@@ -149,7 +149,7 @@ NEEDS_FLOCK = unittest.skipUnless(shutil.which("flock"), "flock is not installed
 FAKE_CURL = """#!/usr/bin/env bash
 printf '%s\\n' "$@" >> "$STUB/curl"
 printf '%s' "${CURL_CODE:-200}"
-[ "${CURL_CODE:-200}" != 000 ]
+exit "${CURL_EXIT_STATUS:-0}"
 """
 
 
@@ -341,11 +341,11 @@ class ContainerScriptTest(unittest.TestCase):
 
     @NEEDS_FLOCK
     def test_local_model_that_fails_the_start_check_falls_back_to_the_cloud_model(self):
-        for code in ("503", "404", "000"):
-            with self.subTest(code):
+        for code, exit_status in (("503", "0"), ("404", "0"), ("000", "1"), ("200", "28")):
+            with self.subTest(code=code, exit_status=exit_status):
                 (self.stub / "prompt").unlink(missing_ok=True)
                 (self.stub / "curl").unlink(missing_ok=True)
-                result = self.run_action(CI_AGENT_LOCAL_MODEL="local-1", CURL_CODE=code)
+                result = self.run_action(CI_AGENT_LOCAL_MODEL="local-1", CURL_CODE=code, CURL_EXIT_STATUS=exit_status)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 config = tomllib.loads(self.codex_config())
                 self.assertEqual(config["model"], "gpt-1-cloud")

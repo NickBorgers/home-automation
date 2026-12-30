@@ -999,11 +999,11 @@ other `$NAME` stays as written, so shell examples in a prompt reach the agent un
 When the container fails, the action writes a fixed `CI agent failed` annotation. The review summary shows
 job results and links to the workflow run. The job log shows setup output and fixed hook-gate outcomes. The
 agent conversation (the transcript) can contain production evidence. It never goes to the job log, the job
-summary or a PR comment. In a public repository it also never becomes a workflow artifact, because anyone can
-download those. In a private repository the action uploads the transcript and the hook-gate log as an artifact
-named `transcript-<container name>` and keeps it for 7 days (`transcript_retention_days`; `0` turns it off). The
-action reads `github.event.repository.private` itself, so a caller cannot turn the upload on for a public
-repository.
+summary or a PR comment. The `transcript_retention_days` input defaults to `0`, so the action does not upload
+either log unless the caller opts in. To compare models in a private repository, set
+`transcript_retention_days: '7'` on `run-ci-agent`. The action uploads the transcript and any hook-gate log as
+`transcript-<container name>` for seven days. Repository readers can download it until it expires or someone
+deletes it. The action checks `github.event.repository.private` and never uploads these logs for a public repository.
 
 #### Git hooks for agents that commit
 
@@ -1377,7 +1377,7 @@ Required approvals: 0  # AI assistant provides automated review
 
 ### Agent diagnostics
 
-Use job results, fixed status messages and workflow summaries to diagnose public workflow runs. The deprecation check parses its result on the runner and removes the local output afterward. Agent transcripts can contain private tool output and must stay out of public logs, summaries, and artifacts. A private repository keeps each transcript as a workflow artifact for a few days (see [Agent containers and timeouts](#agent-containers-and-timeouts)).
+Use job results, fixed status messages and workflow summaries to diagnose public workflow runs. The deprecation check parses its result on the runner and removes the local output afterward. Agent transcripts can contain private tool output and must stay out of public logs, summaries, and artifacts. Private repositories can opt in to transcript artifacts (see [Agent containers and timeouts](#agent-containers-and-timeouts)).
 
 ### Common Issues
 
@@ -1485,9 +1485,9 @@ container, after the pre-script and before the agent starts):
 1. **Slot.** It takes one of `local_max_parallel` slots (default 4). If none gets free within
    `local_slot_wait_minutes` (default 20), the agent runs on the cloud model.
 2. **Start check.** It sends one small request to the local model and waits up to `local_preflight_seconds`
-   (default 180), because a model that is not loaded yet answers slowly. A failure gets one retry. If the second
-   request also fails (gateway down, model unknown, a 5xx answer, no answer in time), the agent gives its slot
-   back and runs on the cloud model.
+   (default 180), because a model that is not loaded yet answers slowly. The check needs a completed request
+   with HTTP 200. A failure gets one retry, even if the gateway sends HTTP 200 headers before the body times out.
+   If the second request also fails, the agent gives its slot back. It runs on the cloud model.
 3. **Codex config.** `configure-ai.sh` writes the config again with the local model and the settings a local model
    needs: no reasoning summaries, no web search, a context window of 120,000 tokens with auto-compaction at
    100,000, the Responses API, and a long stream idle timeout.
@@ -1525,7 +1525,7 @@ What this does not guarantee:
   review script falls back to the implementer's model.
 - Other users of the gateway are outside this limit.
 
-**Transcripts.** To compare models, read the transcript artifact of a private repository (see
+**Transcripts.** To compare models in a private repository, opt in to seven-day transcript retention (see
 [Agent containers and timeouts](#agent-containers-and-timeouts)). A public repository has no transcript artifact.
 
 ### Weekly Model Updates
