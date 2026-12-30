@@ -91,15 +91,19 @@ type Manager struct {
 	luxStop          chan struct{}
 	luxDone          chan struct{}
 
-	colorMix         colorMixState
-	colorTrackingMu  sync.Mutex
-	colorTargetOn    atomic.Bool
-	cachedColor      *shadowstate.TrackedLightColor
-	lastAppliedColor *shadowstate.TrackedLightColor
-	areaCacheMu      sync.Mutex
-	areaEntities     map[string][]string
-	holidayLights    map[string]string // holiday light entity ID -> its area ("" for none)
-	areaCacheUpdated time.Time
+	colorMix        colorMixState
+	colorTrackingMu sync.Mutex
+
+	brightnessTrackingMu      sync.Mutex
+	brightnessTrackingBusy    bool
+	brightnessTrackingPending string // reason of a waiting apply, empty when none
+	colorTargetOn             atomic.Bool
+	cachedColor               *shadowstate.TrackedLightColor
+	lastAppliedColor          *shadowstate.TrackedLightColor
+	areaCacheMu               sync.Mutex
+	areaEntities              map[string][]string
+	holidayLights             map[string]string // holiday light entity ID -> its area ("" for none)
+	areaCacheUpdated          time.Time
 }
 
 // roomDebounce tracks a pending coalesced evaluation for a single room.
@@ -246,6 +250,9 @@ func (m *Manager) Start() error {
 	if err := m.startColorTracking(); err != nil {
 		return fmt.Errorf("failed to start color tracking: %w", err)
 	}
+	if err := m.startBrightnessTracking(); err != nil {
+		return fmt.Errorf("failed to start brightness tracking: %w", err)
+	}
 
 	m.subHelper.CaptureInitialInputs()
 	if phase, err := m.stateManager.GetString("dayPhase"); err == nil {
@@ -254,6 +261,7 @@ func (m *Manager) Start() error {
 			m.setAllNightLights(phase == "night", "startup")
 		}
 	}
+	m.applyTrackedBrightness("startup")
 
 	// A reset turned on while the app was down produces no change event, so it
 	// would stay on and never run. Treat it as a fresh trigger. The reset
@@ -339,6 +347,10 @@ func (m *Manager) handleDayPhaseChange(key string, oldValue, newValue interface{
 		zap.String("new", newPhase))
 	if (newPhase == "night") != (oldValue == "night") {
 		m.setAllNightLights(newPhase == "night", key)
+		tracking := m.config.BrightnessTracking
+		if newPhase != "night" && tracking != nil && m.config.AllNightLights[tracking.TargetEntity] > 0 {
+			m.applyTrackedBrightness("night ended")
+		}
 	}
 
 	// Activate scenes for all rooms based on new day phase
@@ -2138,6 +2150,7 @@ func (m *Manager) Reset() error {
 	if on, err := m.stateManager.GetBool("isChristmasMode"); err == nil && on {
 		m.turnOnUnmatchedHolidayLights("reset")
 	}
+	m.applyTrackedBrightness("reset")
 
 	m.logger.Info("Successfully reset Lighting Control")
 	return nil

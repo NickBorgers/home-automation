@@ -350,6 +350,38 @@ No room in `hue_config.yaml` lists a companion now. The Kitchen did, but its und
   The `has_dynamics` path logs them but does not list them, because the
   dynamic phase records that action.
 
+## Brightness Tracking
+
+The optional top-level `brightness_tracking` block in `hue_config.yaml` names one source light and one
+target light. The names here are made-up examples:
+
+```yaml
+brightness_tracking:
+  source_entity: light.example_cans
+  target_entity: light.example_nook
+```
+
+The target copies the brightness and power state that Home Assistant reports for the source, with a
+5 second transition. It does not copy color. Use it for a light that must match the source whoever sets
+it: the lux curve, a scene, Bright mode or a person. A lux `follower_lights` entry copies only the
+plugin's own commands, so it stays at its last level while a room's Christmas scene owns the room.
+
+- A source report that keeps the same brightness sends nothing. A hand change to the target lasts until
+  the source brightness changes.
+- When the target turns on while the source is on, the target takes the source brightness.
+- A hand change to the target does not hold the room.
+- A target that is also in `all_night_lights` keeps its night level during the night phase. Tracking
+  resumes when night ends. Dawn does not reapply tracking to other targets.
+- Startup and the lighting reset apply the source state again.
+- An unavailable source sends nothing.
+
+The config rejects a target that a room names as `turn_off_entity_id`. It also rejects lux cans, lux
+followers, away night lights, color mix lights and the color tracking target.
+Keep the tracking target out of groups and areas that rooms use for shutoff. Keep it out of scenes
+that would also control it. The config does not check group, area or scene membership.
+
+The lighting shadow output `brightnessTracking` reports the entities and `lastApplied` (0 means off).
+
 ## Living-to-Back-Hall Color Tracking
 
 The optional top-level `color_tracking` block in `hue_config.yaml` names one source light, one target

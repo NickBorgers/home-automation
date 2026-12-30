@@ -350,6 +350,8 @@ type LightingOutputs struct {
 	LastActionTime time.Time            `json:"lastActionTime"`
 	DarkOutside    DarkOutsideState     `json:"darkOutside"`
 	ColorTracking  ColorTrackingState   `json:"colorTracking,omitempty"`
+
+	BrightnessTracking BrightnessTrackingState `json:"brightnessTracking,omitempty"`
 	// LuxControl holds the latest lux-target decision for each lux-controlled room.
 	LuxControl map[string]LuxControlState `json:"luxControl,omitempty"`
 	// HolidayLights holds the latest holiday light action per room, keyed by Hue group.
@@ -374,6 +376,13 @@ type TrackedLightColor struct {
 	ColorTempKelvin int       `json:"colorTempKelvin,omitempty"`
 	XYColor         []float64 `json:"xyColor,omitempty"`
 	HSColor         []float64 `json:"hsColor,omitempty"`
+}
+
+// BrightnessTrackingState exposes the last brightness sent to the tracking target (0 means off).
+type BrightnessTrackingState struct {
+	SourceEntity string `json:"sourceEntity,omitempty"`
+	TargetEntity string `json:"targetEntity,omitempty"`
+	LastApplied  *int   `json:"lastApplied,omitempty"`
 }
 
 // ColorTrackingState exposes the cached source color and the last color sent to the target.
