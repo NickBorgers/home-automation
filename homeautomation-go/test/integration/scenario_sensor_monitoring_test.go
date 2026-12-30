@@ -775,8 +775,8 @@ func TestScenario_SensorMonitoring_SteadyPowerwallTemperatureDoesNotAlert(t *tes
 		"device_class":        "temperature",
 		"unit_of_measurement": "°C",
 	}
-	const oneSite = "sensor.tesla_fleet_powerwall_battery_temperature_max"
-	const namedSite = "sensor.tesla_fleet_powerwall_garage_east_battery_temperature_max"
+	const oneSite = "sensor.tesla_fleet_powerwall_heatsink_temperature"
+	const namedSite = "sensor.tesla_fleet_powerwall_garage_east_pack_temperature_max"
 	const deviceTemperature = "sensor.example_room_temperature"
 
 	// GIVEN published Powerwall temperatures and a device temperature sensor.
@@ -795,9 +795,10 @@ func TestScenario_SensorMonitoring_SteadyPowerwallTemperatureDoesNotAlert(t *tes
 	assert.NotContains(t, sensors, oneSite)
 	assert.NotContains(t, sensors, namedSite)
 
-	calls := env.mockAlerter.Calls()
-	require.NotEmpty(t, calls, "A locked up device sensor must still alert")
-	for _, call := range calls {
+	// The background check may claim the alert first, so wait for it to be sent.
+	require.Eventually(t, func() bool { return len(env.mockAlerter.Calls()) > 0 }, time.Second, 10*time.Millisecond,
+		"A locked up device sensor must still alert")
+	for _, call := range env.mockAlerter.Calls() {
 		assert.NotContains(t, call.Body, "tesla_fleet_powerwall")
 	}
 }
