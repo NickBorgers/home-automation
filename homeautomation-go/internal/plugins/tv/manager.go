@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"homeautomation/internal/clock"
@@ -72,6 +73,10 @@ const (
 	soundbarQuietDebounce     = 270 * time.Second // quiet after playback
 	// soundbarSwitchQuietDebounce covers the wait for the first live audio report after a source switch.
 	soundbarSwitchQuietDebounce = 6 * time.Minute
+
+	// appleTVGameDebounce is how long PCM audio without reported playback must last before it counts
+	// as a game stream. The soundbar sensor lags a pause by up to 30 seconds.
+	appleTVGameDebounce = time.Minute
 )
 
 // Manager handles TV monitoring and manipulation
@@ -113,7 +118,13 @@ type Manager struct {
 	soundbarAudioFormat string
 	soundbarQuietUntil  time.Time
 	soundbarQuietTimer  clock.Timer
-	clock               clock.Clock // times the soundbar quiet hold
+	clock               clock.Clock // times the soundbar quiet hold and the game detection
+
+	// Game stream detection on the Apple TV input. playbackMu guards the timer and its generation.
+	// The flag is atomic because the brightness code reads it without playbackMu.
+	appleTVGame      atomic.Bool
+	appleTVGameTimer clock.Timer
+	appleTVGameGen   uint64
 
 	// Light sync debounce state
 	lightSyncOffMu       sync.Mutex
@@ -240,7 +251,7 @@ func (m *Manager) SetSleepFunc(sleep func(time.Duration)) {
 	m.sleepFunc = sleep
 }
 
-// SetClock replaces the clock that times the soundbar quiet hold. Call it before Start.
+// SetClock replaces the clock that times the soundbar quiet hold and the game detection. Call it before Start.
 func (m *Manager) SetClock(c clock.Clock) {
 	m.clock = c
 }
@@ -253,6 +264,7 @@ func (m *Manager) Stop() {
 	m.subHelper.UnsubscribeAll()
 	m.playbackMu.Lock()
 	m.resetSoundbarQuiet()
+	m.resetAppleTVGame()
 	m.playbackMu.Unlock()
 
 	m.logger.Info("TV Manager stopped")
@@ -389,6 +401,7 @@ func (m *Manager) updateTVPower(entityID string, newState *ha.State) {
 		m.playbackMu.Lock()
 		defer m.playbackMu.Unlock()
 		m.resetSoundbarQuiet()
+		m.resetAppleTVGame()
 		m.logger.Info("TV panel turned off, forcing isTVPlaying=false and light sync off",
 			zap.String("tv_state", newState.State))
 
@@ -460,6 +473,7 @@ func (m *Manager) handleSyncBoxPowerChange(entityID string, oldState, newState *
 		m.playbackMu.Lock()
 		defer m.playbackMu.Unlock()
 		m.resetSoundbarQuiet()
+		m.resetAppleTVGame()
 		// Clear TV states immediately — the sync box is down, so nothing is playing
 		if err := m.stateManager.SetBool("isTVon", false); err != nil {
 			if errors.Is(err, state.ErrReadOnlyMode) {
@@ -518,6 +532,7 @@ func (m *Manager) handleSyncBoxPowerChange(entityID string, oldState, newState *
 		m.playbackMu.Lock()
 		defer m.playbackMu.Unlock()
 		m.resetSoundbarQuiet()
+		m.resetAppleTVGame()
 		if err := m.stateManager.SetBool("isTVPlaying", false); err != nil {
 			if errors.Is(err, state.ErrReadOnlyMode) {
 				m.logger.Debug("Skipping isTVPlaying update in read-only mode",
@@ -640,6 +655,7 @@ func (m *Manager) calculateTVPlaying(hdmiInputState *ha.State, quietHold time.Du
 
 	// If sync box is off, it's definitely not playing
 	if !isTVOn {
+		m.resetAppleTVGame()
 		m.logger.Debug("Sync box is off, setting isTVPlaying to false",
 			zap.String("hdmi_input", hdmiInput))
 
@@ -679,6 +695,7 @@ func (m *Manager) calculateTVPlaying(hdmiInputState *ha.State, quietHold time.Du
 				zap.String("tv_remote_state", tvRemoteRaw))
 			// Fall through to normal HDMI input / Apple TV calculation below
 		} else {
+			m.resetAppleTVGame()
 			m.logger.Debug("TV panel is off, setting isTVPlaying to false",
 				zap.String("hdmi_input", hdmiInput))
 
@@ -743,8 +760,11 @@ func (m *Manager) calculateTVPlaying(hdmiInputState *ha.State, quietHold time.Du
 		} else if isTVPlaying {
 			m.resetSoundbarQuiet()
 		}
+		pcm := !quiet && strings.Contains(format, "pcm")
+		m.updateAppleTVGame(isAppleTVPlaying || !isTVPlaying || (!quiet && !pcm), pcm)
 	} else {
 		m.resetSoundbarQuiet()
+		m.resetAppleTVGame()
 		// If other input (e.g., console, cable), assume TV is playing
 		isTVPlaying = true
 	}
@@ -789,6 +809,55 @@ func (m *Manager) resetSoundbarQuiet() {
 		m.soundbarQuietTimer = nil
 	}
 	m.soundbarQuietUntil = time.Time{}
+}
+
+// updateAppleTVGame tracks a game stream on the Apple TV input. The player does not report playback
+// for one, but the soundbar gets PCM audio. Silence keeps a detected session, and cancels a
+// detection that is still waiting. Caller holds playbackMu.
+func (m *Manager) updateAppleTVGame(ended, pcm bool) {
+	switch {
+	case ended:
+		m.resetAppleTVGame()
+	case m.appleTVGame.Load():
+	case !pcm:
+		m.stopAppleTVGameTimer()
+	case m.appleTVGameTimer == nil:
+		gen := m.appleTVGameGen
+		m.appleTVGameTimer = m.clock.AfterFunc(appleTVGameDebounce, func() {
+			m.playbackMu.Lock()
+			defer m.playbackMu.Unlock()
+			if m.appleTVGameGen != gen {
+				return // cancelled while this callback waited
+			}
+			m.appleTVGame.Store(true)
+			m.logger.Info("PCM audio without reported playback, treating the Apple TV as a game stream")
+			go m.applyBrightness("apple_tv_game")
+		})
+	}
+}
+
+// stopAppleTVGameTimer cancels a waiting detection. Caller holds playbackMu.
+func (m *Manager) stopAppleTVGameTimer() {
+	if m.appleTVGameTimer != nil {
+		m.appleTVGameTimer.Stop()
+		m.appleTVGameTimer = nil
+	}
+	m.appleTVGameGen++
+}
+
+// resetAppleTVGame ends game detection and any detected session. Caller holds playbackMu.
+func (m *Manager) resetAppleTVGame() {
+	m.stopAppleTVGameTimer()
+	if !m.appleTVGame.Swap(false) {
+		return
+	}
+	// A TV that is off already cleared its brightness session.
+	m.tvRemoteMu.RLock()
+	on := m.tvRemoteOn
+	m.tvRemoteMu.RUnlock()
+	if on {
+		go m.applyBrightness("apple_tv_game_end")
+	}
 }
 
 // stateChangedAt returns Home Assistant's last_changed time for a state, or the current

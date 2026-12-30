@@ -20,8 +20,9 @@ playback commands from competing with TV ownership.
 
 The Apple TV input counts as playing if its media player reports playback or
 the soundbar reports a live TV audio format. This protects audio from apps that
-leave the media player idle. It does not identify apps or change the brightness
-boost rules. `unknown` and `unavailable` do not replace the last valid format.
+leave the media player idle. It does not identify apps. PCM audio without
+reported playback also counts as a game stream for the
+[brightness boost](TV_BRIGHTNESS.md#apple-tv-game-streams). `unknown` and `unavailable` do not replace the last valid format.
 A value ending in `no audio`, `No input`, or `No input connected` counts as quiet;
 an unrecognized audio format still counts as audio.
 

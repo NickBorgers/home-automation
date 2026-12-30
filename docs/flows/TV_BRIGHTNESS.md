@@ -20,6 +20,8 @@ flowchart LR
     TVPlugin -->|TV on?| Map[Separate device mappings]
     Map -->|calibrated Bravia target| Boost[Use the TV maximum for boosted inputs]
     Input[Hue Sync HDMI input] --> Boost
+    Game[Apple TV input: PCM audio for 1 minute<br/>without reported playback] --> Boost
+    Game --> SyncBoost
     Boost --> Recovery[Defer writes on a writable mismatch<br/>for up to two minutes]
     Recovery -->|REST| TV[Bravia picture<br/>brightness 0-50]
     Map -->|room percentage| SyncBoost[Add 30 points for boosted inputs, up to 80%]
@@ -34,12 +36,25 @@ flowchart LR
 4. The lighting plugin converts needed lux (target minus estimated daylight) through the Living cans' calibration curve. It publishes that 0–100 output as `tvRoomBrightnessPct` even while Hue Sync causes the room to be skipped.
 5. While `switch.sync_box_light_sync` is on, the sync box gets the same percentage, plus any input boost described below. The result is rounded to the nearest integer and clamped to its 1–100 range. Lighting owns the room percentage; the TV plugin owns the boost.
 
-The Nintendo Switch, Kaleidescape, and Blu-ray inputs (including the label `Blu Ray`) are boosted. The plugin compares the label that the Hue Sync Box reports. While one of them is selected:
+The Nintendo Switch, Kaleidescape, and Blu-ray inputs (including the label `Blu Ray`) are boosted. The plugin compares the label that the Hue Sync Box reports. A game stream on the Apple TV input gets the same boost (see below). While a boost applies:
 
 - The Bravia target is the TV's reported maximum, however dim the room is.
 - The Hue Sync target is 30 percentage points above the room percentage, up to 80%. If the room percentage is already above 80%, the light behind the TV follows the room. The boost applies only while light sync is on, and never turns it on.
 
-Selecting any other input returns both calculated targets to their room-based values. It does not clear an active Hue Sync manual hold.
+Selecting any unboosted input returns both calculated targets to their room-based values. It does not clear an active Hue Sync manual hold.
+
+### Apple TV game streams
+
+A game streamed to the Apple TV, such as with Steam Link, does not make the media player report playback. The app name is not reliable either. The soundbar does receive PCM audio. So the plugin treats that combination as a game:
+
+- The Hue Sync input is the Apple TV.
+- The soundbar format contains `PCM` and does not end in `no audio`.
+- The media player does not report playback.
+- All of this lasts for 1 minute. Home Assistant updates the soundbar format with a delay, so a paused show looks the same for a short time.
+
+This does not identify the app. Any app that sends PCM without reporting playback gets the boost.
+
+A short silence keeps the boost. The boost ends when the player reports playback, another audio format plays, the input changes, or `isTVPlaying` becomes false. After a session stops, the [quiet hold](TV_AUDIO_OUTPUT.md#apple-tv-activity) can keep the boost for up to 4.5 minutes.
 
 Each input change applies twice: at once, and again after 10 seconds. The TV can load a different picture preset when its source changes, a little before or after Home Assistant reports the input. Both applies forget the TV's remembered value and end its recovery hold, so a preset is not mistaken for a manual choice. A sync box dropout (`unavailable`) is not an input change.
 

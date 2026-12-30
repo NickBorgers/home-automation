@@ -277,7 +277,9 @@ func (m *Manager) applyBrightnessLocked(trigger string) {
 	}
 	frac := braviaBrightnessFraction(pct)
 	input, err := m.haClient.GetState(SyncBoxHDMIInputEntity)
-	boosted := err == nil && input != nil && inputBoostsBrightness(input.State)
+	boosted := err == nil && input != nil && (inputBoostsBrightness(input.State) ||
+		(strings.Contains(input.State, "AppleTV") && m.appleTVGame.Load()))
+	rec.Boosted = boosted
 	rec.TargetLux, rec.Fraction = lux, frac
 	rec.Decision = "applied"
 	rec.SyncBox = m.applySyncBoxBrightness(syncBoxBrightnessGoal(pct, boosted))
