@@ -845,6 +845,7 @@ type TVBrightnessState struct {
 	TargetLux            float64               `json:"targetLux"` // tvRoomTargetLux from the lighting plugin
 	Fraction             float64               `json:"fraction"`  // 0 = dimmest, 1 = brightest, log scale on lux
 	Decision             string                `json:"decision"`
+	Boosted              bool                  `json:"boosted"` // boosted input or Apple TV game stream
 	TV                   DeviceBrightnessState `json:"tv"`
 	SyncBox              DeviceBrightnessState `json:"syncBox"`
 	LastUpdate           time.Time             `json:"lastUpdate"`
