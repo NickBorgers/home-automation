@@ -365,7 +365,8 @@ func (m *Manager) discoverTemperatureSensors() error {
 			continue
 		}
 		if deviceClass, ok := state.Attributes["device_class"].(string); ok {
-			if deviceClass == "temperature" {
+			// Powerwall temperatures are published for long-term history only. A steady reading is not a fault.
+			if deviceClass == "temperature" && !strings.HasPrefix(state.EntityID, "sensor.tesla_fleet_powerwall_") {
 				tempSensors = append(tempSensors, state)
 			}
 		}

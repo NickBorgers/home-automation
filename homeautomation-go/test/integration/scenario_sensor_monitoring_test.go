@@ -764,3 +764,40 @@ func TestScenario_SensorMonitoring_PowerwallChargeAtStartup(t *testing.T) {
 	assert.NotContains(t, batteries, totalCharge)
 	assert.Empty(t, env.mockAlerter.Calls(), "Powerwall charge must not trigger a startup alert")
 }
+
+// Powerwall temperatures are published for long-term history. A steady reading is not a fault.
+func TestScenario_SensorMonitoring_SteadyPowerwallTemperatureDoesNotAlert(t *testing.T) {
+	t.Parallel()
+	env, cleanup := setupSensorMonitoringTest(t)
+	defer cleanup()
+
+	temperatureAttributes := map[string]interface{}{
+		"device_class":        "temperature",
+		"unit_of_measurement": "°C",
+	}
+	const oneSite = "sensor.tesla_fleet_powerwall_battery_temperature_max"
+	const namedSite = "sensor.tesla_fleet_powerwall_garage_east_battery_temperature_max"
+	const deviceTemperature = "sensor.example_room_temperature"
+
+	// GIVEN published Powerwall temperatures and a device temperature sensor.
+	env.server.SetState(oneSite, "25.0", temperatureAttributes)
+	env.server.SetState(namedSite, "26.0", temperatureAttributes)
+	env.server.SetState(deviceTemperature, "21.0", temperatureAttributes)
+	require.NoError(t, env.sensorHealth.Start())
+
+	// WHEN no reading changes for longer than the lockup threshold.
+	env.mockClock.Advance(13 * time.Hour)
+	env.sensorHealth.TriggerLockupCheck()
+
+	// THEN only the device sensor is monitored and reported.
+	sensors := env.sensorHealth.GetTemperatureSensors()
+	assert.Contains(t, sensors, deviceTemperature)
+	assert.NotContains(t, sensors, oneSite)
+	assert.NotContains(t, sensors, namedSite)
+
+	calls := env.mockAlerter.Calls()
+	require.NotEmpty(t, calls, "A locked up device sensor must still alert")
+	for _, call := range calls {
+		assert.NotContains(t, call.Body, "tesla_fleet_powerwall")
+	}
+}
