@@ -956,3 +956,69 @@ func TestScenario_RoomPresence_ConfirmedSuccessorTakesQuietActiveTrackToken(t *t
 	waitForServerState(t, server, "input_boolean.kitchen_occupied", "on")
 	assert.Len(t, mgr.GetShadowState().Outputs.Tokens, 2)
 }
+
+// GIVEN two people are home and accounted for: one in the bedroom, one standing still in the kitchen
+// WHEN Frigate starts a second track for the person in the kitchen shortly before it ends the first one, and then
+// updates the second track about once a minute because they do not move
+// THEN isKitchenOccupied stays on for as long as the second track is updated, and turns off output_clear_after
+// after it ends
+//
+// INVARIANT: a person whom a camera keeps reporting keeps their room occupied, also when Frigate replaces their
+// track. Before the fix the second track started while the first still held the token, so it stayed unconfirmed.
+// Nothing looked again when the first track ended, and every later update was ignored.
+func TestScenario_RoomPresence_OverlappingSuccessorKeepsStillPersonPresent(t *testing.T) {
+	const clearAfter = 2 * time.Minute
+	clk := clock.NewMockClock(time.Now())
+	server, mgr, cleanup := setupRoomPresenceScenarioWithClock(t, clk.Now, func(cfg *roompresence.Config) {
+		cfg.TrackSilenceTimeout = 3 * time.Minute
+		cfg.OutputClearAfter = map[string]time.Duration{"isKitchenOccupied": clearAfter}
+	})
+	defer cleanup()
+	send := func(typ, id, cam string, entered []string, current ...string) {
+		t.Helper()
+		publishFrigate(t, server, typ, id, cam, entered, current...)
+		now := clk.Now()
+		require.Eventually(t, func() bool { return mgr.GetShadowState().Outputs.LastEventAt.Equal(now) },
+			5*time.Second, 10*time.Millisecond, "the plugin handled %s of %s", typ, id)
+	}
+	kitchenOn := func() bool { return mgr.GetShadowState().Outputs.Outputs["isKitchenOccupied"] }
+
+	t.Log("GIVEN: two people are home; one is in the bedroom, one walked into the kitchen")
+	server.SetState("input_boolean.kitchen_occupied", "off", nil)
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	twoPeopleHome(t, server, mgr)
+	require.Eventually(t, func() bool { return mgr.GetShadowState().Inputs.Current["isAnyoneHome"] == true },
+		5*time.Second, 10*time.Millisecond)
+	send("update", "sleeper", "cam_hall", []string{"hall_to_bedroom"}, "hall_to_bedroom")
+	clk.Advance(time.Second)
+	send("end", "sleeper", "cam_hall", []string{"hall_to_bedroom"}, "hall_to_bedroom")
+	clk.Advance(10 * time.Second) // outside the hand-off window: the cook is someone else
+	send("update", "old", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
+	waitForServerState(t, server, "input_boolean.kitchen_occupied", "on")
+
+	t.Log("WHEN: Frigate starts a new track for the cook 3 s before it ends the old one")
+	clk.Advance(time.Minute)
+	send("update", "new", "cam_kitchen", []string{"kitchen"}, "kitchen")
+	clk.Advance(3 * time.Second)
+	send("end", "old", "cam_kitchen", []string{"kitchen_to_hall", "kitchen"}, "kitchen")
+
+	t.Log("THEN: the kitchen stays occupied while the new track is updated once a minute")
+	for i := 1; i <= 7; i++ {
+		clk.Advance(time.Minute)
+		mgr.TickForTest()
+		require.True(t, kitchenOn(), "still on just before update %d", i)
+		send("update", "new", "cam_kitchen", []string{"kitchen"}, "kitchen")
+	}
+	assert.Len(t, mgr.GetShadowState().Outputs.Tokens, 2, "one token per person")
+
+	t.Log("WHEN: the new track ends")
+	send("end", "new", "cam_kitchen", []string{"kitchen"}, "kitchen")
+
+	t.Log("THEN: the output clears output_clear_after later, not sooner and not at the idle limit")
+	clk.Advance(clearAfter - time.Millisecond)
+	mgr.TickForTest()
+	assert.True(t, kitchenOn(), "on just before the deadline")
+	clk.Advance(2 * time.Millisecond)
+	mgr.TickForTest()
+	waitForServerState(t, server, "input_boolean.kitchen_occupied", "off")
+}

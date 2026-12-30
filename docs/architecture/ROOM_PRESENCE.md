@@ -114,7 +114,8 @@ detections must be rejected by a specific upstream signal. See [The robot vacuum
    from `study` to `lounge`. If `study` has no token, still create one in `lounge`. The plugin may have been
    wrong about where that person was.
 2. **It starts where another track just ended or another camera is tracking**, in a neighboring area within
-   the hand-off window. This is the same person moving on. Move that token. A track's first message can list
+   the hand-off window. This is the same person moving on. Move that token. A track that starts just before
+   the old one ends is matched [when the old one ends](#when-a-track-ends). A track's first message can list
    several zones, and Frigate's order is not always the order the person walked in, so every room and doorway
    zone in that message counts as "where it starts". When overlapping tracks share a token, its current area
    is authoritative for the hand-off selection: one camera may have moved it after the remaining track last
@@ -167,6 +168,15 @@ flowchart TD
 
 "Token stays" covers a person who sits behind a counter, or who stops moving long enough for Frigate to lose
 them, so it is the default.
+
+**A new track that starts before the old one ends.** Frigate ends a track a few seconds after it loses the
+person. It can find the same person again, and start a new track, before that. The new track finds the token
+still held, so no start rule matches and it stays unconfirmed. So when a track ends in a room zone and frees its
+token, the plugin looks for an unconfirmed track on the same camera that started within the hand-off window of
+the old track's last message, in the token's area or next to it. That track takes the token and is confirmed.
+Without this, a person who then stands still never confirms, their updates do not count as sightings, and an
+output with `output_clear_after` turns off while a camera still sees them. A track that has run beside the old
+one for longer than the window is not a successor: it is someone else, or a false person.
 
 **Silent tracks.** Frigate sometimes stops sending messages for a track and never sends `end`. An active
 track holds its token, so the token could not expire, and a new track of the same person could not take it
