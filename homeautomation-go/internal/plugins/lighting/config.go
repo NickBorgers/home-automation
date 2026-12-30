@@ -430,6 +430,7 @@ func (c *HueConfig) validateBrightnessTracking() error {
 		taken = append(taken, c.ColorMix.WarmLight, c.ColorMix.CoolLight)
 	}
 	for _, r := range c.Rooms {
+		taken = append(taken, r.TurnOffEntityID)
 		if lc := r.LuxControl; lc != nil {
 			taken = append(taken, lc.Cans)
 			for _, f := range lc.FollowerLights {

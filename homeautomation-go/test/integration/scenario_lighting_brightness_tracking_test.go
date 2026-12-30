@@ -15,10 +15,13 @@ import (
 )
 
 // The entity names are made-up examples.
-const brightnessTrackingConfig = `
+const brightnessTrackingPair = `
 brightness_tracking:
   source_entity: light.example_cans
   target_entity: light.example_nook
+`
+
+const brightnessTrackingConfig = brightnessTrackingPair + `
 all_night_lights:
   light.example_nook: 2
 `
@@ -78,4 +81,41 @@ func TestScenario_BrightnessTrackingFollowsSceneSetCans(t *testing.T) {
 		calls := filterServiceCalls(server.GetServiceCallsSince(snapshot), "light", "turn_on")
 		return len(calls) > 0 && calls[len(calls)-1].ServiceData["brightness"] == float64(80)
 	}, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestScenario_BrightnessTrackingPreservesManualDimmingAtDawn(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+	const fixture = brightnessTrackingPair + `
+all_night_lights:
+  light.example_path: 2
+`
+	path := filepath.Join(t.TempDir(), "hue_config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(fixture), 0o600))
+	config, err := lighting.LoadConfig(path)
+	require.NoError(t, err)
+
+	t.Log("GIVEN: the source and target are on at night, and only a separate light is an all-night light")
+	require.NoError(t, stateManager.SetString("dayPhase", "night"))
+	server.SetState("light.example_cans", "on", map[string]interface{}{"brightness": float64(80)})
+	server.SetState("light.example_nook", "on", map[string]interface{}{"brightness": float64(80)})
+	waitForProcessing(t, stateManager)
+	manager := lighting.NewManager(context.Background(), client, stateManager, config, testlogger.New(), false, nil)
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+
+	t.Log("WHEN: someone dims the target at night and the source level does not change")
+	server.SetState("light.example_nook", "on", map[string]interface{}{"brightness": float64(20)})
+	waitForProcessing(t, stateManager)
+
+	t.Log("THEN: dawn releases the all-night light without sending a command to the tracking target")
+	snapshot := server.ServiceCallCount()
+	require.NoError(t, stateManager.SetString("dayPhase", "morning"))
+	waitForProcessing(t, stateManager)
+	calls := server.GetServiceCallsSince(snapshot)
+	require.NotEmpty(t, filterServiceCalls(calls, "light", "turn_off"), "dawn must release the all-night light")
+	for _, call := range calls {
+		assert.NotEqual(t, "light.example_nook", call.ServiceData["entity_id"],
+			"dawn must not write to the tracking target")
+	}
 }

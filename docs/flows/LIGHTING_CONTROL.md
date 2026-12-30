@@ -371,13 +371,16 @@ plugin's own commands, so it stays at its last level while a room's Christmas sc
 - When the target turns on while the source is on, the target takes the source brightness.
 - A hand change to the target does not hold the room.
 - A target that is also in `all_night_lights` keeps its night level during the night phase. Tracking
-  resumes when night ends.
+  resumes when night ends. Dawn does not reapply tracking to other targets.
 - Startup and the lighting reset apply the source state again.
 - An unavailable source sends nothing.
 
-The config is rejected if the target is also lux cans, a lux follower, an away night light, a color mix
-light or the color tracking target. The lighting shadow output `brightnessTracking` reports the entities
-and `lastApplied` (0 means off).
+The config rejects a target that a room names as `turn_off_entity_id`. It also rejects lux cans, lux
+followers, away night lights, color mix lights and the color tracking target.
+Keep the tracking target out of groups and areas that rooms use for shutoff. Keep it out of scenes
+that would also control it. The config does not check group, area or scene membership.
+
+The lighting shadow output `brightnessTracking` reports the entities and `lastApplied` (0 means off).
 
 ## Living-to-Back-Hall Color Tracking
 

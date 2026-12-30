@@ -347,7 +347,8 @@ func (m *Manager) handleDayPhaseChange(key string, oldValue, newValue interface{
 		zap.String("new", newPhase))
 	if (newPhase == "night") != (oldValue == "night") {
 		m.setAllNightLights(newPhase == "night", key)
-		if newPhase != "night" {
+		tracking := m.config.BrightnessTracking
+		if newPhase != "night" && tracking != nil && m.config.AllNightLights[tracking.TargetEntity] > 0 {
 			m.applyTrackedBrightness("night ended")
 		}
 	}

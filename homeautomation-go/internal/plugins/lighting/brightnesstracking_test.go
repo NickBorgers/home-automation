@@ -2,6 +2,8 @@ package lighting
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"homeautomation/pkg/testutil"
@@ -83,4 +85,19 @@ func TestBrightnessTracking_ConfigValidation(t *testing.T) {
 		BrightnessTracking: tracking(testBrightnessTarget),
 		ColorTracking:      &ColorTrackingConfig{TargetEntity: testBrightnessTarget},
 	}).validateBrightnessTracking())
+}
+
+func TestLoadConfigRejectsBrightnessTrackingRoomShutoff(t *testing.T) {
+	const fixture = `
+brightness_tracking:
+  source_entity: light.example_cans
+  target_entity: light.example_nook
+rooms:
+  - hue_group: Example Room
+    turn_off_entity_id: light.example_nook
+`
+	path := filepath.Join(t.TempDir(), "hue_config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(fixture), 0o600))
+	_, err := LoadConfig(path)
+	require.ErrorContains(t, err, `invalid brightness tracking config: target_entity "light.example_nook"`)
 }
