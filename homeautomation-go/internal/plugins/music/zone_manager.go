@@ -749,6 +749,9 @@ func (zm *ZoneManager) ResolveZonesWithContext(eventCtx *state.EventContext, tri
 			if zone.PlaybackStatus != ZonePlaybackPlaying || zm.manager.isHandsOff(zone.LeadSpeaker) {
 				continue
 			}
+			if owner, _ := zm.GetSpeakerZone(zone.LeadSpeaker); owner != zone.Name {
+				continue
+			}
 			var playbackState, uri string
 			if zm.manager.socoClient != nil {
 				var err error

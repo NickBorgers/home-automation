@@ -20,6 +20,72 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestScenario_ReassignedZoneLeadDoesNotTriggerMusicHold(t *testing.T) {
+	server, client, stateManager, cleanup := setupTest(t)
+	defer cleanup()
+	playlists := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "#EXTM3U\nhttps://example.test%s-track\n", r.URL.Path)
+	}))
+	defer playlists.Close()
+	fixture := strings.NewReplacer(
+		"Pantry", "Studio", "Primary Bed", "Den", "Kids Bathroom", "Workshop",
+		"http://music.test", playlists.URL,
+	).Replace(overlappingZoneUpdateMusicConfig)
+	var config music.MusicConfig
+	require.NoError(t, yaml.Unmarshal([]byte(fixture), &config))
+	config.Zones = append(config.Zones, music.ZoneConfig{Name: "sleep", Priority: 100})
+	sleepMode := config.Music["sleep-prep"]
+	sleepMode.PlaybackOptions = []music.PlaybackOption{
+		{URI: playlists.URL + "/sleep.m3u", MediaType: "music", VolumeMultiplier: 1},
+	}
+	config.Music["sleep"] = sleepMode
+	soco := newFakeSoCoServer()
+	socoServer := httptest.NewServer(soco)
+	defer socoServer.Close()
+
+	t.Log("GIVEN winddown is playing on its original lead and the workshop has joined")
+	server.SetState("input_boolean.anyone_home", "on", nil)
+	server.SetState("input_boolean.master_asleep", "off", nil)
+	server.SetState("input_text.day_phase", "winddown", nil)
+	logger := testlogger.New()
+	manager := music.NewManager(context.Background(), client, stateManager, &config, logger, false, nil, nil)
+	manager.SetSleepFunc(func(time.Duration) {})
+	manager.SetSoCoClient(music.NewSoCoClient(socoServer.URL, logger, false))
+	require.NoError(t, manager.Start())
+	defer manager.Stop()
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(manager, "winddown") == music.ZonePlaybackPlaying &&
+			soco.isPlaying("Studio", playlists.URL+"/winddown.m3u") && soco.callCount("Workshop", "group") > 0
+	}, "winddown should start and group its speakers")
+	soco.setPlaying("Studio", "https://example.test/winddown.m3u-track", 7)
+
+	t.Log("WHEN the schedule starts rain on the former lead, leaving winddown on the workshop")
+	server.SetState("input_text.day_phase", "night", nil)
+	waitForCondition(t, func() bool {
+		return zonePlaybackStatus(manager, "sleep-prep") == music.ZonePlaybackPlaying &&
+			soco.isPlaying("Studio", playlists.URL+"/sleep-prep.m3u")
+	}, "the new zone should be playing on the former winddown lead")
+	for _, zone := range manager.GetActiveZones() {
+		if zone.Name == "winddown" {
+			require.Len(t, zone.Participants, 1)
+			require.Equal(t, "Workshop", zone.Participants[0].PlayerName)
+		}
+	}
+	require.Equal(t, music.ZonePlaybackPlaying, zonePlaybackStatus(manager, "winddown"))
+	require.False(t, manager.GetShadowState().Outputs.MusicHold)
+	soco.setPlaying("Workshop", "https://example.test/winddown.m3u-track", 5)
+	soco.setPlaying("Studio", "https://example.test/sleep-prep.m3u-track", 9)
+
+	t.Log("THEN a later bedtime transition starts sleep playback without a manual hold")
+	server.SetState("input_text.music_playback_type", "sleep", nil)
+	waitForCondition(t, func() bool {
+		return manager.GetShadowState().Outputs.MusicHold ||
+			zonePlaybackStatus(manager, "sleep") == music.ZonePlaybackPlaying
+	}, "bedtime should resolve")
+	require.False(t, manager.GetShadowState().Outputs.MusicHold, "scheduled rain is not a manual override")
+	require.True(t, soco.isPlaying("Studio", playlists.URL+"/sleep.m3u"))
+}
+
 func TestScenario_ManualMusicHoldsUntilSleepOrAudioReset(t *testing.T) {
 	for _, release := range []string{
 		"sleep", "audio reset", "audio reset during a ramp", "SoCo volume retry", "SoCo join retry", "SoCo unjoin retry",
