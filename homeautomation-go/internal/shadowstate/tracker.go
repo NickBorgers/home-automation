@@ -259,6 +259,14 @@ func (lt *LightingTracker) UpdateDarkOutside(s DarkOutsideState) {
 	lt.State().Metadata.LastUpdated = time.Now()
 }
 
+// UpdateBrightnessTracking records the tracking entities and the last target command.
+func (lt *LightingTracker) UpdateBrightnessTracking(s BrightnessTrackingState) {
+	lt.Lock()
+	defer lt.Unlock()
+	lt.State().Outputs.BrightnessTracking = s
+	lt.State().Metadata.LastUpdated = time.Now()
+}
+
 // UpdateColorTracking records the current color-tracking cache and last target command.
 func (lt *LightingTracker) UpdateColorTracking(s ColorTrackingState) {
 	lt.Lock()
@@ -301,6 +309,8 @@ func (lt *LightingTracker) GetState() *LightingShadowState {
 			LastActionTime: s.Outputs.LastActionTime,
 			DarkOutside:    s.Outputs.DarkOutside,
 			ColorTracking:  copyColorTrackingState(s.Outputs.ColorTracking),
+
+			BrightnessTracking: s.Outputs.BrightnessTracking,
 		},
 		Metadata: s.Metadata,
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -379,11 +380,13 @@ func valuesMatch(a, b interface{}) bool {
 
 // HueConfig represents the Hue lighting configuration
 type HueConfig struct {
-	Rooms          []RoomConfig         `yaml:"rooms"`
-	LuxCurve       *LuxCurveConfig      `yaml:"lux_curve"`
-	ColorTracking  *ColorTrackingConfig `yaml:"color_tracking"`
-	ColorMix       *ColorMixConfig      `yaml:"color_mix"`
-	AllNightLights map[string]int       `yaml:"all_night_lights"`
+	Rooms         []RoomConfig         `yaml:"rooms"`
+	LuxCurve      *LuxCurveConfig      `yaml:"lux_curve"`
+	ColorTracking *ColorTrackingConfig `yaml:"color_tracking"`
+
+	BrightnessTracking *BrightnessTrackingConfig `yaml:"brightness_tracking"`
+	ColorMix           *ColorMixConfig           `yaml:"color_mix"`
+	AllNightLights     map[string]int            `yaml:"all_night_lights"`
 }
 
 // ColorMixConfig follows the house Kelvin curve with a manually switched pair of fixed-white lights.
@@ -400,6 +403,47 @@ type ColorTrackingConfig struct {
 	SourceEntity     string `yaml:"source_entity"`
 	TargetEntity     string `yaml:"target_entity"`
 	KelvinAdjustment int    `yaml:"kelvin_adjustment"`
+}
+
+// BrightnessTrackingConfig copies brightness and power state, but not color, from one light to another.
+type BrightnessTrackingConfig struct {
+	SourceEntity string `yaml:"source_entity"`
+	TargetEntity string `yaml:"target_entity"`
+}
+
+// validateBrightnessTracking rejects a target that another feature also commands. An all-night light
+// is allowed: tracking yields to it during the night.
+func (c *HueConfig) validateBrightnessTracking() error {
+	t := c.BrightnessTracking
+	if t == nil {
+		return nil
+	}
+	if !strings.HasPrefix(t.SourceEntity, "light.") || !strings.HasPrefix(t.TargetEntity, "light.") ||
+		t.SourceEntity == t.TargetEntity {
+		return fmt.Errorf("source_entity and target_entity must be two different light entities")
+	}
+	var taken []string
+	if c.ColorTracking != nil {
+		taken = append(taken, c.ColorTracking.TargetEntity)
+	}
+	if c.ColorMix != nil {
+		taken = append(taken, c.ColorMix.WarmLight, c.ColorMix.CoolLight)
+	}
+	for _, r := range c.Rooms {
+		if lc := r.LuxControl; lc != nil {
+			taken = append(taken, lc.Cans)
+			for _, f := range lc.FollowerLights {
+				taken = append(taken, f.Entity)
+			}
+		}
+		if r.AwayNightLight != nil {
+			taken = append(taken, r.AwayNightLight.Lights...)
+		}
+	}
+	if slices.Contains(taken, t.TargetEntity) {
+		return fmt.Errorf("target_entity %q is already controlled by another feature", t.TargetEntity)
+	}
+	return nil
 }
 
 // LoadConfig loads the Hue configuration from a YAML file
@@ -426,6 +470,9 @@ func LoadConfig(path string) (*HueConfig, error) {
 		(!strings.HasPrefix(config.ColorTracking.SourceEntity, "light.") ||
 			!strings.HasPrefix(config.ColorTracking.TargetEntity, "light.")) {
 		return nil, fmt.Errorf("invalid color tracking config: source_entity and target_entity must be light entities")
+	}
+	if err := config.validateBrightnessTracking(); err != nil {
+		return nil, fmt.Errorf("invalid brightness tracking config: %w", err)
 	}
 	if err := config.validateAwayNightLights(); err != nil {
 		return nil, fmt.Errorf("invalid away night light config: %w", err)
