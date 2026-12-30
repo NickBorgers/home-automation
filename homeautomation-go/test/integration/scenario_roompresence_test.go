@@ -976,9 +976,9 @@ func TestScenario_RoomPresence_OverlappingSuccessorKeepsStillPersonPresent(t *te
 	defer cleanup()
 	send := func(typ, id, cam string, entered []string, current ...string) {
 		t.Helper()
+		handled := mgr.GetShadowState().Outputs.EventsHandled
 		publishFrigate(t, server, typ, id, cam, entered, current...)
-		now := clk.Now()
-		require.Eventually(t, func() bool { return mgr.GetShadowState().Outputs.LastEventAt.Equal(now) },
+		require.Eventually(t, func() bool { return mgr.GetShadowState().Outputs.EventsHandled > handled },
 			5*time.Second, 10*time.Millisecond, "the plugin handled %s of %s", typ, id)
 	}
 	kitchenOn := func() bool { return mgr.GetShadowState().Outputs.Outputs["isKitchenOccupied"] }
