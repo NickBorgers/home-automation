@@ -998,8 +998,12 @@ other `$NAME` stays as written, so shell examples in a prompt reach the agent un
 
 When the container fails, the action writes a fixed `CI agent failed` annotation. The review summary shows
 job results and links to the workflow run. The job log shows setup output and fixed hook-gate outcomes. The
-agent conversation can contain production evidence. It goes to neither the job log nor a workflow artifact,
-because readers of a public repository can see both.
+agent conversation (the transcript) can contain production evidence. It never goes to the job log, the job
+summary or a PR comment. In a public repository it also never becomes a workflow artifact, because anyone can
+download those. In a private repository the action uploads the transcript and the hook-gate log as an artifact
+named `transcript-<container name>` and keeps it for 7 days (`transcript_retention_days`; `0` turns it off). The
+action reads `github.event.repository.private` itself, so a caller cannot turn the upload on for a public
+repository.
 
 #### Git hooks for agents that commit
 
@@ -1052,18 +1056,23 @@ One deadline, `timeout_minutes`, covers the agent, every hook run and every repa
 turn stops early enough to leave 3 minutes of reserve and one hook run. A repair turn starts only if enough time
 is left to run the hook once more.
 
-| Job | Agent deadline | One hook run | Repair turns | Job timeout |
-|-----|----------------|--------------|--------------|-------------|
-| `fix-test-failures` | 90 min | at most 15 min | 2, at most 10 min each | 135 min |
-| `implement-blockers` | 90 min | at most 15 min | 2, at most 10 min each | 120 min |
-| `resolve-issue` | 90 min | in the agent's own push | none | 120 min |
-| `merge-decision` | 60 min | none | none | 90 min |
-| Both conflict resolvers | 60 min | in the agent's own push | none | 120 min |
-| `ai-review` | 50 min | none | none | 80 min |
-| Other reviewers, with `combined-review` | 30 min | none | none | 60 min |
+| Job | Agent deadline | One hook run | Repair turns | Job timeout | Job timeout, local model |
+|-----|----------------|--------------|--------------|-------------|--------------------------|
+| `fix-test-failures` | 90 min | at most 15 min | 2, at most 10 min each | 135 min | 255 min |
+| `implement-blockers` | 90 min | at most 15 min | 2, at most 10 min each | 120 min | 240 min |
+| `resolve-issue` | 90 min | in the agent's own push | none | 120 min | 240 min |
+| `merge-decision` | 60 min | none | none | 90 min | 180 min |
+| Both conflict resolvers | 60 min | in the agent's own push | none | 120 min | 210 min |
+| `ai-review` | 50 min | none | none | 80 min | 160 min |
+| Other reviewers, with `combined-review` | 30 min | none | none | 60 min | 120 min |
 
 The job timeout leaves room for the wait for the test status (7 minutes), three image pulls (17 minutes) and, in the
 fix job, the PR Tests run (15 minutes).
+
+When an activity is switched to a local model (see [Local Models](#local-models)), the action doubles the agent
+deadline and the cap of one repair turn (`local_timeout_multiplier`). The cap of one hook run stays, because the
+hook does not use the model. The local job timeout is the usual one, plus the added agent time, plus 30 minutes
+for the wait for a slot and the start check. `test_local_model.py` checks this sum.
 
 #### 2.9 `implement-blockers`
 
@@ -1368,7 +1377,7 @@ Required approvals: 0  # AI assistant provides automated review
 
 ### Agent diagnostics
 
-Use job results, fixed status messages and workflow summaries to diagnose public workflow runs. The deprecation check parses its result on the runner and removes the local output afterward. Agent transcripts can contain private tool output and must stay out of public logs, summaries, and artifacts.
+Use job results, fixed status messages and workflow summaries to diagnose public workflow runs. The deprecation check parses its result on the runner and removes the local output afterward. Agent transcripts can contain private tool output and must stay out of public logs, summaries, and artifacts. A private repository keeps each transcript as a workflow artifact for a few days (see [Agent containers and timeouts](#agent-containers-and-timeouts)).
 
 ### Common Issues
 
@@ -1426,7 +1435,98 @@ The model for each path is overridable per-workflow via env vars passed into the
 | `ai-diagnose-workflow-failure.yml` | claude | `claude-sonnet-5-6` | Failure triage and classification |
 | `ha-deprecation-check.yml` | claude | `claude-sonnet-5-6` | Release-note scanning and issue creation |
 
+A repository variable can move each Codex activity from the model in this table to a local model. See
+[Local Models](#local-models).
+
 The workflow display names are `AI Assistant`, `AI Code Review`, and `AI Diagnose Workflow Failure`, with filenames `ai-assistant.yml`, `ai-code-review.yml`, and `ai-diagnose-workflow-failure.yml`. Plumbing is tool-agnostic so the underlying CLI can be swapped without renaming anything.
+
+### Local Models
+
+The gateway can also serve models that run on local hardware. They cost no API tokens, but they are slower and
+the hardware serves only a few requests at one time. Each Codex activity of the shared pipeline can move to a
+local model on its own. The cloud model stays the default and the fallback.
+
+**The switch.** The shared workflows read repository variables of the calling repository. A reusable workflow
+sees the caller's `vars`, so each calling repository switches for itself.
+
+| Variable | Value | Activity |
+|----------|-------|----------|
+| `CI_LOCAL_MODEL` | the model name on the gateway, for example `my-local-model` | The one local model for all activities |
+| `CI_LOCAL_REVIEWERS` | `true` | `combined-review` and the five specialist reviewers |
+| `CI_LOCAL_RESOLVE_ISSUE` | `true` | `resolve-issue` |
+| `CI_LOCAL_CONFLICTS` | `true` | Both conflict resolvers |
+| `CI_LOCAL_FIX_TESTS` | `true` | `fix-test-failures` |
+| `CI_LOCAL_MERGE_DECISION` | `true` | `merge-decision` |
+| `CI_LOCAL_IMPLEMENT_BLOCKERS` | `true` | `implement-blockers` |
+
+An activity uses the local model only when its variable is exactly `true` and `CI_LOCAL_MODEL` is set. Any other
+state is the cloud model of the [Model Selection](#model-selection) table. The job passes the name to the
+`local_model` input of `run-ci-agent`. The `CODEX_MODEL` line of the job stays: it is the fallback. The design
+note review and the pre-review inside `resolve-issue` keep their own model from another family. The two Claude
+Code workflows have no switch. A Codex job never runs a Claude model: the action refuses a local name that
+starts with `claude`.
+
+To switch an activity, set `CI_LOCAL_MODEL` once, then set the activity's variable:
+
+```bash
+gh variable set CI_LOCAL_MODEL --body my-local-model
+gh variable set CI_LOCAL_REVIEWERS --body true
+# Back to the cloud model:
+gh variable delete CI_LOCAL_REVIEWERS
+```
+
+A change applies to runs that start after it. Before you switch an activity, check on your own PRs that the local
+model is good enough for it. Judging and open-ended fixing need more from a model than a review against written
+rules. Start with one activity and read its job summaries.
+
+**What the action does with a local model** (`.github/actions/run-ci-agent/local-model.sh`, inside the agent
+container, after the pre-script and before the agent starts):
+
+1. **Slot.** It takes one of `local_max_parallel` slots (default 4). If none gets free within
+   `local_slot_wait_minutes` (default 20), the agent runs on the cloud model.
+2. **Start check.** It sends one small request to the local model and waits up to `local_preflight_seconds`
+   (default 180), because a model that is not loaded yet answers slowly. A failure gets one retry. If the second
+   request also fails (gateway down, model unknown, a 5xx answer, no answer in time), the agent gives its slot
+   back and runs on the cloud model.
+3. **Codex config.** `configure-ai.sh` writes the config again with the local model and the settings a local model
+   needs: no reasoning summaries, no web search, a context window of 120,000 tokens with auto-compaction at
+   100,000, the Responses API, and a long stream idle timeout.
+4. **Deadlines.** The agent deadline and the repair-turn cap are doubled (see [Hook Timing](#hook-timing)). The
+   wait for a slot and the start check do not count against the agent deadline.
+
+The job summary gets one line for each agent: `**Model (<job>):** This agent used the local model.`, or the
+reason for the fallback and `This agent used the cloud model.` A fallback is also a warning annotation on the
+run. The `model_backend` output of the action is `local` or `cloud`. The container hands over one outcome word
+and the action prints a fixed sentence for it, so no agent text reaches the public log this way.
+
+**The fallback happens only before the agent starts.** Once the agent runs, the model does not change. If the
+local model fails in the middle of a run, the job fails, exactly as with a cloud model. So one PR comment never
+mixes two models, and a half-done run is never repeated silently on a paid model.
+
+**What protects the model host.**
+
+- *One model.* All activities share the one name in `CI_LOCAL_MODEL`. A repository cannot ask for two local
+  models at the same time.
+- *At most `local_max_parallel` agents.* A slot is a Docker volume (`ci-agent-local-model-slot-<n>`) that the
+  action mounts into the agent container. The agent holds a `flock` on it until its container ends, also when the
+  job is cancelled or times out. Every agent container on one Docker host sees the same volumes, whichever runner
+  or repository started it. A GitHub `concurrency` group is not used for this: a group keeps one pending job and
+  cancels the others, and it does not reach across repositories.
+
+What this does not guarantee:
+
+- Two repositories with different `CI_LOCAL_MODEL` values can ask for two models. Give every repository that
+  shares a model host the same value.
+- When you change `CI_LOCAL_MODEL`, runs that already started keep the old name. Turn the activity variables off
+  and wait for those runs to end, then change the name.
+- The slots count agents on one Docker host. Runners on a second Docker host have their own slots. Callers must
+  also use the same `local_max_parallel`.
+- A slot limits agents, not requests. An agent usually has one request open. `resolve-issue` can add one when a
+  review script falls back to the implementer's model.
+- Other users of the gateway are outside this limit.
+
+**Transcripts.** To compare models, read the transcript artifact of a private repository (see
+[Agent containers and timeouts](#agent-containers-and-timeouts)). A public repository has no transcript artifact.
 
 ### Weekly Model Updates
 
@@ -1434,6 +1534,7 @@ The `update-ai-models` job of `update-ai-clis.yml` runs each Monday. It reads th
 
 - It never changes the tier, never proposes a preview for a stable pin, and never merges. CLI versions get their own PR.
 - It sees only models that the gateway lists. A model name outside a `*_MODEL` variable is not checked.
+- It does not see repository variables, so it never changes `CI_LOCAL_MODEL`.
 - A closed PR comes back the next week while a newer model is listed.
 - Repositories that call the pipeline at a tag get the new models when the tag moves (see [Changing the Pipeline Safely](#changing-the-pipeline-safely)).
 
