@@ -11,6 +11,12 @@ The vacuum plugin (`homeautomation-go/internal/plugins/vacuum/`) does two things
 
 This page covers the scheduler. It is off unless `vacuum_config.yaml` sets `scheduler.mode`.
 
+## Reachability alerts
+
+When the robot reports "Cannot reach target," the alert names the scheduled room if the active run has one target.
+For a run with several targets or no known scheduled room, the alert keeps the generic error text.
+Reminders keep the target from the error report, even after the run ends. Quiet-hours rules still apply.
+
 ## Verified error recovery
 
 A transition to the error sensor's no-error value starts silent recovery verification.

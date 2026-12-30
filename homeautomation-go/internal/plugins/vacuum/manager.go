@@ -61,13 +61,14 @@ type Manager struct {
 	unavailableDebounceDelay time.Duration
 	unavailableDebounceClock clock.Clock
 
-	mu              sync.Mutex
-	currentError    string
-	lastAnnouncedAt time.Time
-	clearClock      clock.Clock
-	clearTimer      clock.Timer
-	clearGen        uint64
-	recoveryPending bool
+	mu                 sync.Mutex
+	currentError       string
+	currentErrorTarget string
+	lastAnnouncedAt    time.Time
+	clearClock         clock.Clock
+	clearTimer         clock.Timer
+	clearGen           uint64
+	recoveryPending    bool
 	// conditionResolved is set when a resolution condition resolves while the error sensor is nominal. It
 	// shows that someone fixed something, even if the last error was one the robot clears by itself.
 	conditionResolved bool
@@ -210,6 +211,7 @@ func (m *Manager) Stop() {
 func (m *Manager) Reset() error {
 	m.mu.Lock()
 	m.currentError = ""
+	m.currentErrorTarget = ""
 	m.lastAnnouncedAt = time.Time{}
 	m.cancelRecoveryLocked()
 	m.mu.Unlock()
@@ -253,13 +255,25 @@ func (m *Manager) handleErrorChange(entityID string, oldState, newState *ha.Stat
 	}
 
 	m.mu.Lock()
+	sameError := value == m.currentError
+	if !sameError || !m.nominalSince.IsZero() {
+		m.currentErrorTarget = ""
+		if value == "Cannot reach target" {
+			scheduler := m.shadowTracker.GetState().Outputs.Scheduler
+			if scheduler != nil && scheduler.Run != nil && scheduler.Run.Origin == originScheduler &&
+				len(scheduler.Run.Targets) == 1 {
+				m.currentErrorTarget = strings.ReplaceAll(scheduler.Run.Targets[0], "_", " ")
+			}
+		}
+	}
 	m.nominalSince = time.Time{}
 	m.cancelRecoveryLocked()
-	if value == m.currentError {
+	if sameError {
 		m.mu.Unlock()
 		return
 	}
 	m.currentError = value
+	target := m.currentErrorTarget
 	m.mu.Unlock()
 
 	m.shadowTracker.SetCurrentError(value)
@@ -267,7 +281,7 @@ func (m *Manager) handleErrorChange(entityID string, oldState, newState *ha.Stat
 		zap.String("entity", entityID),
 		zap.String("error", value))
 
-	m.maybeAnnounce(value)
+	m.maybeAnnounce(value, target)
 }
 
 // isUnresolved reports whether a resolution condition held a real, unresolved value. A return from
@@ -359,6 +373,7 @@ func (m *Manager) verifyClear(gen uint64) {
 	selfCleared := !m.conditionResolved &&
 		slices.Contains(m.cfg.Vacuum.ClearAnnouncement.SelfClearingErrors, clearedError)
 	m.currentError = ""
+	m.currentErrorTarget = ""
 	m.lastAnnouncedAt = time.Time{}
 	m.clearTimer = nil
 	m.recoveryPending = false
@@ -413,9 +428,12 @@ func (m *Manager) maybeAnnounceClear() {
 // announcement. When the alerter returns notify.ErrSuppressedAsleep (sleep
 // protected), we track suppression in shadow state so the announcement replays
 // on wake.
-func (m *Manager) maybeAnnounce(errorDesc string) {
+func (m *Manager) maybeAnnounce(errorDesc, target string) {
 	now := m.timeProvider.Now()
 	message := fmt.Sprintf("%s: %s", m.cfg.Vacuum.Announcement.MessagePrefix, errorDesc)
+	if target != "" {
+		message += ". Scheduled room: " + target + "."
+	}
 
 	if m.alerter == nil {
 		m.logger.Warn("alerter not configured, skipping vacuum announcement")
@@ -497,8 +515,9 @@ func (m *Manager) tickRepeat() {
 			m.mu.Unlock()
 			return
 		}
+		target := m.currentErrorTarget
 		m.mu.Unlock()
-		m.maybeAnnounce(currentErr)
+		m.maybeAnnounce(currentErr, target)
 	}
 }
 
