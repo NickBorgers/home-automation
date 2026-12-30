@@ -2,6 +2,9 @@ package integration
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -9,13 +12,18 @@ import (
 	"homeautomation/internal/alert"
 	"homeautomation/internal/clock"
 	"homeautomation/internal/ha"
+	"homeautomation/internal/housemap"
 	"homeautomation/internal/notify"
 	"homeautomation/internal/ntfy"
 	"homeautomation/internal/plugins/vacuum"
 	"homeautomation/internal/state"
 	"homeautomation/internal/testlogger"
 	"homeautomation/internal/tts"
+	"homeautomation/internal/valetudo/valetudotest"
+	pkgha "homeautomation/pkg/ha"
+	"homeautomation/pkg/occupancy"
 	"homeautomation/pkg/plugin"
+	pkgstate "homeautomation/pkg/state"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,6 +49,118 @@ import (
 // ============================================================================
 
 const vacuumErrorEntity = "sensor.valetudo_test_error"
+
+func TestScenario_VacuumError_ReachabilityUsesScheduledTarget(t *testing.T) {
+	t.Parallel()
+	const generic = "Casper needs attention: Cannot reach target"
+	for _, test := range []struct {
+		name    string
+		targets int
+		message string
+	}{
+		{"single room", 1, generic + ". Scheduled room: pantry."},
+		{"multiple rooms", 2, generic},
+		{"no run", 0, generic},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			server, client, states, cleanup := setupTest(t)
+			t.Cleanup(cleanup)
+			clk := clock.NewMockClock(vacuumT0)
+			server.SetState(vacuumErrorEntity, "No error", nil)
+			for index, room := range []string{"pantry", "kitchen"} {
+				dirty := "off"
+				if index < test.targets {
+					dirty = "on"
+				}
+				entity := "input_boolean.vacuum_dirty_" + room
+				server.SetState(entity, dirty, nil)
+				server.SetState("input_datetime.vacuum_cleaned_"+room, "", map[string]interface{}{
+					"timestamp": float64(vacuumT0.Add(-time.Hour).Unix()),
+				})
+			}
+			require.NoError(t, states.SetBool("isMasterAsleep", false))
+			robot := valetudotest.New()
+			t.Cleanup(robot.Close)
+			x, y := vacuumPixel(1, 1)
+			robot.SetChargerPixel(x, y)
+			robot.SetRobotPixel(x, y, true)
+			robot.AddSegment("1", "Pantry")
+			robot.AddSegment("2", "Kitchen")
+			hub := occupancy.NewHub()
+			hub.Publish(map[string]occupancy.Status{"mud": {Seen: true}, "pantry": {Seen: true}, "kitchen": {Seen: true}})
+			configDir := t.TempDir()
+			mapPath := filepath.Join("..", "..", "internal", "plugins", "vacuum", "testdata", housemap.FileName)
+			mapData, err := os.ReadFile(mapPath)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(configDir, housemap.FileName), mapData, 0o600))
+			config := fmt.Sprintf(`vacuum:
+  error_sensor_id: %s
+  announcement: {repeat_interval: 2m}
+  scheduler:
+    mode: active
+    valetudo_url: %q
+    track_interval: 10ms
+    batch: {max_cost: 100}
+    rooms:
+      pantry: {segment_id: "1", full: 24h}
+      kitchen: {segment_id: "2", full: 24h}
+`, vacuumErrorEntity, robot.URL)
+			require.NoError(t, os.WriteFile(filepath.Join(configDir, "vacuum_config.yaml"), []byte(config), 0o600))
+			logger := testlogger.New()
+			synth := &tts.MockSynthesizer{URL: "http://test/audio/vacuum.mp3"}
+			notifier := notify.NewManager(client, states, synth, notify.DefaultConfig(), logger, false)
+			push := ntfy.NewMockClient()
+			vacuumPlugin, err := plugin.Get("vacuum").Factory(&plugin.Context{
+				ShutdownCtx: context.Background(), HAClient: pkgha.WrapClient(client), StateManager: pkgstate.WrapManager(states),
+				Logger: logger, ConfigDir: configDir, TimeProvider: clk, Occupancy: hub,
+				Notifier: notifier, AlertNotifier: alert.NewManager(push, notifier, logger),
+			})
+			require.NoError(t, err)
+			manager := vacuumPlugin.(interface{ GetManager() *vacuum.Manager }).GetManager()
+			manager.SetRepeatCheckIntervalForTest(time.Hour)
+
+			t.Log("GIVEN: The scheduler has the expected target set before the robot reports an error")
+			require.NoError(t, vacuumPlugin.Start())
+			t.Cleanup(vacuumPlugin.Stop)
+			require.Eventually(t, func() bool {
+				scheduler := manager.GetShadowState().Outputs.Scheduler
+				return scheduler != nil && scheduler.Plan != nil
+			}, stateWaitTimeout, statePollInterval)
+			clk.Advance(2 * time.Minute)
+			require.Eventually(t, func() bool {
+				scheduler := manager.GetShadowState().Outputs.Scheduler
+				if test.targets == 0 {
+					return scheduler.Run == nil
+				}
+				return scheduler.Run != nil && len(scheduler.Run.Targets) == test.targets
+			}, stateWaitTimeout, statePollInterval)
+
+			t.Log("WHEN: The robot reports Cannot reach target two minutes later")
+			clk.Advance(2 * time.Minute)
+			robot.SetStatus("error", "none")
+			server.SetState(vacuumErrorEntity, "Cannot reach target", nil)
+			require.Eventually(t, func() bool {
+				return manager.GetShadowState().Outputs.AnnouncementsSinceErrorBegan == 1
+			}, stateWaitTimeout, statePollInterval)
+
+			t.Log("THEN: Speech and push name only a single known target, including on the next reminder")
+			if test.targets > 0 {
+				robot.SetStatus("idle", "none")
+				require.Eventually(t, func() bool {
+					return manager.GetShadowState().Outputs.Scheduler.Run == nil
+				}, stateWaitTimeout, statePollInterval)
+			}
+			clk.Advance(3 * time.Minute)
+			manager.TickRepeatForTest()
+			assert.Equal(t, []string{test.message, test.message}, synth.Messages())
+			calls := push.GetCalls()
+			require.Len(t, calls, 2)
+			assert.Equal(t, test.message, calls[0].Body)
+			assert.Equal(t, test.message, calls[1].Body)
+		})
+	}
+}
 
 type vacuumEnv struct {
 	server   *MockHAServer
