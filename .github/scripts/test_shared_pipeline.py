@@ -315,7 +315,10 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.codex_config().count("\n"), len(self.codex_config().splitlines()))
         self.assertIn('model = "gpt-1-cloud"', self.codex_config())
-        self.assertNotIn("model_context_window", tomllib.loads(self.codex_config()))
+        config = tomllib.loads(self.codex_config())
+        # The non-default local profile may name a window; the default run must not.
+        self.assertNotIn("model_context_window", config)
+        self.assertEqual(config["model_provider"], "litellm")
         self.assertFalse((self.stub / "curl").exists())
         self.assertFalse((self.tmp / "model-note").exists())
         self.assertIn("exec --json --dangerously-bypass-approvals-and-sandbox --model gpt-1-cloud",
@@ -329,7 +332,7 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertEqual(config["model"], "local-1")
         self.assertEqual((config["model_reasoning_summary"], config["web_search"]), ("none", "disabled"))
         self.assertLess(config["model_auto_compact_token_limit"], config["model_context_window"])
-        self.assertLessEqual(config["model_context_window"], 128000)
+        self.assertEqual(config["model_context_window"], 327680)
         provider = config["model_providers"]["litellm"]
         self.assertEqual(provider["wire_api"], "responses")
         self.assertGreaterEqual(provider["stream_idle_timeout_ms"], 600000)

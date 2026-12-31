@@ -1489,7 +1489,7 @@ container, after the pre-script and before the agent starts):
    with HTTP 200. A failure gets one retry, even if the gateway sends HTTP 200 headers before the body times out.
    If the second request also fails, the agent gives its slot back. It runs on the cloud model.
 3. **Codex config.** `configure-ai.sh` writes the config again with the local model and the settings a local model
-   needs: no reasoning summaries, no web search, a context window of 120,000 tokens with auto-compaction at
+   needs: no reasoning summaries, no web search, a context window of 327,680 tokens with auto-compaction at
    100,000, the Responses API, and a long stream idle timeout.
 4. **Deadlines.** The agent deadline and the repair-turn cap are doubled (see [Hook Timing](#hook-timing)). The
    wait for a slot and the start check do not count against the agent deadline.

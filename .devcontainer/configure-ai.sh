@@ -28,7 +28,7 @@ write_codex_config() {
   if [ "${CODEX_LOCAL_MODEL:-false}" = true ]; then
     model_settings='model_reasoning_summary = "none"
 web_search = "disabled"
-model_context_window = '"${CODEX_LOCAL_CONTEXT_WINDOW:-120000}"'
+model_context_window = '"${CODEX_LOCAL_CONTEXT_WINDOW:-327680}"'
 model_auto_compact_token_limit = '"${CODEX_LOCAL_COMPACT_LIMIT:-100000}"
     provider_settings='wire_api = "responses"
 stream_idle_timeout_ms = 1800000'
