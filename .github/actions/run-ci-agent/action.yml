@@ -101,7 +101,7 @@ inputs:
       How many agents may use the local model at one time on one Docker host.
       Every caller that shares the host must give the same number.
     required: false
-    default: '6'
+    default: '8'
   local_slot_wait_minutes:
     description: How long an agent waits for a free local slot before it runs on the cloud model.
     required: false
