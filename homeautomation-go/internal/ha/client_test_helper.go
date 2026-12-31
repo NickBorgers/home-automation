@@ -22,7 +22,6 @@ type TestFixture struct {
 	conn      *websocket.Conn
 	token     string
 	requestCh chan interface{}
-	done      chan struct{}
 }
 
 // RequestHandler processes a request and returns a response message.
@@ -43,19 +42,9 @@ func NewTestFixture(t *testing.T, handler RequestHandler) *TestFixture {
 		t:         t,
 		token:     token,
 		requestCh: make(chan interface{}, 10),
-		done:      make(chan struct{}),
 	}
 
 	fixture.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Recover from websocket panics during test cleanup.
-		// When fixture.Close() runs while conn.ReadMessage() is blocked,
-		// gorilla/websocket may panic with "repeated read on failed websocket connection".
-		defer func() {
-			if r := recover(); r != nil {
-				// Expected during test cleanup — connection closed while reading
-			}
-		}()
-
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			t.Errorf("Failed to upgrade connection: %v", err)
@@ -76,29 +65,10 @@ func NewTestFixture(t *testing.T, handler RequestHandler) *TestFixture {
 		success := true
 		conn.WriteJSON(Message{ID: subMsg.ID, Type: "result", Success: &success})
 
-		// Handle requests until done
 		for {
-			select {
-			case <-fixture.done:
-				return
-			default:
-			}
-
-			conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 			_, data, err := conn.ReadMessage()
 			if err != nil {
-				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-					return
-				}
-				if websocket.IsUnexpectedCloseError(err) {
-					return
-				}
-				// Check for connection-closed errors (e.g., net.OpError after Close())
-				if strings.Contains(err.Error(), "use of closed network connection") {
-					return
-				}
-				// Timeout is expected, continue
-				continue
+				return
 			}
 
 			// Parse message type
@@ -171,7 +141,6 @@ func NewTestFixture(t *testing.T, handler RequestHandler) *TestFixture {
 
 // Close shuts down the fixture
 func (f *TestFixture) Close() {
-	close(f.done)
 	f.Client.Disconnect()
 	f.Server.Close()
 }

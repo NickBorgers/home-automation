@@ -201,6 +201,10 @@ func TestClient_GetCurrentUserID(t *testing.T) {
 			})
 			defer fixture.Close()
 
+			if !tt.wantErr {
+				t.Log("The fixture must answer requests after more than 100 ms of idle time")
+				time.Sleep(300 * time.Millisecond)
+			}
 			id, err := fixture.Client.GetCurrentUserID()
 			if tt.wantErr {
 				assert.Error(t, err)
