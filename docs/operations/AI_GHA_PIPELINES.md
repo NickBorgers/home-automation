@@ -1482,7 +1482,7 @@ rules. Start with one activity and read its job summaries.
 **What the action does with a local model** (`.github/actions/run-ci-agent/local-model.sh`, inside the agent
 container, after the pre-script and before the agent starts):
 
-1. **Slot.** It takes one of `local_max_parallel` slots (default 4). If none gets free within
+1. **Slot.** It takes one of `local_max_parallel` slots (default 6). If none gets free within
    `local_slot_wait_minutes` (default 20), the agent runs on the cloud model.
 2. **Start check.** It sends one small request to the local model and waits up to `local_preflight_seconds`
    (default 180), because a model that is not loaded yet answers slowly. The check needs a completed request
@@ -1521,6 +1521,12 @@ What this does not guarantee:
   and wait for those runs to end, then change the name.
 - The slots count agents on one Docker host. Runners on a second Docker host have their own slots. Callers must
   also use the same `local_max_parallel`.
+- The default of 6 lets the five reviewers of one full round start together. Set `local_max_parallel` no higher
+  than the number of parallel requests the model server accepts. More agents at once make each agent slower,
+  so check the longest job against its time limit when you raise the number.
+  The right number also depends on the model. Some models gain total throughput from more parallel requests,
+  and some do not. Measure the model in `CI_LOCAL_MODEL` before you raise the number, and again when you
+  change the model.
 - A slot limits agents, not requests. An agent usually has one request open. `resolve-issue` can add one when a
   review script falls back to the implementer's model.
 - Other users of the gateway are outside this limit.
