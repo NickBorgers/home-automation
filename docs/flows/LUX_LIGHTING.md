@@ -71,14 +71,23 @@ xychart-beta
 
 ## Manually switched fixed-white mix
 
-An optional `color_mix` in `hue_config.yaml` uses only the Kelvin part of `lux_curve`. A qualifying
-`off` → `on` report from either light can start the mix, whether triggered by a person or an
-automation. The configured Pico's on press also starts the mix. The warm light goes to full
-brightness. The cool light ramps linearly from off at `warm_kelvin` to full at `cool_kelvin`,
-clamped outside those endpoints.
-This approximates the house color using two dimmers; it does not send color-temperature commands.
-Pico on and off commands request a zero-second transition instead of the dimmers' default fade.
-Curve updates and activation from a light's state report still use the default fade.
+An optional `color_mix` in `hue_config.yaml` puts two fixed-white dimmers on the house curve. People
+switch the room; the plugin picks the level. A qualifying `off` → `on` report from either light can start
+the mix, whether triggered by a person or an automation. The configured Pico's on press also starts it.
+
+- **Color.** The curve's Kelvin sets the balance at full output. The warm light is full. The cool light
+  goes linearly from off at `warm_kelvin` to full at `cool_kelvin`, clamped outside those endpoints. This
+  approximates the house color; it does not send color-temperature commands.
+- **Brightness.** With calibration tables, both lights then dim by the same share of their lux until
+  together they give the curve's lux times `lux_scale`. The warm light stays at 1% or more. Without
+  tables, the mix follows only Kelvin and the warm light stays full. Daylight is not subtracted, so
+  this suits a room that gets little of it.
+- **Task light.** With `task_light` set, a Pico on press while the lights are on switches to that level.
+  The next press returns to the curve. Task light stays until a press, a change by hand, or off. When the
+  curve is already at least as bright, the press goes to the curve instead.
+
+Pico commands request a zero-second transition instead of the dimmers' default fade. Curve updates and
+activation from a light's state report still use the default fade.
 
 ```yaml
 # Made-up example; set entity and device IDs only in deployment configuration.
@@ -87,23 +96,35 @@ color_mix:
   cool_light: light.example_cool
   warm_kelvin: 3000
   cool_kelvin: 4000
-  pico_device_id: example-pico  # Optional
+  pico_device_id: example-pico  # Optional; task_light needs it
+  # Optional from here on. Set both tables or neither. Each must end at 100%.
+  lux_scale: 1.0
+  warm_calibration: [{brightness_pct: 50, lux: 40}, {brightness_pct: 100, lux: 120}]
+  cool_calibration: [{brightness_pct: 50, lux: 60}, {brightness_pct: 100, lux: 180}]
+  task_light: {warm_pct: 60, cool_pct: 0}
 ```
 
 ```mermaid
 flowchart TD
-    On[Qualifying light turn-on] --> Mix[Apply current fixed-white mix]
-    PicoOn[Pico on] -->|Zero-second transition| Mix
-    Tick[House curve tick] --> Following{Both lights still match the active mix?}
-    Following -->|Yes| Adjust[Update only the cool dimmer]
-    Following -->|No or no active mix| Leave[Leave both lights alone]
-    Off[Pico off] -->|Zero-second transition| Stop[Stop following and turn both lights off]
+    On[Qualifying light turn-on] --> Mix[Apply the curve]
+    PicoOn[Pico on] --> IsOn{Room already on?}
+    IsOn -->|No| Mix
+    IsOn -->|"Yes, at task light"| Mix
+    IsOn -->|"Yes, not at task light"| Brighter{Task light set and<br/>brighter than the curve?}
+    Brighter -->|No| Mix
+    Brighter -->|Yes| Task[Apply task light]
+    Tick[House curve tick] --> Following{Both lights still match the last command?}
+    Following -->|"Yes, on the curve"| Adjust[Update the lights that changed]
+    Following -->|"Yes, at task light"| Leave[Leave both lights alone]
+    Following -->|No, or not following| Leave
+    Off[Pico off] --> Stop[Stop following and turn both lights off]
 ```
 
 An off room never comes on from a curve tick. A curve tick stops tracking if reported brightness or
-power differs from the mix; a change restored before a tick may go undetected. Once tracking stops,
-turn both lights off and start a new session, or press Pico on to resume. An automation meant to turn
-the whole room off should target both lights, not just one.
+power differs from the last command; a change restored before a tick may go undetected. Once tracking
+stops, turn both lights off and start a new session to resume, or press Pico on. If that press gives task
+light, press once more for the curve. An automation meant to turn the whole room off should target both
+lights, not just one.
 Before enabling the mix, make sure the Pico is not also bound in `pico_config.yaml` or another
 automation. Do not put the pair under separate automatic scene or lux control.
 

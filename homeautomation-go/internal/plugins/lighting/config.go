@@ -295,12 +295,8 @@ func (c *HueConfig) validateLux() error {
 				prev = p
 			}
 		}
-		prevPct, prevLux := 0, 0.0
-		for _, cp := range lc.Calibration {
-			if cp.BrightnessPct <= prevPct || cp.BrightnessPct > 100 || cp.Lux < prevLux {
-				return fmt.Errorf("room %q: calibration must rise in brightness_pct (1-100) and lux", r.HueGroup)
-			}
-			prevPct, prevLux = cp.BrightnessPct, cp.Lux
+		if !calibrationRises(lc.Calibration) {
+			return fmt.Errorf("room %q: calibration must rise in brightness_pct (1-100) and lux", r.HueGroup)
 		}
 		if lc.Mode == LuxModeActive {
 			if !lc.Calibrated || len(lc.Calibration) == 0 {
@@ -309,6 +305,18 @@ func (c *HueConfig) validateLux() error {
 		}
 	}
 	return nil
+}
+
+// calibrationRises reports whether brightness rises within 1-100 and lux never falls.
+func calibrationRises(table []CalibrationPoint) bool {
+	prevPct, prevLux := 0, 0.0
+	for _, cp := range table {
+		if cp.BrightnessPct <= prevPct || cp.BrightnessPct > 100 || cp.Lux < prevLux {
+			return false
+		}
+		prevPct, prevLux = cp.BrightnessPct, cp.Lux
+	}
+	return true
 }
 
 func (c *LuxCurveConfig) darkBelowLux() float64 {
@@ -389,13 +397,54 @@ type HueConfig struct {
 	AllNightLights     map[string]int            `yaml:"all_night_lights"`
 }
 
-// ColorMixConfig follows the house Kelvin curve with a manually switched pair of fixed-white lights.
+// ColorMixConfig follows the house curve with a manually switched pair of fixed-white lights. Without
+// calibration tables it follows only the curve's Kelvin, with the warm light at full.
 type ColorMixConfig struct {
 	WarmLight    string `yaml:"warm_light"`
 	CoolLight    string `yaml:"cool_light"`
 	WarmKelvin   int    `yaml:"warm_kelvin"`
 	CoolKelvin   int    `yaml:"cool_kelvin"`
 	PicoDeviceID string `yaml:"pico_device_id"`
+
+	LuxScale        float64             `yaml:"lux_scale"` // scales the curve's lux for this pair (0 means 1)
+	WarmCalibration []CalibrationPoint  `yaml:"warm_calibration"`
+	CoolCalibration []CalibrationPoint  `yaml:"cool_calibration"`
+	TaskLight       *ColorMixTaskConfig `yaml:"task_light"`
+}
+
+// ColorMixTaskConfig is the brighter level a Pico on press gives while the lights are already on.
+type ColorMixTaskConfig struct {
+	WarmPct int `yaml:"warm_pct"`
+	CoolPct int `yaml:"cool_pct"`
+}
+
+func (c *ColorMixConfig) validate() error {
+	if !strings.HasPrefix(c.WarmLight, "light.") || !strings.HasPrefix(c.CoolLight, "light.") ||
+		c.WarmLight == c.CoolLight || c.WarmKelvin <= 0 || c.CoolKelvin <= c.WarmKelvin {
+		return fmt.Errorf("need distinct light entities and 0 < warm_kelvin < cool_kelvin")
+	}
+	if (len(c.WarmCalibration) == 0) != (len(c.CoolCalibration) == 0) {
+		return fmt.Errorf("warm_calibration and cool_calibration must be set together")
+	}
+	for _, table := range [][]CalibrationPoint{c.WarmCalibration, c.CoolCalibration} {
+		if len(table) == 0 {
+			continue
+		}
+		if !calibrationRises(table) {
+			return fmt.Errorf("calibration must rise in brightness_pct (1-100) and lux")
+		}
+		if last := table[len(table)-1]; last.BrightnessPct != 100 || last.Lux <= 0 {
+			return fmt.Errorf("calibration must end at brightness_pct 100 with lux > 0")
+		}
+	}
+	if c.LuxScale < 0 || (c.LuxScale != 0 && len(c.WarmCalibration) == 0) {
+		return fmt.Errorf("lux_scale must not be negative and needs calibration tables")
+	}
+	if t := c.TaskLight; t != nil && (len(c.WarmCalibration) == 0 || c.PicoDeviceID == "" ||
+		t.WarmPct < 0 || t.WarmPct > 100 || t.CoolPct < 0 || t.CoolPct > 100 || t.WarmPct+t.CoolPct == 0) {
+		return fmt.Errorf("task_light needs calibration tables, pico_device_id, and percents 0-100 with at least one above 0")
+	}
+	return nil
 }
 
 // ColorTrackingConfig copies color, but not brightness or power state, between light groups.
@@ -462,10 +511,10 @@ func LoadConfig(path string) (*HueConfig, error) {
 	if err := config.validateLux(); err != nil {
 		return nil, fmt.Errorf("invalid lux config: %w", err)
 	}
-	if mix := config.ColorMix; mix != nil &&
-		(!strings.HasPrefix(mix.WarmLight, "light.") || !strings.HasPrefix(mix.CoolLight, "light.") ||
-			mix.WarmLight == mix.CoolLight || mix.WarmKelvin <= 0 || mix.CoolKelvin <= mix.WarmKelvin) {
-		return nil, fmt.Errorf("invalid color_mix config: need distinct light entities and 0 < warm_kelvin < cool_kelvin")
+	if config.ColorMix != nil {
+		if err := config.ColorMix.validate(); err != nil {
+			return nil, fmt.Errorf("invalid color_mix config: %w", err)
+		}
 	}
 	if config.ColorTracking != nil &&
 		(!strings.HasPrefix(config.ColorTracking.SourceEntity, "light.") ||
