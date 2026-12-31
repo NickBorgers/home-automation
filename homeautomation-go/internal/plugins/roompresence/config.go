@@ -484,10 +484,14 @@ func (c *Config) BoundaryAreas(zone string) (area, beyond string, ok bool) {
 	return z.Area, z.Beyond, z.Kind == zoneBoundary
 }
 
-// neighbors reports whether a person can walk from area a to area b without a boundary zone.
+// neighbors reports whether a person can walk from area a to area b without a boundary zone. An area that is not
+// in the config, such as a room that only the robot vacuum knows, has no neighbors.
 func (c *Config) neighbors(a, b string) bool {
 	if a == b {
 		return true
+	}
+	if c.Areas[a] == nil || c.Areas[b] == nil {
+		return false
 	}
 	for _, n := range c.Areas[a].Neighbors {
 		if n == b {

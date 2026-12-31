@@ -39,7 +39,7 @@ func TestScenario_RoomPresence_VacuumWithMiddlingScoreIsNotAPerson(t *testing.T)
 		zones := []string{"hall_to_bedroom", "hall"}
 		payload, err := json.Marshal(map[string]interface{}{"type": typ, "after": map[string]interface{}{
 			"id": id, "camera": "cam_hall", "label": "person", "top_score": score,
-			"entered_zones": zones, "current_zones": zones, "false_positive": false,
+			"entered_zones": zones, "current_zones": []string{"hall"}, "false_positive": false,
 		}})
 		require.NoError(t, err)
 		require.Equal(t, 1, server.PublishMQTT("frigate/events", string(payload)))

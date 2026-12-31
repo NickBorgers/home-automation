@@ -455,7 +455,10 @@ and shadow state gives the outcome `score too low for a person near the robot va
 - a track in or next to an area where a camera saw a person within `handoff_window`, so normal hand-off still works.
 
 A real person who comes from a room that no camera sees, and whom the camera sees badly, counts late or not at all
-until the robot has gone. Choose the value from scores of your own cameras: compare tracks near the robot while
+until the robot has gone. The same goes for a person whom the camera in the last room lost longer than
+`handoff_window` ago: their token stays in that room until the score is high enough. "Next to" means `neighbors`, or
+the two sides of the doorway the track is in. When Frigate still follows the robot a minute after it docked, that track
+counts then. Choose the value from scores of your own cameras: compare tracks near the robot while
 everybody is in bed with tracks while people are up. With the default of 0 the rule is off.
 
 When Frigate marks an object `false_positive`, the tracker drops it before any start or takeover rule. Shadow

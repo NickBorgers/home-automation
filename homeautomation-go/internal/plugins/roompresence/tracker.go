@@ -175,16 +175,15 @@ type Tracker struct {
 	// vacuumArea is the area the robot vacuum is in, or "". A person can share an area with the robot, so its
 	// location alone never rejects a track. It only raises the score a new track needs; see doubtNearVacuum.
 	vacuumArea string
-	// vacuumLast is the last area the robot was in, and vacuumLastAt is when it was last there.
-	vacuumLast   string
-	vacuumLastAt time.Time
+	// vacuumSeen is when the robot was last in each area. A track message can come after the robot moved on.
+	vacuumSeen map[string]time.Time
 }
 
 // SetVacuumArea records the area the robot vacuum is in, or "" when it is docked or not known.
 func (t *Tracker) SetVacuumArea(now time.Time, area string) {
 	t.vacuumArea = area
 	if area != "" {
-		t.vacuumLast, t.vacuumLastAt = area, now
+		t.vacuumSeen[area] = now
 	}
 }
 
@@ -193,6 +192,7 @@ func NewTracker(cfg *Config) *Tracker {
 	t := &Tracker{
 		cfg:           cfg,
 		tokens:        make(map[string]*token),
+		vacuumSeen:    make(map[string]time.Time),
 		active:        make(map[string]*track),
 		areaLastSeen:  make(map[string]time.Time),
 		areaSeenSince: make(map[string]time.Time),
@@ -321,16 +321,18 @@ func (t *Tracker) doubtNearVacuum(now time.Time, tr *track, obj FrigateObject) b
 	if t.cfg.VacuumMinScore == 0 || tr.confirmed || obj.TopScore == 0 || obj.TopScore >= t.cfg.VacuumMinScore {
 		return false
 	}
-	if t.vacuumLast == "" || now.Sub(t.vacuumLastAt) > vacuumLinger {
-		return false
-	}
 	near := false
 	areas, doorways := t.firstMessageZones(obj)
 	for _, d := range doorways {
 		areas = append(areas, d.Area, d.Beyond)
 	}
-	for _, a := range areas {
-		near = near || t.cfg.neighbors(a, t.vacuumLast)
+	for robot, at := range t.vacuumSeen {
+		if now.Sub(at) > vacuumLinger {
+			continue
+		}
+		for _, a := range areas {
+			near = near || t.cfg.neighbors(a, robot)
+		}
 	}
 	if !near {
 		return false

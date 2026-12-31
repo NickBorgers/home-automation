@@ -1702,3 +1702,23 @@ func TestVacuumScore_KnownPeopleStillCount(t *testing.T) {
 		s.tokens(1)
 	})
 }
+
+// INVARIANT: the minute after the robot left an area also counts when the robot is in another area by then.
+func TestVacuumScore_LateMessageAfterTheRobotMovedOn(t *testing.T) {
+	s := vacuumScene(t)
+	s.seed(0, "bedroom")
+	s.tr.SetVacuumArea(at(9), "hall")
+	s.scored(10, "update", "robot", "cam_hall", 0.8, "hall_to_bedroom")
+	s.tr.SetVacuumArea(at(12), "study")
+	s.scored(14, "end", "robot", "cam_hall", 0.8, "hall_to_bedroom")
+	s.occupied("bedroom")
+	s.empty("hall")
+}
+
+func TestVacuumScore_RobotInAnAreaThatIsNotConfigured(t *testing.T) {
+	s := newScene(t)
+	s.tr.cfg.VacuumMinScore = 0.9
+	s.tr.SetVacuumArea(at(0), "attic")
+	s.scored(10, "update", "x", "cam_hall", 0.8, "hall_to_porch", "hall")
+	s.occupied("hall")
+}
