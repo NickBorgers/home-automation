@@ -100,6 +100,11 @@ type Config struct {
 	// same size, so one minimum size cannot tell them apart. See PersonSize.
 	MinPersonSize map[string][]PersonSize `yaml:"min_person_size"`
 
+	// VacuumMinScore is the score, from 0 to 1, that a new track needs while the robot vacuum is in or next to its
+	// area. Frigate can call the robot a person, mostly with a lower score than a real person gets. 0 (the
+	// default) turns the rule off.
+	VacuumMinScore float64 `yaml:"vacuum_min_score"`
+
 	// Outputs maps a boolean state variable to the areas that make it true. Written only in active mode.
 	Outputs map[string][]string `yaml:"outputs"`
 
@@ -351,6 +356,9 @@ func (c *Config) validate() error {
 	}
 	if c.OutputOffDelay < 0 {
 		errs = append(errs, "output_off_delay must not be negative")
+	}
+	if !(c.VacuumMinScore >= 0 && c.VacuumMinScore < 1) {
+		errs = append(errs, "vacuum_min_score must be at least 0 and below 1")
 	}
 	if c.DepartureWindow < 0 {
 		errs = append(errs, "departure_window must not be negative")
