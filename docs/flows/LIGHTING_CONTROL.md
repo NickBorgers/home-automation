@@ -490,12 +490,15 @@ rooms:
 How it works:
 
 - The vacuum plugin writes the area the robot drives in to the local variable `robotVacuumArea`. Between two
-  rooms the last area stays. It is empty when the robot is docked, stands still or cannot be read.
+  rooms the last area stays. It is empty when the robot is docked, or has stood still or been unreachable for a
+  minute.
 - The light is on while the robot is in one of `areas`, `isDarkOutside` is true, and the room's conditions turn
-  the room off (everybody is away or asleep). A room that is on, skipped or dark-but-awake is left alone.
+  the room off, for example because everybody is away or asleep. A room that is on, skipped or dark-but-awake is left alone.
 - List the neighbors of the room in `areas`. The light is then on before the robot comes in, and it stays on, with
   no new command, while the robot moves between them.
-- When the robot leaves, only the vacuum lights turn off. A light in `away_night_light` goes back to that level.
+- It takes only lights that are off, or that are on as the away night light. A light that someone turned on by hand,
+  or that another feature holds, is left alone.
+- When the robot leaves, only the lights it took turn off. A light in `away_night_light` goes back to that level.
 - While the light is on, a turn-off of any room does not cover it, as with the away night light.
 - If the app restarts while the light is on and the robot docks before it is back, the light stays on until the
   next time the room turns off.

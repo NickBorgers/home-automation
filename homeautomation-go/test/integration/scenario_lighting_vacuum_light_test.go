@@ -59,6 +59,7 @@ func TestScenario_LightingVacuumLight(t *testing.T) {
 	}
 
 	t.Log("GIVEN: everybody is home and asleep, and it is dark")
+	server.SetState("light.example_can_a", "off", nil)
 	server.SetState("input_text.day_phase", "night", nil)
 	server.SetState("input_boolean.anyone_home", "on", nil)
 	server.SetState("input_boolean.anyone_home_and_awake", "off", nil)

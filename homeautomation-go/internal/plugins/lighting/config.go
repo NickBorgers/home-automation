@@ -509,10 +509,24 @@ func LoadConfig(path string) (*HueConfig, error) {
 
 // validateVacuumLights checks every room's vacuum_light block. It returns the first problem.
 func (c *HueConfig) validateVacuumLights() error {
+	owner := map[string]string{} // light -> the room whose vacuum light or away night light lists it
+	for _, r := range c.Rooms {
+		if r.AwayNightLight != nil {
+			for _, light := range r.AwayNightLight.Lights {
+				owner[light] = r.HueGroup
+			}
+		}
+	}
 	for _, r := range c.Rooms {
 		v := r.VacuumLight
 		if v == nil {
 			continue
+		}
+		for _, light := range v.Lights {
+			if o, ok := owner[light]; ok && o != r.HueGroup {
+				return fmt.Errorf("room %q: vacuum_light light %q is also listed by room %q", r.HueGroup, light, o)
+			}
+			owner[light] = r.HueGroup
 		}
 		if len(v.Areas) == 0 || slices.Contains(v.Areas, "") {
 			return fmt.Errorf("room %q: vacuum_light.areas needs at least one area and no empty name", r.HueGroup)

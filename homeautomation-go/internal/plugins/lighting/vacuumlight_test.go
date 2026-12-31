@@ -39,3 +39,21 @@ func TestLoadConfig_VacuumLight(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfig_VacuumLightSharedBetweenRooms(t *testing.T) {
+	t.Parallel()
+	for name, other := range map[string]string{
+		"vacuum light":     "vacuum_light: {areas: [nook], lights: [light.a], brightness_pct: 25}",
+		"away night light": "away_night_light: {lights: [light.a], brightness_pct: 1}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "hue.yaml")
+			content := "rooms:\n  - hue_group: Den\n    vacuum_light: {areas: [den], lights: [light.a], brightness_pct: 25}\n" +
+				"  - hue_group: Nook\n    " + other + "\n"
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			_, err := LoadConfig(path)
+			require.ErrorContains(t, err, "also listed by room")
+		})
+	}
+}

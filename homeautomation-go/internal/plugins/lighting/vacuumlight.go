@@ -3,6 +3,7 @@ package lighting
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"go.uber.org/zap"
@@ -39,35 +40,88 @@ func (m *Manager) handleVacuumDarkChange(key string, _, _ interface{}) {
 	}
 }
 
-// updateVacuumLight turns a room's vacuum light on or off, in a room whose conditions turn it off. It does not
-// touch the room's other lights, so a light that someone turned on by hand stays on. State handlers run one after
-// the other, in the vacuum plugin's loop, so the light commands run on their own goroutine, in order.
+// updateVacuumLight turns a room's vacuum light on or off, in a room whose conditions turn it off. The handlers run
+// in the vacuum plugin's loop, so the light commands run on their own goroutine, one at a time.
 func (m *Manager) updateVacuumLight(room *RoomConfig, trigger string) {
 	go func() {
 		m.vacuumLightMu.Lock()
 		defer m.vacuumLightMu.Unlock()
-		// Read the state again: a newer change may have come in while this one waited for its turn.
+		ctx, done := m.vacuumLightContext(room)
+		defer done()
+		// Read the state only now: a newer change may have come in while this one waited for its turn.
 		if action, _ := m.evaluateConditions(room); action != "off" {
-			delete(m.vacuumLit, room.HueGroup)
+			delete(m.vacuumTaken, room.HueGroup)
 			return // the room is on, or another feature controls it
 		}
 		if m.vacuumLightActive(room) {
-			m.turnOnVacuumLight(m.ctx, room, trigger)
+			m.turnOnVacuumLight(ctx, room, m.freeVacuumLights(room), trigger)
 			return
 		}
-		if m.vacuumLit[room.HueGroup] {
-			m.turnOffVacuumLight(room, trigger)
-		}
+		m.turnOffVacuumLight(ctx, room, trigger)
 	}()
 }
 
-// applyVacuumLight turns on the vacuum light of a room that was just turned off while the robot is near.
-func (m *Manager) applyVacuumLight(ctx context.Context, room *RoomConfig, trigger string) {
+// applyVacuumLight sets the vacuum light of a room that was just turned off. kept means that the turn-off left the
+// vacuum lights on. They can still have the level of the room that was on, so they get the vacuum light's level,
+// or they turn off when the robot has left in the meantime.
+func (m *Manager) applyVacuumLight(roomCtx context.Context, room *RoomConfig, kept bool, trigger string) {
 	m.vacuumLightMu.Lock()
 	defer m.vacuumLightMu.Unlock()
-	if ctx.Err() == nil && m.vacuumLightActive(room) {
-		m.turnOnVacuumLight(ctx, room, trigger)
+	if roomCtx.Err() != nil {
+		return
 	}
+	if kept {
+		m.vacuumTaken[room.HueGroup] = m.withoutHeld(room.VacuumLight.Lights)
+	}
+	if m.vacuumLightActive(room) {
+		m.turnOnVacuumLight(roomCtx, room, m.withoutHeld(room.VacuumLight.Lights), trigger)
+		return
+	}
+	m.turnOffVacuumLight(roomCtx, room, trigger)
+}
+
+// vacuumLightContext returns a context for one vacuum light command. cancelVacuumLight ends it.
+func (m *Manager) vacuumLightContext(room *RoomConfig) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.vacuumCancelsMu.Lock()
+	m.vacuumCancels[room.HueGroup] = cancel
+	m.vacuumCancelsMu.Unlock()
+	return ctx, cancel
+}
+
+// cancelVacuumLight stops a vacuum light command that still retries, so it cannot arrive after the room is on.
+func (m *Manager) cancelVacuumLight(room *RoomConfig) {
+	m.vacuumCancelsMu.Lock()
+	defer m.vacuumCancelsMu.Unlock()
+	if cancel := m.vacuumCancels[room.HueGroup]; cancel != nil {
+		cancel()
+	}
+}
+
+// freeVacuumLights returns the room's vacuum lights that nobody uses: lights that are off, and lights that are on
+// only as this room's away night light or because the plugin took them earlier. A light that someone turned on by
+// hand is left alone. A light whose state cannot be read counts as in use.
+func (m *Manager) freeVacuumLights(room *RoomConfig) []string {
+	ours := slices.Clone(m.vacuumTaken[room.HueGroup])
+	if room.AwayNightLight != nil && m.awayNightLightActive() {
+		ours = append(ours, room.AwayNightLight.Lights...)
+	}
+	var free []string
+	for _, light := range m.withoutHeld(room.VacuumLight.Lights) {
+		st, err := m.haClient.GetState(light)
+		if slices.Contains(ours, light) || (err == nil && st != nil && st.State != "on") {
+			free = append(free, light)
+		}
+	}
+	return free
+}
+
+// withoutHeld drops the lights that another feature holds.
+func (m *Manager) withoutHeld(lights []string) []string {
+	if m.lightHolds == nil {
+		return lights
+	}
+	return without(lights, slices.Collect(maps.Keys(m.lightHolds.HeldEntities(m.clock.Now()))))
 }
 
 // vacuumLightActive reports whether the robot is in one of the room's areas, it is dark outside, and the room's
@@ -87,12 +141,16 @@ func (m *Manager) vacuumLightActive(room *RoomConfig) bool {
 	return action == "off"
 }
 
-// turnOnVacuumLight needs vacuumLightMu.
-func (m *Manager) turnOnVacuumLight(ctx context.Context, room *RoomConfig, trigger string) {
+// turnOnVacuumLight turns the given lights on and notes that they must turn off later. It notes this first, so a
+// command that fails after it reached the light is still undone. It needs vacuumLightMu.
+func (m *Manager) turnOnVacuumLight(ctx context.Context, room *RoomConfig, lights []string, trigger string) {
+	if len(lights) == 0 {
+		return
+	}
 	v := room.VacuumLight
-	reason := fmt.Sprintf("Vacuum light on at %g%%: %v", v.BrightnessPct, v.Lights)
+	m.vacuumTaken[room.HueGroup] = lights
 	if !m.readOnly {
-		data := map[string]interface{}{"entity_id": v.Lights, "brightness_pct": v.BrightnessPct}
+		data := map[string]interface{}{"entity_id": lights, "brightness_pct": v.BrightnessPct}
 		if v.Kelvin > 0 {
 			data["color_temp_kelvin"] = v.Kelvin
 		}
@@ -101,38 +159,37 @@ func (m *Manager) turnOnVacuumLight(ctx context.Context, room *RoomConfig, trigg
 			return
 		}
 	}
-	m.vacuumLit[room.HueGroup] = true
-	m.logger.Info("Vacuum light on", zap.String("room", room.HueGroup), zap.Strings("lights", v.Lights),
+	m.logger.Info("Vacuum light on", zap.String("room", room.HueGroup), zap.Strings("lights", lights),
 		zap.Float64("brightness_pct", v.BrightnessPct), zap.Bool("read_only", m.readOnly))
-	m.recordAction(room.HueGroup, "vacuum_light", reason, "", false, trigger)
+	m.recordAction(room.HueGroup, "vacuum_light", fmt.Sprintf("Vacuum light on at %g%%: %v", v.BrightnessPct, lights),
+		"", false, trigger)
 }
 
-// turnOffVacuumLight turns the vacuum lights off. A light that another feature keeps on is left on, and the away
-// night light goes back to its own level. It needs vacuumLightMu.
-func (m *Manager) turnOffVacuumLight(room *RoomConfig, trigger string) {
-	off := room.VacuumLight.Lights
+// turnOffVacuumLight turns off the lights that the vacuum light took. A light that another feature holds by now
+// stays on, and the away night light goes back to its own level. It needs vacuumLightMu.
+func (m *Manager) turnOffVacuumLight(ctx context.Context, room *RoomConfig, trigger string) {
+	taken := m.vacuumTaken[room.HueGroup]
+	if len(taken) == 0 {
+		return
+	}
+	off := m.withoutHeld(taken)
 	var night []string
 	if room.AwayNightLight != nil && m.awayNightLightActive() {
-		night = room.AwayNightLight.Lights
+		night = m.withoutHeld(room.AwayNightLight.Lights)
 		off = without(off, night)
-	}
-	if m.lightHolds != nil {
-		for light := range m.lightHolds.HeldEntities(m.clock.Now()) {
-			off = without(off, []string{light})
-		}
 	}
 	if !m.readOnly {
 		if len(off) > 0 {
-			if err := m.haClient.CallService(m.ctx, "light", "turn_off", map[string]interface{}{"entity_id": off}); err != nil {
+			if err := m.haClient.CallService(ctx, "light", "turn_off", map[string]interface{}{"entity_id": off}); err != nil {
 				m.logger.Error("Failed to turn off vacuum light", zap.String("room", room.HueGroup), zap.Error(err))
 				return
 			}
 		}
 		if len(night) > 0 {
-			m.turnOnAwayNightLight(m.ctx, room, night)
+			m.turnOnAwayNightLight(ctx, room, night)
 		}
 	}
-	delete(m.vacuumLit, room.HueGroup)
+	delete(m.vacuumTaken, room.HueGroup)
 	m.logger.Info("Vacuum light off", zap.String("room", room.HueGroup), zap.Strings("lights", off),
 		zap.Bool("read_only", m.readOnly))
 	m.recordAction(room.HueGroup, "turn_off", fmt.Sprintf("Vacuum light off: %v", off), "", true, trigger)

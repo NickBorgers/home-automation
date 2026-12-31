@@ -59,7 +59,10 @@ type Manager struct {
 
 	// vacuumLightMu makes vacuum light commands run one at a time. See vacuumlight.go.
 	vacuumLightMu sync.Mutex
-	vacuumLit     map[string]bool // by room: the vacuum light is on; guarded by vacuumLightMu
+	vacuumTaken   map[string][]string // by room: lights to turn off when the robot leaves; guarded by vacuumLightMu
+	// vacuumCancels stops a room's vacuum light command that still retries when the room turns on.
+	vacuumCancels   map[string]context.CancelFunc
+	vacuumCancelsMu sync.Mutex
 
 	// Dark but awake. darkPending holds the opted-in rooms that still owe their entry turn-off: the
 	// entry was skipped (external control) or failed (a registry or state lookup). darkLuxCtx carries
@@ -130,7 +133,8 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 		shadowTracker:  shadowTracker,
 		subHelper:      shadowstate.NewSubscriptionHelper(haClient, stateManager, registry, shadowTracker, "lighting", logger.Named("lighting")),
 		ctx:            ctx,
-		vacuumLit:      make(map[string]bool),
+		vacuumTaken:    make(map[string][]string),
+		vacuumCancels:  make(map[string]context.CancelFunc),
 		roomContexts:   make(map[string]context.CancelFunc),
 		lastRoomAction: make(map[string]string),
 		clock:          clock.NewRealClock(),
@@ -910,6 +914,7 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			m.turnOffRoom(roomCtx, room, darkButAwakeEntry)
 		}
 	case "on":
+		m.cancelVacuumLight(room)
 		m.logger.Info("Room should be turned on with scene",
 			zap.String("room", room.HueGroup),
 			zap.String("day_phase", dayPhase),
@@ -928,8 +933,11 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 		m.logger.Info("Room should be turned off",
 			zap.String("room", room.HueGroup),
 			zap.String("matched_condition", matchedVar))
+		keepsVacuumLight := m.vacuumLightActive(room)
 		m.turnOffRoom(roomCtx, room, trigger)
-		m.applyVacuumLight(roomCtx, room, trigger)
+		if room.VacuumLight != nil {
+			m.applyVacuumLight(roomCtx, room, keepsVacuumLight, trigger)
+		}
 		m.noteLuxRoomOff(room)
 		m.setLastRoomAction(room.HueGroup, "off")
 	case "skip":
