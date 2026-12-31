@@ -29,14 +29,14 @@ def section(packet, role):
 gkey = {}; random.seed(20261231)
 for cell in CELLS:
     co, pr, role = cell.split(":"); c = "seeded" if co == "seeded" else "c2"
+    bp.use_corpus(c)
     ref = [i for i, v in key.items() if v.get("corpus") == c and v["pr"] == pr]
     srcs = {}
     for s in BASE[c]:
         i = [x for x in ref if key[x]["source"] == s][0]; srcs[s] = section(i, role)
     for m in NEW:
-        d = f"{bp.CORPORA[c]['agentic']}/{m}/{pr}/{role}/r1"
-        f = [x for x in (f"{d}/comment-1.md",) if os.path.exists(x)]
-        srcs["agentic:" + m] = scrub(open(f[0]).read().strip()) if f else bp.NO_REVIEW
+        text = (bp.read_agentic(m, 1, pr, [role]) or {}).get(role)
+        srcs["agentic:" + m] = scrub(text.strip()) if text else bp.NO_REVIEW
     for s, text in srcs.items():
         pid = secrets.token_hex(4); out = f"{J}/gate/packets/{pid}"; os.makedirs(out)
         shutil.copy(f"{J}/packets/{ref[0]}/diff.patch", out); shutil.copy(f"{J}/packets/{ref[0]}/findings.json", out)

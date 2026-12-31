@@ -95,11 +95,13 @@ blocked more than 2. A different local model did not close this gap.
 
 1. Smoke test: one seeded cell on the new model (`rig.py run`). Check that a review was posted and that
    no request failed.
-2. The gate: `tools/gate/gate.sh <model>`. It runs 19 cells with CI priority, in about 2 hours.
-3. Build the gate packets, judge them blind, and score them against the baselines.
-4. Only if the gate shows a gain: run the full seeded set (75 cells) and the real rounds (59 cells). Use
-   two judges.
-5. For author roles: the author rig tasks, then the blind A/B judging. For the merge decision: the
+2. Prepare or reuse the [gate baseline packets](COMMANDS.md#prepare-the-gate-baselines) for both sets.
+   Keep the baseline packets and their key for later candidates on the same inputs.
+3. The gate: `tools/gate/gate.sh <model>`. It runs 19 cells with CI priority, in about 2 hours.
+4. Build the gate packets, judge them blind, and score them against the baselines.
+5. Only if the gate shows a gain: run the candidate on the full seeded set (75 cells) and the real
+   rounds (59 cells). Use two judges.
+6. For author roles: the author rig tasks, then the blind A/B judging. For the merge decision: the
    md2c/mds cases or the split merge-decision replay.
 
 Commands, run times and pitfalls are in [COMMANDS.md](COMMANDS.md).

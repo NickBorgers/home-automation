@@ -158,6 +158,8 @@ The options that matter:
 
 ## Stage 4: the short gate
 
+Prepare or reuse the [gate baseline packets](#prepare-the-gate-baselines) before your first candidate gate.
+
 ```bash
 bash tools/gate/gate.sh <model> [<model> ...]      # log: tools/gate/gate.log; stop: touch tools/gate/STOP
 ```
@@ -205,9 +207,49 @@ python3 score2.py --corpus c2 --sources cloud,agentic:<model> --lists
 
 ### The gate
 
+#### Prepare the gate baselines
+
+Do this once for a given replay set, pipeline snapshot, and set of baseline sources. Reuse
+`tools/judge/key.json` and its matching `tools/judge/packets/` if they cover both sources for every gate
+point. The shipped `tools/judge/gate/key.json` describes gate outputs. It is not the baseline packet key.
+
+Prepare the replay inputs in [TEST-CASES.md](TEST-CASES.md), including the saved cloud role reviews
+in `tools/corpus2/replay/<id>/`. The default `BASE` in `gate/build.py` selects:
+
+- Seeded: `agentic:qwen4-512` and `agentic:gpt-6.2-sol`. Both come from reviewer rig runs.
+- Real rounds (`c2`): `agentic:qwen4-512` from the rig and `cloud` from the saved role reviews.
+
+From the evaluation folder, run any missing baseline reviews, then build their packets. The full-set
+packet builder needs all expected roles at each point, even when the gate uses only one role.
+
+```bash
+seeded_points=p01,p02,p04,p08,p09,p10,p12,p13,p15,p16
+real_points=round-01,round-02,round-07,round-08,round-12
+(
+  cd tools/agentic
+  python3 rig.py --corpus seeded --pipeline 019fd84e --salvage-final-message \
+    matrix --models qwen4-512,gpt-6.2-sol --prs "$seeded_points"
+  python3 rig.py --corpus corpus2 --pipeline 019fd84e --salvage-final-message \
+    matrix --models qwen4-512 --prs "$real_points"
+)
+(
+  cd tools/judge
+  test -f truth-relabel.json || printf '{}\n' > truth-relabel.json
+  python3 build_packets.py --corpus seeded --sources agentic:qwen4-512,agentic:gpt-6.2-sol --prs "$seeded_points"
+  python3 build_packets.py --corpus c2 --sources agentic:qwen4-512,cloud --prs "$real_points"
+)
+```
+
+For these two corpora, the builder reads findings from each point's `truth.json`. An empty JSON object
+satisfies the legacy `truth-relabel.json` input. The two builds write one shared key in `tools/judge/key.json`.
+If you change `BASE`, use the same sources in the build commands. Keep the full candidate matrix until
+after the gate passes.
+
+#### Build and score candidate gate packets
+
 ```bash
 cd tools/judge
-# edit gate/build.py: NEW = the models under test; BASE = the baseline sources already packed
+# edit gate/build.py: NEW = the models under test
 python3 gate/build.py                   # gate/packets/, gate/key.json, gate/prompts/b1..b4.txt
 chmod 000 gate/key.json key.json ../seeded/key.json   # give b1..b4 to 4 fresh agents; one judgment per packet
 chmod 600 gate/key.json key.json ../seeded/key.json
