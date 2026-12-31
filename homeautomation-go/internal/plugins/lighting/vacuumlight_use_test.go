@@ -22,12 +22,18 @@ type vacuumLightClient struct {
 	mu     sync.Mutex
 	calls  []string
 	before func(service string) error
+	hang   chan error // when set, turn_on waits for its context to end and sends the reason here
 }
 
-func (c *vacuumLightClient) CallService(_ context.Context, _, service string, _ map[string]interface{}) error {
+func (c *vacuumLightClient) CallService(ctx context.Context, _, service string, _ map[string]interface{}) error {
 	c.mu.Lock()
-	before := c.before
+	before, hang := c.before, c.hang
 	c.mu.Unlock()
+	if hang != nil && service == "turn_on" {
+		<-ctx.Done()
+		hang <- ctx.Err()
+		return ctx.Err()
+	}
 	if before != nil {
 		if err := before(service); err != nil {
 			return err
@@ -170,4 +176,34 @@ func TestVacuumLight_NeverLeftOn(t *testing.T) {
 		require.NoError(t, sm.SetString("robotVacuumArea", ""))
 		c.reaches(t, "turn_off", off+1)
 	})
+}
+
+// INVARIANT: a vacuum light command that still retries is dropped when the room leaves "off".
+func TestVacuumLight_StuckCommandIsCancelled(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"on", "skip"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			c, sm, m := newVacuumLightRoom(t, "off")
+			m.config.Rooms[0].Conditions[1].Action = action
+			hang := make(chan error, 10)
+			c.mu.Lock()
+			c.hang = hang
+			c.mu.Unlock()
+			require.NoError(t, sm.SetString("robotVacuumArea", "den"))
+			require.Eventually(t, func() bool {
+				m.vacuumCancelsMu.Lock()
+				defer m.vacuumCancelsMu.Unlock()
+				return m.vacuumCancels["Den"] != nil
+			}, 5*time.Second, 5*time.Millisecond)
+			assert.Never(t, func() bool { return len(hang) > 0 }, 100*time.Millisecond, 10*time.Millisecond)
+			require.NoError(t, sm.SetBool("isAnyoneHomeAndAwake", true))
+			select {
+			case err := <-hang:
+				require.ErrorIs(t, err, context.Canceled)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the stuck command was not cancelled")
+			}
+		})
+	}
 }

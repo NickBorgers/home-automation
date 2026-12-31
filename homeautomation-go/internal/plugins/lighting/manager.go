@@ -904,6 +904,9 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 		return
 	}
 
+	if action != "off" {
+		m.cancelVacuumLight(room)
+	}
 	switch action {
 	case "dark":
 		if m.luxHeld(room) {
@@ -914,7 +917,6 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			m.turnOffRoom(roomCtx, room, darkButAwakeEntry)
 		}
 	case "on":
-		m.cancelVacuumLight(room)
 		m.logger.Info("Room should be turned on with scene",
 			zap.String("room", room.HueGroup),
 			zap.String("day_phase", dayPhase),
@@ -937,6 +939,9 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 		m.turnOffRoom(roomCtx, room, trigger)
 		if room.VacuumLight != nil {
 			m.applyVacuumLight(roomCtx, room, keepsVacuumLight, trigger)
+			if roomCtx.Err() != nil {
+				return // a newer evaluation of this room took over while this one waited
+			}
 		}
 		m.noteLuxRoomOff(room)
 		m.setLastRoomAction(room.HueGroup, "off")

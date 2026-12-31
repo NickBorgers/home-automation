@@ -496,12 +496,13 @@ How it works:
   the room off, for example because everybody is away or asleep. A room that is on, skipped or dark-but-awake is left alone.
 - List the neighbors of the room in `areas`. The light is then on before the robot comes in, and it stays on, with
   no new command, while the robot moves between them.
-- It takes only lights that are off, or that are on as the away night light. A light that someone turned on by hand,
-  or that another feature holds, is left alone.
+- It takes only lights that are off, or that are on as the away night light. A light that someone turned on by hand
+  before the robot came, or that another feature holds, is left alone. A light that someone brightens while it is
+  the vacuum light still turns off when the robot leaves.
 - When the robot leaves, only the lights it took turn off. A light in `away_night_light` goes back to that level.
 - While the light is on, a turn-off of any room does not cover it, as with the away night light.
-- If the app restarts while the light is on and the robot docks before it is back, the light stays on until the
-  next time the room turns off.
+- If the app restarts while the light is on, it takes the light for one that someone turned on by hand. The light
+  stays on until the next time the room turns off.
 - Use a level that the cameras can see with. A very dim light can cause more false people than no light. Do not
   light a room where someone sleeps, and do not list an all-night light.
 

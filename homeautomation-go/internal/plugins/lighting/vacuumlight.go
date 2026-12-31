@@ -89,7 +89,8 @@ func (m *Manager) vacuumLightContext(room *RoomConfig) (context.Context, func())
 	return ctx, cancel
 }
 
-// cancelVacuumLight stops a vacuum light command that still retries, so it cannot arrive after the room is on.
+// cancelVacuumLight stops a vacuum light command that still retries, so it cannot arrive after the room
+// is on or another feature controls it.
 func (m *Manager) cancelVacuumLight(room *RoomConfig) {
 	m.vacuumCancelsMu.Lock()
 	defer m.vacuumCancelsMu.Unlock()
