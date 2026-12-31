@@ -1568,7 +1568,10 @@ The equivalent override for Claude is `AI_TOOL=claude` with `CLAUDE_MODEL=claude
 
 What each script does on a swap:
 
-- **`ai-tool.env`** — Single source of truth for `AI_TOOL` + `AI_BASE_URL`. Sourced by both scripts below.
+- **`ai-tool.env`** — Single source of truth for `AI_TOOL` + `AI_BASE_URL`. Sourced by both scripts below. The
+  environment can override each gateway address: set `CODEX_LITELLM_URL` (OpenAI-compatible path) or
+  `CLAUDE_LITELLM_URL` (Anthropic-compatible path) before the file is sourced. Use this where the default
+  address cannot be reached. Do not commit a machine-specific address: CI sources the same file.
 - **`configure-ai.sh`** — Verifies the selected tool's binary is in the devcontainer image, picks a matching bot git identity (`claude[bot]` / `codex[bot]`) with an email using the RFC 6761 `.invalid` TLD (e.g. `claude-bot@ci.invalid`) so it cannot map to any GitHub account and avoids tripping the first-time contributor gate, and writes any on-disk config the CLI requires (e.g. `~/.codex/config.toml`, and `~/.codex/local.config.toml` for the non-default `codex --profile local`).
 - **`run-ai.sh`** — Takes `$PROMPT` as `$1`, exports the right tool-specific env vars (`ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` for Claude, `OPENAI_API_KEY` for Codex), and `exec`s the CLI with the right flags.
 
