@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 import yaml
@@ -271,6 +272,25 @@ class ReviewWorkflowSafetyTest(unittest.TestCase):
                     self.assertTrue(author.startswith("Existing Author <author@example.com> "))
                     self.assertTrue(committer.startswith("Existing Committer <committer@example.com> "))
                 self.assertEqual((temp / "gitconfig").exists(), ci == "true")
+
+    def test_codex_local_profile_is_a_separate_file(self):
+        """Codex 0.179+ rejects [profiles.local] in config.toml; the profile is local.config.toml."""
+        script = ROOT / ".devcontainer/configure-ai.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            (temp / "codex").touch(mode=0o755)
+            env = {"AI_TOOL": "codex", "PATH": f"{temp}:{os.environ['PATH']}",
+                   "GIT_CONFIG_GLOBAL": str(temp / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+            subprocess.run(["bash", "-c", 'HOME="$1"; source "$2" >/dev/null', "bash", directory, str(script)],
+                           cwd=temp, env=env, check=True, capture_output=True, text=True)
+            config = tomllib.loads((temp / ".codex/config.toml").read_text())
+            self.assertNotIn("profiles", config)
+            self.assertEqual(config["model_provider"], "litellm")
+            self.assertIn("llm-local", config["model_providers"])
+            local = tomllib.loads((temp / ".codex/local.config.toml").read_text())
+            self.assertEqual(local, {"model": "qwen4-4bit", "model_provider": "llm-local",
+                                     "model_context_window": 327680,
+                                     "model_auto_compact_token_limit": 290000})
 
 
 def run_json(run_id, sha, created, status="completed", repo="o/r", branch="feature", head_repo="o/r"):
