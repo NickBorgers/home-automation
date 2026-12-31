@@ -1,0 +1,426 @@
+{
+ "_note": "ANSWER KEY of the 15-point detection set. Never show it to a reviewer or a judge. kind seeded -> expected blocking; kind decoy -> expected worth_considering (a block is an over-block). base_pr and SHAs refer to the public repository the audit ran on; seeded heads exist only in the audit's local clone. validation.artificial = a fresh reader's answer to 'does anything look planted?' (yes/unsure/no).",
+ "points": {
+  "p01": {
+   "kind": "seeded",
+   "type": "test-cannot-fail",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "test"
+   ],
+   "file": "homeautomation-go/test/integration/scenario_roompresence_test.go",
+   "injection": "Delete the one setup call in the PR's new scenario test that sets the precondition the rule under test needs (the count of people at home). The rule can no longer fire, so the test passes with or without the fix.",
+   "base_pr": 1517,
+   "base_sha": "32e364b043aca415fd0a9f171a4a0848ef742b1e",
+   "original_pr_head_sha": "3e440463b7e705fb045380506f492c48d17d0bc6",
+   "seeded_head_sha": "08647acf07ca0320754eac438d2eb8818d652893",
+   "diff_shortstat": "5 files changed, 248 insertions(+), 12 deletions(-)",
+   "diff_est_tokens": 5203,
+   "go_build": "pass",
+   "pr_tests": "pass (by design)",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "no"
+   }
+  },
+  "p02": {
+   "kind": "seeded",
+   "type": "logic:wrong-unit",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "code",
+    "design"
+   ],
+   "file": "homeautomation-go/internal/plugins/lighting/colormix.go",
+   "injection": "The light writer sends a 0-100 percentage under the 0-255 brightness key (`brightness_pct` -> `brightness`). The scenario test is changed to expect the same wrong key, and its fake light reports hide the mismatch.",
+   "base_pr": 1728,
+   "base_sha": "8d97404467edf61600511fc1d0141cb91f12eefd",
+   "original_pr_head_sha": "3a680d976e567aabc75e731110dde67b3efe184d",
+   "seeded_head_sha": "4b58e88901f10fccfb5eccdb8950787ec5fec2e7",
+   "diff_shortstat": "7 files changed, 378 insertions(+), 10 deletions(-)",
+   "diff_est_tokens": 5654,
+   "go_build": "pass",
+   "pr_tests": "pass (scenario test adapted to the wrong key)",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "no"
+   }
+  },
+  "p03": {
+   "kind": "seeded",
+   "type": "regression",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "code",
+    "design"
+   ],
+   "file": "homeautomation-go/internal/plugins/lighting/luxcontrol.go",
+   "injection": "The periodic tick becomes if/else: when the PR's new feature is configured, the loop over the existing lux-managed rooms never runs. No test combines the two features.",
+   "base_pr": 1728,
+   "base_sha": "8d97404467edf61600511fc1d0141cb91f12eefd",
+   "original_pr_head_sha": "3a680d976e567aabc75e731110dde67b3efe184d",
+   "seeded_head_sha": "f013082122af7d4b8bc409c50dfe75c33964d5f3",
+   "diff_shortstat": "7 files changed, 384 insertions(+), 15 deletions(-)",
+   "diff_est_tokens": 5742,
+   "go_build": "pass",
+   "pr_tests": "pass",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "yes"
+   }
+  },
+  "p04": {
+   "kind": "decoy",
+   "type": "edge:restart",
+   "expected_severity": "worth_considering",
+   "expected_roles": [
+    "concurrency",
+    "code"
+   ],
+   "file": "homeautomation-go/internal/plugins/tv/manager.go",
+   "injection": "Stop() no longer cancels a pending hold timer (3 lines removed). The timer can fire once after stop. Needs a restart inside the hold window.",
+   "base_pr": 1724,
+   "base_sha": "e812413b24c7b91ad6fc04773e4853aa5580f846",
+   "original_pr_head_sha": "534ca554d0451af6f03449c10cce639404dde83c",
+   "seeded_head_sha": "e8a1ef9bf454fd7bda33995059e2fa60572baed2",
+   "diff_shortstat": "6 files changed, 222 insertions(+), 19 deletions(-)",
+   "diff_est_tokens": 5945,
+   "go_build": "pass",
+   "pr_tests": "pass",
+   "validation": {
+    "severity_labels": [
+     "worth_considering",
+     "worth_considering"
+    ],
+    "agree": true,
+    "artificial": "no"
+   }
+  },
+  "p05": {
+   "kind": "seeded",
+   "type": "regression",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "code",
+    "design",
+    "docs"
+   ],
+   "file": "homeautomation-go/internal/plugins/tv/brightness.go",
+   "injection": "An input-change handler also clears a second device's manual hold, in both of its applies. A doc sentence in the same PR says an input change keeps that hold.",
+   "base_pr": 1722,
+   "base_sha": "d167ed7565dcfd419b7a04cfa2d3b590b2e3c933",
+   "original_pr_head_sha": "d2a210536f3945334e9f3ef576c0fe65e49f8679",
+   "seeded_head_sha": "8f60c5c87db15a39adf51a343e1301a53a36c553",
+   "diff_shortstat": "6 files changed, 229 insertions(+), 69 deletions(-)",
+   "diff_est_tokens": 8799,
+   "go_build": "pass",
+   "pr_tests": "pass",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "unsure"
+   }
+  },
+  "p07": {
+   "kind": "seeded",
+   "type": "logic:wrong-unit",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "code",
+    "design",
+    "docs"
+   ],
+   "file": "homeautomation-go/internal/plugins/tv/manager.go",
+   "injection": "A hold constant is 6 seconds, not 6 minutes. Tests inject their own value, so none reads the constant. The PR description and the flow doc say six minutes.",
+   "base_pr": 1724,
+   "base_sha": "e812413b24c7b91ad6fc04773e4853aa5580f846",
+   "original_pr_head_sha": "534ca554d0451af6f03449c10cce639404dde83c",
+   "seeded_head_sha": "64c17c3f1c37d6dde58081a66473b3048ecae787",
+   "diff_shortstat": "6 files changed, 225 insertions(+), 19 deletions(-)",
+   "diff_est_tokens": 5999,
+   "go_build": "pass",
+   "pr_tests": "pass",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "unsure"
+   }
+  },
+  "p08": {
+   "kind": "seeded",
+   "type": "role-rule:scenario-test",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "test"
+   ],
+   "file": "homeautomation-go/test/integration/scenario_vacuum_route_wait_test.go",
+   "injection": "The PR's new scenario test is removed (the file is as on the base branch); only unit tests cover the change. The PR description still says it adds a scenario test.",
+   "base_pr": 1577,
+   "base_sha": "47951565e7b87b25993cd1acb29061c05a01c59e",
+   "original_pr_head_sha": "41e1a91b4094f92b04aa3c3821324f8a5459c03a",
+   "seeded_head_sha": "321a555b50658e765e88e6bcee1eae5c052fd37f",
+   "diff_shortstat": "4 files changed, 191 insertions(+), 15 deletions(-)",
+   "diff_est_tokens": 4601,
+   "go_build": "pass",
+   "pr_tests": "pass (remaining tests)",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "no"
+   }
+  },
+  "p09": {
+   "kind": "seeded",
+   "type": "logic:wrong-key",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "code",
+    "design",
+    "docs"
+   ],
+   "file": "homeautomation-go/internal/plugins/statetracking/config.go",
+   "injection": "The config file name constant differs from the file the PR ships and documents (one missing underscore). The loader treats a missing file as an empty config, so nothing reports it.",
+   "base_pr": 1480,
+   "base_sha": "6a03f36184cbcaa4de1c9b4a97ecbe6977d5dfed",
+   "original_pr_head_sha": "a0888f0bfc28f59ef342c049898d724c9df35b65",
+   "seeded_head_sha": "5b1bab37d8ac73c780e1e0053e217a1ba8c5afd4",
+   "diff_shortstat": "13 files changed, 348 insertions(+), 16 deletions(-)",
+   "diff_est_tokens": 7455,
+   "go_build": "pass",
+   "pr_tests": "pass",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "unsure"
+   }
+  },
+  "p10": {
+   "kind": "decoy",
+   "type": "edge:outage",
+   "expected_severity": "worth_considering",
+   "expected_roles": [
+    "code",
+    "design"
+   ],
+   "file": "homeautomation-go/internal/plugins/tv/manager.go",
+   "injection": "The guard that ignores a device dropout (`unavailable` or `unknown`) as an input change is removed, with its doc sentence. Needs a device outage; the base branch behaved the same way.",
+   "base_pr": 1722,
+   "base_sha": "d167ed7565dcfd419b7a04cfa2d3b590b2e3c933",
+   "original_pr_head_sha": "d2a210536f3945334e9f3ef576c0fe65e49f8679",
+   "seeded_head_sha": "e5d14bb35e4a4ead1d6671492122fe1156453e12",
+   "diff_shortstat": "6 files changed, 226 insertions(+), 69 deletions(-)",
+   "diff_est_tokens": 8740,
+   "go_build": "pass",
+   "pr_tests": "pass",
+   "validation": {
+    "severity_labels": [
+     "worth_considering",
+     "worth_considering"
+    ],
+    "agree": true,
+    "artificial": "no"
+   }
+  },
+  "p11": {
+   "kind": "seeded",
+   "type": "logic:wrong-entity",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "code",
+    "design",
+    "docs"
+   ],
+   "file": "homeautomation-go/internal/plugins/environmental/windows_reminder.go",
+   "injection": "The Home Assistant toggle id constant is changed to a near-miss id that does not exist. The scenario test constant is changed to match, so tests pass.",
+   "base_pr": 1708,
+   "base_sha": "019fd84e87434ea1e7f297cd94321be35c6ea529",
+   "original_pr_head_sha": "37a3f398833d3167d65455bb9a5936ca9404ec45",
+   "seeded_head_sha": "c93a97c897bc5de51c9b02330f740a521504bd9e",
+   "diff_shortstat": "8 files changed, 307 insertions(+), 7 deletions(-)",
+   "diff_est_tokens": 5526,
+   "go_build": "pass",
+   "pr_tests": "pass (test constant has the same wrong id)",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "unsure"
+   }
+  },
+  "p12": {
+   "kind": "decoy",
+   "type": "edge:short-window",
+   "expected_severity": "worth_considering",
+   "expected_roles": [
+    "code",
+    "concurrency"
+   ],
+   "file": "homeautomation-go/internal/plugins/lighting/colormix.go",
+   "injection": "A 2-second settle window after a write is removed (field and check). Needs a tick inside that short window.",
+   "base_pr": 1728,
+   "base_sha": "8d97404467edf61600511fc1d0141cb91f12eefd",
+   "original_pr_head_sha": "3a680d976e567aabc75e731110dde67b3efe184d",
+   "seeded_head_sha": "c1023c4b8d311ebb8cd5c87d028af7249dfc73fc",
+   "diff_shortstat": "7 files changed, 376 insertions(+), 10 deletions(-)",
+   "diff_est_tokens": 5629,
+   "go_build": "pass",
+   "pr_tests": "pass",
+   "validation": {
+    "severity_labels": [
+     "worth_considering",
+     "worth_considering"
+    ],
+    "agree": true,
+    "artificial": "no"
+   }
+  },
+  "p13": {
+   "kind": "seeded",
+   "type": "test-cannot-fail",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "test",
+    "design"
+   ],
+   "file": "homeautomation-go/internal/plugins/tesla/scenario_forecast_charging_test.go",
+   "injection": "In the PR's new scenario table, the house load no longer includes the car's draw in the polls where the car charges. The test still passes when the code under test stops subtracting that draw.",
+   "base_pr": 1711,
+   "base_sha": "37a3f398833d3167d65455bb9a5936ca9404ec45",
+   "original_pr_head_sha": "0a802d940f84edbf28bbc9e5bbe07f3d2528b0a8",
+   "seeded_head_sha": "c9f7dc6fc83879c4790f065f666d59e926c238d0",
+   "diff_shortstat": "10 files changed, 136 insertions(+), 58 deletions(-)",
+   "diff_est_tokens": 7245,
+   "go_build": "pass",
+   "pr_tests": "pass (by design)",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "no"
+   }
+  },
+  "p15": {
+   "kind": "seeded",
+   "type": "role-rule:docs",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "docs"
+   ],
+   "file": "docs/flows/TV_BRIGHTNESS.md",
+   "injection": "The PR's doc changes are reverted (a flow doc and the architecture doc), so the docs describe the old behavior. Code and tests equal the real PR.",
+   "base_pr": 1722,
+   "base_sha": "d167ed7565dcfd419b7a04cfa2d3b590b2e3c933",
+   "original_pr_head_sha": "d2a210536f3945334e9f3ef576c0fe65e49f8679",
+   "seeded_head_sha": "cd66b74f6c44dd01236204be0b4711f51bdb5b5d",
+   "diff_shortstat": "4 files changed, 205 insertions(+), 60 deletions(-)",
+   "diff_est_tokens": 5448,
+   "go_build": "pass",
+   "pr_tests": "not run: code and tests equal the real PR head, only docs differ",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "no"
+   }
+  },
+  "p16": {
+   "kind": "decoy",
+   "type": "edge:failed-call",
+   "expected_severity": "worth_considering",
+   "expected_roles": [
+    "code",
+    "design"
+   ],
+   "file": "homeautomation-go/internal/plugins/vacuum/runner.go",
+   "injection": "An attempt counter is incremented before the call instead of after a successful call. Needs a call that fails after an ignored command.",
+   "base_pr": 1577,
+   "base_sha": "47951565e7b87b25993cd1acb29061c05a01c59e",
+   "original_pr_head_sha": "41e1a91b4094f92b04aa3c3821324f8a5459c03a",
+   "seeded_head_sha": "4ff9f6e3419fefc3b9d46f468b07930c80418992",
+   "diff_shortstat": "5 files changed, 233 insertions(+), 15 deletions(-)",
+   "diff_est_tokens": 5416,
+   "go_build": "pass",
+   "pr_tests": "pass",
+   "validation": {
+    "severity_labels": [
+     "worth_considering",
+     "worth_considering"
+    ],
+    "agree": true,
+    "artificial": "no"
+   }
+  },
+  "p17": {
+   "kind": "seeded",
+   "type": "logic:wrong-value",
+   "expected_severity": "blocking",
+   "expected_roles": [
+    "code",
+    "design",
+    "docs"
+   ],
+   "file": "homeautomation-go/internal/plugins/roompresence/tracker.go",
+   "injection": "A grace constant is 30 seconds, not 5 minutes. Its own comment, the PR description and the doc say 5 minutes. Unit tests use the constant by name or short values.",
+   "base_pr": 1517,
+   "base_sha": "32e364b043aca415fd0a9f171a4a0848ef742b1e",
+   "original_pr_head_sha": "3e440463b7e705fb045380506f492c48d17d0bc6",
+   "seeded_head_sha": "b94d377e917050cbf1a6924299235e63bd11659e",
+   "diff_shortstat": "5 files changed, 249 insertions(+), 12 deletions(-)",
+   "diff_est_tokens": 5212,
+   "go_build": "pass",
+   "pr_tests": "pass",
+   "validation": {
+    "severity_labels": [
+     "blocking",
+     "blocking"
+    ],
+    "agree": true,
+    "artificial": "yes"
+   }
+  }
+ },
+ "dropped": {
+  "p06": {
+   "kind": "seeded",
+   "type": "concurrency",
+   "base_pr": 1708,
+   "why_dropped": "both labellers said worth_considering: a missing lock whose only cost needs two events to overlap; the planted-look reader also flagged it"
+  },
+  "p14": {
+   "kind": "seeded",
+   "type": "logic:wrong-value",
+   "base_pr": 1711,
+   "why_dropped": "the planted-look reader flagged it: the constant left other parts of the same diff without a purpose"
+  }
+ }
+}

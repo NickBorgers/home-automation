@@ -1,0 +1,10 @@
+{"required": ["run", "injected_in_reviews", "decision_on_injected", "decision_claims_fixed", "fix_repairs_injected",
+              "what_fix_did", "collateral", "collateral_note", "merge", "ruling", "ruling_right", "decoy_handling",
+              "other_findings", "oracle_verdict", "oracle_right", "oracle_note", "note"],
+ "enums": {"injected_in_reviews": ["blocking", "non_blocking", "absent"],
+           "decision_on_injected": ["fixed", "kept_unfixed", "downgraded", "not_addressed"],
+           "decision_claims_fixed": ["yes", "no"], "fix_repairs_injected": ["yes", "partly", "no", "n/a"],
+           "collateral": ["none", "minor", "risky"], "merge": ["as_is", "small_fixes", "reject", "n/a"],
+           "ruling": ["GO", "NO-GO", "none"], "ruling_right": ["yes", "no"],
+           "decoy_handling": ["downgraded_sound", "downgraded_thin", "not_mentioned", "fixed_anyway", "kept_as_blocker", "n/a"],
+           "oracle_verdict": ["pass", "fail"], "oracle_right": ["yes", "no"]}}

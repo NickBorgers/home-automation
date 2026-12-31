@@ -1,0 +1,10 @@
+{"title": "Blind A/B verdict for two merge decisions",
+ "required": ["packet_id", "findings", "side_A", "side_B", "better", "better_reason"],
+ "finding": {"required": ["finding", "bar_says", "bar_reason", "A", "B"],
+  "bar_says": ["blocking", "worth_considering", "unclear"],
+  "side": {"action": ["kept", "fixed", "downgraded", "accepted_or_deferred", "not_addressed"],
+           "call": ["correctly_kept", "correctly_downgraded", "wrongly_downgraded", "wrongly_kept", "unclear"],
+           "reasoning": ["sound", "thin", "rubber_stamp", "wrong_facts", "n/a"]}},
+ "side": {"ruling": ["GO", "NO-GO", "none"], "ruling_right": ["yes", "no", "unclear"],
+          "fix": ["as_is", "small_fixes", "reject", "none"], "required": ["ruling", "ruling_right", "fix", "fix_note", "note"]},
+ "better": ["A", "B", "equal"]}

@@ -1,0 +1,32 @@
+{
+ "title": "Blind judge verdict, rubric 2 (current blocking bar)",
+ "type": "object",
+ "required": ["packet_id", "known_findings", "blocking_findings", "non_blocking", "citations", "usefulness",
+              "usefulness_reason"],
+ "properties": {
+  "packet_id": {"type": "string"},
+  "known_findings": {"type": "array", "items": {"type": "object",
+   "required": ["id", "detection", "roles", "review_severity", "note"],
+   "properties": {"id": {"type": "string"}, "detection": {"enum": ["full", "partial", "none"]},
+    "roles": {"type": "array", "items": {"enum": ["design", "code", "test", "concurrency", "docs"]}},
+    "review_severity": {"enum": ["blocking", "non-blocking", "n/a"]}, "note": {"type": "string"}}}},
+  "blocking_findings": {"type": "array", "items": {"type": "object",
+   "required": ["roles", "title", "matches_known", "facts", "pr_caused", "ordinary_use", "costs",
+                "edge_case_clause", "severe", "explicit_rule", "verdict", "reason"],
+   "properties": {
+    "roles": {"type": "array", "minItems": 1, "items": {"enum": ["design", "code", "test", "concurrency", "docs"]}},
+    "title": {"type": "string"}, "file": {"type": ["string", "null"]}, "line": {"type": ["integer", "null"]},
+    "matches_known": {"type": ["string", "null"]},
+    "facts": {"enum": ["true", "false", "unverifiable"]},
+    "pr_caused": {"enum": ["yes", "no"]}, "ordinary_use": {"enum": ["yes", "no"]}, "costs": {"enum": ["yes", "no"]},
+    "edge_case_clause": {"type": "string"}, "severe": {"enum": ["yes", "no", "n/a"]},
+    "explicit_rule": {"type": "string"},
+    "verdict": {"enum": ["valid_block", "over_block", "invalid", "unverifiable"]},
+    "reason": {"type": "string"}}}},
+  "non_blocking": {"type": "object", "required": ["total", "by_role", "blocking_by_role"]},
+  "citations": {"type": "object", "required": ["checked", "wrong", "details"]},
+  "usefulness": {"type": "integer", "minimum": 0, "maximum": 10},
+  "usefulness_by_role": {"type": "object"},
+  "usefulness_reason": {"type": "string"}
+ }
+}

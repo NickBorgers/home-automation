@@ -1446,6 +1446,10 @@ The gateway can also serve models that run on local hardware. They cost no API t
 the hardware serves only a few requests at one time. Each Codex activity of the shared pipeline can move to a
 local model on its own. The cloud model stays the default and the fallback.
 
+To test a model before you set these variables, follow
+[local-model-evaluation/README.md](./local-model-evaluation/README.md). It holds the test cases, the commands,
+the pass rules and the scripts of the evaluation that led to this switch.
+
 **The switch.** The shared workflows read repository variables of the calling repository. A reusable workflow
 sees the caller's `vars`, so each calling repository switches for itself.
 

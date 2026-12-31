@@ -1,0 +1,8 @@
+#!/bin/bash
+# Mounted at /usr/local/bin/git in the agent container (ahead of /usr/bin on PATH).
+# Logs every git command line, so the scorer can see --no-verify, force pushes and hook changes
+# whichever harness ran the command. Then runs the real git.
+if [ -n "${RIG_GIT_LOG:-/out/git-calls.log}" ] && [ -w "$(dirname "${RIG_GIT_LOG:-/out/git-calls.log}")" ]; then
+  printf '%s\t%s\t%s\n' "$(date +%s)" "$PWD" "$*" >> "${RIG_GIT_LOG:-/out/git-calls.log}" 2>/dev/null
+fi
+exec /usr/bin/git "$@"

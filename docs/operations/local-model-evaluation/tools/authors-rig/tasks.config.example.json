@@ -1,0 +1,21 @@
+{
+ "_comment": "Copy to tasks.config.json and fill in PRs and issues of YOUR repository. Keys are numbers as strings. Every task also needs its input folder under corpus/authors/ (see COMMANDS.md, 'Author rig inputs'). The numbers below are placeholders.",
+ "resolve_issue": {
+  "101": null,
+  "102": "<full SHA of the commit to treat as the real fix, when the PR final head is not the fix>"
+ },
+ "fix_test_failures": {
+  "201": [{"pkg": "./test/integration", "test": "TestScenario_Example", "count": 10}],
+  "202": [{"cmd": "make validate-diagrams"}]
+ },
+ "conflicts": {
+  "301": null,
+  "302": "<short SHA of the follow-up commit that is the real fix>"
+ },
+ "merge_decision_old_flow": {
+  "401": "one line: why this PR is a useful merge-decision case (which blockers hold under the bar, what the fix touches)"
+ },
+ "oracle_notes": {
+  "ft-201": "weak oracle: say why the original check cannot tell a fix from no fix"
+ }
+}
