@@ -182,7 +182,10 @@ class ContainerScriptTest(unittest.TestCase):
         stage = "\n".join(line[8:] for line in step.split("      run: |\n", 1)[1].splitlines())
         out = self.tmp / "out"
         out.write_text("")
-        env = dict(os.environ, PATH=f"{self.tmp}/bin:{os.environ['PATH']}", HOME=str(self.home), STUB=str(self.stub),
+        # An agent container that runs on a local model exports these. A test sets the ones it needs.
+        inherited = {k: v for k, v in os.environ.items()
+                     if not k.startswith("CI_AGENT_LOCAL_") and k != "CODEX_LOCAL_MODEL"}
+        env = dict(inherited, PATH=f"{self.tmp}/bin:{os.environ['PATH']}", HOME=str(self.home), STUB=str(self.stub),
                    RUNNER_TEMP=str(self.tmp), GITHUB_OUTPUT=str(out), GITHUB_ACTION_PATH=str(ACTION_DIR),
                    GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="j", DEFAULT_BRANCH="main",
                    ENV_INPUT="PR_NUMBER=7\nAI_TOOL=codex", PRE_SCRIPT_INPUT=pre_script,
