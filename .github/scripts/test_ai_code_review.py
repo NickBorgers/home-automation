@@ -28,13 +28,14 @@ ASSISTANT_WORKFLOW = (ROOT / ".github/workflows/agent-assistant.yml").read_text(
 ACTION = (ROOT / ".github/actions/run-ci-agent/action.yml").read_text()
 REVIEWER_ACTION = (ROOT / ".github/actions/run-reviewer/action.yml").read_text()
 # job -> prompt, comment heading, agent log, agent deadline, job deadline
+# job -> prompt, heading, output file, agent deadline, job timeout (cloud model), job timeout (local model)
 REVIEWERS = {
-    "ai-review": ("review-code", "Code Review", "ai-review-output.jsonl", 50, 80),
-    "design-review": ("review-design", "Design Review", "design-review-output.jsonl", 30, 60),
-    "test-review": ("review-test", "Test Review", "test-review-output.jsonl", 30, 60),
-    "concurrency-review": ("review-concurrency", "Concurrency Review", "concurrency-review-output.jsonl", 30, 60),
-    "docs-review": ("review-docs", "Documentation Review", "docs-review-output.jsonl", 30, 60),
-    "combined-review": ("review-combined", "Combined Review", "combined-review-output.jsonl", 30, 60),
+    "ai-review": ("review-code", "Code Review", "ai-review-output.jsonl", 50, 80, 160),
+    "design-review": ("review-design", "Design Review", "design-review-output.jsonl", 30, 60, 120),
+    "test-review": ("review-test", "Test Review", "test-review-output.jsonl", 30, 60, 120),
+    "concurrency-review": ("review-concurrency", "Concurrency Review", "concurrency-review-output.jsonl", 30, 60, 120),
+    "docs-review": ("review-docs", "Documentation Review", "docs-review-output.jsonl", 30, 60, 120),
+    "combined-review": ("review-combined", "Combined Review", "combined-review-output.jsonl", 30, 60, 120),
 }
 # facet that the combined reviewer can escalate -> specialist job
 FACETS = {"design": "design-review", "code": "ai-review", "tests": "test-review",
@@ -227,7 +228,7 @@ class ReviewWorkflowSafetyTest(unittest.TestCase):
         code_job = self.workflow.split("  ai-review:\n", 1)[1].split(
             "  design-review:\n", 1
         )[0]
-        self.assertIn("timeout-minutes: 80", code_job)
+        self.assertIn("timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 160 || 80 }}", code_job)
         self.assertIn("CHECK_OUTCOME: ${{ steps.check-results.outcome }}", self.workflow)
         self.assertIn('*) format_result "$MERGE_RESULT" ;;', self.workflow)
 
@@ -975,11 +976,12 @@ class ReviewerActionTest(unittest.TestCase):
         callers = {name for name, job in self.JOBS.items()
                    if any(s.get("uses", "").endswith("/run-reviewer") for s in job["steps"])}
         self.assertEqual(callers, set(REVIEWERS))
-        for name, (prompt, heading, output, agent_minutes, job_minutes) in REVIEWERS.items():
+        for name, (prompt, heading, output, agent_minutes, job_minutes, local_minutes) in REVIEWERS.items():
             with self.subTest(name):
                 job = self.JOBS[name]
                 self.assertNotIn("strategy", job)
-                self.assertEqual(job["timeout-minutes"], str(job_minutes))
+                self.assertEqual(job["timeout-minutes"],
+                                 "${{ vars.CI_LOCAL_REVIEWERS == 'true' && %d || %d }}" % (local_minutes, job_minutes))
                 call = self.call(name)
                 self.assertEqual(call["uses"], "./.git/ci-pipeline/.github/actions/run-reviewer")
                 self.assertEqual(call["if"], "steps.verify-tests.outputs.verified == 'true'")

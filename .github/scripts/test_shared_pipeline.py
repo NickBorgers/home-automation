@@ -10,7 +10,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import fcntl
 import tempfile
+import tomllib
 import unittest
 
 import yaml
@@ -136,7 +138,18 @@ class PipelineRevisionTest(unittest.TestCase):
 
 FAKE_CODEX = """#!/usr/bin/env bash
 if [ "$1 $2" = "exec --json" ]; then printf '%s' "${@: -1}" > "$STUB/prompt"; echo "key=$OPENAI_API_KEY" > "$STUB/key"; fi
+if [ "$1 $2" = "exec --json" ]; then echo "${*:1:$#-1}" > "$STUB/args"; fi
 echo '{"type":"thread.started","thread_id":"t1"}'
+"""
+
+
+NEEDS_FLOCK = unittest.skipUnless(shutil.which("flock"), "flock is not installed")
+
+# The start check of a local model: records the request and answers with $CURL_CODE.
+FAKE_CURL = """#!/usr/bin/env bash
+printf '%s\\n' "$@" >> "$STUB/curl"
+printf '%s' "${CURL_CODE:-200}"
+exit "${CURL_EXIT_STATUS:-0}"
 """
 
 
@@ -150,8 +163,11 @@ class ContainerScriptTest(unittest.TestCase):
         self.work = self.tmp / "work"
         self.stub = self.tmp / "stub"
         self.home = self.tmp / "home"
-        for path in (self.work, self.stub, self.home, self.tmp / "bin"):
-            path.mkdir()
+        for path in (self.work, self.stub, self.home, self.tmp / "bin", self.tmp / "slots/1", self.tmp / "slots/2"):
+            path.mkdir(parents=True)
+        curl = self.tmp / "bin/curl"
+        curl.write_text(FAKE_CURL)
+        curl.chmod(0o755)
         codex = self.tmp / "bin/codex"
         codex.write_text(FAKE_CODEX)
         codex.chmod(0o755)
@@ -166,7 +182,10 @@ class ContainerScriptTest(unittest.TestCase):
         stage = "\n".join(line[8:] for line in step.split("      run: |\n", 1)[1].splitlines())
         out = self.tmp / "out"
         out.write_text("")
-        env = dict(os.environ, PATH=f"{self.tmp}/bin:{os.environ['PATH']}", HOME=str(self.home), STUB=str(self.stub),
+        # An agent container that runs on a local model exports these. A test sets the ones it needs.
+        inherited = {k: v for k, v in os.environ.items()
+                     if not k.startswith("CI_AGENT_LOCAL_") and k != "CODEX_LOCAL_MODEL"}
+        env = dict(inherited, PATH=f"{self.tmp}/bin:{os.environ['PATH']}", HOME=str(self.home), STUB=str(self.stub),
                    RUNNER_TEMP=str(self.tmp), GITHUB_OUTPUT=str(out), GITHUB_ACTION_PATH=str(ACTION_DIR),
                    GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="j", DEFAULT_BRANCH="main",
                    ENV_INPUT="PR_NUMBER=7\nAI_TOOL=codex", PRE_SCRIPT_INPUT=pre_script,
@@ -174,7 +193,7 @@ class ContainerScriptTest(unittest.TestCase):
         result = subprocess.run(["bash", "-c", stage], cwd=self.work, env=env, capture_output=True, text=True)
         return result, env, dict(line.split("=", 1) for line in out.read_text().splitlines())
 
-    def run_action(self, setup="true", required="true", pre_script="export DERIVED=derived"):
+    def run_action(self, setup="true", required="true", pre_script="export DERIVED=derived", **more_env):
         result, env, outputs = self.stage(pre_script=pre_script)
         self.assertEqual(result.returncode, 0, result.stderr)
         script = ACTION.split("          -lc '\n", 1)[1].split("\n          ' 2>&1", 1)[0]
@@ -185,7 +204,11 @@ class ContainerScriptTest(unittest.TestCase):
         script = script.replace("/tmp/ci-agent-vars-before", str(self.tmp / "vars"))
         env.update(PR_NUMBER="7", AI_TOOL="codex", AI_API_KEY="k", CI_AGENT_VAR_NAMES=outputs["var_names"],
                    CI_AGENT_TIMEOUT_MINUTES="1", CI_AGENT_HOOK_GATE="false", CI_AGENT_OUTPUT_FILE=str(self.tmp / "log"),
-                   SETUP_COMMAND=setup, CI_AGENT_SETUP_REQUIRED=required, GIT_CONFIG_GLOBAL=str(self.tmp / "gitconfig"))
+                   SETUP_COMMAND=setup, CI_AGENT_SETUP_REQUIRED=required, GIT_CONFIG_GLOBAL=str(self.tmp / "gitconfig"),
+                   CI_AGENT_LOCAL_SLOTS_DIR=str(self.tmp / "slots"), CI_AGENT_LOCAL_MAX_PARALLEL="2",
+                   CI_AGENT_LOCAL_SLOT_WAIT_MINUTES="0", CI_AGENT_LOCAL_PREFLIGHT_SECONDS="5",
+                   CI_AGENT_MODEL_NOTE_FILE=str(self.tmp / "model-note"), LOCAL_PREFLIGHT_RETRY_SECONDS="0",
+                   CODEX_MODEL="gpt-1-cloud", **more_env)
         return subprocess.run(["bash", "-c", script], cwd=self.work, env=env, capture_output=True, text=True,
                               timeout=60)
 
@@ -275,9 +298,100 @@ class ContainerScriptTest(unittest.TestCase):
 
     def test_pre_script_that_exits_zero_skips_the_agent(self):
         # The conflict resolver uses this when the PR head moved.
-        result = self.run_action(pre_script="exit 0")
+        result = self.run_action(pre_script="exit 0", CI_AGENT_LOCAL_MODEL="local-1")
         self.assertEqual(result.returncode, 0)
         self.assertFalse((self.stub / "prompt").exists())
+        # No agent, so no request to the local model either.
+        self.assertFalse((self.stub / "curl").exists())
+
+    def codex_config(self):
+        return (self.home / ".codex/config.toml").read_text()
+
+    def model_note(self):
+        return (self.tmp / "model-note").read_text()
+
+    def test_no_local_model_keeps_the_cloud_model_and_asks_nothing(self):
+        result = self.run_action()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.codex_config().count("\n"), len(self.codex_config().splitlines()))
+        self.assertIn('model = "gpt-1-cloud"', self.codex_config())
+        config = tomllib.loads(self.codex_config())
+        # The non-default local profile may name a window; the default run must not.
+        self.assertNotIn("model_context_window", config)
+        self.assertEqual(config["model_provider"], "litellm")
+        self.assertFalse((self.stub / "curl").exists())
+        self.assertFalse((self.tmp / "model-note").exists())
+        self.assertIn("exec --json --dangerously-bypass-approvals-and-sandbox --model gpt-1-cloud",
+                      (self.stub / "args").read_text())
+
+    @NEEDS_FLOCK
+    def test_local_model_that_answers_runs_the_agent_with_the_local_config(self):
+        result = self.run_action(CI_AGENT_LOCAL_MODEL="local-1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        config = tomllib.loads(self.codex_config())
+        self.assertEqual(config["model"], "local-1")
+        self.assertEqual((config["model_reasoning_summary"], config["web_search"]), ("none", "disabled"))
+        self.assertLess(config["model_auto_compact_token_limit"], config["model_context_window"])
+        self.assertEqual(config["model_context_window"], 327680)
+        provider = config["model_providers"]["litellm"]
+        self.assertEqual(provider["wire_api"], "responses")
+        self.assertGreaterEqual(provider["stream_idle_timeout_ms"], 600000)
+        # The start check asked the gateway of the pipeline for the local model, with the pipeline key.
+        request = (self.stub / "curl").read_text()
+        self.assertIn('"model":"local-1"', request)
+        self.assertIn("Authorization: Bearer k", request)
+        self.assertRegex(request, r"(?m)^https://\S+/v1/responses$")
+        self.assertEqual(self.model_note(), "local\n")
+        self.assertIn("--model local-1", (self.stub / "args").read_text())
+        self.assertTrue((self.stub / "prompt").exists())
+
+    @NEEDS_FLOCK
+    def test_local_model_that_fails_the_start_check_falls_back_to_the_cloud_model(self):
+        for code, exit_status in (("503", "0"), ("404", "0"), ("000", "1"), ("200", "28")):
+            with self.subTest(code=code, exit_status=exit_status):
+                (self.stub / "prompt").unlink(missing_ok=True)
+                (self.stub / "curl").unlink(missing_ok=True)
+                result = self.run_action(CI_AGENT_LOCAL_MODEL="local-1", CURL_CODE=code, CURL_EXIT_STATUS=exit_status)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                config = tomllib.loads(self.codex_config())
+                self.assertEqual(config["model"], "gpt-1-cloud")
+                self.assertNotIn("model_context_window", config)
+                self.assertEqual(self.model_note(), f"start-check-{code}\n")
+                # Two attempts, then the agent runs on the cloud model.
+                self.assertEqual((self.stub / "curl").read_text().count('"model":"local-1"'), 2)
+                self.assertIn("--model gpt-1-cloud", (self.stub / "args").read_text())
+                # The slot is free again for the next agent.
+                self.assertEqual(self.run_action(CI_AGENT_LOCAL_MODEL="local-1").returncode, 0)
+                self.assertEqual(self.model_note(), "local\n")
+
+    @NEEDS_FLOCK
+    def test_local_model_waits_for_a_slot_and_falls_back_when_none_gets_free(self):
+        # Two other agents hold both slots.
+        holders = [os.open(self.tmp / "slots" / slot, os.O_RDONLY) for slot in ("1", "2")]
+        for holder in holders:
+            self.addCleanup(os.close, holder)
+            fcntl.flock(holder, fcntl.LOCK_EX)
+        result = self.run_action(CI_AGENT_LOCAL_MODEL="local-1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.model_note(), "no-slot\n")
+        # No request reaches the model host from an agent without a slot.
+        self.assertFalse((self.stub / "curl").exists())
+        self.assertIn("--model gpt-1-cloud", (self.stub / "args").read_text())
+
+        fcntl.flock(holders[1], fcntl.LOCK_UN)
+        result = self.run_action(CI_AGENT_LOCAL_MODEL="local-1")
+        self.assertEqual(self.model_note(), "local\n")
+        self.assertIn("slot 2 of 2", result.stdout)
+
+    def test_local_model_name_must_be_a_plain_name_and_not_a_claude_model(self):
+        for env in (dict(CI_AGENT_LOCAL_MODEL="claude-local-1"), dict(CI_AGENT_LOCAL_MODEL="a b"),
+                    dict(CI_AGENT_LOCAL_MODEL="x\"y")):
+            with self.subTest(env):
+                result = self.run_action(**env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.model_note(), "bad-name\n")
+                self.assertFalse((self.stub / "curl").exists())
+                self.assertIn("--model gpt-1-cloud", (self.stub / "args").read_text())
 
 
 if __name__ == "__main__":
