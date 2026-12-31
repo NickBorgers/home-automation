@@ -1331,7 +1331,7 @@ Runs the AI assistant to perform a three-phase check:
 | `WORKFLOW_PAT` | ai-assistant.yml, ai-code-review.yml, ai-diagnose-workflow-failure.yml, ha-deprecation-check.yml, update-ai-clis.yml | Push workflow file changes, create PRs/issues that trigger workflows |
 | `PRIVATE_REPO_TRIGGER_TOKEN` | notify-pr-merged.yml | Cross-repo workflow triggers |
 
-The workflows also pass `ANTHROPIC_BASE_URL=https://llm.featherback-mermaid.ts.net/anthropic/` into the devcontainer so the CLI hits the LiteLLM proxy rather than the public Anthropic API.
+The workflows also pass `ANTHROPIC_BASE_URL=https://llm-cloud.featherback-mermaid.ts.net/anthropic/` into the devcontainer so the CLI hits the LiteLLM proxy rather than the public Anthropic API.
 
 ### Why `WORKFLOW_PAT`?
 
