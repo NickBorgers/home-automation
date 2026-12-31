@@ -445,9 +445,21 @@ track does not go silent, and it keeps its token until it ends. Shadow state giv
 adults. A small child can fall under the curve.
 
 **The robot vacuum.** Frigate can take the robot vacuum for a person. A moving robot reaches doorways, so the
-rules above can confirm it. Robot location is exposed in shadow state for correlation, but it never suppresses
-a person track: location alone cannot distinguish a person who entered the same room. This also lets normal
-camera handoff move a person's token into that room after the original track ends.
+rules above can confirm it. Robot location alone never rejects a track, because a person can be in the same room.
+`vacuum_min_score` raises the bar instead. While the robot is in or next to an area, and for a minute after, a new
+track there counts only once its top score reaches this value. Until then it moves, makes and refreshes no token,
+and shadow state gives the outcome `score too low for a person near the robot vacuum`. The rule does not touch:
+
+- a track that is confirmed already;
+- a track in an area that holds the token of a person whose last track ended;
+- a track in or next to an area where a camera saw a person within `handoff_window`, so normal hand-off still works.
+
+A real person who comes from a room that no camera sees, and whom the camera sees badly, counts late or not at all
+until the robot has gone. The same goes for a person whom the camera in the last room lost longer than
+`handoff_window` ago: their token stays in that room until the score is high enough. "Next to" means `neighbors`, or
+the two sides of the doorway the track is in. When Frigate still follows the robot a minute after it docked, that track
+counts then. Choose the value from scores of your own cameras: compare tracks near the robot while
+everybody is in bed with tracks while people are up. With the default of 0 the rule is off.
 
 When Frigate marks an object `false_positive`, the tracker drops it before any start or takeover rule. Shadow
 state records the outcome as `dropped: Frigate marked it a false positive`, which distinguishes explicit robot
@@ -457,7 +469,7 @@ outcome depends on where it starts. A track that starts in a plain room stays un
 token; unconfirmed tracks do not drive occupancy outputs. A track that starts in a boundary zone is confirmed
 immediately by rule 1 and moves a token from the adjacent area, the same as any person exiting that area —
 the robot and an exiting person look identical there, so location alone cannot guard that path. For
-boundary-zone robot tracks, upstream false-positive rejection is the only reliable protection. A
+boundary-zone robot tracks, use upstream false-positive rejection or `vacuum_min_score`. A
 false-positive track cannot take a sleeper's or another person's token.
 
 ### Camera failure
@@ -671,6 +683,7 @@ room_presence:
   output_clear_after: {}      # optional; output -> time after the last sighting
   departure_window: 0s        # optional; 0s = off
   min_person_size: {}         # optional; camera -> list of { y, min_area }, in detect pixels
+  vacuum_min_score: 0         # optional; score a new track needs near the robot vacuum. 0 = off
   zone_overrides:             # zone name -> area, <area>_to_<area>, or ignore
     hall_doormat: hall
 ```
@@ -697,6 +710,8 @@ room_presence:
   points, and the end points hold beyond them. Both are in pixels of Frigate's detect frame, `y` grows downward,
   and the points must be in order of `y`. Measure them from boxes of people who stand, crouch and sit partly
   hidden at several distances. See "Pets" under [False people](#false-people).
+- `vacuum_min_score` (default 0, off) is the top score, below 1, that a new track needs near the robot vacuum. See
+  "The robot vacuum" under [False people](#false-people).
 - An area with no `idle_limit` never expires. Nobody-home and the people count still remove its tokens.
 - `nobody_home_delay` (default 5m) is how long `isAnyoneHome` must stay false before every token is removed.
   After that, while nobody is home and no guests are flagged, a token is removed once it is this old. See

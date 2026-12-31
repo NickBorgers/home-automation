@@ -304,14 +304,32 @@ func (m *Manager) tickLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.apply(func(t *Tracker, now time.Time) { t.Tick(now) })
+			m.tick()
 		}
 	}
 }
 
 // TickForTest runs one tracker tick using the manager clock. Tests only.
 func (m *Manager) TickForTest() {
-	m.apply(func(t *Tracker, now time.Time) { t.Tick(now) })
+	m.tick()
+}
+
+// tick runs the time-based rules. It also reads the robot's area, so the tracker knows where the robot was even
+// when no person track came in at that time.
+func (m *Manager) tick() {
+	vacuum := m.vacuumArea()
+	m.apply(func(t *Tracker, now time.Time) {
+		t.SetVacuumArea(now, vacuum)
+		t.Tick(now)
+	})
+}
+
+// vacuumArea is the area the robot vacuum is in, or "".
+func (m *Manager) vacuumArea() string {
+	if m.occupancy == nil {
+		return ""
+	}
+	return m.occupancy.Vacuum()
 }
 
 // handleMQTT applies one Frigate message.
@@ -327,12 +345,9 @@ func (m *Manager) handleMQTT(msg ha.MQTTMessage) {
 			m.logger.Warn("Cannot parse Frigate event", zap.Error(err))
 			return
 		}
-		vacuum := ""
-		if m.occupancy != nil {
-			vacuum = m.occupancy.Vacuum()
-		}
+		vacuum := m.vacuumArea()
 		m.apply(func(t *Tracker, now time.Time) {
-			t.SetVacuumArea(vacuum)
+			t.SetVacuumArea(now, vacuum)
 			t.HandleEvent(now, ev)
 		})
 		return

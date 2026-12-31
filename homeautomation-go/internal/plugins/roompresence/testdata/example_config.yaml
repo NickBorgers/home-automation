@@ -37,5 +37,6 @@ room_presence:
   output_clear_after: {}      # optional; output -> how long after the last sighting it turns false
   departure_window: 0s        # optional; a home flag turning off removes one token at an outside door. 0s = off
   min_person_size: {}         # optional; camera -> [{ y: 120, min_area: 600 }, { y: 400, min_area: 4500 }]
+  vacuum_min_score: 0         # optional; score a new track needs near the robot vacuum, such as 0.9. 0 = off
   zone_overrides:             # zone name -> area, <area>_to_<area>, or ignore
     hall_doormat: hall

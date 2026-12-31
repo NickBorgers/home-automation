@@ -29,6 +29,10 @@ const (
 // taken to be the same person. A person still in view keeps sending updates.
 const twinQuiet = 2 * time.Second
 
+// vacuumLinger is how long the robot still counts as being where it was last seen. Its position is often
+// unknown for some seconds between two rooms, and Frigate reports late.
+const vacuumLinger = time.Minute
+
 // bedOffGrace is how long a bed sensor still counts as a person in bed after it turns off. Some bed sensors
 // are polled from a cloud service. Every few minutes they all report off, or unavailable, together for one
 // or more polling periods while the people stay in bed. Such spells of 30 s to almost 4 min have been seen.
@@ -52,6 +56,8 @@ type FrigateObject struct {
 	FalsePositive bool     `json:"false_positive"`
 	// Box is the bounding box [x1, y1, x2, y2] in detect pixels. y grows downward, so y2 is at the feet.
 	Box []float64 `json:"box"`
+	// TopScore is the track's highest score so far, from 0 to 1. It never falls.
+	TopScore float64 `json:"top_score"`
 }
 
 type token struct {
@@ -166,14 +172,19 @@ type Tracker struct {
 	eventsHandled int
 	lastEventAt   time.Time
 
-	// vacuumArea is diagnostic context only. Robot location must not suppress person tracks because a
-	// person and the vacuum can share an area.
+	// vacuumArea is the area the robot vacuum is in, or "". A person can share an area with the robot, so its
+	// location alone never rejects a track. It only raises the score a new track needs; see doubtNearVacuum.
 	vacuumArea string
+	// vacuumSeen is when the robot was last in each area. A track message can come after the robot moved on.
+	vacuumSeen map[string]time.Time
 }
 
 // SetVacuumArea records the area the robot vacuum is in, or "" when it is docked or not known.
-func (t *Tracker) SetVacuumArea(area string) {
+func (t *Tracker) SetVacuumArea(now time.Time, area string) {
 	t.vacuumArea = area
+	if area != "" {
+		t.vacuumSeen[area] = now
+	}
 }
 
 // NewTracker builds a tracker with no tokens.
@@ -181,6 +192,7 @@ func NewTracker(cfg *Config) *Tracker {
 	t := &Tracker{
 		cfg:           cfg,
 		tokens:        make(map[string]*token),
+		vacuumSeen:    make(map[string]time.Time),
 		active:        make(map[string]*track),
 		areaLastSeen:  make(map[string]time.Time),
 		areaSeenSince: make(map[string]time.Time),
@@ -225,7 +237,12 @@ func (t *Tracker) HandleEvent(now time.Time, ev FrigateEvent) {
 	tr.lastUpdate = now // a box that is too small also shows that Frigate still follows the track
 	if !obj.FalsePositive && t.tooSmall(tr, obj) {
 		t.learnZones(obj)
-		t.ignoreSmall(now, tr, ev.Type)
+		t.ignore(now, tr, ev.Type, "too small for a person at this distance")
+		return
+	}
+	if !obj.FalsePositive && t.doubtNearVacuum(now, tr, obj) {
+		t.learnZones(obj)
+		t.ignore(now, tr, ev.Type, "score too low for a person near the robot vacuum")
 		return
 	}
 	tr.zones = append([]string(nil), obj.EnteredZones...)
@@ -296,12 +313,49 @@ func (t *Tracker) tooSmall(tr *track, obj FrigateObject) bool {
 	return area < least
 }
 
-// ignoreSmall handles a message that tooSmall rejected. It is not a sighting: it moves no token and does
-// not refresh one. A track that counted earlier ends where it last counted.
-func (t *Tracker) ignoreSmall(now time.Time, tr *track, typ string) {
-	const tooSmall = "too small for a person at this distance"
+// doubtNearVacuum reports whether a track could be the robot vacuum: the robot is, or was moments ago, in or next
+// to an area of the track, and the track never reached vacuum_min_score. It does not doubt a track that is
+// confirmed already, or one that can be a person the plugin knows about: a person who sat in the area when their
+// last track ended, or who was seen next to it within the hand-off window. A message without a score counts.
+func (t *Tracker) doubtNearVacuum(now time.Time, tr *track, obj FrigateObject) bool {
+	if t.cfg.VacuumMinScore == 0 || tr.confirmed || obj.TopScore == 0 || obj.TopScore >= t.cfg.VacuumMinScore {
+		return false
+	}
+	near := false
+	areas, doorways := t.firstMessageZones(obj)
+	for _, d := range doorways {
+		areas = append(areas, d.Area, d.Beyond)
+	}
+	for robot, at := range t.vacuumSeen {
+		if now.Sub(at) > vacuumLinger {
+			continue
+		}
+		for _, a := range areas {
+			near = near || t.cfg.neighbors(a, robot)
+		}
+	}
+	if !near {
+		return false
+	}
+	for id, tok := range t.tokens {
+		if !t.cfg.Areas[tok.area].Seen {
+			continue // a sleeper in a room no camera sees is not the person on this camera
+		}
+		recent := now.Sub(tok.lastSeen) <= t.cfg.HandoffWindow
+		for _, a := range areas {
+			if (a == tok.area && !t.held(id)) || (recent && t.cfg.neighbors(a, tok.area)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ignore handles a message that does not count as a sighting. It moves no token and does not refresh one. A
+// track that counted earlier ends where it last counted.
+func (t *Tracker) ignore(now time.Time, tr *track, typ, why string) {
 	if !tr.started {
-		tr.outcome = "ignored: " + tooSmall
+		tr.outcome = "ignored: " + why
 		if typ == "end" {
 			t.finishTrack(now, tr)
 		}
@@ -309,7 +363,7 @@ func (t *Tracker) ignoreSmall(now time.Time, tr *track, typ string) {
 	}
 	if typ == "end" {
 		t.endTrack(now, tr, FrigateObject{CurrentZones: tr.current, EnteredZones: tr.zones})
-		tr.outcome = tooSmall + "; " + tr.outcome
+		tr.outcome = why + "; " + tr.outcome
 	}
 }
 

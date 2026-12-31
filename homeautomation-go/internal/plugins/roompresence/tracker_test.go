@@ -137,6 +137,8 @@ func TestConfig_Invalid(t *testing.T) {
 		"approach is exit":       "room_presence:\n  areas: {den: {leads_outside: true, exit_sensors: [b.x], approach_sensors: [b.x], entry_sensors: [b.z]}}\n",
 		"lead past window":       "room_presence:\n  approach_lead: 2m\n  arrival_window: 1m\n  areas: {den: {}}\n",
 		"silence within handoff": "room_presence:\n  handoff_window: 10s\n  track_silence_timeout: 10s\n  areas: {den: {}}\n",
+		"vacuum score of 1":      "room_presence:\n  areas: {den: {}}\n  vacuum_min_score: 1\n",
+		"negative vacuum score":  "room_presence:\n  areas: {den: {}}\n  vacuum_min_score: -0.1\n",
 		"zero person area":       "room_presence:\n  areas: {den: {}}\n  min_person_size: {c: [{y: 200}]}\n",
 		"negative person y":      "room_presence:\n  areas: {den: {}}\n  min_person_size: {c: [{y: -1, min_area: 9}]}\n",
 		"no person points":       "room_presence:\n  areas: {den: {}}\n  min_person_size: {c: []}\n",
@@ -1359,7 +1361,7 @@ func TestArrival_UnlockAloneDoesNothing(t *testing.T) {
 
 func TestVacuum_AreaDoesNotSuppressPersonTrack(t *testing.T) {
 	s := newScene(t)
-	s.tr.SetVacuumArea("study")
+	s.tr.SetVacuumArea(at(0), "study")
 	s.walk(0, "p", "cam_lounge", "lounge", "lounge_to_study")
 	s.occupied("study")
 }
@@ -1367,10 +1369,10 @@ func TestVacuum_AreaDoesNotSuppressPersonTrack(t *testing.T) {
 // A non-false-positive track that starts in a boundary zone is confirmed immediately (rule 1)
 // and moves the token from the adjacent area. This is the documented behavior: a robot exiting
 // an unseen area and a real person doing the same look identical, so robot location cannot guard
-// that path. Upstream false-positive rejection is the only reliable protection there.
+// that path. Upstream false-positive rejection or vacuum_min_score protects there.
 func TestVacuum_BoundaryZoneNonFalsePositiveMovesToken(t *testing.T) {
 	s := newScene(t)
-	s.tr.SetVacuumArea("hall")
+	s.tr.SetVacuumArea(at(0), "hall")
 	s.seed(0, "bedroom") // sleeper's token is in the bedroom
 	// A non-false-positive track appears in the boundary zone between hall and bedroom.
 	// Rule 1 confirms it immediately: "came out of bedroom". The bedroom token moves to the hall.
@@ -1597,4 +1599,126 @@ func TestPersonSize_ProofOutlivesAnEarlyEnd(t *testing.T) {
 			assert.True(t, s.tr.Snapshot().ActiveTracks[0].Confirmed, "the small box still counts")
 		})
 	}
+}
+
+// vacuumScene is the example house with a minimum score near the robot, which is in the hall.
+func vacuumScene(t *testing.T) *scene {
+	s := newScene(t)
+	s.tr.cfg.VacuumMinScore = 0.9
+	s.tr.SetVacuumArea(at(0), "hall")
+	return s
+}
+
+// scored sends a message for a track with a top score. The zones are both the entered and the current zones.
+func (s *scene) scored(sec float64, typ, id, cam string, score float64, zones ...string) {
+	s.tr.HandleEvent(at(sec), FrigateEvent{Type: typ, After: FrigateObject{
+		ID: id, Camera: cam, Label: "person", TopScore: score, EnteredZones: zones, CurrentZones: zones,
+	}})
+}
+
+func TestVacuumScore_LowScoreDoesNotTakeTheSleepersToken(t *testing.T) {
+	s := vacuumScene(t)
+	s.seed(0, "bedroom")
+	s.scored(10, "update", "robot", "cam_hall", 0.88, "hall_to_bedroom")
+	s.scored(12, "end", "robot", "cam_hall", 0.88, "hall_to_bedroom")
+	s.occupied("bedroom")
+	s.empty("hall")
+	assert.Contains(t, s.tr.Snapshot().RecentTracks[0].Outcome, "near the robot vacuum")
+}
+
+func TestVacuumScore_CountsWhenTheScoreReachesTheMinimum(t *testing.T) {
+	s := vacuumScene(t)
+	s.seed(0, "bedroom")
+	s.scored(10, "update", "p", "cam_hall", 0.8, "hall_to_bedroom")
+	s.occupied("bedroom")
+	s.scored(11, "update", "p", "cam_hall", 0.9, "hall_to_bedroom")
+	s.occupied("hall")
+	s.empty("bedroom")
+}
+
+func TestVacuumScore_WhereTheRobotMatters(t *testing.T) {
+	cases := map[string]struct {
+		robot   string
+		sec     float64
+		score   float64
+		ignored bool
+	}{
+		"same area":            {"hall", 10, 0.8, true},
+		"next area":            {"bedroom", 10, 0.8, true},
+		"far area":             {"study", 10, 0.8, false},
+		"gone for a moment":    {"hall", 60, 0.8, true},
+		"gone for long":        {"hall", 61, 0.8, false},
+		"docked all along":     {"", 10, 0.8, false},
+		"message has no score": {"hall", 10, 0, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newScene(t)
+			s.tr.cfg.VacuumMinScore = 0.9
+			s.tr.SetVacuumArea(at(0), c.robot)
+			s.tr.SetVacuumArea(at(1), "")
+			s.scored(c.sec, "update", "x", "cam_hall", c.score, "hall_to_porch", "hall")
+			if c.ignored {
+				s.tokens(0)
+			} else {
+				s.occupied("hall")
+			}
+		})
+	}
+}
+
+func TestVacuumScore_OffByDefault(t *testing.T) {
+	s := newScene(t)
+	s.tr.SetVacuumArea(at(0), "hall")
+	s.scored(10, "update", "x", "cam_hall", 0.5, "hall_to_porch", "hall")
+	s.occupied("hall")
+}
+
+func TestVacuumScore_KnownPeopleStillCount(t *testing.T) {
+	t.Run("a confirmed track goes on", func(t *testing.T) {
+		s := newScene(t)
+		s.tr.cfg.VacuumMinScore = 0.9
+		s.scored(1, "update", "p", "cam_kitchen", 0.8, "kitchen_to_hall", "kitchen")
+		s.tr.SetVacuumArea(at(2), "kitchen")
+		s.scored(30, "update", "p", "cam_kitchen", 0.8, "kitchen_to_hall", "kitchen")
+		assert.Equal(t, at(30), s.tr.Snapshot().Tokens[0].LastSeen)
+	})
+	t.Run("a seated person is found again", func(t *testing.T) {
+		s := newScene(t)
+		s.tr.cfg.VacuumMinScore = 0.9
+		end := s.walk(0, "p", "cam_lounge", "lounge_to_study", "lounge")
+		s.tr.SetVacuumArea(at(end+60), "lounge")
+		s.scored(end+60, "update", "p2", "cam_lounge", 0.8, "lounge")
+		s.tokens(1)
+		assert.Equal(t, at(end+60), s.tr.Snapshot().Tokens[0].LastSeen)
+	})
+	t.Run("a person walks in from the next room", func(t *testing.T) {
+		s := newScene(t)
+		s.tr.cfg.VacuumMinScore = 0.9
+		end := s.walk(0, "p", "cam_kitchen", "kitchen_to_hall", "kitchen")
+		s.tr.SetVacuumArea(at(end), "lounge")
+		s.scored(end+1, "update", "p2", "cam_lounge", 0.8, "lounge")
+		s.occupied("lounge")
+		s.tokens(1)
+	})
+}
+
+// INVARIANT: the minute after the robot left an area also counts when the robot is in another area by then.
+func TestVacuumScore_LateMessageAfterTheRobotMovedOn(t *testing.T) {
+	s := vacuumScene(t)
+	s.seed(0, "bedroom")
+	s.tr.SetVacuumArea(at(9), "hall")
+	s.scored(10, "update", "robot", "cam_hall", 0.8, "hall_to_bedroom")
+	s.tr.SetVacuumArea(at(12), "study")
+	s.scored(14, "end", "robot", "cam_hall", 0.8, "hall_to_bedroom")
+	s.occupied("bedroom")
+	s.empty("hall")
+}
+
+func TestVacuumScore_RobotInAnAreaThatIsNotConfigured(t *testing.T) {
+	s := newScene(t)
+	s.tr.cfg.VacuumMinScore = 0.9
+	s.tr.SetVacuumArea(at(0), "attic")
+	s.scored(10, "update", "x", "cam_hall", 0.8, "hall_to_porch", "hall")
+	s.occupied("hall")
 }
