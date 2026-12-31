@@ -439,8 +439,9 @@ found yet.
 the camera can fill the same box as a person at the far end of the room, so one minimum size for the whole view
 does not work. `min_person_size` gives a camera a curve instead: the lower the feet are in the view, the closer
 the person is, and the larger the box must be. A smaller box is ignored. Once a track has had a box as large as
-the largest minimum on the curve, every later box counts, because furniture or the edge of the view can hide
-most of a person. Shadow state gives the outcome `too small for a person at this distance`. The rule finds
+the largest minimum on the curve, every later box of that track counts, because furniture or the edge of the view
+can hide most of a person. A box that is too small does not refresh the token, but it is still a message: the
+track does not go silent, and it keeps its token until it ends. Shadow state gives the outcome `too small for a person at this distance`. The rule finds
 adults. A small child can fall under the curve.
 
 **The robot vacuum.** Frigate can take the robot vacuum for a person. A moving robot reaches doorways, so the

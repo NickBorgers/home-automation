@@ -1528,3 +1528,73 @@ func TestPersonSize_FarTrackThatComesNearSmallStopsCounting(t *testing.T) {
 	s.box(11, "end", "pet", 100, 230, 150, 300)
 	assert.Empty(t, s.tr.Snapshot().ActiveTracks)
 }
+
+func TestPersonSize_FromYAML(t *testing.T) {
+	cfg, err := ParseConfig([]byte("room_presence:\n  areas: {den: {}}\n" +
+		"  min_person_size: {c: [{y: 100, min_area: 1000}, {y: 300, min_area: 5000}]}\n"))
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]PersonSize{"c": {{Y: 100, MinArea: 1000}, {Y: 300, MinArea: 5000}}}, cfg.MinPersonSize)
+}
+
+func TestPersonSize_UsesTheBottomEdge(t *testing.T) {
+	s := sizeScene(t)
+	s.box(1, "update", "pet", 100, 100, 118, 300) // 3600 px2: enough at the top edge, too small at the feet
+	s.tokens(0)
+}
+
+func TestPersonSize_ProofIsTheLargestMinimum(t *testing.T) {
+	_, proof := minPersonArea([]PersonSize{{Y: 100, MinArea: 5000}, {Y: 300, MinArea: 1000}}, 300)
+	assert.Equal(t, 5000.0, proof)
+}
+
+func TestPersonSize_FalsePositiveIsDroppedAsOne(t *testing.T) {
+	s := sizeScene(t)
+	s.tr.HandleEvent(at(1), FrigateEvent{Type: "update", After: FrigateObject{
+		ID: "x", Camera: "cam_kitchen", Label: "person", FalsePositive: true, Box: []float64{100, 230, 150, 300},
+	}})
+	assert.Contains(t, s.tr.Snapshot().RecentTracks[0].Outcome, "false positive")
+}
+
+// A person far from the camera sits down, and only a small part of them shows for longer than the silence
+// timeout. Frigate still follows them, so the track must not end and start again: that would make a second
+// token, or take one from a person in the hall.
+func TestPersonSize_SmallBoxesDoNotMakeATrackSilent(t *testing.T) {
+	s := sizeScene(t)
+	s.box(1, "update", "p", 100, 80, 150, 150) // 3500 px2: counts here, but does not prove a person
+	require.Len(t, s.tr.Snapshot().Tokens, 1)
+	token := s.tr.Snapshot().Tokens[0].ID
+	for sec := 2.0; sec <= 80; sec++ {
+		s.box(sec, "update", "p", 100, 120, 125, 150) // 750 px2
+		s.tick(sec)
+	}
+	require.Len(t, s.tr.Snapshot().ActiveTracks, 1)
+	assert.Equal(t, at(1), s.tr.Snapshot().Tokens[0].LastSeen, "a small box is not a sighting")
+
+	s.box(81, "update", "p", 100, 80, 150, 150)
+	require.Len(t, s.tr.Snapshot().Tokens, 1)
+	assert.Equal(t, token, s.tr.Snapshot().Tokens[0].ID)
+	assert.Equal(t, at(81), s.tr.Snapshot().Tokens[0].LastSeen)
+
+	s.box(82, "end", "p", 100, 120, 125, 150)
+	assert.Contains(t, s.tr.Snapshot().RecentTracks[0].Outcome, "too small")
+}
+
+// The plugin can end a track that Frigate still follows. The same track then goes on, and the person can be
+// mostly hidden by now.
+func TestPersonSize_ProofOutlivesAnEarlyEnd(t *testing.T) {
+	cases := map[string]func(s *scene){
+		"after a silence":   func(s *scene) { s.tick(70) },
+		"after a reconnect": func(s *scene) { s.tr.Reconnected(at(70)) },
+	}
+	for name, end := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := sizeScene(t)
+			s.box(1, "update", "p", 100, 100, 200, 300)
+			end(s)
+			require.Empty(t, s.tr.Snapshot().ActiveTracks)
+			s.box(71, "update", "p", 100, 230, 150, 300)
+			require.Len(t, s.tr.Snapshot().ActiveTracks, 1)
+			assert.True(t, s.tr.Snapshot().ActiveTracks[0].Confirmed, "the small box still counts")
+		})
+	}
+}

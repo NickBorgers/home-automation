@@ -71,7 +71,7 @@ type track struct {
 	id         string
 	camera     string
 	start      time.Time
-	lastUpdate time.Time
+	lastUpdate time.Time // the last message, also one whose box was too small to count
 	end        time.Time
 	zones      []string // entered zones, in entry order
 	current    []string // current zones at the last message
@@ -218,15 +218,16 @@ func (t *Tracker) HandleEvent(now time.Time, ev FrigateEvent) {
 
 	tr, ok := t.active[obj.ID]
 	if !ok {
-		tr = &track{id: obj.ID, camera: obj.Camera, start: now, lastUpdate: now}
+		tr = &track{id: obj.ID, camera: obj.Camera, start: now}
+		tr.personSized = t.provenBefore(obj.ID)
 		t.active[obj.ID] = tr
 	}
+	tr.lastUpdate = now // a box that is too small also shows that Frigate still follows the track
 	if !obj.FalsePositive && t.tooSmall(tr, obj) {
 		t.learnZones(obj)
 		t.ignoreSmall(now, tr, ev.Type)
 		return
 	}
-	tr.lastUpdate = now
 	tr.zones = append([]string(nil), obj.EnteredZones...)
 	tr.current = append([]string(nil), obj.CurrentZones...)
 	if len(obj.CurrentZones) > 0 {
@@ -271,6 +272,17 @@ func (t *Tracker) HandleEvent(now time.Time, ev FrigateEvent) {
 	}
 }
 
+// provenBefore reports whether an ended track with this ID was large enough to prove a person. The plugin can
+// end a track that Frigate still follows: after a silence, or when the connection to Home Assistant was lost.
+func (t *Tracker) provenBefore(id string) bool {
+	for _, c := range t.ended {
+		if c.id == id && c.personSized {
+			return true
+		}
+	}
+	return false
+}
+
 // tooSmall reports whether a message shows something too small to be a person at that place in the view, on a
 // track that has never been large enough to prove a person. See PersonSize. A message without a box counts.
 func (t *Tracker) tooSmall(tr *track, obj FrigateObject) bool {
@@ -284,8 +296,8 @@ func (t *Tracker) tooSmall(tr *track, obj FrigateObject) bool {
 	return area < least
 }
 
-// ignoreSmall handles a message that tooSmall rejected. It is not a sighting: it moves no token and leaves
-// lastUpdate alone. A track that counted earlier ends where it last counted.
+// ignoreSmall handles a message that tooSmall rejected. It is not a sighting: it moves no token and does
+// not refresh one. A track that counted earlier ends where it last counted.
 func (t *Tracker) ignoreSmall(now time.Time, tr *track, typ string) {
 	const tooSmall = "too small for a person at this distance"
 	if !tr.started {

@@ -29,7 +29,7 @@ func publishFrigateBox(t *testing.T, server *MockHAServer, typ, id string, box [
 
 func kitchenPersonSize(cfg *roompresence.Config) {
 	cfg.MinPersonSize = map[string][]roompresence.PersonSize{
-		"cam_kitchen": {{Y: 150, MinArea: 800}, {Y: 350, MinArea: 5000}},
+		"cam_kitchen": {{Y: 120, MinArea: 600}, {Y: 400, MinArea: 4500}},
 	}
 }
 
