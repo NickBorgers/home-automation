@@ -50,6 +50,20 @@ type RoomConfig struct {
 	// AwayNightLight keeps some of the room's lights on at a low level, instead of off, while nobody
 	// is home and it is dark outside. Nil means the room turns off as usual.
 	AwayNightLight *AwayNightLightConfig `yaml:"away_night_light"`
+
+	// VacuumLight lights the room, while it is off and it is dark outside, when the robot vacuum is in one of
+	// the listed areas. Nil means the robot does not change the room's lights.
+	VacuumLight *VacuumLightConfig `yaml:"vacuum_light"`
+}
+
+// VacuumLightConfig lists lights that are on while the robot vacuum is in or near the room in the dark. Indoor
+// cameras without infrared see little in a dark room, and the robot's own headlight makes shadows that a
+// detector can take for a person. It applies only when the room's conditions turn the room off.
+type VacuumLightConfig struct {
+	Areas         []string `yaml:"areas"`          // room presence areas: the room and the areas next to it
+	Lights        []string `yaml:"lights"`         // light entities to turn on
+	BrightnessPct float64  `yaml:"brightness_pct"` // 1-100
+	Kelvin        int      `yaml:"kelvin"`         // color temperature; 0 sends none
 }
 
 // AwayNightLightConfig lists lights that stay on at a low level while nobody is home and it is dark
@@ -440,6 +454,9 @@ func (c *HueConfig) validateBrightnessTracking() error {
 		if r.AwayNightLight != nil {
 			taken = append(taken, r.AwayNightLight.Lights...)
 		}
+		if r.VacuumLight != nil {
+			taken = append(taken, r.VacuumLight.Lights...)
+		}
 	}
 	if slices.Contains(taken, t.TargetEntity) {
 		return fmt.Errorf("target_entity %q is already controlled by another feature", t.TargetEntity)
@@ -478,6 +495,9 @@ func LoadConfig(path string) (*HueConfig, error) {
 	if err := config.validateAwayNightLights(); err != nil {
 		return nil, fmt.Errorf("invalid away night light config: %w", err)
 	}
+	if err := config.validateVacuumLights(); err != nil {
+		return nil, fmt.Errorf("invalid vacuum light config: %w", err)
+	}
 	for light, brightness := range config.AllNightLights {
 		if !strings.HasPrefix(light, "light.") || light == "light." || brightness < 1 || brightness > 255 {
 			return nil, fmt.Errorf("all_night_lights: %q needs a light entity and brightness 1-255", light)
@@ -485,6 +505,37 @@ func LoadConfig(path string) (*HueConfig, error) {
 	}
 
 	return &config, nil
+}
+
+// validateVacuumLights checks every room's vacuum_light block. It returns the first problem.
+func (c *HueConfig) validateVacuumLights() error {
+	for _, r := range c.Rooms {
+		v := r.VacuumLight
+		if v == nil {
+			continue
+		}
+		if len(v.Areas) == 0 || slices.Contains(v.Areas, "") {
+			return fmt.Errorf("room %q: vacuum_light.areas needs at least one area and no empty name", r.HueGroup)
+		}
+		if len(v.Lights) == 0 {
+			return fmt.Errorf("room %q: vacuum_light.lights is empty", r.HueGroup)
+		}
+		for _, light := range v.Lights {
+			if !strings.HasPrefix(light, "light.") || light == "light." {
+				return fmt.Errorf("room %q: vacuum_light light %q is not a light entity", r.HueGroup, light)
+			}
+			if c.AllNightLights[light] > 0 {
+				return fmt.Errorf("room %q: vacuum_light light %q is also an all_night_light", r.HueGroup, light)
+			}
+		}
+		if v.BrightnessPct < 1 || v.BrightnessPct > 100 {
+			return fmt.Errorf("room %q: vacuum_light.brightness_pct must be 1-100", r.HueGroup)
+		}
+		if v.Kelvin < 0 {
+			return fmt.Errorf("room %q: vacuum_light.kelvin must not be negative", r.HueGroup)
+		}
+	}
+	return nil
 }
 
 // validateAwayNightLights checks every room's away_night_light block. It returns the first problem.

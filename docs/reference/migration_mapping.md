@@ -95,6 +95,7 @@ These variables exist only in memory and are not synced with Home Assistant.
 | tvRoomTargetLux | Number | Target lux of the lux room marked `tv_room` (Living). Written by lighting, read by tv. See [TV_BRIGHTNESS.md](../flows/TV_BRIGHTNESS.md) |
 | tvRoomBrightnessPct | Number | Calibrated post-ambient brightness percentage of the `tv_room`. Written by lighting, read by tv for Hue Sync brightness. See [TV_BRIGHTNESS.md](../flows/TV_BRIGHTNESS.md) |
 | isFrontDoorSuspect | Boolean | A possible, unconfirmed person at the front door. Written by a downstream security plugin, which clears it after a hold. A lighting room condition may read it |
+| robotVacuumArea | String | The area the robot vacuum is in while it drives, or empty. Written by vacuum, read by lighting for vacuum lights. See [LIGHTING_CONTROL.md](../flows/LIGHTING_CONTROL.md) |
 
 ---
 

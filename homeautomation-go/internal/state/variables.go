@@ -97,6 +97,9 @@ var AllVariables = []StateVariable{
 	// confirmed, a person at the front door. That plugin sets it and clears it after a hold.
 	// No plugin in this repo writes it. Lighting configs may name it in a room condition.
 	{Key: "isFrontDoorSuspect", EntityID: "", Type: TypeBool, Default: false, LocalOnly: true},
+	// robotVacuumArea is the area the robot vacuum is in while it drives, or "" when it does not drive or its
+	// area is not known. The vacuum plugin writes it. Lighting reads it for vacuum lights.
+	{Key: "robotVacuumArea", EntityID: "", Type: TypeString, Default: "", LocalOnly: true},
 }
 
 // keyAliases maps deprecated state keys to their canonical replacements.

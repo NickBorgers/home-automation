@@ -471,6 +471,37 @@ How it works:
   comes home and the room turns on, the room's normal scene or lux control takes over the lights. So pick
   night lights that the room's "on" path controls, for example lights in the room's lux-controlled cans.
 
+### Vacuum light
+
+A room can turn on a few lights while the robot vacuum drives through it, or next to it, in the dark. Indoor
+cameras without infrared see little in a dark room, and the robot's own headlight makes shadows that a detector
+can take for a person. Configure it per room in `hue_config.yaml`:
+
+```yaml
+rooms:
+  - hue_group: Example Den        # made-up example
+    vacuum_light:
+      areas: [den, nook]          # room presence areas: the room, and the areas next to it
+      lights: [light.example_can_a]
+      brightness_pct: 25          # 1-100
+      kelvin: 3000                # optional; 0 or omitted sends no color temperature
+```
+
+How it works:
+
+- The vacuum plugin writes the area the robot drives in to the local variable `robotVacuumArea`. Between two
+  rooms the last area stays. It is empty when the robot is docked, stands still or cannot be read.
+- The light is on while the robot is in one of `areas`, `isDarkOutside` is true, and the room's conditions turn
+  the room off (everybody is away or asleep). A room that is on, skipped or dark-but-awake is left alone.
+- List the neighbors of the room in `areas`. The light is then on before the robot comes in, and it stays on, with
+  no new command, while the robot moves between them.
+- When the robot leaves, only the vacuum lights turn off. A light in `away_night_light` goes back to that level.
+- While the light is on, a turn-off of any room does not cover it, as with the away night light.
+- If the app restarts while the light is on and the robot docks before it is back, the light stays on until the
+  next time the room turns off.
+- Use a level that the cameras can see with. A very dim light can cause more false people than no light. Do not
+  light a room where someone sleeps, and do not list an all-night light.
+
 ## All-Night Lights
 
 `all_night_lights` maps individual light entities to their minimum usable Home Assistant `brightness`
