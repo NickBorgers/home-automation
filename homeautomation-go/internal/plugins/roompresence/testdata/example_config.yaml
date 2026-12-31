@@ -36,5 +36,6 @@ room_presence:
   output_off_delay: 0s        # optional; how long an output stays true after its areas empty. 0s = off
   output_clear_after: {}      # optional; output -> how long after the last sighting it turns false
   departure_window: 0s        # optional; a home flag turning off removes one token at an outside door. 0s = off
+  min_person_size: {}         # optional; camera -> [{ y: 120, min_area: 600 }, { y: 400, min_area: 4500 }]
   zone_overrides:             # zone name -> area, <area>_to_<area>, or ignore
     hall_doormat: hall
