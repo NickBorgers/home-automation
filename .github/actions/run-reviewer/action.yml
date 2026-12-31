@@ -52,6 +52,10 @@ inputs:
       Small tier only: why the combined reviewer escalated this facet. One line.
     required: false
     default: ''
+  local_model:
+    description: Local model for this reviewer. Empty runs the cloud model. See `run-ci-agent`.
+    required: false
+    default: ''
   env:
     description: >
       More KEY=VALUE lines for this reviewer's prompt. They come after the
@@ -75,6 +79,7 @@ runs:
         output_file: ${{ inputs.output_file }}
         setup_command: ${{ inputs.setup_command }}
         timeout_minutes: ${{ inputs.timeout_minutes }}
+        local_model: ${{ inputs.local_model }}
         env: |
           AI_API_KEY=${{ inputs.ai_api_key }}
           GH_TOKEN=${{ inputs.gh_token }}

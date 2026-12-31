@@ -17,6 +17,10 @@ name: Agent Code Review (shared)
 #   repository and revision (`job.workflow_repository`, `job.workflow_sha`).
 #   A pull request branch cannot change them for its own review.
 #
+# Local models: a repository variable can move an activity from its cloud model
+# to the one local model in `vars.CI_LOCAL_MODEL`. Unset variables keep the
+# cloud model. See "Local Models" in docs/operations/AI_GHA_PIPELINES.md.
+#
 # SECURITY NOTE: This workflow grants AI agents access to secrets and write permissions.
 # Authorization checks are implemented to prevent prompt injection and code execution from untrusted users.
 # - Only PRs from repository collaborators, members, and owners trigger AI reviews
@@ -997,7 +1001,9 @@ jobs:
     runs-on: [self-hosted, homelab]
     # Above the agent step's 90-minute deadline, plus setup and the 15-minute
     # wait for PR Tests after the push.
-    timeout-minutes: 135
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_FIX_TESTS == 'true' && 255 || 135 }}
     permissions:
       contents: write
       pull-requests: write
@@ -1093,6 +1099,7 @@ jobs:
         if: steps.head-check.outputs.proceed == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
         with:
+          local_model: ${{ vars.CI_LOCAL_FIX_TESTS == 'true' && vars.CI_LOCAL_MODEL || '' }}
           image: ${{ inputs.ci_image }}
           prompt_file: .git/ci-pipeline/.github/ci/prompts/fix-test-failures.md
           output_file: ${{ github.workspace }}/fix-failures-output.jsonl
@@ -1423,7 +1430,9 @@ jobs:
        contains(needs.combined-review.outputs.escalated, 'code'))
     runs-on: [self-hosted, homelab]
     # A large PR can take the code review 35 minutes or more.
-    timeout-minutes: 80
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 160 || 80 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
     permissions:
@@ -1505,6 +1514,7 @@ jobs:
         if: steps.verify-tests.outputs.verified == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
+          local_model: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && vars.CI_LOCAL_MODEL || '' }}
           heading: Code Review
           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-code.md
           output_file: ${{ github.workspace }}/ai-review-output.jsonl
@@ -1545,7 +1555,9 @@ jobs:
        needs.combined-review.result == 'success' &&
        contains(needs.combined-review.outputs.escalated, 'design'))
     runs-on: [self-hosted, homelab]
-    timeout-minutes: 60
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 120 || 60 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
     permissions:
@@ -1565,6 +1577,7 @@ jobs:
         if: steps.verify-tests.outputs.verified == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
+          local_model: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && vars.CI_LOCAL_MODEL || '' }}
           heading: Design Review
           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-design.md
           output_file: ${{ github.workspace }}/design-review-output.jsonl
@@ -1615,7 +1628,9 @@ jobs:
        needs.combined-review.result == 'success' &&
        contains(needs.combined-review.outputs.escalated, 'tests'))
     runs-on: [self-hosted, homelab]
-    timeout-minutes: 60
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 120 || 60 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
     permissions:
@@ -1635,6 +1650,7 @@ jobs:
         if: steps.verify-tests.outputs.verified == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
+          local_model: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && vars.CI_LOCAL_MODEL || '' }}
           heading: Test Review
           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-test.md
           output_file: ${{ github.workspace }}/test-review-output.jsonl
@@ -1671,7 +1687,9 @@ jobs:
        needs.get-context.outputs.review_tier == 'small' && needs.combined-review.result == 'success' &&
        contains(needs.combined-review.outputs.escalated, 'concurrency'))
     runs-on: [self-hosted, homelab]
-    timeout-minutes: 60
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 120 || 60 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
     permissions:
@@ -1691,6 +1709,7 @@ jobs:
         if: steps.verify-tests.outputs.verified == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
+          local_model: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && vars.CI_LOCAL_MODEL || '' }}
           heading: Concurrency Review
           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-concurrency.md
           output_file: ${{ github.workspace }}/concurrency-review-output.jsonl
@@ -1727,7 +1746,9 @@ jobs:
        needs.combined-review.result == 'success' &&
        contains(needs.combined-review.outputs.escalated, 'docs'))
     runs-on: [self-hosted, homelab]
-    timeout-minutes: 60
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 120 || 60 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
     permissions:
@@ -1747,6 +1768,7 @@ jobs:
         if: steps.verify-tests.outputs.verified == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
+          local_model: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && vars.CI_LOCAL_MODEL || '' }}
           heading: Documentation Review
           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-docs.md
           output_file: ${{ github.workspace }}/docs-review-output.jsonl
@@ -1787,7 +1809,9 @@ jobs:
       needs.get-context.outputs.config_only != 'true' &&
       needs.get-context.outputs.review_tier == 'small'
     runs-on: [self-hosted, homelab]
-    timeout-minutes: 60
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 120 || 60 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
       escalated: ${{ steps.escalation.outputs.escalated }}
@@ -1809,6 +1833,7 @@ jobs:
         if: steps.verify-tests.outputs.verified == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-reviewer
         with:
+          local_model: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && vars.CI_LOCAL_MODEL || '' }}
           heading: Combined Review
           prompt_file: .git/ci-pipeline/.github/ci/prompts/review-combined.md
           output_file: ${{ github.workspace }}/combined-review-output.jsonl
@@ -1874,7 +1899,9 @@ jobs:
       (needs.concurrency-review.result == 'success' || needs.concurrency-review.result == 'skipped') &&
       (needs.docs-review.result == 'success' || needs.docs-review.result == 'skipped')
     runs-on: [self-hosted, homelab]
-    timeout-minutes: 120
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_CONFLICTS == 'true' && 210 || 120 }}
     permissions:
       contents: write
       pull-requests: write
@@ -1926,6 +1953,7 @@ jobs:
         if: steps.pr-open.outputs.open != 'false'
         uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
         with:
+          local_model: ${{ vars.CI_LOCAL_CONFLICTS == 'true' && vars.CI_LOCAL_MODEL || '' }}
           image: ${{ inputs.ci_image }}
           prompt_file: .git/ci-pipeline/.github/ci/prompts/resolve-pr-conflicts.md
           output_file: ${{ runner.temp }}/review-conflict-resolution-output.jsonl
@@ -2024,7 +2052,9 @@ jobs:
       (needs.concurrency-review.result == 'success' || needs.concurrency-review.result == 'skipped') &&
       (needs.docs-review.result == 'success' || needs.docs-review.result == 'skipped')
     runs-on: [self-hosted, homelab]
-    timeout-minutes: 90
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_MERGE_DECISION == 'true' && 180 || 90 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
       decision: ${{ steps.parse-decision.outputs.decision }}
@@ -2112,6 +2142,7 @@ jobs:
         if: steps.verify-tests.outputs.verified == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
         with:
+          local_model: ${{ vars.CI_LOCAL_MERGE_DECISION == 'true' && vars.CI_LOCAL_MODEL || '' }}
           image: ${{ inputs.ci_image }}
           prompt_file: .git/ci-pipeline/.github/ci/prompts/merge-decision.md
           output_file: ${{ github.workspace }}/merge-decision-output.jsonl
@@ -2295,7 +2326,9 @@ jobs:
       needs.merge-decision.outputs.hand_off == 'true'
     runs-on: [self-hosted, homelab]
     # Above the agent step's 90-minute deadline, plus setup and image pulls.
-    timeout-minutes: 120
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_IMPLEMENT_BLOCKERS == 'true' && 240 || 120 }}
     permissions:
       contents: write
       pull-requests: write
@@ -2368,6 +2401,7 @@ jobs:
         if: steps.head-check.outputs.proceed == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
         with:
+          local_model: ${{ vars.CI_LOCAL_IMPLEMENT_BLOCKERS == 'true' && vars.CI_LOCAL_MODEL || '' }}
           image: ${{ inputs.ci_image }}
           prompt_file: .git/ci-pipeline/.github/ci/prompts/implement-blockers.md
           output_file: ${{ runner.temp }}/implement-blockers-output.jsonl

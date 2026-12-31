@@ -79,6 +79,46 @@ inputs:
       `timeout-minutes`, so the agent stops first and the log is saved.
     required: false
     default: '90'
+  local_model:
+    description: >
+      Name of a model that the gateway serves from local hardware. Empty
+      (default) runs the model from `env` (CODEX_MODEL), as before. When set,
+      the agent takes a local slot, sends one small start check to this model
+      and then uses it. If no slot gets free or the check fails, the agent runs
+      on the model from `env` and the job summary says so. Needs AI_TOOL=codex.
+      See "Local Models" in docs/operations/AI_GHA_PIPELINES.md.
+    required: false
+    default: ''
+  local_timeout_multiplier:
+    description: >
+      Whole number. With `local_model` set, `timeout_minutes` and
+      `hook_resume_cap_minutes` are multiplied by it, because a local model is
+      slower. The caller must raise the job's own `timeout-minutes` to match.
+    required: false
+    default: '2'
+  local_max_parallel:
+    description: >
+      How many agents may use the local model at one time on one Docker host.
+      Every caller that shares the host must give the same number.
+    required: false
+    default: '4'
+  local_slot_wait_minutes:
+    description: How long an agent waits for a free local slot before it runs on the cloud model.
+    required: false
+    default: '20'
+  local_preflight_seconds:
+    description: >
+      Time limit of one start check request. There are at most two. A model
+      that is not loaded yet can need most of a minute to answer.
+    required: false
+    default: '180'
+  transcript_retention_days:
+    description: >
+      Days to keep the agent transcript and hook log as a workflow artifact.
+      The default of '0' disables uploads. Set '7' to compare models in a
+      private repository. Public repositories never upload these logs.
+    required: false
+    default: '0'
   hook_gate:
     description: >
       When 'true', run the pre-push hook on the agent's commit inside the
@@ -121,6 +161,11 @@ outputs:
   validated_sha:
     description: 'The SHA the gate ran the pre-push hook on and passed. Set only when gate_outcome is validated.'
     value: ${{ steps.run-agent.outputs.validated_sha }}
+  model_backend:
+    description: >
+      'local' when the agent ran on `local_model`, 'cloud' when `local_model` was set but the agent
+      fell back, empty when `local_model` was not set or the container stopped before the choice.
+    value: ${{ steps.run-agent.outputs.model_backend }}
 
 runs:
   using: composite
@@ -227,6 +272,7 @@ runs:
         PIPELINE_ROOT="$GITHUB_ACTION_PATH/../../.."
         TOOLS_DIR="$(mktemp -d "${STAGING_DIR}/tools.XXXXXX")"
         cp "$GITHUB_ACTION_PATH/hook-gate.sh" "$GITHUB_ACTION_PATH/run-pre-push-hook.sh" \
+          "$GITHUB_ACTION_PATH/local-model.sh" \
           "$PIPELINE_ROOT/.devcontainer/ai-tool.env" "$PIPELINE_ROOT/.devcontainer/configure-ai.sh" \
           "$PIPELINE_ROOT/.devcontainer/run-ai.sh" "$PIPELINE_ROOT/.github/ci/prompts/_preamble.md" \
           "$TOOLS_DIR/"
@@ -277,8 +323,30 @@ runs:
         CI_AGENT_HOOK_REPAIR_TURNS: ${{ inputs.hook_repair_turns }}
         CI_AGENT_HOOK_RUN_CAP_MINUTES: ${{ inputs.hook_run_cap_minutes }}
         CI_AGENT_HOOK_RESUME_CAP_MINUTES: ${{ inputs.hook_resume_cap_minutes }}
+        CI_AGENT_LOCAL_MODEL: ${{ inputs.local_model }}
+        CI_AGENT_LOCAL_TIMEOUT_MULTIPLIER: ${{ inputs.local_timeout_multiplier }}
+        CI_AGENT_LOCAL_MAX_PARALLEL: ${{ inputs.local_max_parallel }}
+        CI_AGENT_LOCAL_SLOT_WAIT_MINUTES: ${{ inputs.local_slot_wait_minutes }}
+        CI_AGENT_LOCAL_PREFLIGHT_SECONDS: ${{ inputs.local_preflight_seconds }}
       run: |
         set -euo pipefail
+
+        # A local model is slower, so its deadlines are longer. The slot
+        # directories are Docker volumes: every agent container on this Docker
+        # host sees the same ones, whichever runner or repository started it.
+        LOCAL_MOUNTS=()
+        if [ -n "$CI_AGENT_LOCAL_MODEL" ]; then
+          for value in "$CI_AGENT_LOCAL_TIMEOUT_MULTIPLIER" "$CI_AGENT_LOCAL_MAX_PARALLEL" \
+            "$CI_AGENT_LOCAL_SLOT_WAIT_MINUTES" "$CI_AGENT_LOCAL_PREFLIGHT_SECONDS"; do
+            [[ "$value" =~ ^[1-9][0-9]*$ ]] \
+              || { echo "::error::the local_* inputs must be whole numbers above zero"; exit 1; }
+          done
+          CI_AGENT_TIMEOUT_MINUTES=$((CI_AGENT_TIMEOUT_MINUTES * CI_AGENT_LOCAL_TIMEOUT_MULTIPLIER))
+          CI_AGENT_HOOK_RESUME_CAP_MINUTES=$((CI_AGENT_HOOK_RESUME_CAP_MINUTES * CI_AGENT_LOCAL_TIMEOUT_MULTIPLIER))
+          for slot in $(seq 1 "$CI_AGENT_LOCAL_MAX_PARALLEL"); do
+            LOCAL_MOUNTS+=(-v "ci-agent-local-model-slot-${slot}:/tmp/ci-agent-local-slots/${slot}:ro")
+          done
+        fi
 
         if [ "$CI_AGENT_HOOK_GATE" = "true" ]; then
           [[ "$CI_AGENT_HOOK_OLD_SHA" =~ ^[0-9a-f]{40}$ ]] \
@@ -309,6 +377,7 @@ runs:
         # one cannot be read. The log keeps every hook run.
         HOOK_RESULT_FILE="${OUTPUT_STAGING_DIR}/hook-gate-result"
         HOOK_LOG_FILE="${STAGED_OUTPUT_FILE}.hook-gate.log"
+        MODEL_NOTE_FILE="${OUTPUT_STAGING_DIR}/model-note"
 
         # Capture the docker exit code instead of letting `set -e` abort
         # this step — on a non-zero exit (timeout's 124, SIGKILL's 137,
@@ -336,6 +405,7 @@ runs:
           -v "$OUTPUT_STAGING_DIR:$OUTPUT_STAGING_DIR" \
           -v "$CI_AGENT_PRE_SCRIPT_FILE:/tmp/ci-agent-pre-script.sh:ro" \
           -v "$CI_AGENT_TOOLS_DIR:/tmp/ci-agent-tools:ro" \
+          ${LOCAL_MOUNTS[@]+"${LOCAL_MOUNTS[@]}"} \
           --env-file "$CI_AGENT_ENV_FILE" \
           -e HOME=/home/ci \
           -e LOKI_URL \
@@ -353,6 +423,12 @@ runs:
           -e CI_AGENT_HOOK_RESUME_CAP_MINUTES \
           -e "HOOK_RESULT_FILE=$HOOK_RESULT_FILE" \
           -e "HOOK_LOG_FILE=$HOOK_LOG_FILE" \
+          -e CI_AGENT_LOCAL_MODEL \
+          -e CI_AGENT_LOCAL_MAX_PARALLEL \
+          -e CI_AGENT_LOCAL_SLOT_WAIT_MINUTES \
+          -e CI_AGENT_LOCAL_PREFLIGHT_SECONDS \
+          -e CI_AGENT_LOCAL_SLOTS_DIR=/tmp/ci-agent-local-slots \
+          -e "CI_AGENT_MODEL_NOTE_FILE=$MODEL_NOTE_FILE" \
           "$CI_AGENT_IMAGE" \
           -lc '
             set -euo pipefail
@@ -382,6 +458,14 @@ runs:
               SHELL_FORMAT="$SHELL_FORMAT \${$v}"
             done
             PROMPT="$(cat "$TOOLS/_preamble.md" "$TOOLS/repo-rules.md" "$TOOLS/prompt.md" | envsubst "$SHELL_FORMAT")"
+
+            # The last step before the agent: local model or cloud model. It
+            # comes after the pre-script, which can end the run with no agent.
+            # The wait for a slot and the start check do not use agent time.
+            if [ -n "${CI_AGENT_LOCAL_MODEL:-}" ]; then
+              # shellcheck disable=SC1091
+              source "$TOOLS/local-model.sh"
+            fi
 
             DEADLINE_SECONDS=$((CI_AGENT_TIMEOUT_MINUTES * 60))
             INITIAL_SECONDS="$DEADLINE_SECONDS"
@@ -446,6 +530,30 @@ runs:
           echo "validated_sha=$VALIDATED_SHA"
         } >> "$GITHUB_OUTPUT"
 
+        # Which model ran. The container wrote one outcome word. The agent
+        # could write to that file too, so only fixed sentences are printed.
+        # A fallback is also a warning on the run page.
+        if [ -n "$CI_AGENT_LOCAL_MODEL" ] && [ -f "$MODEL_NOTE_FILE" ]; then
+          MODEL_OUTCOME="$(head -n 1 "$MODEL_NOTE_FILE")"
+          MODEL_BACKEND=cloud
+          case "$MODEL_OUTCOME" in
+            local) MODEL_BACKEND=local; MODEL_NOTE="This agent used the local model." ;;
+            no-slot) MODEL_NOTE="No local model slot got free in time." ;;
+            no-slots-mounted) MODEL_NOTE="The local model slots were not mounted." ;;
+            start-check-[0-9][0-9][0-9])
+              MODEL_NOTE="The local model did not pass the start check (HTTP ${MODEL_OUTCOME##*-})." ;;
+            bad-name) MODEL_NOTE="The local model name is not valid for a Codex job." ;;
+            not-codex) MODEL_NOTE="A local model needs AI_TOOL=codex." ;;
+            *) MODEL_NOTE="The container left no valid record of the model choice." ;;
+          esac
+          if [ "$MODEL_BACKEND" = cloud ]; then
+            MODEL_NOTE="$MODEL_NOTE This agent used the cloud model."
+            echo "::warning title=Local model fallback::$MODEL_NOTE"
+          fi
+          echo "model_backend=$MODEL_BACKEND" >> "$GITHUB_OUTPUT"
+          printf '**Model (%s):** %s\n' "${GITHUB_JOB:-agent}" "$MODEL_NOTE" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+        fi
+
         # Copy the staged output back to the caller-requested path for later
         # workflow steps.
         mkdir -p "$(dirname "$CI_AGENT_OUTPUT_FILE")"
@@ -458,6 +566,19 @@ runs:
         rm -rf "$OUTPUT_STAGING_DIR"
 
         exit "$DOCKER_EXIT"
+
+    # A transcript can quote production evidence, and anyone can download the
+    # artifacts of a public repository. So only a private repository uploads.
+    - name: Upload agent transcript
+      if: always() && inputs.transcript_retention_days != '0' && github.event.repository.private == true
+      uses: actions/upload-artifact@v4
+      with:
+        name: transcript-${{ steps.stage-files.outputs.container_name }}
+        path: |
+          ${{ inputs.output_file }}
+          ${{ inputs.output_file }}.hook-gate.log
+        retention-days: ${{ inputs.transcript_retention_days }}
+        if-no-files-found: ignore
 
     - name: Stop agent container
       # The container runs on the host's Docker daemon, not as a child of

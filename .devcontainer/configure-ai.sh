@@ -7,29 +7,54 @@ source "$(dirname "${BASH_SOURCE[0]}")/ai-tool.env"
 
 export PATH="$HOME/.local/bin:$PATH"
 
-# Codex reads its provider config from ~/.codex/config.toml. The model is
+# Codex reads its provider config from $CODEX_HOME/config.toml (default
+# ~/.codex). The model is
 # settable per-workflow via the CODEX_MODEL env var (passed through the
 # run-ci-agent composite action's env-file plumbing). Falling back to the
 # default lets local devcontainer work without a workflow context.
+#
+# CODEX_LOCAL_MODEL=true marks a model that the gateway serves from local
+# hardware and not from a cloud provider. run-ci-agent sets it after its start
+# check (see local-model.sh). Such a model gets extra settings:
+# - No reasoning summaries and no web search: these are OpenAI server features.
+# - An explicit context window with an earlier auto-compaction limit. Codex
+#   does not know the window of a model outside its own list. A local model
+#   also gets slow and less exact long before its real window is full.
+# - A long stream idle timeout, because a local model can be silent for
+#   minutes while it reads a large prompt.
 write_codex_config() {
   local base_url="$1"
   local codex_model="${CODEX_MODEL:-gpt-6.2-sol}"
-  mkdir -p "$HOME/.codex"
-  cat > "$HOME/.codex/config.toml" <<EOF
+  local codex_dir="${CODEX_HOME:-$HOME/.codex}"
+  local model_settings="" provider_settings=""
+  if [ "${CODEX_LOCAL_MODEL:-false}" = true ]; then
+    model_settings='model_reasoning_summary = "none"
+web_search = "disabled"
+model_context_window = '"${CODEX_LOCAL_CONTEXT_WINDOW:-327680}"'
+model_auto_compact_token_limit = '"${CODEX_LOCAL_COMPACT_LIMIT:-100000}"
+    provider_settings='wire_api = "responses"
+stream_idle_timeout_ms = 1800000'
+  fi
+  mkdir -p "$codex_dir"
+  cat > "$codex_dir/config.toml" <<EOF
 model = "${codex_model}"
 model_provider = "litellm"
+${model_settings}
 
 [model_providers.litellm]
 name = "LiteLLM"
 base_url = "${base_url}"
 env_key = "OPENAI_API_KEY"
+${provider_settings}
 
 # Local models through llm-local. Not the default: start with: codex --profile local
 [model_providers.llm-local]
 name = "LiteLLM local"
 base_url = "https://llm-local.featherback-mermaid.ts.net/v1"
-
-[profiles.local]
+EOF
+  # Codex 0.179 and later reject a [profiles.local] table in config.toml when
+  # --profile is used. A profile is a file next to it, with top-level keys.
+  cat > "$codex_dir/local.config.toml" <<'EOF'
 model = "qwen4-4bit"
 model_provider = "llm-local"
 model_context_window = 327680
