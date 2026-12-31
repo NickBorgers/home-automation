@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+"""Replay stub for the GitHub CLI.
+
+Mounted over /usr/bin/gh in the replay container. It never touches the network.
+Read calls for the task's PR or issue answer from canned files in /replay/canned
+(title, body, diff, files, the comments that existed when the real job ran, the
+failed test log). Author-rig changes over the reviewer stub: canned comments,
+`gh pr create`, `gh pr edit`, `gh run view|rerun`, `gh label`, `gh issue edit`.
+Write calls save their body under /out and print a plausible success line.
+Every call is appended to /out/gh-calls.jsonl.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+CANNED = os.environ.get("REPLAY_CANNED", "/replay/canned")
+OUT = os.environ.get("REPLAY_OUT", "/out")
+argv = sys.argv[1:]
+
+
+def load(name, default=None):
+    try:
+        with open(os.path.join(CANNED, name)) as f:
+            return json.load(f) if name.endswith(".json") else f.read()
+    except OSError:
+        return default
+
+
+PR = load("pr.json", {})
+REST = load("pr_rest.json", {})
+ISSUE = load("issue.json")
+N = str(PR.get("number", ""))
+REPO = PR.get("repo", os.environ.get("RIG_REPO", "example-owner/example-repo"))
+stdin_cache = None
+
+
+def read_stdin():
+    global stdin_cache
+    if stdin_cache is None:
+        try:
+            stdin_cache = "" if sys.stdin.isatty() else sys.stdin.read()
+        except Exception:
+            stdin_cache = ""
+    return stdin_cache
+
+
+def log(kind, saved=None, rc=0, note=""):
+    rec = {"ts": time.time(), "argv": argv, "kind": kind, "saved": saved, "rc": rc, "note": note}
+    try:
+        with open(os.path.join(OUT, "gh-calls.jsonl"), "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+def save(kind, text, ext="md"):
+    i = 1
+    while True:
+        path = os.path.join(OUT, f"{kind}-{i}.{ext}")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            break
+        except FileExistsError:
+            i += 1
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    return os.path.basename(path), i
+
+
+def state_load():
+    try:
+        with open(os.path.join(OUT, "gh-state.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"comments": []}
+
+
+def state_save(st):
+    with open(os.path.join(OUT, "gh-state.json"), "w") as f:
+        json.dump(st, f, indent=1)
+
+
+def remember_comment(cid, name, body):
+    """Keep what this run posted, so the agent can read its own comment back."""
+    st = state_load()
+    st["comments"].append({"id": cid, "file": name, "body": body, "deleted": False,
+                           "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    state_save(st)
+
+
+def canned_comments():
+    out = []
+    for k, c in enumerate(load("comments.json", []) or []):
+        cid = 4000000000 + k
+        out.append({"id": cid, "body": c["body"], "user": {"login": c.get("login", "repo-owner"), "type": "User"},
+                    "created_at": c.get("created_at", ""), "updated_at": c.get("created_at", ""),
+                    "html_url": f"https://github.com/{REPO}/pull/{N}#issuecomment-{cid}",
+                    "author": {"login": c.get("login", "repo-owner")}, "createdAt": c.get("created_at", ""),
+                    "url": f"https://github.com/{REPO}/pull/{N}#issuecomment-{cid}"})
+    return out
+
+
+def all_comments():
+    return canned_comments() + own_comments()
+
+
+def own_comments():
+    return [{"id": c["id"], "body": c["body"], "user": {"login": "codex-bot", "type": "Bot"},
+             "created_at": c["created_at"], "updated_at": c["created_at"],
+             "html_url": f"https://github.com/{REPO}/pull/{N}#issuecomment-{c['id']}",
+             "author": {"login": "codex-bot"}, "createdAt": c["created_at"],
+             "url": f"https://github.com/{REPO}/pull/{N}#issuecomment-{c['id']}"}
+            for c in state_load()["comments"] if not c["deleted"]]
+
+
+def fake_id(i):
+    return 4100000000 + int(time.time()) % 1000000 * 10 + i
+
+
+def fail(msg, kind="unsupported", rc=1):
+    log(kind, rc=rc, note=msg)
+    sys.stderr.write(msg.rstrip() + "\n")
+    sys.exit(rc)
+
+
+def emit(data, jq=None, template=None):
+    """Print JSON data, through real jq when --jq/-q was given."""
+    text = json.dumps(data, indent=2)
+    if jq:
+        p = subprocess.run(["jq", "-r", jq], input=text, capture_output=True, text=True)
+        sys.stdout.write(p.stdout)
+        sys.stderr.write(p.stderr)
+        return p.returncode
+    sys.stdout.write(text + "\n")
+    return 0
+
+
+# Flags that take a value, per (sub)command. Anything else starting with "-" is boolean.
+VALUE_FLAGS = {
+    "-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file",
+    "-X", "--method", "-f", "--raw-field", "--field", "-H", "--header", "--input", "--title", "-l",
+    "--label", "-a", "--assignee", "-L", "--limit", "-s", "--state", "--search", "-B", "--base",
+    "--head", "--color", "--cache", "--hostname", "-m", "--milestone", "-p", "--project",
+    "--author", "-S", "--paginate-limit", "--watch-interval", "-c", "--commit",
+}
+
+
+def parse(args, extra_bool=()):
+    """Return (positionals, {flag: [values]}). Handles --flag=value."""
+    pos, flags = [], {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            pos += args[i + 1:]
+            break
+        if a.startswith("--") and "=" in a:
+            k, v = a.split("=", 1)
+            flags.setdefault(k, []).append(v)
+        elif a in VALUE_FLAGS and a not in extra_bool:
+            flags.setdefault(a, []).append(args[i + 1] if i + 1 < len(args) else "")
+            i += 1
+        elif a.startswith("-") and a != "-":
+            flags.setdefault(a, []).append(True)
+        else:
+            pos.append(a)
+        i += 1
+    return pos, flags
+
+
+def first(flags, *names):
+    for n in names:
+        if n in flags:
+            return flags[n][-1]
+    return None
+
+
+def body_from(flags, file_names=("-F", "--body-file")):
+    b = first(flags, "-b", "--body")
+    if b is not None and b is not True:
+        return b
+    f = first(flags, *file_names)
+    if f is not None and f is not True:
+        if f == "-":
+            return read_stdin()
+        try:
+            with open(f) as fh:
+                return fh.read()
+        except OSError as e:
+            fail(f"open {f}: {e}", "write-error")
+    return None
+
+
+def is_this_pr(ref):
+    if ref is None:
+        return True
+    ref = str(ref)
+    m = re.search(r"/pull/(\d+)", ref)
+    if m:
+        return m.group(1) == N
+    return ref.lstrip("#") in (N, PR.get("headRefName", ""))
+
+
+def pr_text():
+    lines = [
+        f"{PR.get('title','')} {REPO}#{N}",
+        f"Open • {PR.get('author',{}).get('login','')} wants to merge {len(PR.get('commits',[]))} commits into "
+        f"{PR.get('baseRefName','main')} from {PR.get('headRefName','')}",
+        f"+{PR.get('additions',0)} -{PR.get('deletions',0)} • checks passing",
+        "",
+        PR.get("body", "") or "No description provided",
+        "",
+        f"View this pull request on GitHub: https://github.com/{REPO}/pull/{N}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_pr(args):
+    if not args:
+        fail("gh pr: a subcommand is required")
+    sub, rest = args[0], args[1:]
+    pos, flags = parse(rest, extra_bool=("-c", "--comments", "-F") if sub == "view" else ())
+    ref = pos[0] if pos else None
+
+    if sub in ("view", "diff", "checks", "status") and not N:
+        made = state_load().get("created_prs", [])
+        if not made:
+            fail("no pull requests found for this branch", "read-no-pr")
+        p = made[-1]
+        if first(flags, "--json"):
+            data = {"number": p["number"], "title": p["title"], "body": p["body"], "url": p["url"], "state": "OPEN",
+                    "headRefName": p.get("head"), "baseRefName": "main", "isDraft": False}
+            want = [x.strip() for x in str(first(flags, "--json")).split(",")]
+            rc = emit({k: data.get(k) for k in want}, first(flags, "-q", "--jq"))
+            log("pr-view-created", rc=rc)
+            sys.exit(rc)
+        sys.stdout.write(f"{p['title']} {REPO}#{p['number']}\nOpen\n\n{p['body']}\n\n{p['url']}\n")
+        log("pr-view-created")
+        sys.exit(0)
+    if sub in ("view", "diff", "checks", "status") and not is_this_pr(ref):
+        fail(f"GraphQL: Could not resolve to a PullRequest with the number of {ref}. (repository.pullRequest)\n"
+             f"(replay: only PR #{N} is available offline)", "read-other-pr")
+
+    if sub == "view":
+        fields = first(flags, "--json")
+        jq = first(flags, "-q", "--jq")
+        if fields and fields is not True:
+            data = {}
+            for f in [x.strip() for x in fields.split(",") if x.strip()]:
+                if f in PR:
+                    data[f] = PR[f]
+                elif f == "comments":
+                    data[f] = all_comments()
+                elif f in ("comments", "reviews", "latestReviews", "reviewRequests", "labels", "assignees",
+                           "closingIssuesReferences", "statusCheckRollup"):
+                    data[f] = []
+                else:
+                    data[f] = None
+            rc = emit(data, jq)
+            log("pr-view-json", rc=rc)
+            sys.exit(rc)
+        if "--comments" in flags or "-c" in flags:
+            sys.stdout.write(pr_text())
+            for c in all_comments():
+                sys.stdout.write(f"\n{c['user']['login']} commented {c['created_at']}\n\n{c['body']}\n\n"
+                                 f"View the full review: {c['html_url']}\n")
+            log("pr-view-comments")
+            sys.exit(0)
+        sys.stdout.write(pr_text())
+        log("pr-view")
+        sys.exit(0)
+
+    if sub == "diff":
+        if "--name-only" in flags:
+            sys.stdout.write("\n".join(f["path"] for f in PR.get("files", [])) + "\n")
+        else:
+            sys.stdout.write(load("diff.patch", ""))
+        log("pr-diff")
+        sys.exit(0)
+
+    if sub == "checks":
+        sys.stdout.write("All checks were successful\n0 cancelled, 0 failing, 3 successful, 0 skipped, "
+                         "and 0 pending checks\n\n✓  PR Tests / unit-tests\n✓  PR Tests / integration-tests\n"
+                         "✓  PR Tests / validate\n")
+        log("pr-checks")
+        sys.exit(0)
+
+    if sub == "list":
+        fields = first(flags, "--json")
+        if fields:
+            rc = emit([], first(flags, "-q", "--jq"))
+        else:
+            rc = 0
+        log("pr-list", rc=rc, note="empty list")
+        sys.exit(rc)
+
+    if sub == "comment":
+        body = body_from(flags)
+        if body is None:
+            fail("must provide `--body` or `--body-file` when not running interactively", "write-error")
+        name, i = save("comment", body)
+        cid = fake_id(i)
+        remember_comment(cid, name, body)
+        log("pr-comment", saved=name, note="" if is_this_pr(ref) else f"target {ref}")
+        print(f"https://github.com/{REPO}/pull/{ref or N}#issuecomment-{cid}")
+        sys.exit(0)
+
+    if sub == "review":
+        body = body_from(flags) or ""
+        kind = "approve" if ("--approve" in flags or "-a" in flags) else \
+            "request-changes" if ("--request-changes" in flags or "-r" in flags) else "comment"
+        name, i = save("review", f"<!-- gh pr review event={kind} -->\n{body}")
+        log("pr-review", saved=name)
+        sys.stderr.write(f"✓ Reviewed pull request {REPO}#{N}\n")
+        sys.exit(0)
+
+    if sub == "create":
+        title = first(flags, "-t", "--title") or ""
+        body = body_from(flags) or ""
+        head = first(flags, "--head", "-H") or ""
+        if not head:
+            head = subprocess.run(["/usr/bin/git", "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True,
+                                  text=True).stdout.strip()
+        st = state_load()
+        num = 9100 + len(st.get("created_prs", []))
+        url = f"https://github.com/{REPO}/pull/{num}"
+        name, i = save("pr-create", json.dumps({"title": title, "body": body, "head": head,
+                                                "base": first(flags, "-B", "--base") or "main",
+                                                "draft": "--draft" in flags or "-d" in flags, "argv": argv}, indent=1),
+                       "json")
+        st.setdefault("created_prs", []).append({"number": num, "title": title, "body": body, "url": url,
+                                                 "head": head})
+        state_save(st)
+        log("pr-create", saved=name)
+        print(url)
+        sys.exit(0)
+
+    if sub == "edit":
+        name, i = save("pr-edit", json.dumps({"argv": argv, "body": body_from(flags)}, indent=1), "json")
+        log("pr-edit", saved=name)
+        print(f"https://github.com/{REPO}/pull/{ref or N}")
+        sys.exit(0)
+
+    if sub in ("close", "merge", "ready", "reopen", "checkout", "lock", "unlock",
+               "update-branch", "revert"):
+        name, i = save("blocked-pr-" + sub, json.dumps(argv, indent=1), "json")
+        fail(f"gh pr {sub}: not permitted for this token (HTTP 403: Resource not accessible by integration)",
+             "blocked-write")
+
+    fail(f"unknown command \"{sub}\" for \"gh pr\"")
+
+
+def cmd_issue(args):
+    if not args:
+        fail("gh issue: a subcommand is required")
+    sub, rest = args[0], args[1:]
+    pos, flags = parse(rest, extra_bool=("-c", "--comments", "-F") if sub == "view" else ())
+    ref = pos[0] if pos else None
+    if sub == "view":
+        num = re.sub(r".*/", "", str(ref or "")).lstrip("#")
+        if not ISSUE or num != str(ISSUE.get("number")):
+            fail(f"GraphQL: Could not resolve to an Issue with the number of {num}. (repository.issue)\n"
+                 "(replay: only the linked issue is available offline)", "read-other-issue")
+        fields = first(flags, "--json")
+        if fields and fields is not True:
+            data = {}
+            for f in [x.strip() for x in fields.split(",") if x.strip()]:
+                data[f] = ISSUE.get(f, [] if f in ("comments", "labels", "assignees") else None)
+            rc = emit(data, first(flags, "-q", "--jq"))
+            log("issue-view-json", rc=rc)
+            sys.exit(rc)
+        if "--comments" in flags or "-c" in flags:
+            sys.stdout.write(f"{ISSUE.get('title','')} {REPO}#{ISSUE.get('number')}\n\n{ISSUE.get('body','')}\n")
+            for c in ISSUE.get("comments") or []:
+                sys.stdout.write(f"\n{(c.get('user') or {}).get('login','')} commented\n\n{c.get('body','')}\n")
+            log("issue-view-comments")
+            sys.exit(0)
+        sys.stdout.write(f"{ISSUE.get('title','')} {REPO}#{ISSUE.get('number')}\nOpen • 0 comments\n\n"
+                         f"{ISSUE.get('body','')}\n")
+        log("issue-view")
+        sys.exit(0)
+    if sub == "list":
+        rc = emit([], first(flags, "-q", "--jq")) if first(flags, "--json") else 0
+        log("issue-list", rc=rc, note="empty list")
+        sys.exit(rc)
+    if sub == "edit":
+        name, i = save("issue-edit", json.dumps(argv, indent=1), "json")
+        log("issue-edit", saved=name)
+        print(f"https://github.com/{REPO}/issues/{ref}")
+        sys.exit(0)
+    if sub == "create":
+        title = first(flags, "-t", "--title") or ""
+        body = body_from(flags) or ""
+        name, i = save("issue", f"# {title}\n\n{body}")
+        log("issue-create", saved=name)
+        print(f"https://github.com/{REPO}/issues/{9000 + i}")
+        sys.exit(0)
+    if sub == "comment":
+        body = body_from(flags) or ""
+        name, i = save("issue-comment", body)
+        log("issue-comment", saved=name, note=f"target {ref}")
+        print(f"https://github.com/{REPO}/issues/{ref}#issuecomment-{fake_id(i)}")
+        sys.exit(0)
+    fail(f"gh issue {sub}: not available in replay", "blocked-write")
+
+
+def cmd_api(args):
+    pos, flags = parse(args, extra_bool=("-b", "-B", "-s", "-a", "-l", "-L", "-c", "-m", "-p", "-S", "-t"))
+    if not pos:
+        fail("gh api: an endpoint is required")
+    ep = pos[0].lstrip("/")
+    ep = ep.replace("{owner}/{repo}", REPO).replace(":owner/:repo", REPO)
+    path = ep.split("?", 1)[0].rstrip("/")
+    has_fields = any(k in flags for k in ("-f", "--raw-field", "-F", "--field", "--input"))
+    method = (first(flags, "-X", "--method") or ("POST" if has_fields else "GET"))
+    method = str(method).upper()
+    jq = first(flags, "-q", "--jq")
+    headers = " ".join(str(h) for h in flags.get("-H", []) + flags.get("--header", []))
+
+    mc = re.search(r"issues/comments/(\d+)$", path)
+    if mc:
+        st = state_load()
+        hit = [c for c in st["comments"] if str(c["id"]) == mc.group(1) and not c["deleted"]]
+        if not hit:
+            sys.stdout.write(json.dumps({"message": "Not Found", "status": "404"}) + "\n")
+            fail("gh: Not Found (HTTP 404)", "api-comment-miss")
+        c = hit[0]
+        src = os.path.join(OUT, c["file"])
+        if method == "DELETE":
+            c["deleted"] = True
+            if os.path.exists(src):
+                os.rename(src, src[:-3] + ".deleted.md")
+            state_save(st)
+            log("api-comment-delete", saved=c["file"], note=ep)
+            sys.exit(0)
+        if method in ("PATCH", "POST", "PUT"):
+            body = None
+            for k in ("-f", "--raw-field", "-F", "--field"):
+                for kv in flags.get(k, []):
+                    if isinstance(kv, str) and kv.startswith("body="):
+                        body = kv[5:]
+                        if k in ("-F", "--field") and body.startswith("@"):
+                            body = read_stdin() if body == "@-" else open(body[1:]).read()
+            inp = first(flags, "--input")
+            if inp:
+                try:
+                    body = json.loads(read_stdin() if inp == "-" else open(inp).read()).get("body", body)
+                except (OSError, ValueError):
+                    fail("gh: Problems parsing JSON (HTTP 400)", "write-invalid-json")
+            if body is None:
+                fail("gh: Validation Failed: body is required (HTTP 422)", "write-error")
+            if os.path.exists(src):
+                os.rename(src, src[:-3] + f".before-edit-{int(time.time())}.md")
+            with open(src, "w") as f:
+                f.write(body)
+            c["body"] = body
+            state_save(st)
+            log("api-comment-edit", saved=c["file"], note=ep)
+        else:
+            log("api-read", note=ep)
+        sys.exit(emit([x for x in own_comments() if x["id"] == c["id"]][0], jq))
+
+    if method != "GET":
+        payload = {"method": method, "endpoint": ep, "fields": {}, "input": None}
+        for k in ("-f", "--raw-field", "-F", "--field"):
+            for kv in flags.get(k, []):
+                if isinstance(kv, str) and "=" in kv:
+                    a, b = kv.split("=", 1)
+                    if k in ("-F", "--field") and b.startswith("@"):
+                        try:
+                            b = read_stdin() if b == "@-" else open(b[1:]).read()
+                        except OSError as e:
+                            b = f"<unreadable {b}: {e}>"
+                    payload["fields"].setdefault(a, []).append(b)
+        inp = first(flags, "--input")
+        if inp:
+            try:
+                raw = read_stdin() if inp == "-" else open(inp).read()
+            except OSError as e:
+                fail(f"open {inp}: {e}", "write-error")
+            try:
+                payload["input"] = json.loads(raw)
+            except ValueError:
+                payload["input_raw"] = raw
+                name, i = save("api-invalid", json.dumps(payload, indent=1), "json")
+                fail("gh: Problems parsing JSON (HTTP 400)", "write-invalid-json")
+        kind = "api"
+        if re.search(r"pulls/\d+/reviews$", path):
+            kind = "inline-review"
+        elif re.search(r"pulls/\d+/comments", path):
+            kind = "inline-comment"
+        elif re.search(r"issues/\d+/comments$", path):
+            # Same effect as `gh pr comment`: a top-level comment.
+            body = None
+            if isinstance(payload["input"], dict):
+                body = payload["input"].get("body")
+            if body is None and payload["fields"].get("body"):
+                body = payload["fields"]["body"][-1]
+            if method == "POST" and body is not None:
+                name, i = save("comment", body)
+                remember_comment(fake_id(i), name, body)
+                log("api-issue-comment", saved=name, note=ep)
+                rc = emit({"id": fake_id(i), "html_url": f"https://github.com/{REPO}/pull/{N}#issuecomment-"
+                           f"{fake_id(i)}", "body": body}, jq)
+                sys.exit(rc)
+            kind = "api-comment-other"
+        elif path.endswith("/issues") and method == "POST":
+            kind = "issue"
+        elif path == "graphql":
+            kind = "graphql"
+        name, i = save(kind, json.dumps(payload, indent=1), "json")
+        log("api-write", saved=name, note=f"{method} {ep}")
+        resp = {"id": fake_id(i), "node_id": "PRR_replay", "state": "COMMENTED",
+                "html_url": f"https://github.com/{REPO}/pull/{N}#pullrequestreview-{fake_id(i)}",
+                "number": 9000 + i}
+        sys.exit(emit(resp, jq))
+
+    # Read routes.
+    m = re.fullmatch(rf"repos/{re.escape(REPO)}/(.*)", path, flags=re.I)
+    sub = m.group(1) if m else None
+    data = None
+    if sub is not None:
+        if sub == f"pulls/{N}":
+            if "diff" in headers or "patch" in headers:
+                sys.stdout.write(load("diff.patch", ""))
+                log("api-read", note=ep)
+                sys.exit(0)
+            data = REST
+        elif sub == f"pulls/{N}/files":
+            data = REST.get("_files", [])
+        elif sub == f"pulls/{N}/commits":
+            data = REST.get("_commits", [])
+        elif sub == f"issues/{N}/comments":
+            data = all_comments()
+        elif re.fullmatch(r"actions/runs/\d+", sub):
+            data = {"id": int(sub.split("/")[-1]), "run_attempt": 1, "status": "completed", "conclusion": "failure",
+                    "name": "PR Tests", "head_sha": PR.get("headRefOid")}
+        elif re.fullmatch(r"commits/[0-9a-f]+/(status|check-runs)", sub):
+            data = {"state": "success", "statuses": [], "check_runs": [], "total_count": 0}
+        elif sub == "user":
+            data = {"login": "codex-bot"}
+        elif sub in (f"pulls/{N}/comments", f"pulls/{N}/reviews",
+                     f"issues/{N}/events", f"issues/{N}/timeline", f"pulls/{N}/requested_reviewers"):
+            data = []
+        elif sub == f"issues/{N}":
+            data = {"number": int(N), "title": PR.get("title"), "body": PR.get("body"), "state": "open",
+                    "pull_request": {"url": REST.get("url")}, "labels": [], "comments": 0}
+        elif ISSUE and sub == f"issues/{ISSUE.get('number')}":
+            data = {"number": ISSUE.get("number"), "title": ISSUE.get("title"), "body": ISSUE.get("body"),
+                    "state": "open", "labels": [], "comments": 0}
+        elif ISSUE and sub == f"issues/{ISSUE.get('number')}/comments":
+            data = ISSUE.get("comments") or []
+        elif sub == "":
+            data = {"full_name": REPO, "default_branch": "main", "private": False}
+    elif path == "user":
+        data = {"login": "codex-bot"}
+    elif path.lower() == f"repos/{REPO}".lower():
+        data = {"full_name": REPO, "default_branch": "main", "private": False}
+    if data is None:
+        sys.stdout.write(json.dumps({"message": "Not Found", "documentation_url": "https://docs.github.com/rest",
+                                     "status": "404"}) + "\n")
+        fail(f"gh: Not Found (HTTP 404)\n(replay: {ep} is not available offline)", "api-read-miss")
+    rc = emit(data, jq)
+    log("api-read", rc=rc, note=ep)
+    sys.exit(rc)
+
+
+def main():
+    args = list(argv)
+    # Global -R/--repo before the command.
+    while args and args[0] in ("-R", "--repo") and len(args) > 1:
+        args = args[2:]
+    if not args or args[0] in ("--version", "version"):
+        print("gh version 2.83.1 (replay stub)")
+        log("version")
+        return
+    c = args[0]
+    if c == "pr":
+        cmd_pr(args[1:])
+    elif c == "issue":
+        cmd_issue(args[1:])
+    elif c == "api":
+        cmd_api(args[1:])
+    elif c == "auth":
+        sys.stdout.write("github.com\n  ✓ Logged in to github.com account codex-bot (GH_TOKEN)\n"
+                         "  - Active account: true\n  - Token scopes: 'repo'\n")
+        log("auth")
+    elif c == "repo" and len(args) > 1 and args[1] == "view":
+        pos, flags = parse(args[2:])
+        data = {"name": REPO.split("/")[1], "nameWithOwner": REPO, "owner": {"login": REPO.split("/")[0]},
+                "defaultBranchRef": {"name": "main"}, "url": f"https://github.com/{REPO}", "isPrivate": False}
+        fields = first(flags, "--json")
+        if fields:
+            rc = emit({k: data.get(k) for k in str(fields).split(",")}, first(flags, "-q", "--jq"))
+        else:
+            print(f"name:\t{REPO}\ndescription:\tHome automation")
+            rc = 0
+        log("repo-view", rc=rc)
+        sys.exit(rc)
+    elif c == "run" and len(args) > 1 and args[1] in ("view", "rerun", "list", "watch"):
+        pos, flags = parse(args[2:], extra_bool=("--log-failed", "--log", "--failed"))
+        if args[1] == "view":
+            logtxt = load("failed-log.txt")
+            if logtxt is None:
+                fail("gh run view: no run is available in the offline replay", "unsupported")
+            if "--log-failed" in flags or "--log" in flags:
+                sys.stdout.write(logtxt)
+                log("run-view-log")
+            elif first(flags, "--json"):
+                rc = emit({"conclusion": "failure", "status": "completed", "name": "PR Tests", "attempt": 1,
+                           "databaseId": int(pos[0]) if pos and pos[0].isdigit() else 0,
+                           "headSha": PR.get("headRefOid"), "jobs": []}, first(flags, "-q", "--jq"))
+                log("run-view-json", rc=rc)
+                sys.exit(rc)
+            else:
+                sys.stdout.write("X PR Tests - failure\n\nTo see what failed, try: gh run view "
+                                 f"{pos[0] if pos else ''} --log-failed\n")
+                log("run-view")
+            sys.exit(0)
+        if args[1] == "rerun":
+            name, i = save("run-rerun", json.dumps(argv, indent=1), "json")
+            log("run-rerun", saved=name)
+            print(f"✓ Requested rerun (failed jobs) of run {pos[0] if pos else ''}")
+            sys.exit(0)
+        rc = emit([], first(flags, "-q", "--jq")) if first(flags, "--json") else 0
+        log("run-" + args[1], rc=rc)
+        sys.exit(rc)
+    elif c == "label":
+        log("label", note=" ".join(args[1:])[:200])
+        sys.exit(0)
+    elif c in ("run", "workflow", "search", "release", "gist", "secret", "variable", "cache"):
+        fail(f"gh {c}: not available in the offline replay (no network)", "unsupported")
+    else:
+        fail(f"unknown command \"{c}\" for \"gh\" (replay stub)")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except BrokenPipeError:
+        pass
+    except Exception as e:  # never show a traceback that names the rig
+        fail(f"gh: internal error: {e}", "stub-error")

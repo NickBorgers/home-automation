@@ -1,0 +1,4 @@
+crush version v1.1.0
+codex-cli 0.177.4
+staticcheck 2025.1.1 (0.6.1)
+/usr/local/bin/goimports

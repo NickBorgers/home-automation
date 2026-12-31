@@ -1,0 +1,22 @@
+#!/bin/bash
+# Stands in for `codex` when hook-gate.sh runs under the Crush harness.
+# hook-gate.sh calls:  codex exec resume --json --dangerously-bypass-approvals-and-sandbox -o <last.md> <id> <prompt>
+# The Crush equivalent of "resume the session with a new prompt, no approvals" is
+#   crush run -yy --continue   (or --session <id>)
+# The final message goes to stdout; hook-gate.sh reads the GATE line from the -o file.
+set -uo pipefail
+out=""; args=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    exec | resume | --json | --dangerously-bypass-approvals-and-sandbox) ;;
+    -o) out="$2"; shift ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+prompt="${args[1]:-}"   # args[0] is the thread id the gate read from the transcript (unused: --continue)
+printf '%s' "$prompt" | crush run -yy --quiet --data-dir "${CRUSH_DATA_DIR:?}" -m "${CRUSH_MODEL:?}" --small-model "$CRUSH_MODEL" --continue > "${out:-/dev/null}.tmp" 2>> "${CRUSH_STDERR:-/dev/null}"
+rc=$?
+cat "${out:-/dev/null}.tmp"
+[ -n "$out" ] && mv "$out.tmp" "$out"
+exit "$rc"

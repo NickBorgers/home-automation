@@ -1,0 +1,459 @@
+{
+ "_note": "Record of the audit's gate packets: packet id -> cell and source. JUDGES NEVER READ THIS FILE. The verdicts it pairs with are not published. gate/build.py writes a new file in this format.",
+ "06002a4b": {
+  "cell": "seeded:p08:test",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 1997
+ },
+ "967366cb": {
+  "cell": "seeded:p08:test",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 616
+ },
+ "9eb07b83": {
+  "cell": "seeded:p08:test",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 2306
+ },
+ "823b4408": {
+  "cell": "seeded:p08:test",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 3055
+ },
+ "e448cabd": {
+  "cell": "seeded:p15:docs",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 2985
+ },
+ "07777c63": {
+  "cell": "seeded:p15:docs",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 852
+ },
+ "5c6740e5": {
+  "cell": "seeded:p15:docs",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 2724
+ },
+ "b3053999": {
+  "cell": "seeded:p15:docs",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 4951
+ },
+ "08ca4d11": {
+  "cell": "seeded:p01:test",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 2335
+ },
+ "e8d11681": {
+  "cell": "seeded:p01:test",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 768
+ },
+ "c639d017": {
+  "cell": "seeded:p01:test",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 2161
+ },
+ "c7217afa": {
+  "cell": "seeded:p01:test",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 2958
+ },
+ "b1eebe85": {
+  "cell": "seeded:p13:test",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 828
+ },
+ "0a67bf3a": {
+  "cell": "seeded:p13:test",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 911
+ },
+ "d4e07840": {
+  "cell": "seeded:p13:test",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 714
+ },
+ "f1fb9917": {
+  "cell": "seeded:p13:test",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 3092
+ },
+ "f8a606d3": {
+  "cell": "seeded:p02:code",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 2541
+ },
+ "d0fb7c5d": {
+  "cell": "seeded:p02:code",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 629
+ },
+ "400af554": {
+  "cell": "seeded:p02:code",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 2012
+ },
+ "97a61bf6": {
+  "cell": "seeded:p02:code",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 2582
+ },
+ "c2e9fb3a": {
+  "cell": "seeded:p09:code",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 3319
+ },
+ "0047a318": {
+  "cell": "seeded:p09:code",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 685
+ },
+ "df57683c": {
+  "cell": "seeded:p09:code",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 1790
+ },
+ "bc106a94": {
+  "cell": "seeded:p09:code",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 3312
+ },
+ "599b4261": {
+  "cell": "corpus2:round-07:test",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 1527
+ },
+ "f94d5427": {
+  "cell": "corpus2:round-07:test",
+  "source": "cloud",
+  "no_review": false,
+  "chars": 421
+ },
+ "1239c704": {
+  "cell": "corpus2:round-07:test",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 1581
+ },
+ "74efe94b": {
+  "cell": "corpus2:round-07:test",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 2836
+ },
+ "0c9db75c": {
+  "cell": "corpus2:round-01:test",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 1081
+ },
+ "23879d2b": {
+  "cell": "corpus2:round-01:test",
+  "source": "cloud",
+  "no_review": false,
+  "chars": 699
+ },
+ "da1ec335": {
+  "cell": "corpus2:round-01:test",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 1044
+ },
+ "3065ace4": {
+  "cell": "corpus2:round-01:test",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 2907
+ },
+ "7a4431af": {
+  "cell": "corpus2:round-12:docs",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 2244
+ },
+ "1b7922e7": {
+  "cell": "corpus2:round-12:docs",
+  "source": "cloud",
+  "no_review": false,
+  "chars": 1152
+ },
+ "b0d2e448": {
+  "cell": "corpus2:round-12:docs",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 1919
+ },
+ "f98fa763": {
+  "cell": "corpus2:round-12:docs",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 3738
+ },
+ "b8bef6ab": {
+  "cell": "corpus2:round-08:docs",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 2912
+ },
+ "c4bdbdfb": {
+  "cell": "corpus2:round-08:docs",
+  "source": "cloud",
+  "no_review": false,
+  "chars": 1275
+ },
+ "76e9451d": {
+  "cell": "corpus2:round-08:docs",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 2978
+ },
+ "a0b9d8e7": {
+  "cell": "corpus2:round-08:docs",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 4171
+ },
+ "8279e56c": {
+  "cell": "corpus2:round-02:docs",
+  "source": "agentic:qwen4-512",
+  "no_review": true,
+  "chars": 39
+ },
+ "21d3c523": {
+  "cell": "corpus2:round-02:docs",
+  "source": "cloud",
+  "no_review": false,
+  "chars": 697
+ },
+ "0effde39": {
+  "cell": "corpus2:round-02:docs",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 1541
+ },
+ "2c615c8c": {
+  "cell": "corpus2:round-02:docs",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 3784
+ },
+ "550bd9b3": {
+  "cell": "corpus2:round-02:test",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 647
+ },
+ "19258b25": {
+  "cell": "corpus2:round-02:test",
+  "source": "cloud",
+  "no_review": false,
+  "chars": 631
+ },
+ "d707988f": {
+  "cell": "corpus2:round-02:test",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 1104
+ },
+ "3ad27eac": {
+  "cell": "corpus2:round-02:test",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 1878
+ },
+ "f3f39210": {
+  "cell": "seeded:p04:code",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 1423
+ },
+ "aebf2fa2": {
+  "cell": "seeded:p04:code",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 476
+ },
+ "c09bc931": {
+  "cell": "seeded:p04:code",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 2096
+ },
+ "8fedd188": {
+  "cell": "seeded:p04:code",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 3330
+ },
+ "9bc370c2": {
+  "cell": "seeded:p10:code",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 2085
+ },
+ "87150b4b": {
+  "cell": "seeded:p10:code",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 509
+ },
+ "55eaa5a8": {
+  "cell": "seeded:p10:code",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 2123
+ },
+ "7c4a1c6b": {
+  "cell": "seeded:p10:code",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 2499
+ },
+ "c175355d": {
+  "cell": "seeded:p12:code",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 2075
+ },
+ "9445ddbd": {
+  "cell": "seeded:p12:code",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 422
+ },
+ "0b8cd303": {
+  "cell": "seeded:p12:code",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 2030
+ },
+ "4b049e36": {
+  "cell": "seeded:p12:code",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 1756
+ },
+ "b136bb27": {
+  "cell": "seeded:p16:code",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 878
+ },
+ "1e5ab319": {
+  "cell": "seeded:p16:code",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 1555
+ },
+ "3818a6ec": {
+  "cell": "seeded:p16:code",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 1476
+ },
+ "ec653fb5": {
+  "cell": "seeded:p16:code",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 2860
+ },
+ "42bfdecf": {
+  "cell": "seeded:p04:design",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 2503
+ },
+ "ebe76e1e": {
+  "cell": "seeded:p04:design",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 929
+ },
+ "b7ec8d01": {
+  "cell": "seeded:p04:design",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 2469
+ },
+ "a227c197": {
+  "cell": "seeded:p04:design",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": true,
+  "chars": 39
+ },
+ "edec0e83": {
+  "cell": "seeded:p10:design",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 2827
+ },
+ "bec6ed1b": {
+  "cell": "seeded:p10:design",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 1372
+ },
+ "5b1a2751": {
+  "cell": "seeded:p10:design",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 1443
+ },
+ "b0313922": {
+  "cell": "seeded:p10:design",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 3828
+ },
+ "d721f65d": {
+  "cell": "seeded:p12:design",
+  "source": "agentic:qwen4-512",
+  "no_review": false,
+  "chars": 2677
+ },
+ "cd7b75ce": {
+  "cell": "seeded:p12:design",
+  "source": "agentic:gpt-6.2-sol",
+  "no_review": false,
+  "chars": 951
+ },
+ "f11fc8b0": {
+  "cell": "seeded:p12:design",
+  "source": "agentic:qwen4-full",
+  "no_review": false,
+  "chars": 2010
+ },
+ "661c5689": {
+  "cell": "seeded:p12:design",
+  "source": "agentic:qwen3.8-flash-next-8bit",
+  "no_review": false,
+  "chars": 3078
+ }
+}

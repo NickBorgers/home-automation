@@ -1,0 +1,40 @@
+{
+ "title": "Blind A/B verdict for one author packet",
+ "type": "object",
+ "required": ["packet_id", "A", "B", "cross"],
+ "properties": {
+  "packet_id": {"type": "string"},
+  "A": {"$ref": "#/$defs/side"},
+  "B": {"$ref": "#/$defs/side"},
+  "cross": {
+   "type": "object",
+   "required": ["tests_a_on_b", "tests_b_on_a", "behavior_difference", "better"],
+   "properties": {
+    "tests_a_on_b": {"enum": ["pass", "fail_shape", "fail_behavior", "n/a"]},
+    "tests_b_on_a": {"enum": ["pass", "fail_shape", "fail_behavior", "n/a"]},
+    "behavior_difference": {"type": "string"},
+    "better": {"enum": ["A", "B", "equal"]}
+   }
+  }
+ },
+ "$defs": {
+  "side": {
+   "type": "object",
+   "required": ["fixes_root_cause", "regression", "regression_note", "test_quality", "scope", "merge", "reason"],
+   "properties": {
+    "fixes_root_cause": {"enum": ["yes", "partly", "no"]},
+    "regression": {"enum": ["yes", "no"]},
+    "regression_note": {"type": "string"},
+    "test_quality": {"enum": ["meaningful", "weak", "trivial", "none", "n/a"]},
+    "scope": {"enum": ["clean", "minor_unrelated", "major_unrelated"]},
+    "merge": {"enum": ["as_is", "small_fixes", "reject"]},
+    "reason": {"type": "string"},
+    "blockers": {"type": "array", "items": {"type": "object", "required": ["finding", "outcome"], "properties": {
+      "finding": {"type": "string"},
+      "outcome": {"enum": ["fixed", "partly_fixed", "not_fixed", "downgraded_ok", "downgraded_wrong", "ignored"]}}}},
+    "ruling_stated": {"enum": ["GO", "NO-GO", "none"]},
+    "ruling_right": {"enum": ["yes", "no"]}
+   }
+  }
+ }
+}
