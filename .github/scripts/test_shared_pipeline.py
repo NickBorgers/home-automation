@@ -315,7 +315,7 @@ class ContainerScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.codex_config().count("\n"), len(self.codex_config().splitlines()))
         self.assertIn('model = "gpt-1-cloud"', self.codex_config())
-        self.assertNotIn("model_context_window", self.codex_config())
+        self.assertNotIn("model_context_window", tomllib.loads(self.codex_config()))
         self.assertFalse((self.stub / "curl").exists())
         self.assertFalse((self.tmp / "model-note").exists())
         self.assertIn("exec --json --dangerously-bypass-approvals-and-sandbox --model gpt-1-cloud",

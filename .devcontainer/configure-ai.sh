@@ -44,6 +44,17 @@ name = "LiteLLM"
 base_url = "${base_url}"
 env_key = "OPENAI_API_KEY"
 ${provider_settings}
+
+# Local models through llm-local. Not the default: start with: codex --profile local
+[model_providers.llm-local]
+name = "LiteLLM local"
+base_url = "https://llm-local.featherback-mermaid.ts.net/v1"
+
+[profiles.local]
+model = "qwen4-4bit"
+model_provider = "llm-local"
+model_context_window = 327680
+model_auto_compact_token_limit = 290000
 EOF
 }
 

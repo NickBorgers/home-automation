@@ -5,7 +5,7 @@
     "litellm": {
       "id": "litellm",
       "name": "LiteLLM",
-      "base_url": "https://llm.featherback-mermaid.ts.net/v1",
+      "base_url": "https://llm-cloud.featherback-mermaid.ts.net/v1",
       "type": "openai",
       "api_key": "fake-key",
       "models": [
