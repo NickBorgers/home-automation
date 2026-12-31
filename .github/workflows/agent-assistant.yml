@@ -10,6 +10,10 @@ name: Agent Assistant (shared)
 #   repository_dispatch (resolve-issue) and push to the default branch.
 # A caller turns a path on by listing its trigger.
 #
+# Local models: a repository variable can move an activity from its cloud model
+# to the one local model in `vars.CI_LOCAL_MODEL`. Unset variables keep the
+# cloud model. See "Local Models" in docs/operations/AI_GHA_PIPELINES.md.
+#
 # SECURITY NOTE: This workflow grants the AI assistant access to secrets and write permissions.
 # Authorization checks are implemented to prevent prompt injection from untrusted users.
 # Only repository collaborators, members, and owners can trigger the AI assistant.
@@ -239,7 +243,9 @@ jobs:
       group: ai-resolve-issue-${{ github.event.issue.number || github.event.client_payload.issue_number }}
       cancel-in-progress: ${{ github.event_name == 'issues' && github.event.action == 'unlabeled' }}
     runs-on: [self-hosted, homelab]
-    timeout-minutes: 120
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_RESOLVE_ISSUE == 'true' && 240 || 120 }}
     permissions:
       contents: write
       pull-requests: write
@@ -366,6 +372,7 @@ jobs:
         if: steps.check-processing.outputs.skip != 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
         with:
+          local_model: ${{ vars.CI_LOCAL_RESOLVE_ISSUE == 'true' && vars.CI_LOCAL_MODEL || '' }}
           image: ${{ inputs.ci_image }}
           prompt_file: .git/ci-pipeline/.github/ci/prompts/resolve-issue.md
           output_file: ${{ github.workspace }}/resolve-issue-conversation.jsonl
@@ -590,7 +597,9 @@ jobs:
       group: ai-pr-resolve-${{ matrix.target.pr_number }}
       cancel-in-progress: true
     runs-on: [self-hosted, homelab]
-    timeout-minutes: 120
+    # The second number is for the cloud model. See "Local Models" in
+    # docs/operations/AI_GHA_PIPELINES.md.
+    timeout-minutes: ${{ vars.CI_LOCAL_CONFLICTS == 'true' && 210 || 120 }}
     permissions:
       contents: write
       pull-requests: write
@@ -669,6 +678,7 @@ jobs:
         if: steps.eligible.outputs.ok == 'true'
         uses: ./.git/ci-pipeline/.github/actions/run-ci-agent
         with:
+          local_model: ${{ vars.CI_LOCAL_CONFLICTS == 'true' && vars.CI_LOCAL_MODEL || '' }}
           image: ${{ inputs.ci_image }}
           prompt_file: .git/ci-pipeline/.github/ci/prompts/resolve-pr-conflicts.md
           output_file: ${{ runner.temp }}/resolve-pr-conflicts-conversation.jsonl
