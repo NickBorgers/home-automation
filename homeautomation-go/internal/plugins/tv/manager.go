@@ -353,7 +353,7 @@ func tvPowerStateIsOn(powerState string) bool {
 
 // handleTVRemoteChange processes media_player.sony_xr_65a80k state changes (TV panel power).
 // The TV media_player acts as a kill switch: when the TV panel turns off, light sync is forced off.
-// TV turning on does NOT trigger light sync — that's driven by sync box state changes.
+// Turning on recalculates isTVPlaying from the sync box state, which still decides light sync.
 func (m *Manager) handleTVRemoteChange(entityID string, _, newState *ha.State) {
 	m.tvPowerUpdateMu.Lock()
 	defer m.tvPowerUpdateMu.Unlock()
@@ -394,9 +394,13 @@ func (m *Manager) updateTVPower(entityID string, newState *ha.State) {
 		zap.String("new_state", newState.State),
 		zap.Bool("is_on", isOn))
 
-	// Only act when TV turns off — force isTVPlaying=false and light sync off.
-	// TV turning on is intentionally ignored: the sync box state drives light sync enablement,
-	// not the TV panel (which may just be showing a screensaver).
+	// The sync box can report power on before the panel does, and a console input then changes
+	// nothing else. Recalculate when the panel wakes, so the earlier "panel off" result does not stick.
+	if isOn && !wasOn {
+		m.recalculateTVPlaying(false)
+	}
+
+	// Turning off forces isTVPlaying=false and light sync off.
 	if !isOn {
 		m.playbackMu.Lock()
 		defer m.playbackMu.Unlock()
