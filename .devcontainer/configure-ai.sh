@@ -7,15 +7,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/ai-tool.env"
 
 export PATH="$HOME/.local/bin:$PATH"
 
-# Codex reads its provider config from ~/.codex/config.toml. The model is
+# Codex reads its provider config from $CODEX_HOME/config.toml (default
+# ~/.codex). The model is
 # settable per-workflow via the CODEX_MODEL env var (passed through the
 # run-ci-agent composite action's env-file plumbing). Falling back to the
 # default lets local devcontainer work without a workflow context.
 write_codex_config() {
   local base_url="$1"
   local codex_model="${CODEX_MODEL:-gpt-6.2-sol}"
-  mkdir -p "$HOME/.codex"
-  cat > "$HOME/.codex/config.toml" <<EOF
+  local codex_dir="${CODEX_HOME:-$HOME/.codex}"
+  mkdir -p "$codex_dir"
+  cat > "$codex_dir/config.toml" <<EOF
 model = "${codex_model}"
 model_provider = "litellm"
 
@@ -28,8 +30,10 @@ env_key = "OPENAI_API_KEY"
 [model_providers.llm-local]
 name = "LiteLLM local"
 base_url = "https://llm-local.featherback-mermaid.ts.net/v1"
-
-[profiles.local]
+EOF
+  # Codex 0.179 and later reject a [profiles.local] table in config.toml when
+  # --profile is used. A profile is a file next to it, with top-level keys.
+  cat > "$codex_dir/local.config.toml" <<'EOF'
 model = "qwen4-4bit"
 model_provider = "llm-local"
 model_context_window = 327680
