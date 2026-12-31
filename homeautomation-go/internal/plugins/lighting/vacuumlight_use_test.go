@@ -125,17 +125,14 @@ func TestVacuumLight_LeavesUsedLightsAlone(t *testing.T) {
 // INVARIANT: when people get up while the vacuum light is on, the robot leaving does not turn the room off.
 func TestVacuumLight_RobotLeavesARoomThatCameOn(t *testing.T) {
 	t.Parallel()
-	c, sm, m := newVacuumLightRoom(t, "off")
+	c, sm, _ := newVacuumLightRoom(t, "off")
+	off := c.count("turn_off")
 	require.NoError(t, sm.SetString("robotVacuumArea", "den"))
 	c.reaches(t, "turn_on", 1)
 	require.NoError(t, sm.SetBool("isAnyoneHomeAndAwake", true))
-	require.Eventually(t, func() bool {
-		action, _ := m.evaluateConditions(&m.config.Rooms[0])
-		return action == "on"
-	}, 5*time.Second, 5*time.Millisecond)
-	off := c.count("turn_off")
+	c.reaches(t, "turn_off", off+1)
 	require.NoError(t, sm.SetString("robotVacuumArea", ""))
-	c.stays(t, "turn_off", off, "people use the room")
+	c.stays(t, "turn_off", off+1, "people use the room")
 }
 
 // INVARIANT: a light that the room's turn-off kept for the robot turns off when the robot is gone, also when the
@@ -144,10 +141,9 @@ func TestVacuumLight_NeverLeftOn(t *testing.T) {
 	t.Parallel()
 	t.Run("robot leaves during the turn-off", func(t *testing.T) {
 		t.Parallel()
-		c, sm, _ := newVacuumLightRoom(t, "on")
-		require.NoError(t, sm.SetBool("isAnyoneHomeAndAwake", true))
+		c, sm, _ := newVacuumLightRoom(t, "off")
 		require.NoError(t, sm.SetString("robotVacuumArea", "den"))
-		c.stays(t, "turn_off", c.count("turn_off"), "the room is on")
+		c.reaches(t, "turn_on", 1)
 		off := c.count("turn_off")
 		var once sync.Once
 		c.setBefore(func(service string) error {
@@ -156,7 +152,7 @@ func TestVacuumLight_NeverLeftOn(t *testing.T) {
 			}
 			return nil
 		})
-		require.NoError(t, sm.SetBool("isAnyoneHomeAndAwake", false))
+		require.NoError(t, sm.SetString("dayPhase", "morning"))
 		c.reaches(t, "turn_off", off+2) // the room's other lights, then the kept light
 	})
 	t.Run("the vacuum light command fails", func(t *testing.T) {

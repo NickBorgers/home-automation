@@ -917,6 +917,16 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			m.turnOffRoom(roomCtx, room, darkButAwakeEntry)
 		}
 	case "on":
+		if room.VacuumLight != nil {
+			m.vacuumLightMu.Lock()
+			if roomCtx.Err() == nil {
+				m.turnOffVacuumLight(roomCtx, room, trigger)
+			}
+			m.vacuumLightMu.Unlock()
+			if roomCtx.Err() != nil {
+				return
+			}
+		}
 		m.logger.Info("Room should be turned on with scene",
 			zap.String("room", room.HueGroup),
 			zap.String("day_phase", dayPhase),
@@ -935,10 +945,9 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 		m.logger.Info("Room should be turned off",
 			zap.String("room", room.HueGroup),
 			zap.String("matched_condition", matchedVar))
-		keepsVacuumLight := m.vacuumLightActive(room)
 		m.turnOffRoom(roomCtx, room, trigger)
 		if room.VacuumLight != nil {
-			m.applyVacuumLight(roomCtx, room, keepsVacuumLight, trigger)
+			m.applyVacuumLight(roomCtx, room, trigger)
 			if roomCtx.Err() != nil {
 				return // a newer evaluation of this room took over while this one waited
 			}
@@ -1635,10 +1644,13 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 		if held == nil {
 			held = make(map[string][]string)
 		}
-		for _, light := range r.VacuumLight.Lights {
+		m.vacuumLightMu.Lock()
+		lights := m.freeVacuumLights(r)
+		m.vacuumLightMu.Unlock()
+		for _, light := range lights {
 			held[light] = append(held[light], vacuumLightOwner)
 		}
-		nightLights = without(nightLights, r.VacuumLight.Lights)
+		nightLights = without(nightLights, lights)
 	}
 	if len(held) > 0 {
 		entities, err := m.turnOffEntities(room, serviceData)

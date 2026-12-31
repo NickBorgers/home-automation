@@ -500,9 +500,11 @@ How it works:
   before the robot came, or that another feature holds, is left alone. A light that someone brightens while it is
   the vacuum light still turns off when the robot leaves.
 - When the robot leaves, only the lights it took turn off. A light in `away_night_light` goes back to that level.
-- While the light is on, a turn-off of any room does not cover it, as with the away night light.
+- When the room turns on, the vacuum light releases the lights it took before normal lighting starts.
+  Lights held by another feature stay untouched.
+- A room turn-off leaves lights in use by the vacuum light alone while the robot is nearby.
 - If the app restarts while the light is on, it takes the light for one that someone turned on by hand. The light
-  stays on until the next time the room turns off.
+  stays on until a normal turn-off covers it or someone turns it off.
 - Use a level that the cameras can see with. A very dim light can cause more false people than no light. Do not
   light a room where someone sleeps, and do not list an all-night light.
 

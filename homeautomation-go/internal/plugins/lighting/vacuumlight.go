@@ -50,8 +50,10 @@ func (m *Manager) updateVacuumLight(room *RoomConfig, trigger string) {
 		defer done()
 		// Read the state only now: a newer change may have come in while this one waited for its turn.
 		if action, _ := m.evaluateConditions(room); action != "off" {
-			delete(m.vacuumTaken, room.HueGroup)
-			return // the room is on, or another feature controls it
+			if action != "on" {
+				delete(m.vacuumTaken, room.HueGroup)
+			}
+			return // the on path releases vacuum lights before normal controls run
 		}
 		if m.vacuumLightActive(room) {
 			m.turnOnVacuumLight(ctx, room, m.freeVacuumLights(room), trigger)
@@ -61,20 +63,15 @@ func (m *Manager) updateVacuumLight(room *RoomConfig, trigger string) {
 	}()
 }
 
-// applyVacuumLight sets the vacuum light of a room that was just turned off. kept means that the turn-off left the
-// vacuum lights on. They can still have the level of the room that was on, so they get the vacuum light's level,
-// or they turn off when the robot has left in the meantime.
-func (m *Manager) applyVacuumLight(roomCtx context.Context, room *RoomConfig, kept bool, trigger string) {
+// applyVacuumLight updates the vacuum light after a room turns off.
+func (m *Manager) applyVacuumLight(roomCtx context.Context, room *RoomConfig, trigger string) {
 	m.vacuumLightMu.Lock()
 	defer m.vacuumLightMu.Unlock()
 	if roomCtx.Err() != nil {
 		return
 	}
-	if kept {
-		m.vacuumTaken[room.HueGroup] = m.withoutHeld(room.VacuumLight.Lights)
-	}
 	if m.vacuumLightActive(room) {
-		m.turnOnVacuumLight(roomCtx, room, m.withoutHeld(room.VacuumLight.Lights), trigger)
+		m.turnOnVacuumLight(roomCtx, room, m.freeVacuumLights(room), trigger)
 		return
 	}
 	m.turnOffVacuumLight(roomCtx, room, trigger)
