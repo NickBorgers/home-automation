@@ -95,6 +95,11 @@ type Config struct {
 	// each camera reports. It decides which areas become unknown when a camera stops.
 	Cameras map[string][]string `yaml:"cameras"`
 
+	// MinPersonSize sets, by camera, the smallest box an adult fills, as a curve over how low the feet are in the
+	// view. Frigate can call a pet a person. A pet near the camera and a person far away can fill boxes of the
+	// same size, so one minimum size cannot tell them apart. See PersonSize.
+	MinPersonSize map[string][]PersonSize `yaml:"min_person_size"`
+
 	// Outputs maps a boolean state variable to the areas that make it true. Written only in active mode.
 	Outputs map[string][]string `yaml:"outputs"`
 
@@ -133,6 +138,34 @@ type Config struct {
 	// camera cannot make a token in an empty house unless an outside door is open or moved within
 	// arrival_window.
 	OutsideDoorsComplete bool `yaml:"outside_doors_complete"`
+}
+
+// PersonSize is one point of a camera's size curve: a box whose bottom edge, where the feet are, is at Y must
+// cover at least MinArea. Between points the minimum is interpolated. Outside them the nearest point holds. A
+// smaller box is ignored. Once a track has had a box as large as the curve's largest MinArea, every later box
+// counts, because furniture or the edge of the view can hide most of a real person.
+type PersonSize struct {
+	// Y is in pixels of Frigate's detect frame. 0 is the top.
+	Y float64 `yaml:"y"`
+	// MinArea is width times height, in the same pixels.
+	MinArea float64 `yaml:"min_area"`
+}
+
+// minPersonArea is the smallest area that counts at y on a curve, and the area that proves a person anywhere.
+func minPersonArea(curve []PersonSize, y float64) (at, proof float64) {
+	at = curve[0].MinArea
+	for i, p := range curve {
+		proof = max(proof, p.MinArea)
+		if y < p.Y {
+			continue
+		}
+		at = p.MinArea
+		if i+1 < len(curve) && y < curve[i+1].Y {
+			next := curve[i+1]
+			at += (next.MinArea - p.MinArea) * (y - p.Y) / (next.Y - p.Y)
+		}
+	}
+	return at, proof
 }
 
 // AreaConfig is one area.
@@ -326,6 +359,19 @@ func (c *Config) validate() error {
 		for _, a := range areas {
 			if _, ok := c.Areas[a]; !ok {
 				errs = append(errs, fmt.Sprintf("camera %q: unknown area %q", cam, a))
+			}
+		}
+	}
+	for cam, curve := range c.MinPersonSize {
+		if len(curve) == 0 {
+			errs = append(errs, fmt.Sprintf("min_person_size %q: no points", cam))
+		}
+		for i, p := range curve {
+			if p.Y < 0 || p.MinArea <= 0 {
+				errs = append(errs, fmt.Sprintf("min_person_size %q: y must not be negative and min_area must be positive", cam))
+			}
+			if i > 0 && p.Y <= curve[i-1].Y {
+				errs = append(errs, fmt.Sprintf("min_person_size %q: y must increase from point to point", cam))
 			}
 		}
 	}

@@ -137,6 +137,10 @@ func TestConfig_Invalid(t *testing.T) {
 		"approach is exit":       "room_presence:\n  areas: {den: {leads_outside: true, exit_sensors: [b.x], approach_sensors: [b.x], entry_sensors: [b.z]}}\n",
 		"lead past window":       "room_presence:\n  approach_lead: 2m\n  arrival_window: 1m\n  areas: {den: {}}\n",
 		"silence within handoff": "room_presence:\n  handoff_window: 10s\n  track_silence_timeout: 10s\n  areas: {den: {}}\n",
+		"zero person area":       "room_presence:\n  areas: {den: {}}\n  min_person_size: {c: [{y: 200}]}\n",
+		"negative person y":      "room_presence:\n  areas: {den: {}}\n  min_person_size: {c: [{y: -1, min_area: 9}]}\n",
+		"no person points":       "room_presence:\n  areas: {den: {}}\n  min_person_size: {c: []}\n",
+		"person y not rising":    "room_presence:\n  areas: {den: {}}\n  min_person_size: {c: [{y: 9, min_area: 9}, {y: 9, min_area: 10}]}\n",
 		"handoff past default":   "room_presence:\n  handoff_window: 2m\n  areas: {den: {}}\n",
 	}
 	for name, yml := range cases {
@@ -1453,4 +1457,74 @@ func TestSighting_WalksIntoAnotherArea(t *testing.T) {
 	start, length := s.sighting("kitchen")
 	assert.Equal(t, 10.0, start)
 	assert.Equal(t, 30.0, length)
+}
+
+// sizeScene is the example house with a person size on the kitchen camera.
+func sizeScene(t *testing.T) *scene {
+	s := newScene(t)
+	s.tr.cfg.MinPersonSize = map[string][]PersonSize{"cam_kitchen": {{Y: 100, MinArea: 1000}, {Y: 300, MinArea: 5000}}}
+	return s
+}
+
+// box sends an update for a track in the kitchen that came from the hall doorway.
+func (s *scene) box(sec float64, typ, id string, box ...float64) {
+	s.tr.HandleEvent(at(sec), FrigateEvent{Type: typ, After: FrigateObject{
+		ID: id, Camera: "cam_kitchen", Label: "person", Box: box,
+		EnteredZones: []string{"kitchen_to_hall", "kitchen"}, CurrentZones: []string{"kitchen"},
+	}})
+}
+
+func TestPersonSize_Curve(t *testing.T) {
+	curve := []PersonSize{{Y: 100, MinArea: 1000}, {Y: 300, MinArea: 5000}}
+	for y, want := range map[float64]float64{0: 1000, 100: 1000, 200: 3000, 300: 5000, 480: 5000} {
+		got, proof := minPersonArea(curve, y)
+		assert.InDelta(t, want, got, 0.01, "y %v", y)
+		assert.InDelta(t, 5000, proof, 0.01)
+	}
+}
+
+func TestPersonSize_SmallFarBoxIsIgnored(t *testing.T) {
+	s := sizeScene(t)
+	s.box(1, "update", "pet", 100, 120, 125, 150) // 750 px2, a pet at the far end
+	s.tokens(0)
+}
+
+func TestPersonSize_SmallNearBoxIsIgnored(t *testing.T) {
+	s := sizeScene(t)
+	s.box(1, "new", "pet", 100, 230, 150, 300)
+	s.box(2, "update", "pet", 100, 230, 150, 300)
+	s.box(3, "end", "pet", 100, 230, 150, 300)
+	s.tokens(0)
+	assert.Contains(t, s.tr.Snapshot().RecentTracks[0].Outcome, "too small")
+}
+
+func TestPersonSize_SameSizeCounts(t *testing.T) {
+	cases := map[string][]float64{
+		"far from the camera": {100, 80, 150, 150},
+		"without a box":       nil,
+	}
+	for name, box := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := sizeScene(t)
+			s.box(1, "update", "p", box...)
+			s.occupied("kitchen")
+		})
+	}
+}
+
+func TestPersonSize_PartlyHiddenPersonStillCounts(t *testing.T) {
+	s := sizeScene(t)
+	s.box(1, "update", "p", 100, 100, 200, 300)
+	s.box(60, "update", "p", 100, 230, 150, 300) // now mostly behind the counter
+	require.Len(t, s.tr.Snapshot().Tokens, 1)
+	assert.Equal(t, at(60), s.tr.Snapshot().Tokens[0].LastSeen, "the small box is still a sighting")
+}
+
+func TestPersonSize_FarTrackThatComesNearSmallStopsCounting(t *testing.T) {
+	s := sizeScene(t)
+	s.box(1, "update", "pet", 100, 80, 150, 150)
+	s.box(10, "update", "pet", 100, 230, 150, 300)
+	assert.Equal(t, at(1), s.tr.Snapshot().Tokens[0].LastSeen, "the near small box is not a sighting")
+	s.box(11, "end", "pet", 100, 230, 150, 300)
+	assert.Empty(t, s.tr.Snapshot().ActiveTracks)
 }

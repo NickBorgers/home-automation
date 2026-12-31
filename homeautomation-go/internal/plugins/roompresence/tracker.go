@@ -50,6 +50,8 @@ type FrigateObject struct {
 	CurrentZones  []string `json:"current_zones"`
 	EnteredZones  []string `json:"entered_zones"`
 	FalsePositive bool     `json:"false_positive"`
+	// Box is the bounding box [x1, y1, x2, y2] in detect pixels. y grows downward, so y2 is at the feet.
+	Box []float64 `json:"box"`
 }
 
 type token struct {
@@ -84,6 +86,7 @@ type track struct {
 	rule        string
 	confirmed   bool
 	outcome     string
+	personSized bool // a box was large enough to prove a person; see tooSmall
 
 	// pendingTarget is a seen area the token moves to when no other camera picks the person up.
 	pendingTarget string
@@ -215,8 +218,13 @@ func (t *Tracker) HandleEvent(now time.Time, ev FrigateEvent) {
 
 	tr, ok := t.active[obj.ID]
 	if !ok {
-		tr = &track{id: obj.ID, camera: obj.Camera, start: now}
+		tr = &track{id: obj.ID, camera: obj.Camera, start: now, lastUpdate: now}
 		t.active[obj.ID] = tr
+	}
+	if !obj.FalsePositive && t.tooSmall(tr, obj) {
+		t.learnZones(obj)
+		t.ignoreSmall(now, tr, ev.Type)
+		return
 	}
 	tr.lastUpdate = now
 	tr.zones = append([]string(nil), obj.EnteredZones...)
@@ -260,6 +268,36 @@ func (t *Tracker) HandleEvent(now time.Time, ev FrigateEvent) {
 
 	if ev.Type == "end" {
 		t.endTrack(now, tr, obj)
+	}
+}
+
+// tooSmall reports whether a message shows something too small to be a person at that place in the view, on a
+// track that has never been large enough to prove a person. See PersonSize. A message without a box counts.
+func (t *Tracker) tooSmall(tr *track, obj FrigateObject) bool {
+	curve := t.cfg.MinPersonSize[obj.Camera]
+	if len(curve) == 0 || tr.personSized || len(obj.Box) != 4 {
+		return false
+	}
+	area := (obj.Box[2] - obj.Box[0]) * (obj.Box[3] - obj.Box[1])
+	least, proof := minPersonArea(curve, obj.Box[3])
+	tr.personSized = area >= proof
+	return area < least
+}
+
+// ignoreSmall handles a message that tooSmall rejected. It is not a sighting: it moves no token and leaves
+// lastUpdate alone. A track that counted earlier ends where it last counted.
+func (t *Tracker) ignoreSmall(now time.Time, tr *track, typ string) {
+	const tooSmall = "too small for a person at this distance"
+	if !tr.started {
+		tr.outcome = "ignored: " + tooSmall
+		if typ == "end" {
+			t.finishTrack(now, tr)
+		}
+		return
+	}
+	if typ == "end" {
+		t.endTrack(now, tr, FrigateObject{CurrentZones: tr.current, EnteredZones: tr.zones})
+		tr.outcome = tooSmall + "; " + tr.outcome
 	}
 }
 

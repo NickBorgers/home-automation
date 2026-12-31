@@ -435,6 +435,14 @@ own.
 An object mask in Frigate is still the right fix for a known false spot. This rule catches the ones nobody has
 found yet.
 
+**Pets.** Frigate can call a cat or a dog a person. A pet walks, so the rules above can confirm it. A pet near
+the camera can fill the same box as a person at the far end of the room, so one minimum size for the whole view
+does not work. `min_person_size` gives a camera a curve instead: the lower the feet are in the view, the closer
+the person is, and the larger the box must be. A smaller box is ignored. Once a track has had a box as large as
+the largest minimum on the curve, every later box counts, because furniture or the edge of the view can hide
+most of a person. Shadow state gives the outcome `too small for a person at this distance`. The rule finds
+adults. A small child can fall under the curve.
+
 **The robot vacuum.** Frigate can take the robot vacuum for a person. A moving robot reaches doorways, so the
 rules above can confirm it. Robot location is exposed in shadow state for correlation, but it never suppresses
 a person track: location alone cannot distinguish a person who entered the same room. This also lets normal
@@ -661,6 +669,7 @@ room_presence:
   output_off_delay: 0s        # optional; 0s = off
   output_clear_after: {}      # optional; output -> time after the last sighting
   departure_window: 0s        # optional; 0s = off
+  min_person_size: {}         # optional; camera -> list of { y, min_area }, in detect pixels
   zone_overrides:             # zone name -> area, <area>_to_<area>, or ignore
     hall_doormat: hall
 ```
@@ -682,6 +691,11 @@ room_presence:
 - `departure_window` (optional, default 0s = off) is how long before a home flag turns off a token may have
   reached an outside door and still be the person who left. It must not be negative. See "Departures" under
   [How a token goes away](#how-a-token-goes-away).
+- `min_person_size` (optional) maps a camera to a list of points. `y` is where the bottom edge of a box is, and
+  `min_area` is the smallest box (width times height) that counts there. The minimum is interpolated between
+  points, and the end points hold beyond them. Both are in pixels of Frigate's detect frame, `y` grows downward,
+  and the points must be in order of `y`. Measure them from boxes of people who stand, crouch and sit partly
+  hidden at several distances. See "Pets" under [False people](#false-people).
 - An area with no `idle_limit` never expires. Nobody-home and the people count still remove its tokens.
 - `nobody_home_delay` (default 5m) is how long `isAnyoneHome` must stay false before every token is removed.
   After that, while nobody is home and no guests are flagged, a token is removed once it is this old. See
