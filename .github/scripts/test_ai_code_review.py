@@ -1811,7 +1811,12 @@ class ReviewGateWiringTest(unittest.TestCase):
         prompt = prompt_text("merge-decision")
         for rule in ("You are the editor of the\nreviews, not one more reviewer.",
                      "Keep it only when you can write its story in one line",
-                     "When in doubt, downgrade.",
+                     "DOWNGRADE CHECK, for each \"Blocking Issues\" item, before you downgrade it.",
+                     "It does not excuse a regression in ordinary use.",
+                     "name the assertion that fails when the fix is removed",
+                     "If you still cannot decide after this check, keep the finding.",
+                     'This check covers a downgrade for "edge case" or "no cost" only.',
+                     "Question (b) applies\n     only when the PR changes runtime behavior.",
                      "Name the test that each blocker passes.",
                      "If none of the three fits, downgrade it.",
                      "Require a backstop only for\n     a timing or ordering failure it can correct before the severe consequence.",
@@ -1820,6 +1825,7 @@ class ReviewGateWiringTest(unittest.TestCase):
                      "Do not search for edge cases that the reviewers did not raise."):
             with self.subTest(rule):
                 self.assertIn(rule, prompt)
+        self.assertNotIn("When in doubt, downgrade.", prompt)
         self.assertNotIn("last line of defense", prompt)
         implementation = " ".join(prompt_text("implement-blockers").split())
         self.assertIn("If recovery cannot prevent that consequence, build and test the fix that prevents it instead.",
