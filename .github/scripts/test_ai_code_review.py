@@ -1815,6 +1815,8 @@ class ReviewGateWiringTest(unittest.TestCase):
                      "It does not excuse a regression in ordinary use.",
                      "name the assertion that fails when the fix is removed",
                      "If you still cannot decide after this check, keep the finding.",
+                     'This check covers a downgrade for "edge case" or "no cost" only.',
+                     "Question (b) applies\n     only when the PR changes runtime behavior.",
                      "Name the test that each blocker passes.",
                      "If none of the three fits, downgrade it.",
                      "Require a backstop only for\n     a timing or ordering failure it can correct before the severe consequence.",

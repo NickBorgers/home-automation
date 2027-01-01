@@ -76,6 +76,9 @@ reviewed, and its push starts the next round. No round is spent on a head that s
          the code. If they disagree about the behavior this PR changes, and an operator who follows the doc
          would take a wrong action, keep it with `rule:`.
      Write "no cost" only after you went through each cost in test 3 of the BLOCKING BAR and none applies.
+     This check covers a downgrade for "edge case" or "no cost" only. It does not apply to "new in a later
+     round", "decided limit" or "the base branch has it": those rules stand as written. Question (b) applies
+     only when the PR changes runtime behavior.
      If you still cannot decide after this check, keep the finding. The implementation agent fixes a kept
      blocker in one round. A merged defect reaches production.
    EVERY "Worth Considering" item, including the downgraded ones, becomes one line under "Merge notes":
