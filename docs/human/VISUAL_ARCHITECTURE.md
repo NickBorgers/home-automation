@@ -152,8 +152,8 @@ graph TB
     Christmas -.->|Register Shadow| ShadowTracker
 
     Environmental -->|Entity Subscriptions| HAClient
-    Environmental -->|"Push notifications, including humidity warnings, critical alerts, resolutions, and windows-open reminders"| Ntfy
-    Environmental -->|"Spoken leak and freeze alerts, and windows-open reminders"| HAClient
+    Environmental -->|"Push notifications, including humidity warnings, critical alerts, resolutions, windows-open reminders, and low solar production"| Ntfy
+    Environmental -->|"Spoken leak, freeze and low solar production alerts, and windows-open reminders"| HAClient
     Environmental -.->|Register Shadow| ShadowTracker
 
     SensorHealth -->|Entity Subscriptions| HAClient
@@ -1049,6 +1049,7 @@ graph LR
         WeatherStationIlluminance[sensor.weather_station_illuminance]
         WaterLeakSensors["binary_sensor.* (device_class moisture, or water_leak when no device_class)"]
         WindowsOpenToggle["input_boolean.hvac_windows_open"]
+        SolarWatchInputs["Optional irradiance sensor, sun.sun, outdoor temperature and Powerwall solar power"]
         FreezeWatchSensors["sensor.* (device_class temperature, device labelled freeze_watch)"]
         BatteryStateSensors[sensor.*_battery]
         LockupTemperatureSensors["sensor.* (device_class temperature)"]
@@ -1225,7 +1226,8 @@ graph LR
     WaterLeakSensors --> EnvironmentalPlugin
     FreezeWatchSensors --> EnvironmentalPlugin
     WindowsOpenToggle --> EnvironmentalPlugin
-    EnvironmentalPlugin -.->|"Notifications (leak alerts repeat every 15 min while wet; freeze alerts below 33°F repeat hourly until 36°F; windows-open reminder every 4 h while the toggle is on)"| Ntfy[ntfy.sh]
+    SolarWatchInputs -->|Low solar production| EnvironmentalPlugin
+    EnvironmentalPlugin -.->|"Notifications (leak alerts repeat every 15 min while wet; freeze alerts below 33°F repeat hourly until 36°F; windows-open reminder every 4 h while the toggle is on; low solar production repeats daily)"| Ntfy[ntfy.sh]
 
     BatteryStateSensors -->|Excludes Fleet Powerwall charge| SensorHealthPlugin
     LockupTemperatureSensors -->|Excludes ignored devices and Powerwall temperatures| SensorHealthPlugin

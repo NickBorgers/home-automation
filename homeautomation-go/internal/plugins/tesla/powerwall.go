@@ -35,6 +35,10 @@ const (
 	// powerwallTimeout bounds the Tesla read, and separately the publishes,
 	// so a slow Tesla reply cannot starve the Home Assistant writes.
 	powerwallTimeout = 60 * time.Second
+
+	// powerwallNearlyFullPercent is the charge above which an off-grid Powerwall may hold solar back, because it
+	// has nowhere to put the power. It is below the real limit on purpose.
+	powerwallNearlyFullPercent = 90.0
 )
 
 // powerwallReader is the part of the Fleet API client that reads Powerwall
@@ -104,6 +108,18 @@ type powerwallEntity struct {
 	entityID string
 	name     string
 	status   teslaapi.SiteLiveStatus
+	extra    map[string]interface{} // attributes only this entity has
+}
+
+// solarMayBeCurtailed reports whether any site may hold solar back on purpose: off grid with nearly full batteries.
+// Any grid status other than "Active" counts as off grid, so an unknown status errs toward true.
+func solarMayBeCurtailed(readings []teslaapi.SiteLiveStatus) bool {
+	for _, r := range readings {
+		if r.GridStatus != gridStatusUp && r.PercentageCharged >= powerwallNearlyFullPercent {
+			return true
+		}
+	}
+	return false
 }
 
 // powerwallEntities lists the entities for a set of sites: the whole-house
@@ -118,8 +134,8 @@ func powerwallEntities(sites []teslaapi.EnergySite, total teslaapi.SiteLiveStatu
 	}
 	var entities []powerwallEntity
 	for _, sensor := range powerwallSensors {
-		entities = append(entities, powerwallEntity{sensor, powerwallEntityPrefix + sensor.suffix,
-			"Powerwall " + sensor.label + source, total})
+		entities = append(entities, powerwallEntity{sensor: sensor, entityID: powerwallEntityPrefix + sensor.suffix,
+			name: "Powerwall " + sensor.label + source, status: total})
 	}
 	if len(sites) < 2 {
 		return entities
@@ -147,9 +163,9 @@ func powerwallEntities(sites []teslaapi.EnergySite, total teslaapi.SiteLiveStatu
 			status = perSite[i]
 		}
 		for _, sensor := range powerwallSensors {
-			entities = append(entities, powerwallEntity{sensor,
-				powerwallEntityPrefix + slug + "_" + sensor.suffix,
-				"Powerwall " + siteLabel(site) + " " + sensor.label + source, status})
+			entities = append(entities, powerwallEntity{sensor: sensor,
+				entityID: powerwallEntityPrefix + slug + "_" + sensor.suffix,
+				name:     "Powerwall " + siteLabel(site) + " " + sensor.label + source, status: status})
 		}
 	}
 	return entities
@@ -329,7 +345,18 @@ func (m *Manager) PollPowerwall() {
 
 	publishCtx, cancelPublish := context.WithTimeout(m.ctx, powerwallTimeout)
 	defer cancelPublish()
-	record.LastError = m.publishPowerwall(publishCtx, powerwallEntities(sites, total, readings, local),
+	entities := powerwallEntities(sites, total, readings, local)
+	for i := range entities {
+		if entities[i].entityID == powerwallEntityPrefix+"solar_power" {
+			// The solar watch in the environmental plugin reads these. last_poll changes on every poll, so Home
+			// Assistant moves last_updated even when the value stays at 0 W.
+			entities[i].extra = map[string]interface{}{
+				"solar_may_be_curtailed": solarMayBeCurtailed(readings),
+				"last_poll":              m.powerwallLastGood.Format(time.RFC3339),
+			}
+		}
+	}
+	record.LastError = m.publishPowerwall(publishCtx, entities,
 		func(e powerwallEntity) string { return formatReading(e.sensor.value(e.status), e.sensor.decimals) })
 	m.shadowTracker.UpdatePowerwall(record)
 
@@ -594,6 +621,9 @@ func (m *Manager) publishPowerwall(ctx context.Context, entities []powerwallEnti
 		}
 		if entity.status.Timestamp != "" {
 			attributes["last_reading"] = entity.status.Timestamp
+		}
+		for key, value := range entity.extra {
+			attributes[key] = value
 		}
 		if err := m.publisher.PublishState(ctx, entity.entityID, state(entity), attributes); err != nil {
 			m.logger.Warn("Publishing a Powerwall value failed",

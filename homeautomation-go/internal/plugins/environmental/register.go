@@ -12,7 +12,7 @@ import (
 func init() {
 	plugin.Register(plugin.PluginInfo{
 		Name:        "environmental",
-		Description: "Environmental monitoring - tracks humidity levels (with alerts for dangerous conditions), detects water leaks, alerts when freeze_watch temperature sensors near freezing, and reminds while windows-open mode stays on",
+		Description: "Environmental monitoring - tracks humidity levels (with alerts for dangerous conditions), detects water leaks, alerts when freeze_watch temperature sensors near freezing, reminds while windows-open mode stays on, and alerts when strong sun gives almost no solar power",
 		Priority:    plugin.PriorityDefault,
 		Order:       85, // After TV (70), before reset coordinator
 		Factory:     createPlugin,

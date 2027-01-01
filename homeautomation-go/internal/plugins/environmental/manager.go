@@ -118,6 +118,9 @@ type Manager struct {
 	windowsOpenSince     time.Time
 	windowsOpenIntervals int
 
+	// solarWatch is nil when no irradiance entity is configured. Protected by mu.
+	solarWatch *solarWatch
+
 	// Current alert level for humidity ("none", "warning", "critical")
 	currentAlertLevel string
 
@@ -249,6 +252,9 @@ func (m *Manager) Start() error {
 
 	// Alert at once for any freeze_watch sensor that is already cold
 	m.evaluateFreezeWatchAtStartup()
+
+	// Alert when strong sun gives almost no solar power
+	m.startSolarWatch()
 
 	m.logger.Info("Environmental Monitoring Manager started successfully")
 	return nil
@@ -525,6 +531,9 @@ func (m *Manager) Stop() {
 	m.alertRepeatStopped = true
 	if m.windowsOpenTimer != nil {
 		m.windowsOpenTimer.Stop()
+	}
+	if m.solarWatch != nil && m.solarWatch.timer != nil {
+		m.solarWatch.timer.Stop()
 	}
 	for _, sensor := range m.waterLeakSensors {
 		cancelLeakRepeatLocked(sensor)
