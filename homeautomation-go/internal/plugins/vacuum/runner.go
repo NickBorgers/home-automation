@@ -119,6 +119,9 @@ const (
 // the deployment's tracing tool.
 const dockDriftM = 0.5
 
+// drivingLinger is how long robotVacuumArea keeps its value when the robot stops or cannot be read.
+const drivingLinger = time.Minute
+
 // Scheduler is the dirty-room scheduler. One goroutine runs every tick; Home Assistant and occupancy
 // callbacks only queue events and wake it.
 type Scheduler struct {
@@ -150,6 +153,8 @@ type Scheduler struct {
 	robotErr       string
 	lastPoll       time.Time
 	robotRoom      string
+	drivingArea    string    // last value of robotVacuumArea
+	drivingAt      time.Time // when the robot last drove
 	cleanedOverlay map[itemKey]time.Time
 	boolOverlay    map[string]bool
 	numOverlay     map[string]float64
@@ -448,6 +453,7 @@ func (s *Scheduler) Stop() {
 	if s.occupancy != nil {
 		s.occupancy.SetVacuum("") // stopped: the robot's area is no longer known
 	}
+	s.setDrivingArea("")
 	s.subHelper.UnsubscribeAll()
 }
 
@@ -1505,6 +1511,38 @@ func (s *Scheduler) shareRobotArea() {
 	s.occupancy.SetVacuum(area)
 }
 
+// shareDrivingArea writes the area the robot drives in to robotVacuumArea, for the lights. Between two rooms the
+// robot's area is often unknown for some seconds. The last area then stays, so the lights do not blink. It also
+// stays for drivingLinger when the robot stands still or cannot be read. It is "" as soon as the robot is docked.
+// The caller holds tickMu.
+func (s *Scheduler) shareDrivingArea(now time.Time) {
+	area := ""
+	st := s.robotState
+	if st != nil && s.robotErr == "" &&
+		(st.Status == valetudo.StatusCleaning || st.Status == valetudo.StatusReturning || st.Status == valetudo.StatusMoving) {
+		area = s.drivingArea
+		if s.graph != nil && s.robotRoom != "" {
+			if a := s.graph.Area(s.robotRoom); a != "" {
+				area = a
+			}
+		}
+		s.drivingAt = now
+	} else if (st == nil || s.robotErr != "" || st.Status != valetudo.StatusDocked) && now.Sub(s.drivingAt) <= drivingLinger {
+		area = s.drivingArea
+	}
+	s.setDrivingArea(area)
+}
+
+func (s *Scheduler) setDrivingArea(area string) {
+	if area == s.drivingArea {
+		return
+	}
+	s.drivingArea = area
+	if err := s.stateManager.SetString("robotVacuumArea", area); err != nil {
+		s.logger.Warn("Could not share the robot's area", zap.Error(err))
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Shadow state
 // ---------------------------------------------------------------------------
@@ -1516,6 +1554,7 @@ func (s *Scheduler) location() *time.Location {
 // publish replaces the scheduler's shadow state.
 func (s *Scheduler) publish(now time.Time) {
 	s.shareRobotArea()
+	s.shareDrivingArea(now)
 	o := &shadowstate.VacuumSchedulerOutputs{
 		Mode:       s.cfg.Mode,
 		ReadOnly:   s.readOnly,

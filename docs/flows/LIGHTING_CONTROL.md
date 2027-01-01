@@ -471,6 +471,43 @@ How it works:
   comes home and the room turns on, the room's normal scene or lux control takes over the lights. So pick
   night lights that the room's "on" path controls, for example lights in the room's lux-controlled cans.
 
+### Vacuum light
+
+A room can turn on a few lights while the robot vacuum drives through it, or next to it, in the dark. Indoor
+cameras without infrared see little in a dark room, and the robot's own headlight makes shadows that a detector
+can take for a person. Configure it per room in `hue_config.yaml`:
+
+```yaml
+rooms:
+  - hue_group: Example Den        # made-up example
+    vacuum_light:
+      areas: [den, nook]          # room presence areas: the room, and the areas next to it
+      lights: [light.example_can_a]
+      brightness_pct: 25          # 1-100
+      kelvin: 3000                # optional; 0 or omitted sends no color temperature
+```
+
+How it works:
+
+- The vacuum plugin writes the area the robot drives in to the local variable `robotVacuumArea`. Between two
+  rooms the last area stays. It is empty when the robot is docked, or has stood still or been unreachable for a
+  minute.
+- The light is on while the robot is in one of `areas`, `isDarkOutside` is true, and the room's conditions turn
+  the room off, for example because everybody is away or asleep. A room that is on, skipped or dark-but-awake is left alone.
+- List the neighbors of the room in `areas`. The light is then on before the robot comes in, and it stays on, with
+  no new command, while the robot moves between them.
+- It takes only lights that are off, or that are on as the away night light. A light that someone turned on by hand
+  before the robot came, or that another feature holds, is left alone. A light that someone brightens while it is
+  the vacuum light still turns off when the robot leaves.
+- When the robot leaves, only the lights it took turn off. A light in `away_night_light` goes back to that level.
+- When the room turns on, the vacuum light releases the lights it took before normal lighting starts.
+  Lights held by another feature stay untouched.
+- A room turn-off leaves lights in use by the vacuum light alone while the robot is nearby.
+- If the app restarts while the light is on, it takes the light for one that someone turned on by hand. The light
+  stays on until a normal turn-off covers it or someone turns it off.
+- Use a level that the cameras can see with. A very dim light can cause more false people than no light. Do not
+  light a room where someone sleeps, and do not list an all-night light.
+
 ## All-Night Lights
 
 `all_night_lights` maps individual light entities to their minimum usable Home Assistant `brightness`

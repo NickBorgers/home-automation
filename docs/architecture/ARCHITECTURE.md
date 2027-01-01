@@ -229,7 +229,7 @@ See **[docs/reference/migration_mapping.md](../reference/migration_mapping.md)**
 - **Boolean (38), examples:** isAnyoneHome, isEveryoneAsleep, isTVPlaying, isDarkOutside
 - **Number (3):** alarmTime, remainingSolarGeneration, thisHourSolarGeneration
 - **Text (8):** dayPhase, sunevent, musicPlaybackType, currentlyPlayingMusicUri, musicPlaylistRotation, batteryEnergyLevel, currentEnergyLevel, solarProductionEnergyLevel
-- **Local-only (5):** didOwnerJustReturnHome (bool), currentlyPlayingMusic (JSON), tvRoomTargetLux (number), tvRoomBrightnessPct (number), isFrontDoorSuspect (bool)
+- **Local-only (6):** didOwnerJustReturnHome (bool), currentlyPlayingMusic (JSON), tvRoomTargetLux (number), tvRoomBrightnessPct (number), isFrontDoorSuspect (bool), robotVacuumArea (string)
 
 ### 2. Home Assistant Client
 

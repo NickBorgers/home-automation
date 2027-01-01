@@ -57,6 +57,13 @@ type Manager struct {
 	roomContexts   map[string]context.CancelFunc
 	roomContextsMu sync.Mutex
 
+	// vacuumLightMu makes vacuum light commands run one at a time. See vacuumlight.go.
+	vacuumLightMu sync.Mutex
+	vacuumTaken   map[string][]string // by room: lights to turn off when the robot leaves; guarded by vacuumLightMu
+	// vacuumCancels stops a room's vacuum light command that still retries when the room turns on.
+	vacuumCancels   map[string]context.CancelFunc
+	vacuumCancelsMu sync.Mutex
+
 	// Dark but awake. darkPending holds the opted-in rooms that still owe their entry turn-off: the
 	// entry was skipped (external control) or failed (a registry or state lookup). darkLuxCtx carries
 	// the lux commands of opted-in rooms; entry cancels it so a command in retry backoff cannot relight.
@@ -126,6 +133,8 @@ func NewManager(ctx context.Context, haClient ha.HAClient, stateManager *state.M
 		shadowTracker:  shadowTracker,
 		subHelper:      shadowstate.NewSubscriptionHelper(haClient, stateManager, registry, shadowTracker, "lighting", logger.Named("lighting")),
 		ctx:            ctx,
+		vacuumTaken:    make(map[string][]string),
+		vacuumCancels:  make(map[string]context.CancelFunc),
 		roomContexts:   make(map[string]context.CancelFunc),
 		lastRoomAction: make(map[string]string),
 		clock:          clock.NewRealClock(),
@@ -237,6 +246,15 @@ func (m *Manager) Start() error {
 			m.handleLuxPresenceChange(room, key, oldValue, newValue)
 		}); err != nil {
 			m.logger.Warn("Failed to subscribe to lux presence variable", zap.String("variable", variable), zap.Error(err))
+		}
+	}
+
+	if m.hasVacuumLights() {
+		if err := m.subHelper.SubscribeToState("robotVacuumArea", m.handleVacuumAreaChange); err != nil {
+			return fmt.Errorf("failed to subscribe to robotVacuumArea: %w", err)
+		}
+		if err := m.subHelper.SubscribeToState("isDarkOutside", m.handleVacuumDarkChange); err != nil {
+			return fmt.Errorf("failed to subscribe to isDarkOutside for vacuum lights: %w", err)
 		}
 	}
 
@@ -886,6 +904,9 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 		return
 	}
 
+	if action != "off" {
+		m.cancelVacuumLight(room)
+	}
 	switch action {
 	case "dark":
 		if m.luxHeld(room) {
@@ -896,6 +917,16 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			m.turnOffRoom(roomCtx, room, darkButAwakeEntry)
 		}
 	case "on":
+		if room.VacuumLight != nil {
+			m.vacuumLightMu.Lock()
+			if roomCtx.Err() == nil {
+				m.turnOffVacuumLight(roomCtx, room, trigger)
+			}
+			m.vacuumLightMu.Unlock()
+			if roomCtx.Err() != nil {
+				return
+			}
+		}
 		m.logger.Info("Room should be turned on with scene",
 			zap.String("room", room.HueGroup),
 			zap.String("day_phase", dayPhase),
@@ -915,6 +946,12 @@ func (m *Manager) doEvaluateAndActivateRoom(room *RoomConfig, dayPhase string, t
 			zap.String("room", room.HueGroup),
 			zap.String("matched_condition", matchedVar))
 		m.turnOffRoom(roomCtx, room, trigger)
+		if room.VacuumLight != nil {
+			m.applyVacuumLight(roomCtx, room, trigger)
+			if roomCtx.Err() != nil {
+				return // a newer evaluation of this room took over while this one waited
+			}
+		}
 		m.noteLuxRoomOff(room)
 		m.setLastRoomAction(room.HueGroup, "off")
 	case "skip":
@@ -1597,6 +1634,24 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 			}
 		}
 	}
+	// The same goes for vacuum lights. They win over the away night light: a light in both lists gets the
+	// vacuum light's level while the robot is near.
+	for i := range m.config.Rooms {
+		r := &m.config.Rooms[i]
+		if !m.vacuumLightActive(r) {
+			continue
+		}
+		if held == nil {
+			held = make(map[string][]string)
+		}
+		m.vacuumLightMu.Lock()
+		lights := m.freeVacuumLights(r)
+		m.vacuumLightMu.Unlock()
+		for _, light := range lights {
+			held[light] = append(held[light], vacuumLightOwner)
+		}
+		nightLights = without(nightLights, lights)
+	}
 	if len(held) > 0 {
 		entities, err := m.turnOffEntities(room, serviceData)
 		if err != nil {
@@ -1622,7 +1677,7 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 		// All-night lights make "held" non-empty every night, so this matters for every such room.
 		if len(remaining) == 0 && (len(kept) > 0 || err != nil) {
 			if len(nightLights) > 0 && !m.readOnly {
-				reason += m.turnOnAwayNightLight(ctx, room)
+				reason += m.turnOnAwayNightLight(ctx, room, nightLights)
 			}
 			if trigger == darkButAwakeEntry {
 				m.darkTurnOffDone(room)
@@ -1697,7 +1752,7 @@ func (m *Manager) turnOffRoom(ctx context.Context, room *RoomConfig, trigger str
 	m.recordHolidayLightsOff(room, holidayOff, serviceData)
 
 	if len(nightLights) > 0 {
-		reason += m.turnOnAwayNightLight(ctx, room)
+		reason += m.turnOnAwayNightLight(ctx, room, nightLights)
 	}
 
 	// Record action in shadow state
@@ -1766,11 +1821,11 @@ func (m *Manager) awayNightLightActive() bool {
 	return err == nil && dark
 }
 
-// turnOnAwayNightLight sets the room's away night lights to their low level. It returns a note to add
+// turnOnAwayNightLight sets the given away night lights of the room to their low level. It returns a note to add
 // to the room's recorded action.
-func (m *Manager) turnOnAwayNightLight(ctx context.Context, room *RoomConfig) string {
+func (m *Manager) turnOnAwayNightLight(ctx context.Context, room *RoomConfig, lights []string) string {
 	n := room.AwayNightLight
-	data := map[string]interface{}{"entity_id": n.Lights, "brightness_pct": n.BrightnessPct}
+	data := map[string]interface{}{"entity_id": lights, "brightness_pct": n.BrightnessPct}
 	if n.Kelvin > 0 {
 		data["color_temp_kelvin"] = n.Kelvin
 	}
@@ -1778,9 +1833,9 @@ func (m *Manager) turnOnAwayNightLight(ctx context.Context, room *RoomConfig) st
 		m.logger.Error("Failed to turn on away night light", zap.String("room", room.HueGroup), zap.Error(err))
 		return "; away night light failed: " + err.Error()
 	}
-	m.logger.Info("Away night light on", zap.String("room", room.HueGroup), zap.Strings("lights", n.Lights),
+	m.logger.Info("Away night light on", zap.String("room", room.HueGroup), zap.Strings("lights", lights),
 		zap.Float64("brightness_pct", n.BrightnessPct), zap.Int("kelvin", n.Kelvin))
-	return fmt.Sprintf("; away night light on at %g%%: %v", n.BrightnessPct, n.Lights)
+	return fmt.Sprintf("; away night light on at %g%%: %v", n.BrightnessPct, lights)
 }
 
 // splitGroupsAround replaces each light group in entities that contains a kept light with the group's

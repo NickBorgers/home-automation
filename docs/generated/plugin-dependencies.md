@@ -43,6 +43,7 @@ graph LR
         remainingSolarGeneration["remainingSolarGeneration"]
         reset["reset"]
         resetTV["resetTV"]
+        robotVacuumArea["robotVacuumArea"]
         solarProductionEnergyLevel["solarProductionEnergyLevel"]
         sunevent["sunevent"]
         thisHourSolarGeneration["thisHourSolarGeneration"]
@@ -88,11 +89,13 @@ graph LR
     isBrightMode -.-> lighting
     isChristmasMode -.-> lighting
     isDarkButAwake -.-> lighting
+    isDarkOutside -.-> lighting
     isEveryoneAsleep -.-> lighting
     isHaveGuests -.-> lighting
     isMasterAsleep -.-> lighting
     isTVPlaying -.-> lighting
     lightingReset -.-> lighting
+    robotVacuumArea -.-> lighting
     sunevent -.-> lighting
     currentEnergyLevel -.-> loadshedding
     isAnyoneHome -.-> loadshedding
@@ -153,6 +156,7 @@ graph LR
     tv --> isTVPlaying
     tv --> isTVon
     tv --> resetTV
+    vacuum --> robotVacuumArea
 ```
 
 ## Legend
