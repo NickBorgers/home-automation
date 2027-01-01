@@ -969,6 +969,8 @@ The bar is generic. What a repository tolerates is in its `.github/ci/repo-rules
 
 **Every kept blocker has a base check.** Each "Kept" line ends with a sentence that starts with "Base check:". It says whether the base branch behaves the same way, and how the agent checked. If the base branch has the same problem, the finding becomes a merge note: "Downgraded: the base branch has it". The one exception is a problem that the issue or the PR description says this PR fixes. Without the exception, a bug fix that does not work could pass.
 
+**Every downgrade of a reviewer's blocker has a check.** Before the agent downgrades a "Blocking Issues" item, it answers three questions from the code. Does the base branch do the right thing in the story? If so, and the story needs no condition beyond normal operation, the finding is a regression in ordinary use and stays. Which assertion fails when the fix is removed? If the agent cannot name one for a "test cannot fail" or "no scenario test" finding, the finding stays. Does a changed doc disagree with the code in a way that leads an operator to a wrong action? Then it stays. The agent writes "no cost" only after none of the costs in the bar applies. If it still cannot decide, it keeps the finding. In replays of recorded rounds, models that downgraded without this check ruled GO over real regressions more often.
+
 **Override rule.** The merge-decision agent applies the same bar and explicit rules to its own findings. A blocker that it keeps requires NO-GO regardless of individual approvals.
 
 **Decision criteria** apply to the reviewed head.

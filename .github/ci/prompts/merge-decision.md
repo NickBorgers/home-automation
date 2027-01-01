@@ -62,7 +62,22 @@ reviewed, and its push starts the next round. No round is spent on a head that s
      Decisions on this PR. If an earlier round kept the same race, mark another order of its events
      "Downgraded: edge case" only if the backstop prevents the severe consequence in that order.
    - Otherwise write "Downgraded:" and the reason: edge case, decided limit, the base branch has it,
-     new in a later round, or no cost. Treat it as "Worth Considering". When in doubt, downgrade.
+     new in a later round, or no cost. Treat it as "Worth Considering".
+   - DOWNGRADE CHECK, for each "Blocking Issues" item, before you downgrade it. A downgrade needs proof, the
+     same as a keep. Answer these from the code, not from the review text:
+     (a) Base. Does the base branch do the right thing in the finding's story? Check it as in BASE CHECK. If
+         the base branch is right and this branch is wrong, and the story needs no condition beyond normal
+         operation, it is a regression in ordinary use: keep it. "Someone sees it and fixes it in one step"
+         excuses an edge case. It does not excuse a regression in ordinary use.
+     (b) Test. If the finding says that a new test cannot fail for its bug, or that no scenario test runs the
+         changed path, name the assertion that fails when the fix is removed. If you cannot name it, keep the
+         finding with `rule:`. "One more variant" is a downgrade only when the named assertion exists.
+     (c) Doc. If the finding says that a doc the PR changed states something false, read the doc sentence and
+         the code. If they disagree about the behavior this PR changes, and an operator who follows the doc
+         would take a wrong action, keep it with `rule:`.
+     Write "no cost" only after you went through each cost in test 3 of the BLOCKING BAR and none applies.
+     If you still cannot decide after this check, keep the finding. The implementation agent fixes a kept
+     blocker in one round. A merged defect reaches production.
    EVERY "Worth Considering" item, including the downgraded ones, becomes one line under "Merge notes":
    the finding, and what to do about it if anything. For an edge case, name what ends the wrong state.
    The line is the record. The owner or a follow-up handles it, so do not open an issue for it.
