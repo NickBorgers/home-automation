@@ -933,7 +933,22 @@ type EnvironmentalOutputs struct {
 	FreezeWatchSensors   []FreezeWatchSensorData `json:"freezeWatchSensors"`             // Temperature sensors on freeze_watch devices
 	LastFreezeNotice     *NotificationRecord     `json:"lastFreezeNotice,omitempty"`     // Last freeze alert or recovery notice sent
 	LastWindowsReminder  *NotificationRecord     `json:"lastWindowsReminder,omitempty"`  // Last windows-open mode reminder
+	SolarWatch           *SolarWatchStatus       `json:"solarWatch,omitempty"`           // Near-zero solar watch; absent when off
 	LastUpdate           time.Time               `json:"lastUpdate"`
+}
+
+// SolarWatchStatus is the last decision of the near-zero solar watch. The averages and the ratio cover the rolling
+// window, and are zero until it is full.
+type SolarWatchStatus struct {
+	// Status is night, irradiance_unusable, solar_unusable, curtailment_possible, collecting, low_light or evaluated.
+	Status         string    `json:"status"`
+	Active         bool      `json:"active"`        // true from the first alert until recovery
+	UsableMinutes  int       `json:"usableMinutes"` // Samples in the rolling window
+	MeanIrradiance float64   `json:"meanIrradiance"`
+	MeanSolarPower float64   `json:"meanSolarPower"`
+	ExpectedPower  float64   `json:"expectedPower"`
+	Ratio          float64   `json:"ratio"`
+	LastAlert      time.Time `json:"lastAlert"`
 }
 
 // HumiditySensorData represents a single humidity sensor's state for shadow tracking

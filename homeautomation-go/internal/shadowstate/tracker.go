@@ -1569,6 +1569,15 @@ func (et *EnvironmentalTracker) RecordFreezeNotice(level, message string, locati
 	et.State().Metadata.LastUpdated = time.Now()
 }
 
+// UpdateSolarWatch records the last decision of the near-zero solar watch
+func (et *EnvironmentalTracker) UpdateSolarWatch(status SolarWatchStatus) {
+	et.Lock()
+	defer et.Unlock()
+
+	et.State().Outputs.SolarWatch = &status
+	et.State().Metadata.LastUpdated = time.Now()
+}
+
 // GetState returns the current shadow state (thread-safe copy)
 func (et *EnvironmentalTracker) GetState() *EnvironmentalShadowState {
 	et.RLock()
@@ -1624,6 +1633,10 @@ func (et *EnvironmentalTracker) GetState() *EnvironmentalShadowState {
 	if s.Outputs.LastWindowsReminder != nil {
 		windowsReminder := *s.Outputs.LastWindowsReminder
 		stateCopy.Outputs.LastWindowsReminder = &windowsReminder
+	}
+	if s.Outputs.SolarWatch != nil {
+		solarWatch := *s.Outputs.SolarWatch
+		stateCopy.Outputs.SolarWatch = &solarWatch
 	}
 
 	return stateCopy

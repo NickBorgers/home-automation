@@ -356,6 +356,47 @@ func TestScenario_PowerwallStatus_TwoSystemsPublishTotalsAndEachSystem(t *testin
 	assert.Empty(t, pw.LastError)
 }
 
+// Story: the solar watch must stay quiet when a full battery holds solar back off grid, and must still work in an
+// outage while the batteries have room.
+func TestScenario_PowerwallStatus_SaysWhenSolarMayBeCurtailed(t *testing.T) {
+	const solar = "sensor.tesla_fleet_powerwall_solar_power"
+	cases := map[string]struct {
+		grid   string
+		charge float64
+		want   bool
+	}{
+		"on grid and full":              {"Active", 100, false},
+		"off grid with room":            {"Inactive", 60, false},
+		"off grid and full":             {"Inactive", 100, true},
+		"unknown grid state and full":   {"Transition", 95, true},
+		"unknown grid state, with room": {"", 60, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			// The other site is low and on grid, so the whole-house charge hides a full site.
+			cloud := &fakePowerwallCloud{
+				sites: []teslaapi.EnergySite{{ID: 1, ResourceType: "battery"}, {ID: 2, ResourceType: "battery"}},
+				bySite: map[int64]teslaapi.SiteLiveStatus{
+					1: {GridStatus: "Active", PercentageCharged: 20},
+					2: {GridStatus: tc.grid, PercentageCharged: tc.charge},
+				},
+			}
+			ha := newFakeHomeAssistant()
+			m, clock := newPowerwallManager(cloud, ha, 0, true, false)
+			m.PollPowerwall()
+			first, ok := ha.get(solar)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, first.attributes["solar_may_be_curtailed"])
+
+			clock.advance(time.Minute)
+			m.PollPowerwall()
+			second, _ := ha.get(solar)
+			assert.NotEqual(t, first.attributes["last_poll"], second.attributes["last_poll"],
+				"an unchanged 0 W reading must still look fresh")
+		})
+	}
+}
+
 func TestScenario_PowerwallStatus_OneSystemFailingPublishesNothing(t *testing.T) {
 	// GIVEN: two systems, and good values from an earlier read
 	cloud := &fakePowerwallCloud{
