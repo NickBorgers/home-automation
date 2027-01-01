@@ -1005,6 +1005,27 @@ class ReviewerActionTest(unittest.TestCase):
                 self.assertEqual(self.JOBS[name]["steps"][2]["with"]["token"], "${{ github.token }}")
                 self.assertEqual(self.JOBS[name]["permissions"]["contents"], "read")
 
+    def test_missing_tests_fail_review_jobs_even_if_tests_pass_later(self):
+        for name in (*REVIEWERS, "merge-decision"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                step = next(step for step in self.JOBS[name]["steps"] if step.get("id") == "verify-tests")
+                script = re.sub(r"\$\{\{.*?\}\}", "test", step["run"])
+                tmp = Path(directory)
+                bin_dir = fake_bin(tmp, f'case "$2" in */pulls/*) echo {SHA_A};; *) echo "$TEST_STATUS";; esac\n')
+                output = tmp / "output"
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(output))
+
+                missing = subprocess.run(["bash", "-e", "-c", script], env=dict(env, TEST_STATUS=""),
+                                         capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(missing.returncode, 0, missing.stdout)
+                self.assertEqual(read_outputs(output), {"verified": "false"})
+
+                output.unlink()
+                passed = subprocess.run(["bash", "-e", "-c", script], env=dict(env, TEST_STATUS="success"),
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(passed.returncode, 0, passed.stderr)
+                self.assertEqual(read_outputs(output), {"verified": "true"})
+
     def test_calls_match_the_inputs_of_the_action(self):
         # GitHub only warns about an unknown or a missing input of an action.
         required = {name for name, spec in self.INPUTS.items() if spec["required"] == "true"}
@@ -2166,6 +2187,7 @@ class ReviewTierWiringTest(unittest.TestCase):
     def test_combined_job_publishes_what_the_escalation_step_writes(self):
         job = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]["combined-review"]
         self.assertEqual(job["outputs"], {"pr_open": "${{ steps.pr-open.outputs.open }}",
+                                          "tests_verified": "${{ steps.verify-tests.outputs.verified }}",
                                           "escalated": "${{ steps.escalation.outputs.escalated }}",
                                           "concerns": "${{ steps.escalation.outputs.concerns }}"})
         self.assertEqual([s["name"] for s in job["steps"] if s.get("id") == "escalation"], ["Read the escalated facets"])
@@ -2232,6 +2254,12 @@ class ReviewTierWiringTest(unittest.TestCase):
         ran, code, _ = self.simulate("full", results={"test-review": "failure"})
         self.assertNotIn("merge-decision", ran)
         self.assertEqual(code, 1)
+
+    def test_merge_decision_without_verified_tests_fails_the_gate(self):
+        ran, code, outputs = self.simulate("full", results={"merge-decision": "failure"})
+        self.assertIn("merge-decision", ran)
+        self.assertEqual(code, 1)
+        self.assertNotIn("reviews_passed", outputs)
 
     def test_gate_does_not_trust_a_go_when_a_needed_review_was_skipped(self):
         gate = CheckReviewResultsTest()
@@ -2547,17 +2575,33 @@ class ImplementBlockersTest(unittest.TestCase):
         self.assertNotIn("Escalated facets", body)
         self.assertNotIn("Review tier", self.run_summary(CONFIG_ONLY="true"))
 
-    def test_summary_gets_the_tier_from_the_jobs_that_decide_it(self):
+    def test_summary_marks_unverified_reviews_as_skipped(self):
+        body = self.run_summary(REVIEW_TIER="small", COMBINED_RESULT="tests-not-verified",
+                                AI_RESULT="tests-not-verified", MERGE_RESULT="tests-not-verified",
+                                MERGE_DECISION="")
+        for label in ("Combined Review", "Code Review", "Merge Decision"):
+            self.assertIn(f"{label} | ⏭️ Skipped (tests did not pass in time) |", body)
+        self.assertIn("Some reviews failed or are incomplete", body)
+
+    def test_summary_reads_tier_and_review_outcomes_from_jobs(self):
         jobs = yaml.load(REVIEW_WORKFLOW, Loader=yaml.BaseLoader)["jobs"]
         (step,) = [s for s in jobs["all-reviews-passed"]["steps"] if s["name"] == "Post review summary comment"]
         for name, source in (("REVIEW_TIER", "get-context.outputs.review_tier"),
                              ("TIER_REASON", "get-context.outputs.review_tier_reason"),
-                             ("ESCALATED", "combined-review.outputs.escalated"),
-                             ("COMBINED_RESULT", "combined-review.result")):
+                             ("ESCALATED", "combined-review.outputs.escalated")):
             with self.subTest(name):
                 self.assertEqual(step["env"][name], "${{ needs." + source + " }}")
         for name, output in (("review_tier", "tier"), ("review_tier_reason", "reason")):
             self.assertEqual(jobs["get-context"]["outputs"][name], "${{ steps.review-tier.outputs." + output + " }}")
+        for prefix, job in (("COMBINED", "combined-review"), ("AI", "ai-review"),
+                            ("DESIGN", "design-review"), ("TEST", "test-review"),
+                            ("CONCURRENCY", "concurrency-review"), ("DOCS", "docs-review"),
+                            ("MERGE", "merge-decision")):
+            with self.subTest(job):
+                self.assertEqual(jobs[job]["outputs"]["tests_verified"], "${{ steps.verify-tests.outputs.verified }}")
+                self.assertEqual(step["env"][f"{prefix}_RESULT"],
+                                 "${{ " + f"needs.{job}.outputs.tests_verified == 'false' && "
+                                 + f"'tests-not-verified' || needs.{job}.result" + " }}")
 
     def test_summary_shows_the_implementation_run(self):
         body = self.run_summary(HAND_OFF="true", IMPLEMENT_OUTCOME="pushed", IMPLEMENT_SHA=SHA_B,

@@ -1435,6 +1435,7 @@ jobs:
     timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 160 || 80 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
+      tests_verified: ${{ steps.verify-tests.outputs.verified }}
     permissions:
       contents: read  # Read-only: reviewers only comment
       pull-requests: write
@@ -1480,6 +1481,7 @@ jobs:
           echo "⚠️ Tests have not passed on current commit after $MAX_ATTEMPTS attempts (status: ${STATUS:-not found})"
           echo "Skipping review - tests must pass first"
           echo "verified=false" >> $GITHUB_OUTPUT
+          exit 1
 
       - &checkout-pr
         name: Checkout PR branch
@@ -1560,6 +1562,7 @@ jobs:
     timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 120 || 60 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
+      tests_verified: ${{ steps.verify-tests.outputs.verified }}
     permissions:
       contents: read  # Read-only: reviewers only comment
       pull-requests: write
@@ -1633,6 +1636,7 @@ jobs:
     timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 120 || 60 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
+      tests_verified: ${{ steps.verify-tests.outputs.verified }}
     permissions:
       contents: read  # Read-only: reviewers only comment
       pull-requests: write
@@ -1692,6 +1696,7 @@ jobs:
     timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 120 || 60 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
+      tests_verified: ${{ steps.verify-tests.outputs.verified }}
     permissions:
       contents: read  # Read-only: reviewers only comment
       pull-requests: write
@@ -1751,6 +1756,7 @@ jobs:
     timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 120 || 60 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
+      tests_verified: ${{ steps.verify-tests.outputs.verified }}
     permissions:
       contents: read  # Read-only: reviewers only comment
       pull-requests: write
@@ -1814,6 +1820,7 @@ jobs:
     timeout-minutes: ${{ vars.CI_LOCAL_REVIEWERS == 'true' && 120 || 60 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
+      tests_verified: ${{ steps.verify-tests.outputs.verified }}
       escalated: ${{ steps.escalation.outputs.escalated }}
       concerns: ${{ steps.escalation.outputs.concerns }}
     permissions:
@@ -2057,6 +2064,7 @@ jobs:
     timeout-minutes: ${{ vars.CI_LOCAL_MERGE_DECISION == 'true' && 180 || 90 }}
     outputs:
       pr_open: ${{ steps.pr-open.outputs.open }}
+      tests_verified: ${{ steps.verify-tests.outputs.verified }}
       decision: ${{ steps.parse-decision.outputs.decision }}
       decision_current: ${{ steps.parse-decision.outputs.current }}
       needs_owner: ${{ steps.parse-decision.outputs.needs_owner }}
@@ -2079,36 +2087,7 @@ jobs:
 
     steps:
       - *check-pr-open
-      - name: Verify tests passed on current commit
-        id: verify-tests
-        if: steps.pr-open.outputs.open != 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ needs.get-context.outputs.pr_number }} --jq '.head.sha')
-          echo "Checking test status for commit $HEAD_SHA"
-
-          # Retry loop - check run may not be visible immediately after workflow triggers
-          MAX_ATTEMPTS=40
-          ATTEMPT=1
-          while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
-            STATUS=$(gh api repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs --jq '[.check_runs[] | select(.name == "All Required Tests")] | sort_by(.completed_at) | last | .conclusion' 2>/dev/null || echo "")
-
-            if [ "$STATUS" = "success" ]; then
-              echo "✅ All Required Tests passed on current commit"
-              echo "verified=true" >> $GITHUB_OUTPUT
-              exit 0
-            fi
-
-            if [ $ATTEMPT -lt $MAX_ATTEMPTS ]; then
-              echo "Attempt $ATTEMPT/$MAX_ATTEMPTS: Check run not found yet (status: ${STATUS:-not found}), waiting 10s..."
-              sleep 10
-            fi
-            ATTEMPT=$((ATTEMPT + 1))
-          done
-
-          echo "⚠️ Tests have not passed on current commit after $MAX_ATTEMPTS attempts (status: ${STATUS:-not found})"
-          echo "verified=false" >> $GITHUB_OUTPUT
+      - *verify-tests
 
       - name: Checkout PR branch
         if: steps.verify-tests.outputs.verified == 'true'
@@ -2960,14 +2939,14 @@ jobs:
           REVIEW_TIER: ${{ needs.get-context.outputs.review_tier }}
           TIER_REASON: ${{ needs.get-context.outputs.review_tier_reason }}
           ESCALATED: ${{ needs.combined-review.outputs.escalated }}
-          COMBINED_RESULT: ${{ needs.combined-review.result }}
-          AI_RESULT: ${{ needs.ai-review.result }}
-          DESIGN_RESULT: ${{ needs.design-review.result }}
-          TEST_RESULT: ${{ needs.test-review.result }}
-          CONCURRENCY_RESULT: ${{ needs.concurrency-review.result }}
-          DOCS_RESULT: ${{ needs.docs-review.result }}
+          COMBINED_RESULT: ${{ needs.combined-review.outputs.tests_verified == 'false' && 'tests-not-verified' || needs.combined-review.result }}
+          AI_RESULT: ${{ needs.ai-review.outputs.tests_verified == 'false' && 'tests-not-verified' || needs.ai-review.result }}
+          DESIGN_RESULT: ${{ needs.design-review.outputs.tests_verified == 'false' && 'tests-not-verified' || needs.design-review.result }}
+          TEST_RESULT: ${{ needs.test-review.outputs.tests_verified == 'false' && 'tests-not-verified' || needs.test-review.result }}
+          CONCURRENCY_RESULT: ${{ needs.concurrency-review.outputs.tests_verified == 'false' && 'tests-not-verified' || needs.concurrency-review.result }}
+          DOCS_RESULT: ${{ needs.docs-review.outputs.tests_verified == 'false' && 'tests-not-verified' || needs.docs-review.result }}
           RESOLVE_CONFLICTS_RESULT: ${{ needs.resolve-merge-conflicts.result }}
-          MERGE_RESULT: ${{ needs.merge-decision.result }}
+          MERGE_RESULT: ${{ needs.merge-decision.outputs.tests_verified == 'false' && 'tests-not-verified' || needs.merge-decision.result }}
           MERGE_DECISION: ${{ needs.merge-decision.outputs.decision }}
           UNFIXED_BLOCKERS: ${{ needs.merge-decision.outputs.unfixed_blockers }}
           DECISION_CURRENT: ${{ needs.merge-decision.outputs.decision_current }}
@@ -2991,6 +2970,7 @@ jobs:
               success) echo "✅ Passed" ;;
               failure) echo "❌ Failed" ;;
               skipped) echo "⏭️ Skipped" ;;
+              tests-not-verified) echo "⏭️ Skipped (tests did not pass in time)" ;;
               cancelled) echo "🚫 Cancelled" ;;
               *) echo "❓ $1" ;;
             esac

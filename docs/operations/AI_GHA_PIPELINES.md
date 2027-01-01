@@ -1120,6 +1120,11 @@ Aggregator job for branch protection.
 
 **Merge Decision Check**: This job checks the actual merge decision output from `merge-decision`, not just whether the job succeeded. If the merge decision is `NO-GO`, the workflow fails even if all review jobs completed successfully. This ensures the summary accurately reflects whether the PR is ready to merge.
 
+**Tests not verified**: If a reviewer cannot verify passing tests in time, its job fails without posting a review.
+This includes the combined reviewer in the small tier. The Merge Decision does not run after a reviewer fails.
+If the Merge Decision itself cannot verify passing tests, it fails without a verdict.
+The summary marks each job that times out waiting for tests as skipped. The round does not pass.
+
 **Summary status line**: The summary comment says "✅ All reviews passed" only when this job's check passed.
 A GO verdict alone is not enough. If any review job failed or was cancelled, the status line shows ❌.
 
