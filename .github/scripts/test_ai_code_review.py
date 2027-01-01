@@ -290,7 +290,8 @@ class ReviewWorkflowSafetyTest(unittest.TestCase):
             local = tomllib.loads((temp / ".codex/local.config.toml").read_text())
             self.assertEqual(local, {"model": "qwen4-4bit", "model_provider": "llm-local",
                                      "model_context_window": 327680,
-                                     "model_auto_compact_token_limit": 290000})
+                                     "model_auto_compact_token_limit": 290000,
+                                     "features": {"apps": False}})
 
 
 def run_json(run_id, sha, created, status="completed", repo="o/r", branch="feature", head_repo="o/r"):

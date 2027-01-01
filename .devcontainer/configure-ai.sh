@@ -59,6 +59,12 @@ model = "qwen4-4bit"
 model_provider = "llm-local"
 model_context_window = 327680
 model_auto_compact_token_limit = 290000
+
+# Codex turns the apps of the ChatGPT account on by default. They add about
+# 85,000 tokens of tool definitions to each request, and they offer the local
+# model tools that act on that account.
+[features]
+apps = false
 EOF
 }
 
